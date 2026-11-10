@@ -407,6 +407,26 @@ y 确认安装 / e 返回阶段 2 修改 / n 或 q 取消 [n]
    打印「未做任何安装变更」；**不会** `kill -9`，也不会带着运行中的实例硬解包。
 5. 成功停止只动进程，不碰数据目录；后续安装照常进行。
 
+## 执行期：本机已有数据库实例时
+
+安装前先分清「服务端」与「仅客户端」：只有 `mariadb` / `mysql` 客户端二进制不算实例，
+不会触发接管逻辑 —— 阶段 0 体检只看服务端包，执行期用同一口径，避免「体检说没装、
+安装时却说已有实例」。
+
+真正的既有服务端（服务端包或服务单元存在）且状态里没有本脚本的安装标记时，
+只做「确保在跑」，不改配置、不碰密码；以下几种情况都只告警、安装继续：
+
+| 情况 | 行为 |
+|---|---|
+| 既有实例类型与本次选择不同（如本机 MySQL、清单选 MariaDB） | 不启动、不改写，提示改用 `--with <类型>` 或先备份停用 |
+| 判断不出实例类型 | 不改动，提示人工确认 |
+| 找不到服务单元 | 点名候选单元，跳过启动 |
+| 服务启动失败 | 打印 `systemctl status` / `journalctl` 末尾与手工命令，不影响后续 Nginx / PHP / 站点 |
+
+服务单元探测也只认真实存在的单元：候选顺序决定「优先挑哪个」，不再在什么都没探测到时
+凭空返回 `mysqld`（线上事故：凭空兜底导致 `systemctl start mysqld` 启动失败，整轮安装中止）。
+本脚本亲手安装的新实例启动失败仍视为真实故障并中止，但会先打印 systemd 的真实报错。
+
 ## 执行期：root 密码怎么设（三条策略 + 强制回读验证）
 
 装完 `mysql-community-server` 就 `ALTER USER` 是必然失败的：服务还在初始化数据目录，
@@ -649,7 +669,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 阶段 1 路径校验（`tests/test-cfg-validate-offline.sh`，20 项断言）：目录填进「文件」项被拒、非 `.conf` 被拒、主配置放在安装前缀根下 / 与站点目录同目录被判冲突、两个配置项同值被判冲突、`/usr/localcal` 这类手误被识别为可疑、`conf`/`conf.d` 不误报。
 - 安装期顺序契约（`tests/test-nginx-start-order-offline.sh`，17 项断言）：`nginx -t` 失败 → 不起服务 + 回滚 + 打印真实报错；端口被外部进程占用 → 不起服务 + 回滚；端口被本脚本 nginx 占用（重启场景）→ 正常启动；启动失败 → 打印诊断 + 回滚。
 - 卸载层（`tests/test-uninstall-plan-offline.sh`，37 项断言）：`/`、`/usr/local`、`/etc/nginx`、`/var/lib`、含 `..`、相对路径、带空格路径全部拒绝；托管配置删 / 无标记配置留；站点目录默认保留、`--purge-sites` 才删、记录异常（等于基址）拒绝删；证书目录 + acme 续期表同步摘除；仍有其他证书时保留续期定时器、全清后移除；同一路径被多 scope 命中只登记一次。
-- 数据库单元层（`tests/test-db-unit-offline.sh`，66 项断言）：`text_has` 在长文本里不被 SIGPIPE 误判；单元探测按安装类型排候选（mysql → `mysqld`/`mysql`/`mariadb`）、只有 mariadb 时才回落 mariadb、什么都没有时不再硬编码成 mariadb；`systemctl` 输出里能定位 `mysqld.service`；凭据读取；重入时已有密码能登录则保持不变、失效时才重新生成并记 STATUS；`enable → 等就绪（60s）→ 设密码` 的顺序；单元缺失时点名候选并中止、不去 enable 猜出来的单元；进度条格数 / 百分比 / 时长格式化 / 无总格数时退化 / 上一步耗时 / 下载进度（百分比 + 字节 + 速度、无总大小时只报已下载）/ 装包进度按已装数量推进 / apt 真实待装清单与待下包数 / 外层条按下载字节与编译目标数插值且封顶 99% / 编译日志末行 / 命令结束后清空实时进度来源；安装前识别并停止残留 `mysqld` / `mariadbd`，停不掉时点名 PID 中止且不改系统。
+- 数据库单元层（`tests/test-db-unit-offline.sh`，84 项断言）：`text_has` 在长文本里不被 SIGPIPE 误判；单元探测按安装类型排候选（mysql → `mysqld`/`mysql`/`mariadb`）、只有 mariadb 时才回落 mariadb、什么都没探测到时返回空而不是凭空造 `mysqld`；`systemctl` 输出里能定位 `mysqld.service`；既有实例类型不符 / 无服务单元 / 启动失败 / 判断不出类型都只告警并继续安装，不去动别人的实例；凭据读取；重入时已有密码能登录则保持不变、失效时才重新生成并记 STATUS；`启动 → 等就绪（60s）→ 设密码` 的顺序；单元缺失时点名候选并中止、不去启动猜出来的单元；进度条格数 / 百分比 / 时长格式化 / 无总格数时退化 / 上一步耗时 / 下载进度（百分比 + 字节 + 速度、无总大小时只报已下载）/ 装包进度按已装数量推进 / apt 真实待装清单与待下包数 / 外层条按下载字节与编译目标数插值且封顶 99% / 编译日志末行 / 命令结束后清空实时进度来源；安装前识别并停止残留 `mysqld` / `mariadbd`，停不掉时点名 PID 中止且不改系统。
 - root 密码层（`tests/test-db-root-password-offline.sh`，84 项断言）：SQL 转义（单引号 / 反斜杠 / 混合）、随机密码长度与字符集、手动密码门槛（空 / 7 位 / 含换行）、auto/manual/config 三种策略落法、清单只显示位数不回显明文、密码来源三层优先、三条改密策略各自生效、兜底只对新装实例开放且临时配置必删、全失败返回 1 不 die、计划阶段拦下空值/过短、收尾结论两种状态、密码不写进日志、dry-run 不落盘；重置动作的密码来源（显式 / 交互两次确认 / `-y` 随机、不沿用旧凭据）、实例类型与版本识别、重置只换密码不清理匿名用户 / test 库、`db-passwd` 与独立脚本的入口接线。
 - 密码策略层（`tests/test-db-password-policy-offline.sh`，34 项断言）：按 `policy/length/mixed/number/special` 逐条判定并给出具体理由（纯数字点出缺小写/大写/特殊字符，长度不够点出位数）；生成器连抽 100 次全部满足 STRONG/length=12 且不含需转义字符；读策略的三种通道（socket / 临时密码 / 无组件视为放行）；对齐三分支（合规不动 / 凭据里能登录就沿用 / 都没有才换新的）；端到端复现线上那一幕（8 位纯数字 + MEDIUM 策略）最终改密成功且凭据记录 NOTE；合规密码不被替换；重跑不轮换；失败时文案点名 ERROR 1819；门槛默认拒绝弱密码、`--allow-weak-db-password` 才放行。
 - 证书失败路径（`tests/test-https-fail-offline.sh`，23 项断言）：签发成功经 `HTTPS_PRIMARY` 返回、www 解析不到时剔除 www、签发/部署失败退出码为 1（`die` 不再被 `$( )` 吞掉）、主域名为空提前拦截、证书为空或文件不存在时拒绝渲染且不落盘、源码层不含 `$(https_issue ...)`、全链路上 CA 失败时原 HTTP vhost 字节级不变且不生成任何 443 配置、进度条超预算不撑大总数。
@@ -661,4 +681,4 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 安装完成汇总（`tests/test-install-report-offline.sh`，47 项断言）：组件版本与真实二进制一致、程序 / 主配置 / PHP pool / 数据库调优配置与监听地址、站点地址与 Nginx 配置、HTTPS 证书与私钥、自动续期、root 账号与凭据路径、日志与备份清单、常用命令与下一步；汇总不写日志（密码无泄漏路径）、只走 stderr；密码未生效时不展示不可用密码并给重跑命令；数据库未安装时不出现 root 账号与 `db-passwd`；沿用本机已有组件不冒充本次安装；未建站点给创建命令；`do_install` 成功走汇总、dry-run 仍走原摘要。
 - 真实编译成功路径：Debian 13 arm64 容器内用新包装跑通 Nginx 1.28.3 `configure → make -j2 → make install`，产物 `nginx -v` 正常。
 - deb822 仓库识别：在 Debian 13 容器内运行 `bash webstack.sh preflight`，`repo_count=2`（系统默认 `*.sources` 被正确统计，不再误报「未检测到启用的软件仓库」）。
-- 2026-11-10 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通全部 14 个离线测试脚本、共 470 项断言；`--dry-run install --all --domain example.com --email … --https` 全流程 RC=0，快速部署与自定义安装的脚本化输入均走到阶段 3 并正常确认。
+- 2026-11-10 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通全部 14 个离线测试脚本、共 488 项断言；`--dry-run install --all --domain example.com --email … --https` 全流程 RC=0，快速部署与自定义安装的脚本化输入均走到阶段 3 并正常确认。
