@@ -13,7 +13,7 @@
 - **缓存与扩展**：opcache / apcu / redis / memcached，以及 11 项常用 PHP 扩展
 - **站点**：独立 PHP-FPM pool、fastcgi 片段、纯静态站点、HTTP→HTTPS 跳转、独立日志
 - **HTTPS**：acme.sh 签发（webroot / standalone / DNS-01 泛域名）、部署、每日自动续期、续期失败告警（企微/钉钉/飞书/Slack webhook 或邮件）
-- **分阶段启动**：首屏选择「快速部署 / 自定义安装」→ 阶段 0 自动体检（发行版 / 架构 / 用户与权限 / 磁盘 / 端口 / 已有软件 …）→ 阶段 1 安装路径与全局配置（仅自定义）→ 阶段 2 可选组件清单 → 阶段 3 清单复核确认；**校验不过就终止，不进入配置或组件选择**，完整说明见 [`docs/startup-flow.md`](docs/startup-flow.md)
+- **分阶段启动**：首屏选择「快速部署 / 自定义安装」→ 阶段 0 自动体检（发行版 / 架构 / 用户与权限 / 磁盘 / 端口 / 组件现状：Nginx 来源、PHP-FPM 版本、数据库类型与运行状态 …）→ 阶段 1 安装路径与全局配置（仅自定义）→ 阶段 2 可选组件清单 → 阶段 3 清单复核确认；**校验不过就终止，不进入配置或组件选择**，完整说明见 [`docs/startup-flow.md`](docs/startup-flow.md)
 - **交互向导，两种入口**：首屏可选「1 快速部署（推荐）」——跳过 21 项路径确认，只问网络环境与（可留空的）域名，直接按 `versions.conf` 的默认组合生成清单；或「2 自定义安装」——逐项确认路径后再按需挑选组件。阶段 2 支持 `f` 套用推荐预设、`u` 撤销上一步（整体恢复到那次修改之前）；**确认前零变更**，任意阶段输入 `q` 或按 `Ctrl-C` 均可取消
 - **数据库互斥灰显**：清单里选定 MariaDB 或 MySQL 后，另一种立即变灰且输入被拒绝（输入 `7` 解锁），命令行同时给两种会直接报错
 - **只读体检动作**：`bash webstack.sh preflight` 无需 root，打印阶段 0 报告且不产生任何变更
@@ -37,11 +37,13 @@
 |---|---|---|---|
 | Nginx | **1.30.6** | 1.30.6 / 1.28.3 / 1.31.8 | stable 分支；1.31.8 为 mainline |
 | PHP | **8.4** | 8.4 / 8.5 / 8.3 / 8.2 | 8.5、8.4 Active；8.2 于 2026-12-31 EOL，8.1 已 EOL |
-| MariaDB | **11.8** | 11.8 / 12.3 / 11.4 / 10.11 | 10.6 已于 2026-07 EOL |
+| MariaDB | **12.3** | 12.3 / 11.8 / 11.4 / 10.11 | 10.6 已于 2026-07 EOL |
 | MySQL | **8.4** | 8.4 / 9.7 | 8.0 已停止标准支持；9.7 仓库尚不普及 |
 | PHP 缓存 | opcache,apcu,redis | + memcached | 仓库缺包时只告警跳过，不中断安装 |
 
-**推荐组合：Nginx 1.30.6 + PHP 8.4 + MariaDB 11.8。** 8.4 的 PECL 扩展覆盖比 8.5 全，11.8 是各发行版/面板适配最广的 LTS。
+命令行与向导里的 PHP / MariaDB / MySQL 版本只按 `major.minor` 解析（写 `12.3.3` 等同 `12.3`，DEBUG 日志会留一行记录）；Nginx 必须写完整补丁号，源码按该版本编译。
+
+**推荐组合：Nginx 1.30.6 + PHP 8.4 + MariaDB 12.3。** 8.4 的 PECL 扩展覆盖比 8.5 全，12.3 是维护期最长的最新 LTS；若所用面板/周边工具尚未适配 12.3，可改选 11.8。
 
 ## 环境要求
 
@@ -64,10 +66,11 @@ cd /opt/webstack
 bash -n webstack.sh && for f in lib/*.sh tools/*.sh; do bash -n "$f"; done
 bash tests/test-deps-offline.sh        # 22 项断言，不需要 root、不联网
 bash tests/test-db-repo-offline.sh     # 42 项断言，MySQL/MariaDB 仓库选择 / 镜像改写 / 自愈 / apt 组件名与架构守卫 / 模板渲染
-bash tests/test-menu-flow-offline.sh   # 28 项断言，快速部署 / 推荐预设 / 快照撤销
-bash tests/test-dry-run-offline.sh     # 13 项断言，预演不建目录、不改源、不误报
+bash tests/test-menu-flow-offline.sh   # 33 项断言，快速部署 / 推荐预设 / 快照撤销 / 版本号归一化
+bash tests/test-dry-run-offline.sh     # 23 项断言，预演不建目录、不改源、不误报、镜像探测按系统过滤
 bash tests/test-nginx-configure-fail-offline.sh  # 19 项断言，编译失败回显真实报错 + 链接探测
 bash tests/test-install-report-offline.sh        # 47 项断言，安装完成汇总 / 密码只进终端 / 失败场景不误导
+bash tests/test-preflight-db-offline.sh          # 59 项断言，阶段 0 组件现状：数据库类型 / 版本 / 运行状态 / 手装实例 / 清单处置动作
 
 # 2) 只读环境体检（无需 root；打印阶段 0 报告，零变更）
 bash webstack.sh preflight
@@ -143,13 +146,13 @@ sudo bash webstack.sh uninstall --with site --domain old.example.com
 
 ## 卸载
 
-`sudo bash webstack.sh uninstall` 不带参数时进入卸载向导（清点 → 选范围 → 复核），也可以用 `--with` 直接指定。**默认只删脚本托管的东西，数据一律不动**：
+`sudo bash webstack.sh uninstall` 不带参数时进入卸载向导（清点 → 选范围 → 复核），也可以用 `--with` 直接指定（`--all` 等同于 `--with all`）。**默认只删脚本托管的东西，数据一律不动**；想一次清干净可以直接用 `--purge-all`（见下）。
 
 | 范围 | 会做什么 | 默认保留 |
 |---|---|---|
-| `nginx` | 停并禁用服务、删托管主配置 / systemd 单元 / 轮转规则 / acme 片段、删源码编译目录（先打包） | 无托管标记的配置、发行版的 nginx 包、`/var/log/nginx` |
-| `php` | 停 FPM、删托管 ini 与站点 pool、按安装记录卸载软件包 | 发行版自带 `www.conf`、未记录来源的扩展包 |
-| `db`（含 `mysql`/`mariadb`） | 停服务、删脚本写的仓库文件、卸载服务端包 | **数据目录**（要 `--purge-data`）、`/root/.webstack_db_credentials` |
+| `nginx` | 停并禁用服务、删托管主配置 / systemd 单元 / 轮转规则 / acme 片段、删源码编译目录与 `--sbin-path` 安装的二进制（先打包），并清掉 `nginx-<ver>` 状态 | 无托管标记的配置、软件包提供的 nginx 二进制、`/var/log/nginx` |
+| `php` | 停 FPM、删托管 ini 与站点 pool、删脚本写的 PHP 源文件、按安装记录卸载软件包（apt 走 `purge`，连 `/etc/php` 配置一起清） | 发行版自带 `www.conf`、未记录来源的扩展包、无导入记录的公钥 |
+| `db`（含 `mysql`/`mariadb`） | 停服务、删脚本写的仓库文件、卸载服务端包（无安装记录时按 `mariadb-server` / `mysql-server` / `mysql-community-server` / `default-mysql-server` 中实际已安装的包探测） | **数据目录**（要 `--purge-data`）、`/root/.webstack_db_credentials` |
 | `site` / `--domain` | 删 vhost 与站点独立 pool；连带该站点的证书 | **站点根目录**（要 `--purge-sites`） |
 | `https` | 删证书目录、从 acme.sh 续期表摘除域名；证书全清后移除续期定时器 | acme.sh 本体（要 `--purge-acme`） |
 | `webstack` | 脚本自身的状态记录 | 日志与备份（要 `--purge-backup`） |
@@ -164,10 +167,16 @@ sudo bash webstack.sh uninstall --with site --domain old.example.com
 
 ```bash
 sudo bash webstack.sh uninstall --with all --dry-run      # 零风险预演，只看清单
+sudo bash webstack.sh uninstall --all --dry-run           # 同上（--all 是 --with all 的别名）
 sudo bash webstack.sh uninstall --with nginx,php,db       # 拆组件，留数据和站点目录
 sudo bash webstack.sh uninstall --with all                # 全拆（数据仍保留）
 sudo bash webstack.sh uninstall --with all --purge-sites --purge-data   # 连数据清空
+
+sudo bash webstack.sh uninstall --purge-all --dry-run     # 一键清空：先看完整清单
+sudo bash webstack.sh uninstall --purge-all               # 一键清空（现场输入 yes）
 ```
+
+`--purge-all` 等价于「全部范围 + 四个 purge 开关 + 源码缓存 / 状态目录」，会删除本脚本安装的软件包、托管配置、全部站点与证书、数据库数据、acme.sh、脚本日志 / 备份 / 状态，并先还原被镜像加速改写的系统软件源、再删掉 `*.webstack-orig` 与数据库凭据文件；不能再和 `--with`、`--domain`、`--keep-packages` 同用。`-y` 不足以跳过确认，要静默需同时给 `--force`。
 
 ## 交互式向导（不带参数运行）
 
@@ -180,7 +189,7 @@ sudo bash webstack.sh uninstall --with all --purge-sites --purge-data   # 连数
 
 | 阶段 | 内容 | 确认 / 取消方式 |
 |---|---|---|
-| 0 | 环境体检：自动采集并核对发行版、架构、当前用户身份与权限、内核、包管理器、init、目录写权限、磁盘、内存、80/443 端口、已有软件、系统时钟、必需命令 | 无需逐项确认；无提醒时「回车继续 / `q` 取消」，有提醒时 `[Y/n]`（回车默认继续，输入 `n` 才取消）；硬性不满足自动终止（退出码 3） |
+| 0 | 环境体检：自动采集并核对发行版、架构、当前用户身份与权限、内核、包管理器、init、目录写权限、磁盘、内存、80/443 端口、组件现状（Nginx 来源与版本、PHP-FPM 版本、数据库类型 / 版本 / 运行 / 自启）、系统时钟、必需命令 | 无需逐项确认；无提醒时「回车继续 / `q` 取消」，有提醒时 `[Y/n]`（回车默认继续，输入 `n` 才取消）；硬性不满足自动终止（退出码 3） |
 | 1 | 仅自定义安装进入：安装路径与全局配置 21 项，最后选「国内 / 国际」 | `1` 全部采用默认 / `2` 逐项确认；逐项模式回车=默认、输入新值=修改、`-`=置空、`b`=返回、`a`=采用剩余默认、`q`=取消 |
 | 2 | 可选组件清单：Nginx、PHP-FPM、MariaDB/MySQL、站点、HTTPS 一次性展示，按序号进入子对话框选择或修改；选完数据库的**类型 + 版本后紧接着问 root 密码策略**（自动生成 / 手动指定 / 沿用 `versions.conf`） | `1`–`6` 配置、`f` 套用推荐预设、`7` 解锁数据库、`u` 撤销上一步、`c` 清空、`d` 完成、`q` 取消 |
 | 3 | 安装清单复核：快速部署与自定义安装都要在这里确认 | `y` 确认 / `e` 返回阶段 2 修改 / `n`·`q` 零变更取消 |
@@ -221,7 +230,7 @@ sudo bash webstack.sh uninstall --with all --purge-sites --purge-data   # 连数
 sudo bash webstack.sh --mirror cn install --all        # 本次及以后都启用（档位持久化）
 sudo bash webstack.sh --mirror auto install --with nginx,php   # 上游慢/不可达时才启用
 sudo bash webstack.sh --mirror cn --mirror-os-repos no install --with nginx,php
-sudo bash webstack.sh mirror --mirror-check            # 只读探测候选可达性
+sudo bash webstack.sh mirror --mirror-check            # 只读探测当前系统会用到的候选
 sudo bash webstack.sh mirror --mirror-restore          # 恢复被替换过的系统源
 sudo bash webstack.sh --no-mirror install --all        # 关闭
 ```
@@ -263,16 +272,17 @@ tests/
   test-db-repo-offline.sh   MySQL/MariaDB 仓库选择/自愈 + MariaDB 官方源镜像改写 + MySQL apt 组件名与 arm64 拦截 + nginx 出厂配置 + 模板渲染（42 项断言）
   test-cfg-validate-offline.sh 阶段 1 路径校验：目录填进文件项 / 非 .conf / 交叉冲突 / 手误路径（20 项断言）
   test-nginx-start-order-offline.sh  安装期顺序契约：nginx -t 失败不启动、端口被占不启动、失败必回滚（17 项断言）
-  test-uninstall-plan-offline.sh     卸载护栏：系统目录拒删、无标记不删、数据默认保留、清单去重（37 项断言）
-  test-uninstall-cli-offline.sh      卸载入口全流程：未探测系统时包函数自愈 + 用户那条 --with all 命令的规划与 dry-run（28 项断言）
-  test-db-unit-offline.sh    数据库单元探测（按类型选 mysqld/mariadb，无单元不凭空兜底）+ 既有实例三类软失败不中止 + 安装前停止残留库进程 + 启动→就绪→设密码顺序 + 重入不轮换密码 + systemd 惰性探测 + 真实进度条（87 项断言）
+  test-uninstall-plan-offline.sh     卸载护栏：系统目录拒删、无标记不删、数据默认保留、清单去重、Nginx 二进制 / PHP purge / 数据库包探测 / --purge-all 收尾（52 项断言）
+  test-uninstall-cli-offline.sh      卸载入口全流程：未探测系统时包函数自愈 + --with all 的规划与 dry-run + --all / --purge-all 解析（31 项断言）
+  test-db-unit-offline.sh    数据库单元探测（按类型选 mysqld/mariadb，无单元不凭空兜底）+ 既有实例三类软失败不中止 + 安装前停止残留库进程 + 启动→就绪→设密码顺序 + 重入不轮换密码 + 手装实例的客户端目录 / my.cnf socket + 改密不重启运行中实例 + systemd 惰性探测 + 真实进度条（104 项断言）
   test-db-root-password-offline.sh  root 密码：SQL 转义 / 策略优先级 / 三条改密策略 / 兜底护栏 / 回读验证 / 重置动作（改密前健康检查、交互重输）/ 密码不进日志（104 项断言）
   test-db-password-policy-offline.sh  密码 vs 实例策略：逐条判定 / 生成器四类齐备 / 对齐三策略 / ERROR 1819 定向提示（34 项断言）
   test-https-fail-offline.sh 证书失败不得生成 443 配置 + die 不被 $( ) 吞掉 + 进度条不超预算（23 项断言）
-  test-menu-flow-offline.sh  首屏快速部署 / 推荐预设 / 快照式撤销 / 站点根目录默认值（28 项断言）
-  test-dry-run-offline.sh    --dry-run 不建目录、不改系统源、不误报源码包损坏（13 项断言）
+  test-menu-flow-offline.sh  首屏快速部署 / 推荐预设 / 快照式撤销 / 站点根目录默认值 / PHP·数据库版本只取 major.minor（33 项断言）
+  test-dry-run-offline.sh    --dry-run 不建目录、不改系统源、不误报源码包损坏；--mirror-check 按系统过滤候选（23 项断言）
   test-nginx-configure-fail-offline.sh  configure / make 失败时回显真实报错、autoconf.err 与常见原因；链接探测（19 项断言）
   test-install-report-offline.sh      安装完成汇总：组件版本 / 配置与数据目录 / 站点证书 / root 账号 / 日志备份；密码只进终端不进日志；失败与未装场景不误导（47 项断言）
+  test-preflight-db-offline.sh        阶段 0 组件现状：数据库按「状态记录 → 包名 → 服务单元 → 服务端二进制 → 客户端」探测类型 / 版本 / 运行 / 自启，手装 MySQL 的版本与 datadir 也能识别，只有客户端不冒充服务端；清单处置动作区分新装 / 跳过沿用 / 已就绪 / 冲突（59 项断言）
 templates/                  14 个配置模板：nginx 主配置、systemd unit、日志轮转、HTTP/HTTPS vhost、
                             SSL 参数、ACME 片段、FPM pool、PHP ini、DB 调优、续期 service
 ```
@@ -359,7 +369,7 @@ sudo systemctl daemon-reload
 
 | 级别 | 项 |
 |---|---|
-| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-10 又在开发机用 bash 5.3 跑通**全量 `bash -n`**（主入口 + 全部 12 个 lib/tools 脚本）、`--help` / `--list-versions` / `preflight` 实跑；随后在 Debian 13 / bash 5.2 容器（`--network none`）中跑通全部 14 个离线测试脚本（共 521 项断言），并实际走通「快速部署 / 自定义安装 / `--dry-run install --all`」三条向导路径。**但完整安装流程（编译 Nginx / 装包 / 签发证书）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
+| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-10 又在开发机用 bash 5.3 跑通**全量 `bash -n`**（主入口 + 全部 12 个 lib/tools 脚本）、`--help` / `--list-versions` / `preflight` 实跑；随后在 Debian 13 / bash 5.2 容器（`--network none`）中跑通全部 15 个离线测试脚本（共 630 项断言），并实际走通「快速部署 / 自定义安装 / `--dry-run install --all`」三条向导路径。**但完整安装流程（编译 Nginx / 装包 / 签发证书）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
 | **Mid** | sury / ondrej / remi / repo.mysql.com 的 URL 与包名随发行版变化；脚本逐包探测，缺包告警跳过。MySQL 9.7 仓库在部分发行版尚未提供，建议用 8.4。 |
 | **Mid** | acme.sh tarball 默认拉 GitHub，国内不通时开 `--mirror cn`（Gitee 镜像）或设置 `ACME_TARBALL_URL`；首次签发前确认 DNS 已指向本机、80 端口未被占用。 |
 | **Low** | `--force` 会覆盖无托管标记的用户配置（仍先备份）；`http2 on;` 要求 Nginx ≥ 1.25.1，清单内版本均满足。 |

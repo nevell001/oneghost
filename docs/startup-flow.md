@@ -60,8 +60,10 @@
 | 9 | 端口 80 / 443 | `ss -ltn`（回落 `netstat -ltn`） | 被占用 → WARN（HTTP-01 需要 80 端口） | — |
 | 10 | 核心命令 | `awk sed grep df id uname date cat tr sort head install cp mkdir chmod` | 全部必须存在 | 缺任一 → **FAIL** |
 | 11 | 编译依赖（二进制） | `command -v curl wget make gcc openssl` | 允许缺失，确认清单后自动安装 | 缺失 → WARN |
-| 12 | 已有软件冲突 | `dpkg-query` / `rpm -q`、`-x ${NGINX_PREFIX}/sbin/nginx`、面板目录 | 发行版 nginx 包 + 无源码版 Nginx → **FAIL**；已装数据库 / Apache / 宝塔面板 → WARN | — |
+| 12 | 已有组件现状 | Nginx：`dpkg-query` / `rpm` + `-x ${NGINX_PREFIX}/sbin/nginx` + `nginx -v`；PHP：`/etc/php/*/fpm`、`php -r`；数据库：状态目录 `db-<type>-<ver>` → 服务端包 → 服务单元 → 服务端二进制 `mysqld/mariadbd --version` → 客户端；数据目录读 `my.cnf` 的 `datadir`（外部命令统一 `timeout` 包裹） | 发行版 nginx 包 + 无源码版 Nginx → **FAIL**；数据库单列展示类型 / 版本 / 服务单元 / 运行 / 自启，未运行 → WARN；只有客户端 → WARN；Apache / 宝塔面板 → WARN | — |
 | 13 | 系统时钟 | `timedatectl` 的 `synchronized` | `yes` → OK；`no` / 无 `timedatectl` → WARN | — |
+
+**数据库现状为什么单列**：安装阶段对已有实例只做「确保启动」，不重置 root 密码、不改写 `my.cnf`。阶段 0 提前把类型 / 版本 / 运行状态 / 开机自启摆出来，阶段 3 清单再标注「新装 / 跳过沿用 / 已就绪 / 冲突」，避免装到一半才发现 3306 已被占用。探测优先级与 `db_installed_type` 一致：本脚本状态记录 → 服务端包 → 服务单元；只有客户端时只提示，不算服务端。
 
 ### 报告与异常提示文案
 
@@ -209,7 +211,7 @@
 |---|---|---|---|
 | `1` | Nginx | 未选 | `1 安装/修改版本`（版本默认 `1.30.6`）/ `2 不安装` / `3 返回` |
 | `2` | PHP-FPM | 未选 | `1 安装/修改`（`8.4`、缓存 `opcache,apcu,redis`、扩展默认清单）/ `2 不安装` / `3 返回` |
-| `3` | MariaDB LTS | 未选 | `1 安装`（`11.8`）→ 问 root 密码策略 / `2 不安装数据库` / `3 返回` |
+| `3` | MariaDB LTS | 未选 | `1 安装`（`12.3`）→ 问 root 密码策略 / `2 不安装数据库` / `3 返回` |
 | `4` | MySQL LTS | 未选 | `1 安装`（`8.4`）→ 问 root 密码策略 / `2 不安装数据库` / `3 返回` |
 | `5` | 站点 / 虚拟主机 | 不创建 | `1 PHP 站点` / `2 纯静态站点` / `3 不创建（同时取消 HTTPS）` / `4 返回`；域名默认空、根目录默认 `${WEB_ROOT_BASE}/${domain}` |
 | `6` | HTTPS 证书 | 不启用 | `1 不启用` / `2 启用` / `3 返回`；邮箱默认 `ACME_EMAIL`、验证方式 `webroot`、www `yes`、HSTS `no` |
@@ -222,7 +224,7 @@
 
 ### 互斥与依赖的异常处理
 
-- **数据库互斥**：选了 MariaDB 后 MySQL 行立即变灰（终端用 ANSI 亮黑，非终端降级为 `[灰显·不可选]`），说明文字变成 `已锁定：本次已选 MariaDB 11.8，输入 7 清除数据库选择后解锁`。此时输入 `4` 被明确拒绝：
+- **数据库互斥**：选了 MariaDB 后 MySQL 行立即变灰（终端用 ANSI 亮黑，非终端降级为 `[灰显·不可选]`），说明文字变成 `已锁定：本次已选 MariaDB 12.3，输入 7 清除数据库选择后解锁`。此时输入 `4` 被明确拒绝：
 
 ```
 [WARN] 本次已选 mariadb，mysql 当前灰显不可选。
@@ -280,7 +282,7 @@ y 确认安装 / e 返回阶段 2 修改 / n 或 q 取消 [n]
 | `n` / `q` / 回车 | 统一取消出口，零变更退出 130 |
 | `-y` | 默认改为 `y`，自动确认 |
 
-**异常处理**：版本合法性、选项互斥/依赖在生成清单**之前**由 `validate_choice` / `validate_option_relations` / `validate_install_relations` 校验，冲突会在确认提示出现前就报错。取消时不调用任何安装函数。
+**异常处理**：版本合法性、选项互斥/依赖在生成清单**之前**由 `validate_choice` / `validate_option_relations` / `validate_install_relations` 校验，冲突会在确认提示出现前就报错。PHP / MariaDB / MySQL 版本只取 `major.minor`，多写的补丁号静默截断（DEBUG 日志留一行记录）；Nginx 版本按完整补丁号校验。取消时不调用任何安装函数。
 
 ---
 
@@ -410,8 +412,9 @@ y 确认安装 / e 返回阶段 2 修改 / n 或 q 取消 [n]
 ## 执行期：本机已有数据库实例时
 
 安装前先分清「服务端」与「仅客户端」：只有 `mariadb` / `mysql` 客户端二进制不算实例，
-不会触发接管逻辑 —— 阶段 0 体检只看服务端包，执行期用同一口径，避免「体检说没装、
-安装时却说已有实例」。
+不会触发接管逻辑。阶段 0 的「数据库现状」按同一口径展示（本脚本状态记录 → 服务端包 →
+服务单元；只有客户端时明确写「只检测到客户端」），阶段 3 清单再标注处置动作，避免
+「体检说没装、安装时却说已有实例」。
 
 真正的既有服务端（服务端包或服务单元存在）且状态里没有本脚本的安装标记时，
 只做「确保在跑」，不改配置、不碰密码；以下几种情况都只告警、安装继续：
@@ -426,6 +429,23 @@ y 确认安装 / e 返回阶段 2 修改 / n 或 q 取消 [n]
 服务单元探测也只认真实存在的单元：候选顺序决定「优先挑哪个」，不再在什么都没探测到时
 凭空返回 `mysqld`（线上事故：凭空兜底导致 `systemctl start mysqld` 启动失败，整轮安装中止）。
 本脚本亲手安装的新实例启动失败仍视为真实故障并中止，但会先打印 systemd 的真实报错。
+
+### 手装实例：客户端与 socket 都不在默认位置
+
+`/usr/local/mysql` 这类手装实例有两个坑：`sudo` 的 PATH 只有
+`/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`，找不到
+`/usr/local/mysql/bin` 下的客户端；socket 也常写成
+`/usr/local/mysql/data/mysql.sock`，不在三个默认路径里。`db-passwd` 现在会：
+
+- 先在 `/usr/local/mysql/bin`、`/usr/local/mariadb/bin`、`/opt/*/bin` 找
+  `mysql` / `mariadb` 与 `mysqladmin` / `mariadb-admin`，再回落 PATH；
+- 从 `/etc/my.cnf`、`/etc/mysql/my.cnf` 与各 `*.conf.d` 片段读取 `socket=`，
+  就绪探测、socket 登录、改密、读密码策略全部带同一个 `--socket`；
+- 服务已经 active 时**只探测、不重启**；连不上会在数秒内打印客户端与 socket 路径后中止，
+  不再对健康实例 `restart` 后静默等 120 秒。
+
+阶段 0 的版本探测也优先用 `mysqld` / `mariadbd --version`，避免把发行版附带的
+旧客户端版本（例如 MySQL 8.4 主机上的 MariaDB 10.11 客户端）当成服务端版本。
 
 ## 执行期：root 密码怎么设（三条策略 + 强制回读验证）
 
@@ -621,17 +641,37 @@ www 记录不存在就只签主域名（CA 对每个 `-d` 单独做 HTTP-01，�
 | 对象 | 判据 | 未命中时 |
 |---|---|---|
 | 配置文件 | 首行含 `Managed by webstack.sh` | 视为用户资产，进「将保留」并说明原因 |
-| Nginx 编译目录 | `$NGINX_PREFIX` 下存在 `sbin/nginx` 或 `conf/` | 不动（发行版装的 nginx 走 `/usr/sbin/nginx`，不在范围内） |
+| Nginx 编译目录 | `$NGINX_PREFIX` 下存在 `sbin/nginx` 或 `conf/` | 不动 |
+| Nginx 二进制 | `$NGINX_BIN` 存在且不被任何软件包拥有（`dpkg -S` / `rpm -qf`） | 软件包提供时保留并说明；源码编译到 `--sbin-path` 的一并删除 |
 | 站点根目录 | 状态文件 `vhost-<fd>-root`；且不等于 `WEB_ROOT_BASE` / `ACME_WEBROOT` | 默认保留；`--purge-sites` 才删 |
 | 数据库 datadir | `my.cnf` 里的 `datadir`，否则 `/var/lib/mysql`、`/var/lib/mariadb` | 默认保留；`--purge-data` 才删 |
-| 软件包 | 安装时记录在 `state/php-<ver>-pkgs`、`state/db-<type>-<ver>-pkg` | 无记录时只卸核心包，并在清单里说明扩展需人工核对 |
+| 软件包 | 安装时记录在 `state/php-<ver>-pkgs`、`state/db-<type>-<ver>-pkg` | PHP 无记录时 `apt purge` 核心包（连 `/etc/php` 配置）；数据库无记录时按 `mariadb-server` / `mysql-server` / `mysql-community-server` / `default-mysql-server` 中实际已安装的包探测 |
+| PHP apt 源 / 公钥 | `webstack-php.list` 带托管标记；公钥有 `state/php-sury-keyring` 记录 | 源文件按标记删；公钥无导入记录时保留（可能是你自建的 sury 源） |
 | 续期定时器 | 现有证书状态文件减去本次要删的证书，仍有剩余就留 | 证书全清后移除 `webstack-renew.timer` / `/etc/cron.d/webstack-renew` |
 
-**执行顺序**：摘 acme.sh 续期表 → 停服务并删单元 → 删文件（先备份）→ 删目录（先打包）→ 卸载软件包 → 清状态记录 → `daemon-reload` → 若只删站点而 Nginx 还在，`nginx -t` 通过后 reload。
+**执行顺序**：`--purge-all` 时先还原镜像加速改写的系统软件源 → 摘 acme.sh 续期表 → 停服务并删单元 → 删文件（先备份）→ 删目录（先打包）→ 卸载软件包 → 清状态记录 → 删日志 / 备份 / 状态 / 源码缓存（`[数据]`，放最后，避免后续输出无处落盘）→ `daemon-reload` → 若只删站点而 Nginx 还在，`nginx -t` 通过后 reload。
 
 **异常处理**：单步失败不中断其余步骤，最后在「卸载结果」里列出未成功的条目；删包失败会回显 dnf/apt 真实输出并提示可能是依赖关系。路径护栏命中时直接拒绝该条并记入失败清单，不会退化成对父目录递归删除。
 
 **安全阈值**：路径必须是绝对路径、不含 `..` / 空白、不在禁止清单（`/`、`/usr/local`、`/etc/nginx`、`/var/lib` …）内、目录层级 ≥ 2 级；含 `--purge-*` 时即使 `-y` 也要现场输入 `yes`，要静默跳过必须同时给 `--force`。
+
+**一键清空**：`uninstall --purge-all` 等价于 `--with all` + `--purge-sites --purge-data --purge-acme --purge-backup`，并额外删除源码缓存、脚本状态目录、数据库凭据文件与 `*.webstack-orig`（删前先还原系统软件源）；它不能与 `--with` / `--domain` / `--keep-packages` 同用，执行前仍会渲染完整清单并要求输入 `yes`。
+
+**`--all` 是 `--with all` 的别名**：参数解析阶段 `OPT[all]` 会被拼进范围字符串，不再落回交互向导——线上「有时能卸、有时不能」就是这个静默忽略造成的。
+
+### 卸载不干净的四个根因（2026-11-10，Debian 13 真机）
+
+同一份日志里 `uninstall --all` 弹交互向导、Nginx 每次都被判定「没有可删除的内容」、PHP 卸完 `status` 仍显示 PHP-FPM 8.4：
+
+| 现象 | 根因 | 修法 |
+|---|---|---|
+| `uninstall --all` 进向导 | `OPT[all]` 只在解析时置位，`un_init_from_cli` 只读 `--with` | `flag all` 时把 `all` 拼进范围；与 `--purge-all` 同用时把 `all` 视为无冲突 |
+| Nginx 卸不掉 | 编译用 `--sbin-path="$NGINX_BIN"`（默认 `/usr/sbin/nginx`），卸载只删 `$NGINX_PREFIX`；`nginx-<ver>` 状态也没清 | 二进制不在包所有权内就按文件删；同时清理 `state/nginx-*` |
+| PHP 包卸了但 `/etc/php` 还在 | `apt-get remove` 保留 conffiles，`php_fpm_present` 只看目录 | PHP scope 改走 `apt-get purge`；`webstack-php.list` 从 db scope 挪回 php scope，公钥按导入记录删 |
+| 数据库「软件包未安装，跳过」 | 无状态记录时盲猜 `mysql-community-server`，Debian 上实际是 `mysql-server` / `default-mysql-server` | 按候选清单探测实际已安装的包再卸 |
+| 卸完 `status` 仍显示镜像加速 | 镜像档位与 `.webstack-orig` 留在系统源里 | `--purge-all` 先 `mirror_restore_all` 再删副本；连同状态目录与凭据一起清 |
+
+另外修正了清点页 `systemctl is-active` 的 `inactive\n?` 拼接：它先打印状态再以非 0 退出，`$(... || printf '?')` 会把两行都收进来，现在改为直接取输出。
 
 ### 卸载也是「先探测再用」：`PKG_MGR` 必须就位
 
@@ -668,17 +708,19 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - MySQL/MariaDB 仓库层（`tests/test-db-repo-offline.sh`，42 项断言）：镜像有目录但缺该版本 repodata → 回落官方；脚本托管文件指向旧版本 → 备份重写；用户自建 repo → 不覆盖且 `DB_REPO_SOURCE` 标记为用户自建；MariaDB 新版 `dlm.mariadb.com/repo/mariadb-server/<ver>/repo/<dist>` 与两种旧写法都改写成 `<mirror>/<ver>/<dist>` 且带托管标记；官方仓库不支持当前发行版时点名版本并列出本系统可用版本与 apt 候选；MySQL apt 源组件为 `mysql-<ver>-lts`（不是 `-community`）；arm64 上官方 apt 源无包 → 提前拦截并建议 MariaDB，用户自建源不拦不改；出厂 `nginx.conf`（与 `.default` 一致）→ 走替换分支；vhost 模板按自定义片段目录渲染且无残留占位符。
 - 阶段 1 路径校验（`tests/test-cfg-validate-offline.sh`，20 项断言）：目录填进「文件」项被拒、非 `.conf` 被拒、主配置放在安装前缀根下 / 与站点目录同目录被判冲突、两个配置项同值被判冲突、`/usr/localcal` 这类手误被识别为可疑、`conf`/`conf.d` 不误报。
 - 安装期顺序契约（`tests/test-nginx-start-order-offline.sh`，17 项断言）：`nginx -t` 失败 → 不起服务 + 回滚 + 打印真实报错；端口被外部进程占用 → 不起服务 + 回滚；端口被本脚本 nginx 占用（重启场景）→ 正常启动；启动失败 → 打印诊断 + 回滚。
-- 卸载层（`tests/test-uninstall-plan-offline.sh`，37 项断言）：`/`、`/usr/local`、`/etc/nginx`、`/var/lib`、含 `..`、相对路径、带空格路径全部拒绝；托管配置删 / 无标记配置留；站点目录默认保留、`--purge-sites` 才删、记录异常（等于基址）拒绝删；证书目录 + acme 续期表同步摘除；仍有其他证书时保留续期定时器、全清后移除；同一路径被多 scope 命中只登记一次。
-- 数据库单元层（`tests/test-db-unit-offline.sh`，87 项断言）：`text_has` 在长文本里不被 SIGPIPE 误判；单元探测按安装类型排候选（mysql → `mysqld`/`mysql`/`mariadb`）、只有 mariadb 时才回落 mariadb、什么都没探测到时返回空而不是凭空造 `mysqld`；`systemctl` 输出里能定位 `mysqld.service`；既有实例类型不符 / 无服务单元 / 启动失败 / 判断不出类型都只告警并继续安装，不去动别人的实例；凭据读取；重入时已有密码能登录则保持不变、失效时才重新生成并记 STATUS；`启动 → 等就绪（60s）→ 设密码` 的顺序；单元缺失时点名候选并中止、不去启动猜出来的单元；进度条格数 / 百分比 / 时长格式化 / 无总格数时退化 / 上一步耗时 / 下载进度（百分比 + 字节 + 速度、无总大小时只报已下载）/ 装包进度按已装数量推进 / apt 真实待装清单与待下包数 / 外层条按下载字节与编译目标数插值且封顶 99% / 编译日志末行 / 命令结束后清空实时进度来源；安装前识别并停止残留 `mysqld` / `mariadbd`，停不掉时点名 PID 中止且不改系统；systemd 惰性探测在未走 `check_prerequisites` 的动作里也能正确判断并缓存结果。
+- 卸载层（`tests/test-uninstall-plan-offline.sh`，52 项断言）：`/`、`/usr/local`、`/etc/nginx`、`/var/lib`、含 `..`、相对路径、带空格路径全部拒绝；托管配置删 / 无标记配置留；站点目录默认保留、`--purge-sites` 才删、记录异常（等于基址）拒绝删；证书目录 + acme 续期表同步摘除；仍有其他证书时保留续期定时器、全清后移除；同一路径被多 scope 命中只登记一次；`--sbin-path` 落在 prefix 外的 Nginx 二进制按文件删且软件包提供时保留、`nginx-<ver>` 状态一并清；PHP 包走 `purge`、托管源文件与有导入记录的公钥进 php scope；数据库无记录时按已安装包探测；`--purge-all` 收走凭据文件、`*.webstack-orig`、状态目录与源码缓存。
+- 数据库单元层（`tests/test-db-unit-offline.sh`，104 项断言）：`text_has` 在长文本里不被 SIGPIPE 误判；单元探测按安装类型排候选（mysql → `mysqld`/`mysql`/`mariadb`）、只有 mariadb 时才回落 mariadb、什么都没探测到时返回空而不是凭空造 `mysqld`；`systemctl` 输出里能定位 `mysqld.service`；既有实例类型不符 / 无服务单元 / 启动失败 / 判断不出类型都只告警并继续安装，不去动别人的实例；凭据读取；重入时已有密码能登录则保持不变、失效时才重新生成并记 STATUS；`启动 → 等就绪（60s）→ 设密码` 的顺序；单元缺失时点名候选并中止、不去启动猜出来的单元；进度条格数 / 百分比 / 时长格式化 / 无总格数时退化 / 上一步耗时 / 下载进度（百分比 + 字节 + 速度、无总大小时只报已下载）/ 装包进度按已装数量推进 / apt 真实待装清单与待下包数 / 外层条按下载字节与编译目标数插值且封顶 99% / 编译日志末行 / 命令结束后清空实时进度来源；安装前识别并停止残留 `mysqld` / `mariadbd`，停不掉时点名 PID 中止且不改系统；systemd 惰性探测在未走 `check_prerequisites` 的动作里也能正确判断并缓存结果；手装实例的客户端从 `/usr/local/mysql/bin` 这类目录解析、socket / datadir 从 `my.cnf` 读取并带进 ping / 登录 / 临时密码搜索；服务已 active 时连不上只做快速探测与诊断、绝不重启，未运行时才启动一次。
 - root 密码层（`tests/test-db-root-password-offline.sh`，104 项断言）：SQL 转义（单引号 / 反斜杠 / 混合）、随机密码长度与字符集、手动密码门槛（空 / 7 位 / 含换行）、auto/manual/config 三种策略落法、清单只显示位数不回显明文、密码来源三层优先、三条改密策略各自生效、兜底只对新装实例开放且临时配置必删、全失败返回 1 不 die、计划阶段拦下空值/过短、收尾结论两种状态、密码不写进日志、dry-run 不落盘；重置动作的密码来源（显式 / 交互两次确认 / `-y` 随机、不沿用旧凭据）、弱密码或不一致时提示重输而不立刻退出（连续 3 次才中止）、改密前健康检查（已就绪不动 / 未就绪先启动 / 启动失败或连不上则中止且不改密）、实例类型与版本识别、重置只换密码不清理匿名用户 / test 库、`db-passwd` 与独立脚本的入口接线（健康检查在问密码之前）。
 - 密码策略层（`tests/test-db-password-policy-offline.sh`，34 项断言）：按 `policy/length/mixed/number/special` 逐条判定并给出具体理由（纯数字点出缺小写/大写/特殊字符，长度不够点出位数）；生成器连抽 100 次全部满足 STRONG/length=12 且不含需转义字符；读策略的三种通道（socket / 临时密码 / 无组件视为放行）；对齐三分支（合规不动 / 凭据里能登录就沿用 / 都没有才换新的）；端到端复现线上那一幕（8 位纯数字 + MEDIUM 策略）最终改密成功且凭据记录 NOTE；合规密码不被替换；重跑不轮换；失败时文案点名 ERROR 1819；门槛默认拒绝弱密码、`--allow-weak-db-password` 才放行。
 - 证书失败路径（`tests/test-https-fail-offline.sh`，23 项断言）：签发成功经 `HTTPS_PRIMARY` 返回、www 解析不到时剔除 www、签发/部署失败退出码为 1（`die` 不再被 `$( )` 吞掉）、主域名为空提前拦截、证书为空或文件不存在时拒绝渲染且不落盘、源码层不含 `$(https_issue ...)`、全链路上 CA 失败时原 HTTP vhost 字节级不变且不生成任何 443 配置、进度条超预算不撑大总数。
-- 卸载入口层（`tests/test-uninstall-cli-offline.sh`，28 项断言）：未探测系统时 `pkg_installed` / `pkg_available` / `pkg_candidates` / `_ws_dep_spec` 全部自愈且不出现 `unbound variable`；`ensure_os` 正确认出 apt（debian）/ dnf（rhel）并在已探测时保持幂等；直接跑 `--with all --purge-sites --purge-data` 的规划阶段与 `do_uninstall` dry-run 全流程不崩、计划含文件 / 单元 / `wipedir` 条目、dry-run 不删文件不产备份包；静态护栏确保入口分发前调用 `ensure_os` 且全仓没有裸 `$PKG_MGR`。
+- 卸载入口层（`tests/test-uninstall-cli-offline.sh`，31 项断言）：未探测系统时 `pkg_installed` / `pkg_available` / `pkg_candidates` / `_ws_dep_spec` 全部自愈且不出现 `unbound variable`；`ensure_os` 正确认出 apt（debian）/ dnf（rhel）并在已探测时保持幂等；`--all` 等价于 `--with all`、`--purge-all` 打开全部范围与删除开关；直接跑 `--with all --purge-sites --purge-data` 的规划阶段与 `do_uninstall` dry-run 全流程不崩、计划含文件 / 单元 / `wipedir` 条目、dry-run 不删文件不产备份包；静态护栏确保入口分发前调用 `ensure_os` 且全仓没有裸 `$PKG_MGR`。
 - 完整安装（编译 Nginx / 装包 / 签发证书）仍需在目标 Linux 主机复验。
-- 菜单流程（`tests/test-menu-flow-offline.sh`，28 项断言）：空清单默认动作 = `f`、已有选择默认 = `d`；`f` 恢复 `DEFAULT_COMPONENTS` 且不碰站点 / 证书、数据库类型变化时清掉旧版本；`u` 快照恢复组件 / 自动标注 / 选项键值，不误删无关项且只能撤一步；快速部署三种输入（不留域名 / 建站不开 HTTPS / 开 HTTPS 并填邮箱 + 国内镜像）；`configure_site` 根目录采用派生默认值时不写入 `OPT[web_root]`。
-- 预演边界（`tests/test-dry-run-offline.sh`，13 项断言）：`safe_install` 不建目录、`nginx_install` 不报「源码包损坏」也不建安装前缀、`php_install` 不配置仓库、`vhost_add` 不要求 Nginx 二进制也不建站点目录、`mirror_setup_os_repos` 不改写系统源。
+- 菜单流程（`tests/test-menu-flow-offline.sh`，33 项断言）：空清单默认动作 = `f`、已有选择默认 = `d`；`f` 恢复 `DEFAULT_COMPONENTS` 且不碰站点 / 证书、数据库类型变化时清掉旧版本；`u` 快照恢复组件 / 自动标注 / 选项键值，不误删无关项且只能撤一步；快速部署三种输入（不留域名 / 建站不开 HTTPS / 开 HTTPS 并填邮箱 + 国内镜像）；`configure_site` 根目录采用派生默认值时不写入 `OPT[web_root]`；PHP / 数据库版本补丁号截断、Nginx 保留完整版本。
+- 预演边界（`tests/test-dry-run-offline.sh`，23 项断言）：`safe_install` 不建目录、`nginx_install` 不报「源码包损坏」也不建安装前缀、`php_install` 不配置仓库、`vhost_add` 不要求 Nginx 二进制也不建站点目录、`mirror_setup_os_repos` 不改写系统源；`--mirror-check` 在 Debian 不列 remi / yum 候选、在 RHEL 不列 sury / apt 候选，没有镜像候选的类型不显示。
 - 编译失败反馈与链接探测（`tests/test-nginx-configure-fail-offline.sh`，19 项断言）：configure 失败回显真实报错、`objs/autoconf.err`（含 `ld: cannot find -lpcre2-8`）、常见原因与「真实输出」标题，不再只说「详见日志」；完整输出仍进日志；make 失败同样回显；链接探测在库链接失败时判为不可用并保留编译器报错，无编译器时返回「退回看头文件」。
 - 安装完成汇总（`tests/test-install-report-offline.sh`，47 项断言）：组件版本与真实二进制一致、程序 / 主配置 / PHP pool / 数据库调优配置与监听地址、站点地址与 Nginx 配置、HTTPS 证书与私钥、自动续期、root 账号与凭据路径、日志与备份清单、常用命令与下一步；汇总不写日志（密码无泄漏路径）、只走 stderr；密码未生效时不展示不可用密码并给重跑命令；数据库未安装时不出现 root 账号与 `db-passwd`；沿用本机已有组件不冒充本次安装；未建站点给创建命令；`do_install` 成功走汇总、dry-run 仍走原摘要。
+- 阶段 0 组件现状（`tests/test-preflight-db-offline.sh`，59 项断言）：MariaDB 客户端文本取 `Distrib` 而不是 `Ver 15.1`、apt epoch / 补丁后缀只留 major.minor；数据库类型按「状态记录 → 服务端包 → 服务单元 → 客户端提示」探测，手装 MySQL 的版本取 `mysqld --version` 而不是发行版旧客户端、datadir 读 `my.cnf`，只有客户端时不算服务端；运行 / 自启状态只认 systemctl 白名单输出，其余归 `unknown`；清单处置动作区分「新装 / 只有客户端的新装 / 跳过沿用 / 已就绪 / 冲突」；报告写出类型、版本、来源、服务单元、运行、自启、数据目录与包名，未运行的已有实例给出保护既有密码的 WARN。
 - 真实编译成功路径：Debian 13 arm64 容器内用新包装跑通 Nginx 1.28.3 `configure → make -j2 → make install`，产物 `nginx -v` 正常。
 - deb822 仓库识别：在 Debian 13 容器内运行 `bash webstack.sh preflight`，`repo_count=2`（系统默认 `*.sources` 被正确统计，不再误报「未检测到启用的软件仓库」）。
-- 2026-11-10 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通全部 14 个离线测试脚本、共 521 项断言；`--dry-run install --all --domain example.com --email … --https` 全流程 RC=0，快速部署与自定义安装的脚本化输入均走到阶段 3 并正常确认。
+- 手装 MySQL 布局（`/usr/local/mysql` + `/etc/my.cnf` 自定义 socket）在容器内模拟通过：客户端从手装目录解析、就绪探测实际带上 `--socket=/usr/local/mysql/data/mysql.sock`；服务 active 且连不上时 5 秒内带诊断中止、全程没有 `systemctl restart`。
+- 2026-11-10 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通全部 15 个离线测试脚本、共 630 项断言；`--dry-run install --all --domain example.com --email … --https` 全流程 RC=0，快速部署与自定义安装的脚本化输入均走到阶段 3 并正常确认。
