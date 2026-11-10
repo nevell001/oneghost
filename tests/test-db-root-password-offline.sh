@@ -295,6 +295,102 @@ rm -f "$CRED"
 [[ -f $CRED ]] && bad 'dry-run 不该写凭据文件' || ok 'dry-run 未写凭据文件'
 [[ -f $FAKE_DB/calls ]] && bad 'dry-run 不该执行 ALTER' || ok 'dry-run 未执行 ALTER'
 
+echo '== 15) 重置动作的密码来源：显式参数 > 交互输入 > 非交互随机 =='
+STATE_DIR=$TMP/state
+mkdir -p "$STATE_DIR/state"
+unset 'OPT[db_pw_mode]' 'OPT[db_root_password]'
+DB_CRED_FILE=$CRED
+printf 'DB_ROOT_PASSWORD=from-cred-old\n' >"$CRED"
+ASSUME_YES=1
+db_reset_target_password
+eq '非交互 + 未给密码 → 随机 24 位' "${#DB_RESET_TARGET}" '24'
+[[ $DB_RESET_TARGET == 'from-cred-old' ]] && bad '重置动作不该沿用凭据文件里的旧密码' \
+    || ok '不沿用凭据文件里的旧密码'
+ASSUME_YES=0
+OPT[db_pw_mode]=manual; OPT[db_root_password]='Str0ng!Pass9'
+db_reset_target_password
+eq '显式密码原样采用' "$DB_RESET_TARGET" 'Str0ng!Pass9'
+unset 'OPT[db_pw_mode]' 'OPT[db_root_password]'
+ASK_QUEUE=$TMP/askq
+ask_secret() {
+    local first
+    first=$(head -n1 "$ASK_QUEUE" 2>/dev/null)
+    tail -n +2 "$ASK_QUEUE" >"$ASK_QUEUE.new" 2>/dev/null
+    mv "$ASK_QUEUE.new" "$ASK_QUEUE" 2>/dev/null
+    printf '%s' "$first"
+}
+printf 'AskPass-1!\nAskPass-1!\n' >"$ASK_QUEUE"
+db_reset_target_password
+eq '交互输入两次一致时采用' "$DB_RESET_TARGET" 'AskPass-1!'
+: >"$LOG"
+printf 'WeakPass\nWeakPass\n' >"$ASK_QUEUE"
+( db_reset_target_password ) >/dev/null 2>&1
+(( $? != 0 )) && ok '交互输入弱密码被拦下' || bad '弱密码应在输入处拦下'
+: >"$LOG"
+printf 'AskPass-2!\nAskPass-3!\n' >"$ASK_QUEUE"
+( db_reset_target_password ) >/dev/null 2>&1
+(( $? != 0 )) && ok '两次输入不一致中止' || bad '两次不一致应中止'
+has '不一致时说明原因' '两次输入的密码不一致'
+OPT[db_pw_mode]=manual; OPT[db_root_password]='-'
+printf 'DashPass-9!\nDashPass-9!\n' >"$ASK_QUEUE"
+db_reset_target_password
+eq '--db-root-password - 走交互输入' "$DB_RESET_TARGET" 'DashPass-9!'
+unset 'OPT[db_pw_mode]' 'OPT[db_root_password]'
+ASSUME_YES=0
+
+echo '== 16) 实例类型 / 版本识别：状态记录优先，其次包名，最后服务单元 =='
+mkdir -p "$TMP/units"
+out=$( ( pkg_installed() { [[ $1 == mariadb-server ]]; }; db_installed_type ) )
+eq '按包名识别 MariaDB' "$out" 'mariadb'
+out=$( ( pkg_installed() { [[ $1 == mysql-community-server ]]; }; db_installed_type ) )
+eq '按包名识别 MySQL' "$out" 'mysql'
+rm -f "$STATE_DIR/state/db-mariadb-11.8"
+: >"$STATE_DIR/state/db-mariadb-11.8"
+out=$( ( pkg_installed() { return 1; }; db_installed_type ) )
+eq '状态记录优先于包名' "$out" 'mariadb'
+out=$( ( db_installed_version ) )
+eq '从状态记录读版本' "$out" '11.8'
+rm -f "$STATE_DIR/state/db-mariadb-11.8"
+( DB_UNIT_DIRS=$TMP/units; pkg_installed() { return 1; }; has_systemd() { return 1; }
+  db_server_present ) && bad '只有客户端时不应判为服务端已安装' || ok '没有服务端时判为未安装'
+: >"$TMP/units/mariadb.service"
+( DB_UNIT_DIRS=$TMP/units; pkg_installed() { return 1; }; has_systemd() { return 1; }
+  db_server_present ) && ok '只有服务单元时也判为已安装' || bad '有服务单元应判为已安装'
+
+echo '== 17) 重置只换密码：不清理匿名用户 / test 库 =='
+reset_db
+: >"$FAKE_DB/socket"
+: >"$LOG"
+( db_post_secure() { printf 'post-secure\n' >>"$LOG"; }
+  DB_SECURE_SKIP_POST=1 DB_ROOT_PASSWORD='RootPass-ggg7' DB_CRED_FILE=$CRED \
+      db_secure_new mysql ) >/dev/null 2>&1
+(( $? == 0 )) && ok '重置成功' || bad '重置应成功'
+grep -q 'post-secure' "$LOG" && bad '重置动作不该清理匿名用户 / test 库' \
+    || ok '重置动作未做额外清理'
+reset_db
+: >"$FAKE_DB/socket"
+: >"$LOG"
+( db_post_secure() { printf 'post-secure\n' >>"$LOG"; }
+  DB_ROOT_PASSWORD='RootPass-hhh8' DB_CRED_FILE=$CRED db_secure_new mysql ) >/dev/null 2>&1
+grep -q 'post-secure' "$LOG" && ok '安装流程仍会做安全清理' \
+    || bad '安装流程不该被跳过清理'
+
+echo '== 18) 入口接线：动作、帮助、独立脚本都能到达 db-passwd =='
+grep -q 'db-passwd)' "$ROOT/webstack.sh" && ok '解析器接受 db-passwd 动作' \
+    || bad '解析器缺少 db-passwd 动作'
+grep -q 'do_db_passwd' "$ROOT/webstack.sh" && ok '分发到 do_db_passwd' \
+    || bad '缺少 do_db_passwd 分发'
+grep -q -- '--force-reset' "$ROOT/webstack.sh" && ok '帮助里说明 --force-reset' \
+    || bad '帮助缺少 --force-reset'
+grep -q 'db-passwd' "$ROOT/webstack.sh" && ok '用法里列出 db-passwd' \
+    || bad '用法未列出 db-passwd'
+RESET_TOOL=$ROOT/tools/reset-db-password.sh
+[[ -f $RESET_TOOL ]] && ok '独立重置脚本存在' || bad '缺少 tools/reset-db-password.sh'
+grep -q 'webstack.sh" db-passwd' "$RESET_TOOL" 2>/dev/null && ok '独立脚本复用主入口的实现' \
+    || bad '独立脚本没有转发到 db-passwd'
+grep -qF '"$@"' "$RESET_TOOL" 2>/dev/null && ok '独立脚本透传全部参数' \
+    || bad '独立脚本没有透传参数'
+
 PATH=$SAVED_PATH
 
 echo

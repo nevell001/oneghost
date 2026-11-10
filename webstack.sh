@@ -78,6 +78,7 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + 站�
   https           仅给已有站点启用 HTTPS、申请并部署证书、装自动续期
   renew           手动续期证书（不传 --domain 则续期全部）
   uninstall       卸载：不带参数进入卸载向导；带 --with 直接指定范围（默认不删任何数据）
+  db-passwd       重置已安装数据库的 root 密码（默认交互输入；-y 时自动生成）
   status          查看组件版本、服务状态、站点与证书到期日（只读）
   backup          仅备份现有配置，不做任何变更
   check           仅做系统前提 / 权限 / 依赖检测
@@ -144,6 +145,16 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + 站�
   --php-cache LIST            缓存组件：opcache,apcu,redis,memcached
   --php-ext LIST              常用扩展：curl,mbstring,gd,zip,bcmath,intl,xml,imagick...
   --all                       一键安装默认全套；给出 --domain 时顺带创建站点
+
+数据库密码重置（db-passwd）:
+  --db-root-password PASS     新的 root@localhost 密码；传 - 则交互式隐藏输入
+  --db-root-password-auto     直接生成 24 位随机密码（配合 -y 可全自动）
+  --allow-weak-db-password    跳过默认强度校验（实例已关闭 validate_password 时才用）
+  --force-reset               当前密码未知、socket / 临时密码都登录不了时，允许用
+                              skip-grant-tables 临时重启重置。会短暂中断数据库连接，
+                              期间正在执行的写入可能失败；完成后立即恢复配置，默认不做
+  说明：常规方式按「现有凭据 → socket 免密 → 首次临时密码」依次尝试，成功后用新密码
+        真登录一次才认，并更新 /root/.webstack_db_credentials（600）；旧密码立即失效
 
 站点选项:
   --domain NAME       域名（vhost / https 必填）
@@ -214,6 +225,11 @@ HTTPS 选项:
   sudo bash webstack.sh mirror --mirror-check
   sudo bash webstack.sh mirror --mirror-restore
 
+  # 重置数据库 root 密码：常规方式优先用 socket / 临时密码
+  sudo bash webstack.sh db-passwd
+  # 忘记密码、常规方式连不上时，显式允许 skip-grant-tables 临时重启重置
+  sudo bash webstack.sh db-passwd --force-reset
+
   # 卸载：先预演（只打印清单，不删任何东西）
   sudo bash webstack.sh uninstall --with all --dry-run
 
@@ -259,7 +275,7 @@ while (($#)); do
         --mirror-os-repos)  OPT[mirror_os_repos]=${2:-yes}; shift 2 ;;
         --mirror-check)     OPT[mirror_check]=1; shift ;;
         --mirror-restore)   OPT[mirror_restore]=1; shift ;;
-        install|vhost|https|renew|status|backup|check|mirror|menu|preflight|uninstall)
+        install|vhost|https|renew|status|backup|check|mirror|menu|preflight|uninstall|db-passwd)
                           ACTION=$1; shift ;;
         --with|--components) OPT[components]=${2:-}; shift 2 ;;
         --nginx-version)  OPT[nginx_version]=${2:-}; shift 2 ;;
@@ -269,6 +285,7 @@ while (($#)); do
         --db-root-password) OPT[db_root_password]=${2:-}; OPT[db_pw_mode]=manual; shift 2 ;;
         --db-root-password-auto) OPT[db_pw_mode]=auto; unset 'OPT[db_root_password]'; shift ;;
         --allow-weak-db-password) DB_PW_ALLOW_WEAK=1; shift ;;
+        --force-reset)    OPT[force_reset]=1; shift ;;
         --php-cache)      OPT[php_cache]=${2:-}; shift 2 ;;
         --php-ext)        OPT[php_ext]=${2:-}; shift 2 ;;
         --domain)         OPT[domain]=${2:-}; shift 2 ;;
@@ -789,6 +806,59 @@ do_install() {
     return 0                       # 避免最后一条 [[ ]] 返回 1 让脚本整体退出码变成失败
 }
 
+# 独立重置数据库 root 密码：不重装组件、不改站点，只换这一条密码。
+# 常规路径复用安装期的「socket → 临时密码」策略；skip-grant-tables 兜底会重启数据库，
+# 因此必须由用户显式加 --force-reset 才允许，且交互模式下会再确认一次。
+do_db_passwd() {
+    local type pass unit
+    db_server_present || die '未检测到 MySQL / MariaDB 服务端：本命令只用于重置已安装实例的 root 密码'
+    type=$(db_installed_type)
+    DB_INSTALLED_VERSION=$(db_installed_version)
+    unit=$(db_detect_unit "$type")
+
+    log_step "重置数据库 root 密码（实例：${type}${DB_INSTALLED_VERSION:+ $DB_INSTALLED_VERSION}，unit=$unit）"
+    if (( DRY_RUN )); then
+        log_info "[dry-run] 将确认数据库可连接后重置 root 密码，并更新 $(db_cred_file)（600）"
+        flag force_reset && log_info '[dry-run] 已允许 --force-reset：常规方式失败时会临时 skip-grant-tables 重启'
+        return 0
+    fi
+
+    db_reset_target_password
+    pass=$DB_RESET_TARGET
+    DB_ROOT_PASSWORD=$pass
+    DB_SECURE_SKIP_POST=1          # 只换密码：不清匿名用户 / test 库
+
+    if flag force_reset; then
+        DB_ALLOW_ROOT_RESET=1
+        log_warn '已允许 --force-reset：常规方式失败时，会写入临时 skip-grant-tables 并重启数据库'
+        log_warn '  期间数据库不接受网络连接，正在执行的写入可能失败；完成后会立即恢复配置'
+        if (( ! ASSUME_YES )) && [[ -t 0 ]]; then
+            confirm '确认允许必要时用 skip-grant-tables 重启数据库？' || { log_info '已取消，未做任何变更'; ws_cancel; }
+        fi
+    fi
+
+    # 已在运行就别重启：重置密码不该带来一次无谓的数据库中断
+    if ! db_wait_ready 1; then
+        log_info "数据库未就绪，先启动 $unit"
+        service_ctl enable-now "$unit"
+    fi
+    if ! db_wait_ready 60 && ! db_wait_ready 60; then
+        log_warn "unit=$unit 已启动，但 120 秒内未能连接；仍会尝试改密"
+    fi
+
+    if db_secure_new "$type"; then
+        ws_summary
+        log_info '数据库 root 密码已重置：旧密码立即失效，请同步更新使用 root 的应用配置'
+        return 0
+    fi
+
+    if ! flag force_reset; then
+        log_error '如果当前密码确实已丢失、socket / 临时密码都登录不了，可加 --force-reset 重跑：'
+        log_error "  sudo bash ${SCRIPT_DIR}/webstack.sh db-passwd --force-reset"
+    fi
+    return 1
+}
+
 do_status() {
     mirror_init
     printf '\n===== webstack 运行状态 =====\n'
@@ -848,6 +918,8 @@ esac
 ensure_os
 
 case $ACTION in
+    db-passwd)
+        do_db_passwd ;;
     status)
         do_status ;;
     mirror)

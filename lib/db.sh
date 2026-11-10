@@ -60,6 +60,45 @@ db_installed() {
         pkg_installed mariadb-server || pkg_installed mysql-community-server || pkg_installed mysql-server
 }
 
+# 服务端是否真的装了：db_installed 把「只有客户端」也算已安装，
+# 重置密码这类动作必须区分开，否则会在没有实例的机器上白忙一场。
+db_server_present() {
+    local u
+    if pkg_installed mariadb-server || pkg_installed mysql-community-server || pkg_installed mysql-server; then
+        return 0
+    fi
+    u=$(db_detect_unit)
+    db_unit_exists "$u"
+}
+
+# 已安装实例的类型 / 版本：优先读本脚本的状态记录（db-mariadb-11.8），
+# 其次看服务端包名，最后按服务单元名判断。
+db_installed_type() {
+    local f
+    for f in "${STATE_DIR:-}/state"/db-mysql-* "${STATE_DIR:-}/state"/db-mariadb-*; do
+        [[ -f $f ]] || continue
+        f=${f##*/db-}
+        [[ $f =~ ^(mysql|mariadb)-[0-9]+\.[0-9]+$ ]] || continue
+        printf '%s' "${BASH_REMATCH[1]}"
+        return 0
+    done
+    if pkg_installed mariadb-server; then printf 'mariadb'; return 0; fi
+    if pkg_installed mysql-community-server || pkg_installed mysql-server; then printf 'mysql'; return 0; fi
+    if [[ $(db_detect_unit) == mariadb ]]; then printf 'mariadb'; else printf 'mysql'; fi
+}
+
+db_installed_version() {
+    local f
+    for f in "${STATE_DIR:-}/state"/db-mysql-* "${STATE_DIR:-}/state"/db-mariadb-*; do
+        [[ -f $f ]] || continue
+        f=${f##*/db-}
+        [[ $f =~ ^(mysql|mariadb)-([0-9]+\.[0-9]+)$ ]] || continue
+        printf '%s' "${BASH_REMATCH[2]}"
+        return 0
+    done
+    printf ''
+}
+
 # 正在运行的数据库进程。上一次安装中断、systemd 单元又不存在时会留下这种进程；
 # dpkg 的 preinst 找不到可停的服务就直接失败（exit 5），整次 apt 卡在解包阶段。
 db_server_pids() {
@@ -786,6 +825,35 @@ db_target_password() {
     printf '%s' "$p"
 }
 
+# 独立重置动作（db-passwd）的新密码：显式参数 > 交互输入 > 非交互随机生成。
+# 不复用 db_target_password —— 那个函数会优先沿用凭据文件里的旧密码，
+# 而重置动作的目的就是换一条新密码。结果写 DB_RESET_TARGET；
+# 本函数可能 die()，调用方禁止用 `$( )` 取值（退出码会被子 shell 吞掉）。
+db_reset_target_password() {
+    local pass='' p2
+    DB_RESET_TARGET=''
+    case ${OPT[db_pw_mode]-} in
+        manual) pass=${OPT[db_root_password]-} ;;
+        auto)   pass='' ;;
+    esac
+    # --db-root-password - 是「交互输入」的占位符，不是密码本身
+    [[ $pass == '-' ]] && pass=''
+    if [[ -z $pass ]]; then
+        if (( ASSUME_YES )); then
+            pass=$(db_random_password) || die '无法生成随机数据库密码（openssl / /dev/urandom 均不可用）'
+            log_info '非交互模式：已生成 24 位随机密码'
+        else
+            pass=$(ask_secret '  新的数据库 root 密码（不回显，每敲一位显示一个 *）: ')
+            db_password_policy_check "$pass" || die '数据库 root 密码不符合要求（见上）'
+            p2=$(ask_secret '  再输入一次确认（同样显示 *）: ')
+            [[ $pass == "$p2" ]] || die '两次输入的密码不一致，请重跑'
+        fi
+    else
+        db_password_policy_check "$pass" || die '数据库 root 密码不符合要求（见上）'
+    fi
+    DB_RESET_TARGET=$pass
+}
+
 db_client_or_warn() {
     local c
     c=$(db_client_bin)
@@ -864,7 +932,7 @@ db_report_credentials() {
     printf '  │ 密码    ： %s\n' "$pass" >&2
     printf '  │ 凭据文件： %s（600）\n' "$cred" >&2
     printf '  │ 连接    ： mysql -uroot -p"$(sed -n "s/^DB_ROOT_PASSWORD=//p" %s)"\n' "$cred" >&2
-    printf '  │ 提示    ： 密码只在这里显示一次，请自行转存到你的密码管理器\n' >&2
+    printf '  │ 提示    ： 密码只显示在终端、不写入日志，请自行转存到你的密码管理器\n' >&2
     printf '  └────────────────────────────────────────────────────────\n\n' >&2
 }
 
@@ -1055,7 +1123,8 @@ db_secure_new() {
 
     if db_root_login_ok "$pass"; then
         log_info "root 密码已生效（方式：${strategy:-已有密码}），回读验证通过"
-        db_post_secure "$pass"
+        # 重置动作只换密码：不清匿名用户 / test 库，不替既有实例做额外变更
+        [[ ${DB_SECURE_SKIP_POST:-0} -eq 1 ]] || db_post_secure "$pass"
         db_write_credentials "$type" "$pass" ok "$pw_note"
         [[ -n $pw_note ]] && log_warn "注意：$pw_note"
         db_report_credentials "$cred" "$pass"
