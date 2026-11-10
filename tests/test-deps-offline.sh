@@ -132,6 +132,26 @@ out=$( (pkg_install mysql-community-server) 2>&1 ); rc=$?
 has '先报命令再报输出' '软件包安装失败' "$out"
 has '包含真实输出' 'Unable to find a match: mysql-community-server' "$out"
 
+# 组件清单在向导 / --with 里是逗号分隔（nginx,php），这里按空格匹配 nginx。
+# 曾经漏了归一化，导致「需要编译 Nginx」被判否，libpcre2-dev 等编译依赖整档
+# 被跳过，最后在 ./configure 才报 the HTTP rewrite module requires the PCRE library。
+echo '== 7) 逗号分隔的组件清单不能漏装编译依赖 =='
+: > "$INSTALLED"
+FAKE_DNF_FAIL=''
+out=$( (ensure_base_deps 'nginx,php') 2>&1 ); rc=$?
+[[ $rc -eq 0 ]] && ok '显式逗号清单：安装过程不中止' || bad "退出码应为 0，实为 $rc"
+for dep in pcre-devel zlib-devel ssl-devel; do
+    if grep -qxF "$dep" "$INSTALLED"; then ok "逗号清单也装了 $dep"; else bad "逗号清单漏装 $dep（编译依赖整档被跳过）"; fi
+done
+
+echo '== 8) 向导写入的 OPT[components] 同样是逗号 =='
+: > "$INSTALLED"
+out=$( (declare -A OPT=(); OPT[components]='nginx,php'
+         opt() { printf '%s' "${OPT[$1]-}"; }
+         ensure_base_deps) 2>&1 ); rc=$?
+[[ $rc -eq 0 ]] && ok '从 OPT 读取时不中止' || bad "退出码应为 0，实为 $rc"
+if grep -qxF zlib-devel "$INSTALLED"; then ok 'OPT 逗号清单也装上 zlib-devel'; else bad 'OPT 逗号清单漏装 zlib-devel'; fi
+
 rm -f "$WS_LOG" "$INSTALLED" 2>/dev/null
 rm -rf "$STUB_BIN" 2>/dev/null
 

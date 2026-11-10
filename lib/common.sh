@@ -662,11 +662,14 @@ ensure_base_deps() {
     local batch=() cand fail_tail='' batch_tail=''
 
     if [[ -z $comps ]] && declare -F opt >/dev/null 2>&1; then comps=$(opt components); fi
+    # 组件清单是多处来源：向导写逗号（nginx,php）、--with 可能写逗号、
+    # 内部计划用空格。不归一化就会漏判 nginx，整档编译依赖被跳过。
+    comps=${comps//,/ }
     case " $comps " in *' nginx '*) need_build=1 ;; esac
     # --all 时组件清单在计划阶段才展开，这里直接看开关，避免漏装编译依赖
     if declare -F flag >/dev/null 2>&1 && flag all; then need_build=1; fi
     if [[ -z $comps && -n ${DEFAULT_COMPONENTS:-} ]]; then
-        case " $DEFAULT_COMPONENTS " in *' nginx '*) need_build=1 ;; esac
+        case " ${DEFAULT_COMPONENTS//,/ } " in *' nginx '*) need_build=1 ;; esac
     fi
 
     while read -r name kind; do
