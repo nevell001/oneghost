@@ -160,6 +160,13 @@ php_repo_setup() {
 php_install() {
     local ver=$1 cache_list=${2:-} ext_list=${3:-}
     progress_step "组件：PHP ${ver}（FPM + 缓存 + 扩展）"
+    # dry-run 不碰仓库与公钥：跳过 php_repo_setup（它会下载 gpg 公钥，
+    # 预演时文件根本不存在，必然报「dearmor 失败」）。
+    if [[ $DRY_RUN -eq 1 ]]; then
+        log_info "[dry-run] 将配置 PHP $ver 软件源并安装 FPM"
+        log_info "[dry-run] 缓存=${cache_list:-无} 扩展=${ext_list:-无}；跳过 php-fpm -t 与服务重启"
+        return 0
+    fi
     local key="php-${ver}"
     if php_fpm_present "$ver" && state_has "$key"; then
         log_info "PHP ${ver} FPM 已安装且状态标记存在 → 跳过安装"

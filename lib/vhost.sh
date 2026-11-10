@@ -107,6 +107,12 @@ vhost_add() {
     local domain=$1 root=$2 phpver=$3 no_php=${4:-0} use_pool=${5:-yes}
     progress_step "创建站点：$domain"
     vhost_validate_domain "$domain"
+    # 预演要能在「还没装 Nginx」的机器上跑完：二进制检查放到 dry-run 之后，
+    # 并且不创建站点目录、不写 pool / vhost。
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        log_info "[dry-run] 将创建站点 $domain（根目录 $root，PHP=${phpver}，纯静态=$([[ $no_php -eq 1 ]] && printf 是 || printf 否)）"
+        return 0
+    fi
     [[ -x $NGINX_BIN ]] || die 'Nginx 尚未安装，请先执行 install --with nginx'
     local fd etc conf frag php_include="# 静态站点：未启用 PHP"
     local index_line try_line

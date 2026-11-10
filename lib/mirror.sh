@@ -367,6 +367,11 @@ mirror_setup_os_repos() {
         log_info '镜像加速已启用，但按配置保持系统软件源不变'
         return 0
     }
+    # dry-run 绝不改写系统源：这里一旦落盘，预演结束后机器会一直指向镜像站
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        log_info "[dry-run] 将把系统软件源切换到国内镜像（$(mirror_os_base)），本次不改写任何文件"
+        return 0
+    fi
     local base f tmp mark=${#WS_MIRROR_ORIG_FILES[@]} changed=0 orig
     base=$(mirror_os_base)
     log_step "配置系统软件源国内镜像（$base，仅替换发行版官方域名）"

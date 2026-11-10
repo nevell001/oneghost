@@ -848,8 +848,9 @@ rollback() { rollback_since 0; }
 safe_install() {
     local src=$1 dst=$2 mode=${3:-0644} bak
     [[ -f $src ]] || die "待安装的配置不存在：$src"
-    mkdir -p "$(dirname "$dst")" || die "无法创建目录 $(dirname "$dst")"
+    # dry-run 判定必须在 mkdir 之前：否则「预演」本身就在建目录
     [[ $DRY_RUN -eq 1 ]] && { log_info "[dry-run] 将写入配置：$dst"; return 0; }
+    mkdir -p "$(dirname "$dst")" || die "无法创建目录 $(dirname "$dst")"
 
     if [[ -e $dst || -L $dst ]]; then
         if grep -qF "$MANAGED_MARKER" "$dst" 2>/dev/null; then
