@@ -159,7 +159,7 @@ php_repo_setup() {
 
 php_install() {
     local ver=$1 cache_list=${2:-} ext_list=${3:-}
-    log_step "组件：PHP ${ver}（FPM + 缓存 + 扩展）"
+    progress_step "组件：PHP ${ver}（FPM + 缓存 + 扩展）"
     local key="php-${ver}"
     if php_fpm_present "$ver" && state_has "$key"; then
         log_info "PHP ${ver} FPM 已安装且状态标记存在 → 跳过安装"

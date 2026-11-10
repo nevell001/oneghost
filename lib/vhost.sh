@@ -105,7 +105,7 @@ vhost_php_setup() {
 
 vhost_add() {
     local domain=$1 root=$2 phpver=$3 no_php=${4:-0} use_pool=${5:-yes}
-    log_step "创建站点：$domain"
+    progress_step "创建站点：$domain"
     vhost_validate_domain "$domain"
     [[ -x $NGINX_BIN ]] || die 'Nginx 尚未安装，请先执行 install --with nginx'
     local fd etc conf frag php_include="# 静态站点：未启用 PHP"

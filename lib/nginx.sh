@@ -151,10 +151,9 @@ nginx_configure() {
         if [[ $DRY_RUN -eq 1 ]]; then
             log_info "[dry-run] 将写入配置：$NGINX_CONF"
         else
-            bak=$(backup_path "$NGINX_CONF")
+            bak=$(backup_path "$NGINX_CONF")     # backup_path 自己会打印备份路径，这里不再重复记
             install -D -m 0644 -- "$tmp" "$NGINX_CONF" || die "写入失败：$NGINX_CONF"
             mark_changed "$NGINX_CONF" "$bak"
-            log_info "原文件已备份：$bak"
         fi
     else
         safe_install "$tmp" "$NGINX_CONF" 0644
@@ -244,7 +243,7 @@ nginx_diagnose_start_failure() {
 
 nginx_install() {
     local ver=$1 cur key mark
-    log_step "组件：Nginx $ver"
+    progress_step "组件：Nginx $ver（源码编译）"
     cur=$(nginx_version_installed || true)
     key="nginx-${ver}"
 

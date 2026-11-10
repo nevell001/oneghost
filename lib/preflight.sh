@@ -44,7 +44,7 @@ _ws_port_busy() {
     elif command -v netstat >/dev/null 2>&1; then
         out=$(netstat -ltn 2>/dev/null | awk '{print $4}')
     fi
-    [[ -n $out ]] && printf '%s\n' "$out" | grep -qE "[:.]${p}$"
+    text_has "[:.]${p}$" "$out"
 }
 
 # 端口占用者描述：80(nginx pid=1234)。只写「80 被占用」用户不知道该停哪个服务。
@@ -62,7 +62,7 @@ _ws_port_desc() {
 _ws_pkg_installed() {
     local p=$1
     if command -v dpkg-query >/dev/null 2>&1; then
-        dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'ok installed'
+        text_has 'ok installed' "$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)"
     elif command -v rpm >/dev/null 2>&1; then
         # --whatprovides 才能命中 RHEL 系的虚拟提供包名（如 pkgconfig）
         rpm -q --whatprovides "$p" >/dev/null 2>&1 || rpm -q "$p" >/dev/null 2>&1
@@ -225,7 +225,7 @@ ws_probe_env() {
 
     WS_ENV_TIME_SYNC=unknown
     if command -v timedatectl >/dev/null 2>&1; then
-        if timedatectl 2>/dev/null | grep -qi 'synchronized: yes'; then
+        if text_has_i 'synchronized: yes' "$(timedatectl 2>/dev/null)"; then
             WS_ENV_TIME_SYNC=yes
         else
             WS_ENV_TIME_SYNC=no

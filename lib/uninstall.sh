@@ -598,14 +598,30 @@ un_pkg_remove() {
     return 0
 }
 
+_un_kind_label() {
+    case $1 in
+        unit)    printf '停止并删除服务单元' ;;
+        file)    printf '删除配置文件' ;;
+        dir)     printf '打包后删除目录' ;;
+        wipedir) printf '直接删除数据目录' ;;
+        pkg)     printf '卸载软件包' ;;
+        *)       printf '%s' "$1" ;;
+    esac
+}
+
 un_execute() {
     local it kind scope path desc i
     local -a order=(unit file dir wipedir pkg)
     local step
 
+    # 卸载也可能是几十个文件 / 目录，逐个删完没反馈同样会被当成卡死
+    local total=$(( ${#UN_ITEMS[@]} + 2 ))     # 每个条目 1 格 + 状态清理 + 收尾
+    ((${#UN_ACME[@]})) && total=$((total + 1))
+    progress_init "$total"
+
     # 证书续期表先摘掉，否则删除证书后 acme.sh 仍会每天尝试续期并报错
     if ((${#UN_ACME[@]})); then
-        log_step '从 acme.sh 续期表中移除域名'
+        progress_step '从 acme.sh 续期表中移除域名'
         for path in "${UN_ACME[@]}"; do
             [[ -x $ACME_HOME/acme.sh ]] || { log_warn "未找到 $ACME_HOME/acme.sh，跳过续期表清理"; break; }
             if [[ $DRY_RUN -eq 1 ]]; then
@@ -623,6 +639,7 @@ un_execute() {
         for it in "${UN_ITEMS[@]-}"; do
             IFS='|' read -r kind scope path desc <<< "$it"
             [[ $kind == "$step" ]] || continue
+            progress_step "$(_un_kind_label "$step")：$path"
             case $step in
                 unit)    un_stop_unit "$path" ;;
                 file)    un_rm_file "$path" "$desc" ;;
@@ -634,6 +651,7 @@ un_execute() {
     done
 
     # 清掉状态记录：不清的话下次 install 会以为组件还在，跳过安装
+    progress_step '清理状态记录（否则重装会误判已安装）'
     if ((${#UN_STATES[@]})); then
         for path in "${UN_STATES[@]}"; do
             local f="$STATE_DIR/state/$(state_key "$path")"
@@ -643,6 +661,7 @@ un_execute() {
         done
     fi
 
+    progress_step '收尾：刷新 systemd / 按需 reload Nginx'
     if (( UN_SYSD_RELOAD )) && [[ $DRY_RUN -eq 0 ]] && has_systemd; then
         run_nofail systemctl daemon-reload || true
         log_info '已重新加载 systemd 单元'
@@ -658,6 +677,7 @@ un_execute() {
             nginx_test_report
         fi
     fi
+    progress_finish
     return 0
 }
 

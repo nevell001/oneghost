@@ -56,6 +56,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # 全局取消：任何提示处按 Ctrl-C / 收到 TERM，都走统一出口，绝不落到安装动作。
 trap 'ws_cancel' INT TERM
+# 退出时收掉长命令的心跳子 shell，避免残留进程继续往终端写 \r
+trap '_ws_ticker_stop 2>/dev/null || true' EXIT
 
 usage() {
     cat <<'EOF'
@@ -88,6 +90,7 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + 站�
   --force             允许覆盖「非脚本托管」的用户配置（覆盖前仍备份，慎用）
   --dry-run           只打印将要执行的动作，不落盘
   -y, --yes           跳过所有交互确认
+  --no-progress       关闭安装/卸载的进度条与长命令心跳（重定向到文件时自动关闭）
   --debug             输出 DEBUG 级日志并挂 ERR trap
   -h, --help          显示本帮助
 
@@ -240,6 +243,7 @@ while (($#)); do
         --dry-run)        DRY_RUN=1; shift ;;
         -y|--yes)         ASSUME_YES=1; shift ;;
         --debug)          LOG_LEVEL=DEBUG; shift ;;
+        --no-progress)    WS_NO_PROGRESS=1; shift ;;
         --mirror)         OPT[mirror]=${2:-}; shift 2 ;;
         --no-mirror)      OPT[mirror]=off; shift ;;
         --mirror-provider)  OPT[mirror_provider]=${2:-}; shift 2 ;;
@@ -695,6 +699,21 @@ do_install() {
     if [[ ${WS_DEFER_DIRS:-0} -eq 1 ]]; then ws_prepare_runtime_dirs; fi
     # 仅安装流程允许改写系统软件源；vhost/https/check/status 均保持只读
     WS_APPLY_MIRROR=1
+
+    # 进度条总格数：依赖准备 1 格 + 每个组件 1 格 + 站点 / 证书各 1 格。
+    # 编译 Nginx、装 MySQL 动辄几分钟没有输出，不给进度用户会以为卡死。
+    local total=1
+    list_contains "$WS_PLAN_COMPS" nginx && total=$((total + 1))
+    list_contains "$WS_PLAN_COMPS" php   && total=$((total + 1))
+    if [[ $WS_PLAN_DBTYPE != none ]] && \
+       { list_contains "$WS_PLAN_COMPS" mysql || list_contains "$WS_PLAN_COMPS" mariadb || flag all; }; then
+        total=$((total + 1))
+    fi
+    [[ -n $(opt domain) ]] && total=$((total + 1))
+    flag https && total=$((total + 1))
+    progress_init "$total"
+
+    progress_step '准备依赖与软件源（镜像 / 基础工具）'
     check_prerequisites
 
     # 组件彼此独立：前一步失败不会重复安装已完成的组件
@@ -712,15 +731,18 @@ do_install() {
         root=$(opt web_root "${WEB_ROOT_BASE}/${domain}")
         flag no_php && no_php=1
         if ! list_contains "$WS_PLAN_COMPS" php && ! php_fpm_present "$WS_PLAN_PHPVER"; then no_php=1; fi
+        progress_step "创建站点：$domain"
         vhost_add "$domain" "$root" "$WS_PLAN_PHPVER" "$no_php" "$(opt php_pool yes)"
     fi
 
     if flag https; then
         [[ -n $(opt domain) ]] || die '启用 HTTPS 需要 --domain'
+        progress_step "申请证书并启用 HTTPS：$(opt domain)"
         https_enable "$(opt domain)" "$(opt email "$ACME_EMAIL")" \
             "$(opt issue_mode "$ACME_ISSUE_MODE")" "$(opt dns_plugin "$ACME_DNS_PLUGIN")"
     fi
 
+    progress_finish
     ws_summary
     [[ $DRY_RUN -eq 1 ]] && log_warn '本次为 dry-run，未做任何实际变更'
     return 0                       # 避免最后一条 [[ ]] 返回 1 让脚本整体退出码变成失败
@@ -740,10 +762,12 @@ do_status() {
     else
         printf '%-12s %s\n' 'PHP CLI' '未安装'
     fi
-    local u
+    local u units=''
+    # 先把单元清单收进变量：`systemctl ... | grep -q` 在 pipefail 下会因 SIGPIPE 误判
+    command -v systemctl >/dev/null 2>&1 && \
+        units=$(systemctl list-unit-files --type=service --no-legend --no-pager 2>/dev/null)
     for u in nginx mariadb mysql mysqld php-fpm; do
-        if command -v systemctl >/dev/null 2>&1 && \
-           systemctl list-unit-files 2>/dev/null | grep -q "^${u}\.service"; then
+        if text_has "^${u}\.service" "$units"; then
             printf '%-12s %s / %s\n' "$u" \
                 "$(systemctl is-active "$u" 2>/dev/null)" "$(systemctl is-enabled "$u" 2>/dev/null)"
         fi

@@ -345,14 +345,48 @@ cfg_path_audit() {
     return $hit
 }
 
-# 让用户指定要返修的那一项：输入序号直达，回车则从第 1 项重新逐项确认
+# 只确认一项：返修时不必把 21 项重按一遍（实测中用户为此连按了两次回车 21 遍）
+cfg_walk_one() {
+    local i=$1 n=${#WS_CFG_KEYS[@]} key label kind cur ans
+    key=${WS_CFG_KEYS[$i]}; label=${WS_CFG_LABELS[$i]}; kind=${WS_CFG_KINDS[$i]}
+    cur=$(cfg_get "$key")
+    while :; do
+        ans=$(ask "  [返修 $((i+1))/$n] $label" "$cur")
+        case ${ans,,} in
+            b|back) log_info '取消返修，回到自检'; return 0 ;;
+        esac
+        if [[ $ans == '-' && $kind == scalar ]]; then
+            cfg_set "$key" ''; log_info "$label 已置空"; return 0
+        fi
+        if [[ $ans == "$cur" ]]; then log_info "$label 保持当前值：$cur"; return 0; fi
+        if cfg_validate "$kind" "$ans"; then
+            cfg_set "$key" "$ans"; log_info "$label：$cur → $ans"; return 0
+        fi
+        log_warn '输入未被采纳，请重新输入（b 取消返修 / 回车保持当前值）'
+    done
+}
+
+# 让用户指定要返修的那一项：输入序号只改这一项，r 才重新逐项确认全部。
+# 早先「回车=从第 1 项重新逐项确认」的默认会导致改一处要按 21 次回车，
+# 连续两次回车还会把 21 项走两遍（while 里 cfg_walk 被调了两次）。
 cfg_fix_hint() {
     local n=${#WS_CFG_KEYS[@]} pick
-    pick=$(ask "  输入要修改的序号（1-$n；回车=从第 1 项重新逐项确认）" '')
+    pick=$(ask "  输入要修改的序号（1-$n；回车=回到自检；r=重新逐项确认全部；q=取消）" '')
+    case ${pick,,} in
+        r|all|reset) cfg_walk 0; return 0 ;;
+        '')
+            CFG_FIX_EMPTY=$(( ${CFG_FIX_EMPTY:-0} + 1 ))
+            if (( CFG_FIX_EMPTY >= 3 )); then
+                menu_abort '路径冲突连续 3 次未修改，已停止（未写入任何文件）'
+            fi
+            log_info '未做修改，重新自检（同样的冲突会再报一次；输入序号可直接改那一项）'
+            return 0 ;;
+    esac
+    CFG_FIX_EMPTY=0
     if [[ $pick =~ ^[0-9]+$ ]] && (( pick >= 1 && pick <= n )); then
-        cfg_walk "$((pick-1))"
+        cfg_walk_one "$((pick-1))"
     else
-        cfg_walk 0
+        log_warn "「$pick」不是有效序号（1-$n）；回车回到自检，r 重新逐项确认全部"
     fi
 }
 
@@ -474,8 +508,8 @@ choose_global_config() {
     menu_note '逐项模式：回车=采用默认值；输入新值=修改；输入 - =置空；b=返回上一项；a=采用剩余全部默认值；q=取消。'
     mode=$(menu_pick '1 全部采用默认并继续 / 2 逐项确认或修改' 1 '1 2')
     if [[ $mode == 2 ]]; then
+        cfg_walk                  # 首轮全量逐项确认；返修只改被点出的那一项
         while :; do
-            cfg_walk
             menu_sub '阶段 1 自检：路径体检 + 交叉校验（写盘前的最后一道关）'
             if ! cfg_crosscheck; then
                 log_warn '以上冲突必须修正后才能继续（本阶段仍未写入任何文件）'
@@ -487,7 +521,7 @@ choose_global_config() {
             fi
             if cfg_path_audit; then break; fi
             if (( ASSUME_YES )) || confirm '以上路径确认无误、继续安装？'; then break; fi
-            log_warn '已取消继续：请返修可疑路径（回车=从第 1 项重新逐项确认）'
+            log_warn '已取消继续：请返修可疑路径（输入序号只改那一项，r 重新逐项确认）'
             cfg_fix_hint
         done
     else

@@ -320,7 +320,7 @@ EOF
 
 https_enable() {
     local domain=$1 email=$2 mode=$3 dns_plugin=$4
-    log_step "启用 HTTPS：$domain"
+    progress_step "启用 HTTPS：$domain"
     vhost_validate_domain "$domain"
     local fd conf primary cert key
     fd=$(vhost_file_domain "$domain")

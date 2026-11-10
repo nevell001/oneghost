@@ -80,6 +80,7 @@ die() {
 
 # die 的收尾段：单独拆出来，便于「先报原因、再附真实输出、最后统一收尾」
 die_finish() {
+    _ws_ticker_stop 2>/dev/null || true   # 先收掉心跳行，否则失败信息会被 \r 覆盖
     # 启动阶段（配置/模块加载、日志初始化）与执行阶段必须分开提示：
     # 前者没有日志可查、也没有"已完成的步骤"，混在一起会误导排查方向。
     if [[ -n ${WS_LOG:-} && ${WS_LOG:-} != /dev/null && -f ${WS_LOG:-} ]]; then
@@ -105,6 +106,7 @@ on_err() {
 # 统一的「取消」出口：任何阶段的 q / N / Ctrl-C 都走这里，保证话术一致、
 # 退出码一致（130），并且绝不触发安装动作。trap 由主入口在任何交互之前挂上。
 ws_cancel() {
+    _ws_ticker_stop 2>/dev/null || true
     printf '\n[CANCEL] 操作已取消，脚本已退出（退出码 130）。\n' >&2
     if [[ ${WS_DEFER_DIRS:-0} -eq 1 ]]; then
         printf '[CANCEL] 未创建运行时目录、未安装任何组件、未修改任何系统配置，系统保持原样。\n' >&2
@@ -124,21 +126,170 @@ ws_cancel() {
 trap 'exit 130' USR1
 
 # ---------------------------------------------------------------------------
+# 文本匹配：等价于 `grep -q`，但没有 SIGPIPE 陷阱
+# ---------------------------------------------------------------------------
+# 不要写成 `printf '%s' "$t" | grep -q "$re"`：脚本开了 `set -o pipefail`，
+# grep -q 一命中就退出，写端收到 SIGPIPE（141），管道整体被判为失败 ——
+# 于是「明明匹配上了」却走 else 分支。线上实测就是它导致 db_detect_unit
+# 永远返回硬编码的 mariadb，装 MySQL 却去 systemctl enable mariadb。
+text_has() {
+    local re=$1 text=${2-} line
+    [[ -n $text ]] || return 1
+    while IFS= read -r line; do
+        [[ $line =~ $re ]] && return 0
+    done <<< "$text"
+    return 1
+}
+
+# 同上，忽略大小写（等价 grep -qi）
+text_has_i() {
+    local re=${1,,} text=${2-} line
+    [[ -n $text ]] || return 1
+    while IFS= read -r line; do
+        [[ ${line,,} =~ $re ]] && return 0
+    done <<< "$text"
+    return 1
+}
+
+# ---------------------------------------------------------------------------
+# 进度显示：阶段级进度条 + 长命令心跳
+# ---------------------------------------------------------------------------
+# 编译 Nginx、装 MySQL、签证书这些步骤动辄几分钟，中间一行输出都没有，用户会
+# 以为脚本卡死。这里给两级反馈：
+#   1) progress_step "标题" —— [3/7] ███████░░░░░ 43% 标题
+#   2) run 包装的命令超过 5 秒 —— 原地刷新「运行中 1m20s（dnf install …）」
+# 只在 stderr 是终端时显示进度条与心跳；重定向到文件时只写日志，不污染输出。
+WS_TASK_TOTAL=0
+WS_TASK_IDX=0
+WS_TASK_START=0
+WS_PROGRESS_BAR=0
+WS_TICKER_ON=0
+WS_TICKER_PID=''
+WS_TICK_SHOWN=0
+
+progress_supported() {
+    (( ${WS_NO_PROGRESS:-0} == 1 )) && return 1
+    [[ -t 2 ]]
+}
+
+# 把秒数转成人读的时长：95s → 1m35s
+ws_human_time() {
+    local s=${1:-0}
+    if (( s >= 3600 )); then
+        printf '%dh%02dm%02ds' $(( s / 3600 )) $(( s % 3600 / 60 )) $(( s % 60 ))
+    elif (( s >= 60 )); then
+        printf '%dm%02ds' $(( s / 60 )) $(( s % 60 ))
+    else
+        printf '%ds' "$s"
+    fi
+}
+
+_ws_bar() {
+    local done=$1 total=$2 width=${3:-22} filled i
+    (( total > 0 )) || return 0
+    filled=$(( done * width / total ))
+    (( filled > width )) && filled=$width
+    for (( i = 0; i < filled; i++ )); do printf '█'; done
+    for (( i = filled; i < width; i++ )); do printf '░'; done
+}
+
+# 安装/卸载开始前调用一次，告诉进度条一共几个阶段
+progress_init() {
+    WS_TASK_TOTAL=${1:-0}
+    WS_TASK_IDX=0
+    WS_TASK_START=$SECONDS
+    if progress_supported; then
+        WS_PROGRESS_BAR=1; WS_TICKER_ON=1
+    else
+        WS_PROGRESS_BAR=0; WS_TICKER_ON=0
+    fi
+    return 0
+}
+
+progress_step() {
+    local label=$1 pct
+    (( WS_TASK_TOTAL > 0 )) || { log_step "$label"; return 0; }
+    WS_TASK_IDX=$(( WS_TASK_IDX + 1 ))
+    (( WS_TASK_IDX > WS_TASK_TOTAL )) && WS_TASK_TOTAL=$WS_TASK_IDX
+    pct=$(( WS_TASK_IDX * 100 / WS_TASK_TOTAL ))
+    [[ -n ${WS_LOG:-} ]] && printf '[%s] [STEP ] (%d/%d %d%%) %s\n' \
+        "$(date '+%Y-%m-%d %H:%M:%S')" "$WS_TASK_IDX" "$WS_TASK_TOTAL" "$pct" "$label" >> "$WS_LOG" 2>/dev/null
+    [[ ${WS_QUIET:-0} -eq 1 ]] && return 0
+    if (( WS_PROGRESS_BAR )); then
+        printf '\033[34m[%d/%d]\033[0m %s \033[36m%3d%%\033[0m  %s\n' \
+            "$WS_TASK_IDX" "$WS_TASK_TOTAL" "$(_ws_bar "$WS_TASK_IDX" "$WS_TASK_TOTAL")" \
+            "$pct" "$label" >&2
+    else
+        printf '[%d/%d %3d%%] %s\n' "$WS_TASK_IDX" "$WS_TASK_TOTAL" "$pct" "$label" >&2
+    fi
+    return 0
+}
+
+_ws_ticker_start() {
+    local label=$1 start=$SECONDS
+    (( WS_TICKER_ON )) || return 1
+    [[ ${WS_QUIET:-0} -eq 1 ]] && return 1
+    (
+        while :; do
+            sleep 5
+            printf '\r\033[K  \033[36m⋯\033[0m 运行中 %s（%s）' \
+                "$(ws_human_time $(( SECONDS - start )))" "$label" >&2
+        done
+    ) &
+    WS_TICKER_PID=$!
+    WS_TICK_SHOWN=1
+    return 0
+}
+
+_ws_ticker_stop() {
+    [[ -n ${WS_TICKER_PID:-} ]] || return 0
+    kill "$WS_TICKER_PID" 2>/dev/null
+    wait "$WS_TICKER_PID" 2>/dev/null
+    WS_TICKER_PID=''
+    if (( WS_TICK_SHOWN )); then
+        WS_TICK_SHOWN=0
+        printf '\r\033[K' >&2
+    fi
+    return 0
+}
+
+# 全部阶段结束：给一行收尾，明确「不是卡住，是自己跑完了」
+progress_finish() {
+    (( WS_TASK_TOTAL > 0 )) || return 0
+    local spent=$(( SECONDS - WS_TASK_START ))
+    [[ -n ${WS_LOG:-} ]] && printf '[%s] [STEP ] 完成 %d 个阶段，总用时 %s\n' \
+        "$(date '+%Y-%m-%d %H:%M:%S')" "$WS_TASK_TOTAL" "$(ws_human_time "$spent")" >> "$WS_LOG" 2>/dev/null
+    [[ ${WS_QUIET:-0} -eq 1 ]] && return 0
+    if (( WS_PROGRESS_BAR )); then
+        printf '\033[32m[done]\033[0m %s \033[32m100%%\033[0m  %d 个阶段全部完成，总用时 %s\n' \
+            "$(_ws_bar 1 1)" "$WS_TASK_TOTAL" "$(ws_human_time "$spent")" >&2
+    else
+        printf '[done 100%%] %d 个阶段全部完成，总用时 %s\n' "$WS_TASK_TOTAL" "$(ws_human_time "$spent")" >&2
+    fi
+    return 0
+}
+
+# ---------------------------------------------------------------------------
 # 命令捕获：完整输出仍写日志，但失败时把末尾若干行回显到终端
 # ---------------------------------------------------------------------------
 # 只写日志不显示的话，用户只能看到「命令失败（退出码 1）」——既不知道是包名
 # 不存在、仓库不可达，还是 GPG/网络问题。这类不可诊断的失败是最难自助排查的。
 WS_CMD_TAIL=''
 _ws_run_capture() {
-    local tmp rc
+    local tmp rc label
     WS_CMD_TAIL=''
     tmp=$(mktemp "${TMPDIR:-/tmp}/webstack-cmd.XXXXXX" 2>/dev/null) || tmp=''
     if [[ -z $tmp ]]; then          # 连临时文件都建不了：退化为只写日志
         "$@" >>"$WS_LOG" 2>&1
         return $?
     fi
+    # 命令始终在前台跑（stdin、信号、Ctrl-C 行为与之前一致），
+    # 只是旁边挂一个只负责刷心跳的子 shell，避免长时间静默让用户以为卡死。
+    label=$*
+    _ws_ticker_start "$label" || true
     "$@" >"$tmp" 2>&1
     rc=$?
+    _ws_ticker_stop
     [[ -n ${WS_LOG:-} ]] && cat "$tmp" >>"$WS_LOG" 2>/dev/null
     if (( rc != 0 )); then
         WS_CMD_TAIL=$(tail -n 12 -- "$tmp" 2>/dev/null || printf '')
@@ -212,7 +363,7 @@ has_systemd() {
 pkg_installed() {
     local p=$1
     case $PKG_MGR in
-        apt) dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'ok installed' ;;
+        apt) text_has 'ok installed' "$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)" ;;
         # RHEL 系有大量「虚拟提供」包名：pkgconfig ← pkgconf-pkg-config，
         # mysql-server ← mysql-community-server。只查 rpm -q 会永远判定缺失，
         # 于是每次安装都在「安装一个其实已经装好的包」，还容易整批失败。
@@ -376,16 +527,16 @@ _deps_fail_exit() {
     # 按报错特征给定向提示，比通用清单有用得多
     if [[ -n $tail ]]; then
         local pkgmgr=${PKG_MGR:-dnf}
-        if printf '%s' "$tail" | grep -qiE 'conflict|Transaction check|nothing provides'; then
+        if text_has_i 'conflict|transaction check|nothing provides' "$tail"; then
             log_error "  提示：输出里有依赖冲突 / 缺少提供者。可试 sudo $pkgmgr install -y --allowerasing <包>（会移除冲突包，执行前先确认没有关键业务依赖）"
         fi
-        if printf '%s' "$tail" | grep -qiE 'GPG|signature|NOKEY'; then
+        if text_has_i 'gpg|signature|nokey' "$tail"; then
             log_error '  提示：GPG 签名校验失败。检查仓库密钥（rpm --import / apt-key）与系统时间是否正确'
         fi
-        if printf '%s' "$tail" | grep -qiE 'Could not resolve host|Connection refused|timed out|Failed to download|Temporary failure'; then
+        if text_has_i 'could not resolve host|connection refused|timed out|failed to download|temporary failure' "$tail"; then
             log_error '  提示：网络不可达。检查 DNS / 出网策略与代理设置，或换镜像档位（--mirror cn / --no-mirror）后重试'
         fi
-        if printf '%s' "$tail" | grep -qiE 'No space left|磁盘空间'; then
+        if text_has_i 'no space left|磁盘空间' "$tail"; then
             log_error '  提示：磁盘空间不足。清理后重试，编译 Nginx + 数据库建议 ≥2GB 可用'
         fi
     fi

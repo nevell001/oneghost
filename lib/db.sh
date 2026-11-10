@@ -2,16 +2,58 @@
 # MySQL / MariaDB 安装（官方仓库）+ 安全初始化 + 调优片段 + 开机自启
 # 重要：检测到已有数据库实例时，只确保服务在跑，绝不重置密码、绝不改写已有 my.cnf。
 
-db_detect_unit() {
-    local u
-    for u in mariadb mysql mysqld; do
-        if has_systemd && systemctl list-unit-files 2>/dev/null | grep -q "^${u}\.service"; then
-            printf '%s' "$u"; return 0
-        fi
-        if [[ -f /etc/init.d/$u ]]; then printf '%s' "$u"; return 0; fi
-    done
-    printf 'mariadb'
+# MySQL / MariaDB 的服务单元名随发行版和安装方式变化：官方 MySQL 叫 mysqld，
+# MariaDB 叫 mariadb，Debian 系还有 mysql 别名。
+#
+# 线上事故（Anolis 8.10 + mysql-community-server 8.4）：装完 MySQL 却执行了
+# `systemctl enable mariadb`，报 “Unit file mariadb.service does not exist” 整轮中止。
+# 原因不是包名猜错，而是探测写法 `systemctl list-unit-files | grep -q` 在
+# `set -o pipefail` 下必然失败：grep -q 一命中就退出，systemctl 收到 SIGPIPE（141），
+# 管道整体被判为失败，于是每次都落到 `printf mariadb` 这个硬编码兜底。
+# 现在改为「按本次安装类型排优先级 + 直接看单元文件是否存在」，不解析命令输出。
+db_unit_dirs() {
+    printf '%s\n' ${DB_UNIT_DIRS:-/etc/systemd/system /usr/lib/systemd/system /lib/systemd/system /run/systemd/system}
 }
+
+db_unit_candidates() {
+    case ${1:-} in
+        mysql)   printf '%s\n' mysqld mysql mariadb ;;
+        mariadb) printf '%s\n' mariadb mysqld mysql ;;
+        *)       printf '%s\n' mysqld mariadb mysql ;;
+    esac
+}
+
+db_unit_exists() {
+    local u=$1 d out
+    [[ -n $u ]] || return 1
+    for d in $(db_unit_dirs); do
+        [[ -f "$d/$u.service" || -f "$d/$u" ]] && return 0
+    done
+    [[ -f "/etc/init.d/$u" ]] && return 0
+    has_systemd || return 1
+    out=$(systemctl list-unit-files --type=service --no-legend --no-pager 2>/dev/null) || out=''
+    text_has "^${u}\.service" "$out"
+}
+
+# 本机真实存在的 mysql / mariadb 相关单元，用于报错时点名（比让用户自己 list 有用）
+db_related_units() {
+    local out=''
+    has_systemd || { printf ''; return 0; }
+    out=$(systemctl list-unit-files --type=service --no-legend --no-pager 2>/dev/null) || out=''
+    [[ -n $out ]] || { printf ''; return 0; }
+    printf '%s\n' "$out" | awk '{print $1}' | grep -iE 'mysql|maria' | tr '\n' ' '
+}
+
+# 传 type 时按类型优先（mysql → mysqld 优先）；不传则按 mysqld/mariadb/mysql 顺序
+db_detect_unit() {
+    local want=${1:-} u
+    for u in $(db_unit_candidates "$want"); do
+        if db_unit_exists "$u"; then printf '%s' "$u"; return 0; fi
+    done
+    db_unit_candidates "$want" | head -n1
+}
+
+db_client_bin() { command -v mariadb || command -v mysql || printf ''; }
 
 db_installed() {
     command -v mariadb >/dev/null 2>&1 || command -v mysql >/dev/null 2>&1 || \
@@ -289,15 +331,56 @@ db_configure() {
     log_info "数据库调优片段：$dir/99-webstack.cnf（buffer pool=${pool}）"
 }
 
+db_cred_password() {
+    local f=${1:-/root/.webstack_db_credentials}
+    [[ -f $f ]] || return 1
+    sed -n 's/^DB_ROOT_PASSWORD=//p' "$f" 2>/dev/null | head -n1
+}
+
+# 等数据库真正能连上：装完包后首次启动要初始化数据目录，几秒到几十秒不等。
+# 早先的实现装完包立刻 ALTER USER，必然失败并留下「无法自动设置 root 密码」
+# 这条误导性告警 —— 真正的原因是服务当时还没起来。
+db_wait_ready() {
+    local tries=${1:-60} i adm c
+    adm=$(command -v mysqladmin || command -v mariadb-admin || printf '')
+    c=$(db_client_bin)
+    for (( i = 0; i < tries; i++ )); do
+        if [[ -n $adm ]] && "$adm" ping --silent >/dev/null 2>&1; then return 0; fi
+        if [[ -n $c ]] && "$c" -uroot -e 'SELECT 1' >/dev/null 2>&1; then return 0; fi
+        if [[ -S /run/mysqld/mysqld.sock || -S /var/lib/mysql/mysql.sock || -S /tmp/mysql.sock ]]; then
+            # socket 已出现：再给 2 秒让 grant 表加载完
+            sleep 2
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+
 db_secure_new() {
     local type=$1 pass cred tmp_pass sql_rc=1
+    cred=/root/.webstack_db_credentials
+    local client
+    client=$(db_client_bin)
+    [[ -n $client ]] || { log_warn '未找到 mysql 客户端，跳过密码初始化'; return 0; }
+
+    # 重入保护：已有凭据且能登录 → 说明上一轮已经设好了，绝不重新生成
+    # （否则每次重跑都会把密码轮换掉，写进 my.cnf 的旧密码与运维记录全部失效）
+    if [[ -f $cred ]]; then
+        local old
+        old=$(db_cred_password "$cred" 2>/dev/null || printf '')
+        if [[ -n $old ]] && "$client" -uroot -p"$old" -e 'SELECT 1' >/dev/null 2>&1; then
+            log_info "root 密码已生效，保持不变（凭据文件 $cred）"
+            return 0
+        fi
+    fi
+
     # 配置里显式给了 DB_ROOT_PASSWORD 就用它，否则生成随机密码
     pass=${DB_ROOT_PASSWORD:-}
     if [[ -z $pass ]]; then
         pass=$(openssl rand -base64 30 2>/dev/null | tr -dc 'A-Za-z0-9!@#%^+=' | head -c 22)
     fi
     [[ -n $pass ]] || die '无法生成随机数据库密码（openssl rand 失败）'
-    cred=/root/.webstack_db_credentials
     if [[ -f $cred ]]; then
         backup_path "$cred" >/dev/null
     fi
@@ -309,10 +392,6 @@ db_secure_new() {
     } > "$cred"
     chmod 600 "$cred"
     umask 022
-
-    local client
-    client=$(command -v mariadb || command -v mysql || printf '')
-    [[ -n $client ]] || { log_warn '未找到 mysql 客户端，跳过密码初始化'; return 0; }
 
     # 1) MariaDB / 部分 MySQL 允许 root 走 unix_socket 免密
     if "$client" --protocol=socket -uroot -e 'SELECT 1' >/dev/null 2>&1; then
@@ -335,20 +414,31 @@ db_secure_new() {
         log_info "数据库 root 密码已设置，凭据文件：$cred（600）"
     else
         printf 'DB_ROOT_PASSWORD_STATUS=未自动生效（请手工执行 ALTER USER，或检查 unix_socket 认证）\n' >> "$cred"
-        log_warn "无法自动设置 root 密码（常见于 unix_socket 认证或临时密码已过期）"
+        log_warn "无法自动设置 root 密码（常见于服务尚未就绪 / unix_socket 认证 / 临时密码已过期）"
         log_warn "密码已记录在 $cred，请手工核对后删除该文件的 STATUS 行"
     fi
 }
 
 db_install() {
     local type=$1 ver=$2 pkg unit
-    log_step "组件：${type} ${ver}"
+    progress_step "组件：${type} ${ver}（仓库安装 + 初始化）"
     [[ $type == none ]] && { log_info '按配置跳过数据库安装'; return 0; }
 
-    if db_installed; then
-        log_warn '检测到已有数据库实例：跳过安装、跳过配置、不重置 root 密码（保护既有数据）'
-        unit=$(db_detect_unit)
+    # 已有实例但状态里没有「本脚本装过」的标记 → 别人装的，只保证服务在跑，
+    # 绝不改配置、不重置密码（保护既有数据）。
+    if db_installed && ! state_has "db-${type}-${ver}"; then
+        log_warn '检测到已有数据库实例（非本脚本安装）：跳过安装与配置、不重置 root 密码（保护既有数据）'
+        unit=$(db_detect_unit "$type")
         service_ctl enable-now "$unit"
+        return 0
+    fi
+
+    # 本脚本装过（状态标记存在）：上一次可能停在装包之后、启用服务之前，
+    # 重入时补齐「配置 + 启动 + 密码」，不重建数据目录、不覆盖已有密码。
+    if db_installed; then
+        log_info "检测到本脚本已安装 ${type} ${ver}：跳过装包，补齐配置 / 服务 / root 密码（重复执行安全）"
+        db_configure "$type"
+        db_start_and_secure "$type"
         return 0
     fi
 
@@ -372,9 +462,38 @@ db_install() {
     state_set "db-${type}-${ver}-pkg" "$pkg"
 
     db_configure "$type"
-    db_secure_new "$type"
+    db_start_and_secure "$type"
+}
 
-    unit=$(db_detect_unit)
+# 启动数据库并设置 root 密码。顺序很重要：必须先起服务、等它就绪，再改密码；
+# 反过来的话新装的 MySQL 连不上（还没启动、临时密码也还没生成），
+# 只会得到一条「无法自动设置 root 密码」的误导告警。
+db_start_and_secure() {
+    local type=$1 unit related
+    unit=$(db_detect_unit "$type")
+
+    if ! db_unit_exists "$unit"; then
+        log_error "找不到 ${type} 的服务单元（候选：$(db_unit_candidates "$type" | tr '\n' ' ')）"
+        related=$(db_related_units)
+        if [[ -n $related ]]; then
+            log_error "本机实际存在的相关单元：$related"
+        else
+            log_error '本机没有任何 mysql / mariadb 相关单元，包可能只装了客户端'
+        fi
+        die "${type} 已安装但无法设为开机自启：服务单元缺失（排查日志 $WS_LOG）"
+    fi
+
     service_ctl enable-now "$unit"
+    state_set "db-${type}-unit" "$unit"
+
+    # 首次启动要初始化数据目录（1~2GB 内存的小机器上要几十秒），60 秒不够时再等一轮
+    if db_wait_ready 60 || db_wait_ready 60; then
+        log_info "数据库服务已就绪（unit=$unit）"
+    else
+        log_warn "unit=$unit 已启动，但 120 秒内未能连接；仍会尝试设置 root 密码"
+        log_warn "若这是刚装完的新实例，初始化可能还没结束：稍等片刻重跑本命令即可补齐密码"
+    fi
+
+    db_secure_new "$type"
     log_info "${type} 已启动并设为开机自启（unit=$unit，仅监听 ${DB_BIND_ADDRESS:-127.0.0.1}）"
 }
