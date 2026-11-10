@@ -35,7 +35,7 @@
 
 - Debian 11/12/13、Ubuntu 22.04/24.04；RHEL 8/9 及兼容发行版、Fedora
 - systemd（无 systemd 时自动续期改用 cron 兜底）
-- root 权限（`sudo bash webstack.sh ...`）
+- root 权限（`sudo bash webstack.sh ...`）：交互菜单与 `install` 动作在**最开始**就检查 root，非 root 会直接提示改用 sudo；`status` / `check` / `--list-versions` 等只读动作无需 root
 - **必须用 `bash` 执行，不要用 `sh`**：`sh webstack.sh` 会绕过 shebang，交给 `/bin/sh`（多数发行版是 dash），而脚本使用了 `[[ ]]`、数组、进程替换 `< <(...)` 等 bash 特性，会报 `syntax error near unexpected token '<'`。脚本已内置解释器守卫 —— 被 `sh` 调用时会自动用 `bash` 重新执行同一脚本与参数；若切换失败会打印明确原因。
 - bash 4+、curl、tar、openssl、gpg；能访问软件源与上游下载站（国内机器建议开 `--mirror cn`）
 
@@ -75,7 +75,8 @@ sed -i 's/\r$//' webstack.sh lib/*.sh tools/*.sh
 完整说明见 `sudo bash webstack.sh --help` 或 `--list-versions`。
 
 ```bash
-# 交互式菜单（第一次使用推荐）
+# 交互式菜单（第一次使用推荐，需 sudo）
+# 选了 5/6 必须填域名；输入 q 可跳过站点/HTTPS，之后用 vhost / https 动作补
 sudo bash webstack.sh
 
 # 只装 Nginx，指定版本
@@ -174,7 +175,7 @@ sudo bash webstack.sh --config /path/to/versions.local.conf install --all
 
 | 级别 | 项 |
 |---|---|
-| **High** | 本项目在交付前完成了模板占位符、函数引用、`if/fi`/`for/done`/`case/esac`/heredoc 配对的**静态审计**，但**未在真实 Linux 主机上执行过 `bash -n` 与完整安装**（开发机为 Windows，沙箱不允许启动子 shell）。请务必按「快速开始」第 1～3 步依次自检，再上预发布机。 |
+| **High** | 已在真实 Linux 主机上验证过 `bash` 启动、配置加载与交互菜单（2026-11-10）；开发机为 Windows 且沙箱不允许启动子 shell，因此**全量 `bash -n` 与完整安装流程尚未由作者跑完**。请务必按「快速开始」第 1～3 步依次自检，再上预发布机。 |
 | **Mid** | sury / ondrej / remi / repo.mysql.com 的 URL 与包名随发行版变化；脚本逐包探测，缺包告警跳过。MySQL 9.7 仓库在部分发行版尚未提供，建议用 8.4。 |
 | **Mid** | acme.sh tarball 默认拉 GitHub，国内不通时开 `--mirror cn`（Gitee 镜像）或设置 `ACME_TARBALL_URL`；首次签发前确认 DNS 已指向本机、80 端口未被占用。 |
 | **Low** | `--force` 会覆盖无托管标记的用户配置（仍先备份）；`http2 on;` 要求 Nginx ≥ 1.25.1，清单内版本均满足。 |

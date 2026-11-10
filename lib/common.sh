@@ -473,9 +473,11 @@ ws_init() {
 
     # 非 root（例如仅查看 status）时回落到工作区，避免直接失败
     if (( EUID != 0 )); then
+        # 只读动作允许非 root：把全部运行目录回落到工作区，避免 mkdir /var/... 的告警
         LOG_DIR="$WS_ROOT/.run/log"
         BACKUP_ROOT="$WS_ROOT/.run/backup"
         SRC_CACHE_DIR="$WS_ROOT/.run/cache"
+        STATE_DIR="$WS_ROOT/.run/state"
     fi
     local d
     for d in "$LOG_DIR" "$BACKUP_ROOT" "$STATE_DIR" "$SRC_CACHE_DIR"; do

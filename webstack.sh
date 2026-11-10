@@ -290,14 +290,21 @@ ask() {
     printf '%s' "${ans:-$default}"
 }
 
+# 安装类动作必须 root；放在交互之前，避免用户填完整套菜单才撞上权限错误。
+require_root_for_install() {
+    (( EUID == 0 )) || \
+        die "安装/修改配置需要 root：请改用 sudo bash $WS_ROOT/webstack.sh ...（status/check 等只读动作无需 root）"
+}
+
 interactive_menu() {
+    require_root_for_install
     printf '\n===== webstack 组件选择（可多选，逗号分隔）=====\n'
     printf '  1) Nginx（源码编译，可选版本）\n'
     printf '  2) PHP-FPM（可选版本 / 缓存组件 / 扩展）\n'
     printf '  3) MariaDB（LTS）\n'
     printf '  4) MySQL（LTS）\n'
     printf '  5) 创建站点 / 虚拟主机\n'
-    printf '  6) 为站点启用 HTTPS + 自动续期\n'
+    printf '  6) 为站点启用 HTTPS + 自动续期（会自动建站，需填域名）\n'
     printf '  7) 启用国内镜像加速（可选，仅加速下载/仓库，系统源可单独关）\n'
     printf '  0) 什么都不做，退出\n'
     local sel
@@ -341,8 +348,25 @@ interactive_menu() {
         OPT[db_version]=$(ask '  MySQL 版本' "$MYSQL_VERSION_DEFAULT")
     fi
     if flag need_vhost || flag https; then
-        OPT[domain]=$(ask '\n站点域名' "$(opt domain "$DEFAULT_DOMAIN")")
-        [[ -z $(opt domain) ]] && die '创建站点/HTTPS 必须提供域名'
+        # 域名是站点/HTTPS 的前置条件：原地重问，别让用户填完整套菜单才失败。
+        # 注意 flag() 是「非空即真」，取消时必须 unset；写成 0 仍会被判定为启用。
+        printf '\n'
+        local domain_try=0
+        while :; do
+            OPT[domain]=$(ask '站点域名（例 example.com；输入 q 跳过站点/HTTPS）' "$(opt domain "$DEFAULT_DOMAIN")")
+            [[ -n $(opt domain) && $(opt domain) != q ]] && break
+            if [[ $(opt domain) == q ]]; then
+                OPT[domain]=''
+                unset 'OPT[https]' 'OPT[need_vhost]'
+                log_warn '已跳过创建站点与 HTTPS，本次只安装所选组件；之后可用 vhost / https 动作单独补上'
+                break
+            fi
+            (( domain_try++ ))
+            if (( ASSUME_YES )) || (( domain_try >= 3 )); then
+                die '创建站点/HTTPS 必须提供域名：请在菜单里填写，或用 --domain example.com 重新运行'
+            fi
+            log_warn '域名不能为空，请重新输入（或输入 q 跳过站点/HTTPS）'
+        done
     fi
     if flag https; then
         OPT[email]=$(ask 'ACME 账户邮箱' "$(opt email "$ACME_EMAIL")")
@@ -382,6 +406,7 @@ show_plan() {
 }
 
 do_install() {
+    require_root_for_install        # 命令行 install 走这里；menu 已在交互前检查过
     local comps raw phpver ngver dbtype dbver normalized="" token
     raw=$(opt components)
     flag all && raw="$DEFAULT_COMPONENTS"
