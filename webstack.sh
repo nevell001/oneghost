@@ -74,10 +74,12 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + 站�
   --debug             输出 DEBUG 级日志并挂 ERR trap
   -h, --help          显示本帮助
 
-镜像加速选项（可选，默认完全关闭、不改任何系统配置）:
+网络环境 / 镜像加速（交互式菜单在「第 1 步」直接询问国内 / 国际，无需单独选组件）:
   --mirror PROFILE    off(默认) | cn | auto；设置后持久化，后续命令自动沿用
                        cn = 启用国内镜像候选；auto = 上游延迟 >1.5s 时自动启用
-  --no-mirror         关闭镜像加速（等同 --mirror off）
+  --no-mirror         关闭镜像加速（等同 --mirror off，互动流程里的「国际」）
+  说明：不带参数进入菜单时第一步就问「1 国内 / 2 国际」；命令行模式用上面两个开关，
+        已显式指定时菜单不再重复询问。非交互 -y 且从未设置过档位时默认 off。
   --mirror-provider NAME   系统源镜像站：auto(阿里云) | aliyun | tuna | ustc |
                        huawei | tencent | custom（第三方仓库按可达性自动择优）
   --mirror-os-repos yes|no  是否替换系统软件源（默认 yes，只动白名单官方域名）
@@ -112,6 +114,15 @@ HTTPS 选项:
   --hsts              启用 HSTS（确认全站 HTTPS 稳定后再开，不易回退）
   --force-renew       忽略到期判断，强制续签
   --https             在 install 流程末尾顺带启用 HTTPS
+
+选项逻辑关系（冲突会在动系统之前报错，依赖会在菜单里自动补齐）:
+  互斥  mariadb 与 mysql 只能二选一（共用 3306 端口与数据目录）
+  互斥  --no-php 与 --php-pool yes 不能同时给
+  依赖  --db TYPE 必须与 --with 里的数据库一致；--all 会覆盖 --with
+  依赖  建站 / HTTPS 需要 Nginx 与 --domain；菜单会自动补 Nginx，命令行请自行加 --with nginx
+  依赖  --https 隐含建站；--wildcard 必须配 --issue-mode dns + --dns-plugin
+  依赖  --dns-plugin 只在 --issue-mode dns 下有效；DNS-01 需事先 export API 凭据
+  提示  --php-cache / --php-ext 只在装 PHP 时生效；未选 PHP 的站点按纯静态创建
 
 示例:
   # 只装 Nginx（源码编译），不碰 PHP 和数据库
@@ -296,25 +307,92 @@ require_root_for_install() {
         die "安装/修改配置需要 root：请改用 sudo bash $WS_ROOT/webstack.sh ...（status/check 等只读动作无需 root）"
 }
 
+# 第 1 步：网络环境。镜像档位是全部下载/仓库的前提，不该混在组件清单里当「第 7 项」。
+# 命令行已显式指定档位时不重复提问，避免覆盖用户意图。
+choose_network_profile() {
+    if [[ -n ${WS_MIRROR_CLI:-} ]]; then
+        printf '  网络环境：命令行已指定镜像档位 %s，跳过选择\n' "$WS_MIRROR_CLI"
+        return 0
+    fi
+    local saved def ans
+    saved=$(state_get mirror-profile)
+    def=1
+    case ${saved,,} in
+        off|none|no|0|disable*) def=2 ;;
+    esac
+    # 非交互 -y 且从未设置过档位：保持「默认完全关闭」的既有约定，不擅自改系统源
+    if (( ASSUME_YES )) && [[ -z $saved ]]; then def=2; fi
+
+    printf '\n===== 第 1 步 / 共 2 步：网络环境 =====\n'
+    printf '  1) 国内服务器   —— 启用国内镜像加速（下载 / 第三方仓库 / 系统源自动择优，失败回落官方）\n'
+    printf '  2) 国际 / 海外  —— 直连官方上游，不修改任何软件源\n'
+    printf '  说明：这一步决定所有下载与仓库来源；命令行等价参数是 --mirror cn / --no-mirror。\n'
+    ans=$(ask '请选择 1 或 2' "$def")
+    case ${ans,,} in
+        1|cn|china|国内)                    ans=1 ;;
+        2|intl|int|global|off|no|国际|海外)  ans=2 ;;
+        *) log_warn "无法识别 '$ans'，按默认值 $def 处理"; ans=$def ;;
+    esac
+    if [[ $ans == 1 ]]; then
+        OPT[mirror]=cn; WS_MIRROR_CLI=cn; MIRROR_PROFILE=cn
+        log_info '网络环境：国内（镜像加速已启用，档位将在安装时持久化）'
+    else
+        OPT[mirror]=off; WS_MIRROR_CLI=off; MIRROR_PROFILE=off
+        log_info '网络环境：国际 / 海外（直连官方上游，不改系统源）'
+    fi
+}
+
 interactive_menu() {
     require_root_for_install
-    printf '\n===== webstack 组件选择（可多选，逗号分隔）=====\n'
+    choose_network_profile
+
+    printf '\n===== 第 2 步 / 共 2 步：组件选择（可多选，逗号分隔）=====\n'
     printf '  1) Nginx（源码编译，可选版本）\n'
     printf '  2) PHP-FPM（可选版本 / 缓存组件 / 扩展）\n'
-    printf '  3) MariaDB（LTS）\n'
-    printf '  4) MySQL（LTS）\n'
-    printf '  5) 创建站点 / 虚拟主机\n'
-    printf '  6) 为站点启用 HTTPS + 自动续期（会自动建站，需填域名）\n'
-    printf '  7) 启用国内镜像加速（可选，仅加速下载/仓库，系统源可单独关）\n'
-    printf '  0) 什么都不做，退出\n'
-    local sel
-    sel=$(ask '请输入序号（例：1,2,3,5 或 1,2,3,7）' '1,2,3')
-    [[ $sel == 0 ]] && { log_info '已取消'; exit 0; }
+    printf '  3) MariaDB（LTS）              ← 与 4 互斥，只能二选一\n'
+    printf '  4) MySQL（LTS）                ← 与 3 互斥，只能二选一\n'
+    printf '  5) 创建站点 / 虚拟主机        ← 依赖 1；选了会自动补齐 Nginx\n'
+    printf '  6) 启用 HTTPS + 自动续期      ← 含 5、依赖 1，必须填域名或输入 q 跳过\n'
+    printf '  0) 什么都不做，退出（不能与其它序号混用）\n'
+    printf '  提示：未选 2 时站点按纯静态创建；3/4 二选一；6 会自动补齐 1 和 5。\n'
 
-    local comps=() x
-    local IFS=','
-    for x in $sel; do
-        x=$(printf '%s' "$x" | tr -d '[:space:]')
+    local raw_sel x try=0 sel_tokens=() comps=()
+    local IFS=', '                     # 序号允许逗号或空格分隔
+    while :; do
+        raw_sel=$(ask '请输入序号（例：1,2,3,5）' '1,2,3')
+        sel_tokens=()
+        for x in $raw_sel; do
+            x=$(printf '%s' "$x" | tr -d '[:space:]')
+            [[ -n $x ]] && sel_tokens+=("$x")
+        done
+        if list_contains "${sel_tokens[*]-}" 0; then
+            log_info '已取消'; exit 0
+        fi
+        # 互斥：两种数据库共用 3306 端口与数据目录，原地重问而不是直接退出
+        if list_contains "${sel_tokens[*]-}" 3 && list_contains "${sel_tokens[*]-}" 4; then
+            (( try++ ))
+            if (( ASSUME_YES )) || (( try >= 3 )); then
+                die 'MariaDB(3) 与 MySQL(4) 不能同时选择：请二选一后重新运行'
+            fi
+            log_warn '3 与 4 互斥（只能装一种数据库），请重新输入序号'
+            continue
+        fi
+        break
+    done
+    IFS=$' \t\n'                       # 恢复默认，避免污染后续分词
+
+    # 依赖：6 隐含 5；5/6 都依赖 Nginx(1)，缺失时自动补齐并明确告知
+    local want_site=0 has_nginx=0
+    for x in "${sel_tokens[@]}"; do
+        [[ $x == 5 || $x == 6 ]] && want_site=1
+        [[ $x == 1 ]] && has_nginx=1
+    done
+    if (( want_site )) && (( ! has_nginx )); then
+        sel_tokens+=(1)
+        log_warn '站点 / HTTPS 依赖 Nginx，已自动补齐组件 Nginx(1)（本机已装同版本时会自动跳过编译）'
+    fi
+
+    for x in "${sel_tokens[@]}"; do
         case $x in
             1) comps+=(nginx) ;;
             2) comps+=(php) ;;
@@ -322,7 +400,6 @@ interactive_menu() {
             4) comps+=(mysql);   OPT[db]=mysql ;;
             5) OPT[need_vhost]=1 ;;
             6) OPT[https]=1; OPT[need_vhost]=1 ;;
-            7) OPT[mirror]=cn; WS_MIRROR_CLI=cn; MIRROR_PROFILE=cn ;;
             *) log_warn "忽略无效序号：$x" ;;
         esac
     done
@@ -371,8 +448,19 @@ interactive_menu() {
     if flag https; then
         OPT[email]=$(ask 'ACME 账户邮箱' "$(opt email "$ACME_EMAIL")")
         OPT[issue_mode]=$(ask '验证方式 webroot|standalone|dns' "$ACME_ISSUE_MODE")
-        [[ $(opt issue_mode) == dns ]] && \
-            OPT[dns_plugin]=$(ask 'acme.sh DNS 插件名（如 dns_ali）' "$ACME_DNS_PLUGIN")
+        if [[ $(opt issue_mode) == dns ]]; then
+            # DNS-01 必须带插件，缺了会一路到签发阶段才失败；这里原地重问
+            local dns_try=0
+            while :; do
+                OPT[dns_plugin]=$(ask 'acme.sh DNS 插件名（必填，如 dns_ali）' "$(opt dns_plugin "$ACME_DNS_PLUGIN")")
+                [[ -n $(opt dns_plugin) ]] && break
+                (( dns_try++ ))
+                if (( ASSUME_YES )) || (( dns_try >= 3 )); then
+                    die 'DNS-01 必须提供插件名（dns_ali / dns_dp / dns_cf 等），或改用 webroot 模式'
+                fi
+                log_warn 'DNS 插件名不能为空，请重新输入'
+            done
+        fi
     fi
     ACTION=install
 }
@@ -385,34 +473,138 @@ validate_choice() {
     [[ -z $value ]] && return 0
     list_contains "$list" "$value" || \
         die "$label '$value' 不在允许清单内：$list（可在 versions.conf 里扩展 *_VERSION_CHOICES）"
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# 选项逻辑关系：互斥、依赖、冗余提示
+# 目标：任何「选了 A 就不能选 B」的冲突都在动系统之前报错，而不是装完三个组件
+#       才在证书签发阶段被拦下。菜单层另有一层即时重问（见 interactive_menu）。
+# ---------------------------------------------------------------------------
+validate_option_relations() {
+    local mode https_intent=0 idle='' k
+    mode=$(opt issue_mode "$ACME_ISSUE_MODE")
+    case $ACTION in
+        https|renew) https_intent=1 ;;
+    esac
+    flag https && https_intent=1
+
+    # 互斥 / 依赖：证书验证类
+    if flag wildcard && [[ $mode != dns ]]; then
+        die '--wildcard 只能配合 --issue-mode dns（泛域名证书必须走 DNS-01）'
+    fi
+    if [[ -n $(opt dns_plugin) && $mode != dns ]]; then
+        die "--dns-plugin $(opt dns_plugin) 只在 --issue-mode dns 下有效：请同时加 --issue-mode dns"
+    fi
+    if [[ $mode == dns && -z $(opt dns_plugin "$ACME_DNS_PLUGIN") && $https_intent -eq 1 ]]; then
+        die 'DNS-01 模式必须提供 --dns-plugin（如 dns_ali / dns_dp / dns_cf），并事先 export 对应 API 凭据'
+    fi
+    # 互斥：纯静态站点 vs 独立 PHP-FPM pool
+    if flag no_php && flag php_pool && [[ $(opt php_pool) == yes ]]; then
+        die '--no-php（纯静态站点）与 --php-pool yes 冲突：请去掉其中一个'
+    fi
+    # 冗余 / 覆盖提示（不阻断执行）
+    if flag all && [[ -n $(opt components) ]]; then
+        log_warn '同时给出 --all 与 --with：--all 会覆盖 --with 的组件清单'
+    fi
+    if [[ -n $(opt web_root) && -z $(opt domain) ]]; then
+        log_warn '指定了 --root 但没有 --domain，该选项本次不会生效'
+    fi
+    if flag force_renew && [[ $ACTION != renew ]]; then
+        log_warn '--force-renew 只在 renew 动作下有效，本次忽略'
+    fi
+    if (( https_intent == 0 )); then
+        for k in hsts no_www force_renew wildcard dns_plugin email issue_mode; do
+            flag "$k" && idle="$idle --${k//_/-}"
+        done
+        [[ -n $idle ]] && log_warn "以下 HTTPS 选项本次不会生效（未启用 HTTPS / 非 renew 动作）：$idle"
+    fi
+    return 0
+}
+
+validate_install_relations() {
+    local comps=$1 comp_db='' explicit_db=0 idle=''
+    flag db && explicit_db=1
+
+    # 互斥：两种数据库共用端口与数据目录
+    if list_contains "$comps" mysql && list_contains "$comps" mariadb; then
+        die 'MySQL 与 MariaDB 不能同时安装（共用 3306 端口与数据目录）：--with / 菜单里只能保留一个'
+    fi
+
+    # 依赖：--db 必须与组件清单一致；未显式给 --db 时按组件自动推断，
+    # 否则 `--with mysql` 会沿用默认 mariadb 的版本清单而误判版本非法。
+    list_contains "$comps" mysql   && comp_db=mysql
+    list_contains "$comps" mariadb && comp_db=mariadb
+    if [[ -n $comp_db ]]; then
+        if (( explicit_db )) && [[ $(opt db) != "$comp_db" ]]; then
+            die "--db $(opt db) 与组件清单里的 $comp_db 不一致：请去掉 --db，或改成 --db $comp_db"
+        fi
+        OPT[db]=$comp_db
+    elif (( explicit_db )) && [[ $(opt db) != none ]]; then
+        log_warn "组件清单里没有数据库，--db $(opt db) 本次不会触发安装"
+    fi
+
+    # 依赖：站点 / HTTPS
+    if flag https && [[ -z $(opt domain) ]]; then
+        die '启用 HTTPS 必须提供 --domain（或在交互菜单里填写域名）'
+    fi
+    if [[ -n $(opt domain) ]] && ! list_contains "$comps" nginx \
+       && ! command -v nginx >/dev/null 2>&1 \
+       && [[ ! -x ${NGINX_BIN:-/usr/sbin/nginx} ]]; then
+        log_warn '站点 / HTTPS 依赖 Nginx，但组件清单里没有 nginx 且本机未检测到：建议在 --with 里加上 nginx'
+    fi
+    if flag https && [[ -z $(opt email "$ACME_EMAIL") ]]; then
+        log_warn '未填 ACME 账户邮箱：CA 的重要通知（到期 / 吊销）将收不到，建议加 --email'
+    fi
+
+    # 提示：只在装 PHP 时生效的选项
+    if ! list_contains "$comps" php; then
+        flag php_cache && idle="$idle --php-cache"
+        flag php_ext   && idle="$idle --php-ext"
+        flag php_pool  && idle="$idle --php-pool"
+        [[ -n $idle ]] && log_warn "组件清单里没有 php，以下选项本次不会生效：$idle"
+    fi
+    return 0
 }
 
 show_plan() {
-    local comps=$1
+    local comps=$1 dbtype=${2:-} dbver=${3:-} net_label='国际 / 海外' db_label
+    case ${MIRROR_PROFILE:-off} in
+        cn|china|on|yes|custom) net_label='国内' ;;
+        auto)                   net_label='自动判断（安装时按上游延迟决定）' ;;
+    esac
+    db_label="${dbtype:-$(opt db "$DB_DEFAULT")} ${dbver:-$(opt db_version)}"
+    # 组件清单里没有数据库时，不要把默认版本显示成「将要安装」
+    if [[ ${dbtype:-$(opt db "$DB_DEFAULT")} == none ]] || \
+       { ! list_contains "$comps" mysql && ! list_contains "$comps" mariadb && ! flag all; }; then
+        db_label='不安装'
+    fi
     printf '\n===== 执行计划 =====\n'
     printf '  组件      : %s\n' "${comps:-（无，仅配置/检查）}"
     printf '  Nginx     : %s（源码编译 → %s）\n' "$(opt nginx_version "$NGINX_VERSION_DEFAULT")" "$NGINX_PREFIX"
     printf '  PHP       : %s  缓存=%s  扩展=%s\n' \
         "$(opt php_version "$PHP_VERSION_DEFAULT")" "$(opt php_cache "$PHP_CACHE_DEFAULT")" "$(opt php_ext "$PHP_EXT_DEFAULT")"
-    printf '  数据库    : %s %s\n' "$(opt db "$DB_DEFAULT")" "$(opt db_version)"
+    printf '  数据库    : %s\n' "$db_label"
     printf '  站点      : %s\n' "$(opt domain '（不创建）')"
     printf '  HTTPS     : %s\n' "$(flag https && printf '是' || printf '否')"
     printf '  强制覆盖  : %s   dry-run: %s\n' \
         "$([[ $FORCE -eq 1 ]] && printf '是' || printf '否')" \
         "$([[ $DRY_RUN -eq 1 ]] && printf '是' || printf '否')"
-    printf '  镜像加速  : %s  供应商: %s  改系统源: %s\n' \
-        "${MIRROR_PROFILE:-off}" "${MIRROR_PROVIDER:-auto}" "${MIRROR_OS_REPOS:-yes}"
+    printf '  网络环境  : %s（镜像档位 %s / 供应商 %s / 改系统源 %s）\n' \
+        "$net_label" "${MIRROR_PROFILE:-off}" "${MIRROR_PROVIDER:-auto}" "${MIRROR_OS_REPOS:-yes}"
     printf '====================\n\n'
+    return 0
 }
 
 do_install() {
     require_root_for_install        # 命令行 install 走这里；menu 已在交互前检查过
+    validate_option_relations      # 菜单已填完 / 命令行已解析完，此刻校验选项关系
     local comps raw phpver ngver dbtype dbver normalized="" token
     raw=$(opt components)
     flag all && raw="$DEFAULT_COMPONENTS"
 
     # 支持 --with php8.4 这类把版本写在组件名里的写法
-    local IFS=','
+    local IFS=', '
     for token in $raw; do
         token=$(printf '%s' "$token" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
         [[ -z $token ]] && continue
@@ -425,10 +617,9 @@ do_install() {
             *) die "未知组件：$token（可用：nginx php mysql mariadb）" ;;
         esac
     done
+    IFS=$' \t\n'                   # 恢复默认，后续 list_contains 按空格分词
     comps=$(normalize_list "$normalized")
-    if list_contains "$comps" mysql && list_contains "$comps" mariadb; then
-        die 'MySQL 与 MariaDB 不能同时安装，请只选一个'
-    fi
+    validate_install_relations "$comps"
 
     ngver=$(opt nginx_version "$NGINX_VERSION_DEFAULT")
     phpver=$(opt php_version "$PHP_VERSION_DEFAULT")
@@ -449,7 +640,7 @@ do_install() {
     [[ $phpver == 8.2 || $phpver == 8.1 ]] && \
         log_warn "PHP $phpver 已接近或超过 EOL，生产建议 8.4 / 8.5"
 
-    show_plan "$comps"
+    show_plan "$comps" "$dbtype" "$dbver"
     confirm '确认开始执行？' || { log_info '已取消'; exit 0; }
     # 仅安装流程允许改写系统软件源；vhost/https/check/status 均保持只读
     WS_APPLY_MIRROR=1
@@ -481,6 +672,7 @@ do_install() {
 
     ws_summary
     [[ $DRY_RUN -eq 1 ]] && log_warn '本次为 dry-run，未做任何实际变更'
+    return 0                       # 避免最后一条 [[ ]] 返回 1 让脚本整体退出码变成失败
 }
 
 do_status() {
@@ -515,6 +707,11 @@ do_status() {
 # ---------------------------------------------------------------------------
 # dispatch（顶层不要用 local，bash 会直接报语法错误）
 # ---------------------------------------------------------------------------
+# 非安装动作先校验参数关系；menu 的选项此时还没填完，留到 do_install 再校验
+case $ACTION in
+    vhost|https|renew) validate_option_relations ;;
+esac
+
 case $ACTION in
     status)
         do_status ;;

@@ -13,7 +13,8 @@
 - **缓存与扩展**：opcache / apcu / redis / memcached，以及 11 项常用 PHP 扩展
 - **站点**：独立 PHP-FPM pool、fastcgi 片段、纯静态站点、HTTP→HTTPS 跳转、独立日志
 - **HTTPS**：acme.sh 签发（webroot / standalone / DNS-01 泛域名）、部署、每日自动续期、续期失败告警（企微/钉钉/飞书/Slack webhook 或邮件）
-- **国内镜像加速**：可选、**默认完全关闭**，逐 URL 探活择优，失败自动回落官方上游
+- **网络环境前置**：交互流程第 1 步直接选「国内 / 国际」，决定全部下载与仓库来源；默认关闭镜像，逐 URL 探活择优，失败自动回落官方上游
+- **选项关系校验**：互斥（MariaDB / MySQL）、依赖（站点与 HTTPS 需要 Nginx、泛域名需要 DNS-01）在动系统之前就拦下，菜单自动补齐依赖组件
 - **不覆盖用户配置**：托管标记 + 时间戳备份 + `nginx -t` / `php-fpm -t` 校验通过才 reload + 按阶段回滚
 - **可观测**：全量日志、`status` 只读视图、`--dry-run` 预演、`--debug`
 
@@ -37,7 +38,7 @@
 - systemd（无 systemd 时自动续期改用 cron 兜底）
 - root 权限（`sudo bash webstack.sh ...`）：交互菜单与 `install` 动作在**最开始**就检查 root，非 root 会直接提示改用 sudo；`status` / `check` / `--list-versions` 等只读动作无需 root
 - **必须用 `bash` 执行，不要用 `sh`**：`sh webstack.sh` 会绕过 shebang，交给 `/bin/sh`（多数发行版是 dash），而脚本使用了 `[[ ]]`、数组、进程替换 `< <(...)` 等 bash 特性，会报 `syntax error near unexpected token '<'`。脚本已内置解释器守卫 —— 被 `sh` 调用时会自动用 `bash` 重新执行同一脚本与参数；若切换失败会打印明确原因。
-- bash 4+、curl、tar、openssl、gpg；能访问软件源与上游下载站（国内机器建议开 `--mirror cn`）
+- bash 4+、curl、tar、openssl、gpg；能访问软件源与上游下载站（国内机器在交互第 1 步选「国内」，命令行用 `--mirror cn`）
 
 ---
 
@@ -76,7 +77,8 @@ sed -i 's/\r$//' webstack.sh lib/*.sh tools/*.sh
 
 ```bash
 # 交互式菜单（第一次使用推荐，需 sudo）
-# 选了 5/6 必须填域名；输入 q 可跳过站点/HTTPS，之后用 vhost / https 动作补
+# 第 1 步选网络环境（1 国内 / 2 国际），第 2 步选组件
+# 3 与 4 互斥；选 5/6 自动补齐 Nginx；选 5/6 需填域名，输入 q 可跳过站点/HTTPS
 sudo bash webstack.sh
 
 # 只装 Nginx，指定版本
@@ -103,7 +105,28 @@ sudo bash webstack.sh status
 sudo bash webstack.sh backup
 ```
 
-## 国内镜像（可选，默认关闭）
+## 选项之间的逻辑关系
+
+菜单与命令行共用同一套校验：冲突在**安装任何组件之前**报错，依赖在菜单里自动补齐并明确提示。
+
+| 关系 | 选项 | 行为 |
+|---|---|---|
+| 互斥 | `3 MariaDB` / `4 MySQL` | 共用 3306 端口与数据目录，只能二选一；菜单里同时输入会原地重问，命令行 `--with mysql,mariadb` 直接报错 |
+| 互斥 | `--no-php` / `--php-pool yes` | 纯静态站点不能同时创建独立 PHP-FPM pool |
+| 隐含 | `6 HTTPS` → `5 建站` | 选 6 自动带上建站，并要求填域名（输入 `q` 可跳过，只装组件） |
+| 依赖 | `5` / `6` → `1 Nginx` | 菜单自动补齐 Nginx；命令行请自行在 `--with` 里加 `nginx` |
+| 依赖 | `--db TYPE` ↔ `--with` 数据库 | 必须一致；未写 `--db` 时按组件自动推断，避免 `--with mysql` 误用 MariaDB 版本清单 |
+| 依赖 | `--wildcard` → `--issue-mode dns` + `--dns-plugin` | 泛域名证书只能走 DNS-01，且需事先 `export` 对应 API 凭据 |
+| 依赖 | `--dns-plugin` → `--issue-mode dns` | 给了插件却不是 dns 模式会直接报错 |
+| 覆盖 | `--all` 与 `--with` | `--all` 覆盖 `--with` 的组件清单（给出告警） |
+| 冗余 | `--php-cache` / `--php-ext` / `--php-pool` 但没装 PHP | 只告警不阻断；未选 PHP 的站点按纯静态创建 |
+| 冗余 | `--hsts` / `--no-www` / `--email` 等但没启用 HTTPS | 只告警，本次不生效 |
+
+菜单的「网络环境」是流程第 1 步，与组件清单完全解耦：选「国内」= 启用镜像加速，选「国际」= 直连官方上游。命令行等价参数是 `--mirror cn` / `--no-mirror`；菜单选择会在安装时持久化，下次默认沿用上次选择。
+
+## 国内镜像（交互第 1 步选择，命令行默认关闭）
+
+不带参数进入交互菜单时，**第 1 步**就会问「1 国内 / 2 国际」，不再作为组件选项出现。命令行模式不额外提问，用下面的开关控制：
 
 ```bash
 sudo bash webstack.sh --mirror cn install --all        # 本次及以后都启用（档位持久化）
@@ -175,7 +198,7 @@ sudo bash webstack.sh --config /path/to/versions.local.conf install --all
 
 | 级别 | 项 |
 |---|---|
-| **High** | 已在真实 Linux 主机上验证过 `bash` 启动、配置加载与交互菜单（2026-11-10）；开发机为 Windows 且沙箱不允许启动子 shell，因此**全量 `bash -n` 与完整安装流程尚未由作者跑完**。请务必按「快速开始」第 1～3 步依次自检，再上预发布机。 |
+| **High** | 已在真实 Linux 主机上验证过 `bash` 启动、配置加载与交互菜单（2026-11-10）；开发机为 Windows 且沙箱不允许启动子 shell，因此**全量 `bash -n` 与完整安装流程尚未由作者跑完**。2026-11-10 后续又调整了菜单（网络环境前置、选项关系、IFS 修复），这部分同样待在服务器复验。请务必按「快速开始」第 1～3 步依次自检，再上预发布机。 |
 | **Mid** | sury / ondrej / remi / repo.mysql.com 的 URL 与包名随发行版变化；脚本逐包探测，缺包告警跳过。MySQL 9.7 仓库在部分发行版尚未提供，建议用 8.4。 |
 | **Mid** | acme.sh tarball 默认拉 GitHub，国内不通时开 `--mirror cn`（Gitee 镜像）或设置 `ACME_TARBALL_URL`；首次签发前确认 DNS 已指向本机、80 端口未被占用。 |
 | **Low** | `--force` 会覆盖无托管标记的用户配置（仍先备份）；`http2 on;` 要求 Nginx ≥ 1.25.1，清单内版本均满足。 |
