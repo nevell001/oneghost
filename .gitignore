@@ -17,6 +17,7 @@ state/
 *.orig
 *.webstack-orig
 *.webstack.dist
+.run/
 
 # ===== 打包产物（Release 里提供，不进仓库）=====
 *.zip

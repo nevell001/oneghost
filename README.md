@@ -20,6 +20,7 @@
 - **网络环境前置**：阶段 1 最后一项选「国内 / 国际」，决定全部下载与仓库来源；默认关闭镜像，逐 URL 探活择优，失败自动回落官方上游
 - **选项关系校验**：互斥（MariaDB / MySQL）、依赖（站点与 HTTPS 需要 Nginx、泛域名需要 DNS-01）在动系统之前就拦下，向导自动补齐依赖组件并在清单里标注
 - **不覆盖用户配置**：托管标记 + 时间戳备份 + `nginx -t` / `php-fpm -t` 校验通过才 reload + 按阶段回滚
+- **依赖分级治理**：必需 / 仅编译 Nginx 需要 / 可选三档，装不上时可选项只告警不中止；包名按发行版多候选回落（`pkgconfig → pkgconf-pkg-config`、`pcre2-devel → pcre-devel`），先整批再逐个降级；失败时把 **dnf/apt 的真实报错**回显到终端并给出下一步，而不是只丢一句「退出码 1」
 - **可观测**：全量日志、`status` 只读视图、`--dry-run` 预演、`--debug`
 
 ## 版本基线
@@ -52,9 +53,10 @@
 # 0) 上传整个目录到服务器（保持 *.sh 为 LF 行尾）
 scp -r webstack/ root@server:/opt/
 
-# 1) 语法自检 —— 上生产前务必在目标机跑一次
+# 1) 语法自检 + 依赖层离线回归 —— 上生产前务必在目标机跑一次
 cd /opt/webstack
 bash -n webstack.sh && for f in lib/*.sh tools/*.sh; do bash -n "$f"; done
+bash tests/test-deps-offline.sh        # 16 项断言，不需要 root、不联网
 
 # 2) 只读环境体检（无需 root；打印阶段 0 报告，零变更）
 bash webstack.sh preflight
@@ -73,7 +75,7 @@ sudo bash webstack.sh --mirror cn install --all \
 若上传后出现 `bash: ^M: bad interpreter` 之类报错，说明行尾被改成了 CRLF，执行：
 
 ```bash
-sed -i 's/\r$//' webstack.sh lib/*.sh tools/*.sh
+sed -i 's/\r$//' webstack.sh lib/*.sh tools/*.sh tests/*.sh
 ```
 
 仓库内的 `.gitattributes` 已强制 `*.sh` 使用 LF，正常 `git clone` 不会遇到此问题。
@@ -191,6 +193,8 @@ lib/
   notify.sh                 告警推送（12 小时节流）
 tools/
   renew-all.sh              每日续期任务（flock 防并发 + 双层失败判定）
+tests/
+  test-deps-offline.sh      依赖层离线回归（桩模拟 RHEL，16 项断言，不需要 root）
 templates/                  13 个配置模板：nginx 主配置、systemd unit、HTTP/HTTPS vhost、
                             SSL 参数、ACME 片段、FPM pool、PHP ini、DB 调优、续期 service
 ```
@@ -225,11 +229,27 @@ sudo bash webstack.sh --config /path/to/versions.local.conf install --all
 
 > ⚠️ `notify.conf` 里的 webhook 地址属于凭据，**不要提交到公开仓库**；`.gitignore` 已排除 `*.local.conf`。
 
+## 依赖与软件源排错
+
+清单确认后，脚本才会安装编译依赖。依赖分三档：**必需**（`curl tar gzip make gcc` + C 库头文件）、**仅编译 Nginx 需要**（`pcre2-devel zlib-devel openssl-devel` / `libpcre2-dev zlib1g-dev libssl-dev`）、**可选**（`socat cronie gnupg2 wget pkgconf-pkg-config openssl`）。可选项装不上只告警，不会中止。
+
+装不上时终端会直接给出 dnf/apt 的原始报错末 12 行 + 按发行版定制的处理建议。常见情形：
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| `No match for argument: pkgconfig` / `Unable to find a match: pkgconfig` | RHEL 系 `pkgconfig` 是 `pkgconf-pkg-config` 的*虚拟提供*，不是真实包名 | 新版已自动按 `--whatprovides` 识别并提供 `pkgconf-pkg-config` 候选；老版手工 `sudo dnf install -y pkgconf-pkg-config` |
+| `Unable to find a match: <任意包>` | 仓库未启用 / 未注册 / 元数据为空 | `sudo dnf repolist --all`；RHEL 订阅版 `sudo subscription-manager register --auto-attach`；`apt` 系 `sudo apt-get update` |
+| 开了国内镜像后所有仓库都 404 | 系统源被改到了与发行版不匹配的镜像 | 加 `--no-mirror` 重跑（脚本本身失败会自动还原 `*.webstack-orig`） |
+| `缺少编译头文件（zlib openssl pcre）` | 只装了运行时包，没装 `-devel` | `sudo dnf install -y zlib-devel openssl-devel pcre2-devel`（Debian：`zlib1g-dev libssl-dev libpcre2-dev`） |
+| 阶段 0 报 `未检测到启用的软件仓库` | 体检阶段就发现装不了包 | 先修好仓库再跑向导，避免填完整套菜单才失败 |
+
+阶段 0 的只读体检也会报告「软件仓库」这一项，属于**提前告知**：那时不会装任何东西。
+
 ## 已知限制 / 上生产前必读
 
 | 级别 | 项 |
 |---|---|
-| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-10 又在开发机用 bash 5.3 跑通**全量 `bash -n`**（主入口 + 全部 12 个 lib/tools 脚本）、`--help` / `--list-versions` / `preflight` 实跑，并用离线驱动模拟了 9 组启动流程（阶段 0 阻断与通过、阶段 1 改路径、阶段 2 数据库灰显拒绝 / `7` 解锁 / `u` 撤销 / `c` 清空、阶段 3 返回修改与确认、各阶段 `q`/`n` 取消、`-y` 非交互），顺序与清单均符合预期。**但完整安装流程（编译 Nginx / 装包 / 签发证书）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
+| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-10 又在开发机用 bash 5.3 跑通**全量 `bash -n`**（主入口 + 全部 12 个 lib/tools 脚本）、`--help` / `--list-versions` / `preflight` 实跑，并用离线驱动模拟了 9 组启动流程（阶段 0 阻断与通过、阶段 1 改路径、阶段 2 数据库灰显拒绝 / `7` 解锁 / `u` 撤销 / `c` 清空、阶段 3 返回修改与确认、各阶段 `q`/`n` 取消、`-y` 非交互）与 6 组依赖安装场景（虚拟包名识别、候选包名回落、必需依赖失败中止、可选依赖失败不中止）。**但完整安装流程（编译 Nginx / 装包 / 签发证书）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
 | **Mid** | sury / ondrej / remi / repo.mysql.com 的 URL 与包名随发行版变化；脚本逐包探测，缺包告警跳过。MySQL 9.7 仓库在部分发行版尚未提供，建议用 8.4。 |
 | **Mid** | acme.sh tarball 默认拉 GitHub，国内不通时开 `--mirror cn`（Gitee 镜像）或设置 `ACME_TARBALL_URL`；首次签发前确认 DNS 已指向本机、80 端口未被占用。 |
 | **Low** | `--force` 会覆盖无托管标记的用户配置（仍先备份）；`http2 on;` 要求 Nginx ≥ 1.25.1，清单内版本均满足。 |

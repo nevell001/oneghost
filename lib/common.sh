@@ -75,6 +75,11 @@ log_debug() { [[ ${LOG_LEVEL:-INFO} == DEBUG ]] && log_raw DEBUG "$@"; return 0;
 
 die() {
     log_error "$*"
+    die_finish
+}
+
+# die 的收尾段：单独拆出来，便于「先报原因、再附真实输出、最后统一收尾」
+die_finish() {
     # 启动阶段（配置/模块加载、日志初始化）与执行阶段必须分开提示：
     # 前者没有日志可查、也没有"已完成的步骤"，混在一起会误导排查方向。
     if [[ -n ${WS_LOG:-} && ${WS_LOG:-} != /dev/null && -f ${WS_LOG:-} ]]; then
@@ -118,14 +123,52 @@ ws_cancel() {
 # 内部约定：USR1 只用于「子 shell 内取消 → 顶层同步退出」，不承载其它语义。
 trap 'exit 130' USR1
 
-# 包装外部命令：完整输出写日志，失败即中止
+# ---------------------------------------------------------------------------
+# 命令捕获：完整输出仍写日志，但失败时把末尾若干行回显到终端
+# ---------------------------------------------------------------------------
+# 只写日志不显示的话，用户只能看到「命令失败（退出码 1）」——既不知道是包名
+# 不存在、仓库不可达，还是 GPG/网络问题。这类不可诊断的失败是最难自助排查的。
+WS_CMD_TAIL=''
+_ws_run_capture() {
+    local tmp rc
+    WS_CMD_TAIL=''
+    tmp=$(mktemp "${TMPDIR:-/tmp}/webstack-cmd.XXXXXX" 2>/dev/null) || tmp=''
+    if [[ -z $tmp ]]; then          # 连临时文件都建不了：退化为只写日志
+        "$@" >>"$WS_LOG" 2>&1
+        return $?
+    fi
+    "$@" >"$tmp" 2>&1
+    rc=$?
+    [[ -n ${WS_LOG:-} ]] && cat "$tmp" >>"$WS_LOG" 2>/dev/null
+    if (( rc != 0 )); then
+        WS_CMD_TAIL=$(tail -n 12 -- "$tmp" 2>/dev/null || printf '')
+    fi
+    rm -f -- "$tmp" 2>/dev/null || true
+    return $rc
+}
+
+# 把捕获到的失败输出打到 stderr（与 [FAIL] 前缀对齐，便于直接复制去搜）
+# 用法：ws_show_cmd_tail [文本]；省略参数时用最近一次捕获的 WS_CMD_TAIL
+ws_show_cmd_tail() {
+    local text=${1:-${WS_CMD_TAIL:-}}
+    [[ -n ${text:-} ]] || return 0
+    local line n=0
+    while IFS= read -r line; do n=$((n + 1)); done <<< "$text"
+    printf '       真实输出（末尾 %d 行）：\n' "$n" >&2
+    while IFS= read -r line; do printf '         %s\n' "$line" >&2; done <<< "$text"
+    return 0
+}
+
+# 包装外部命令：完整输出写日志，失败即中止（并回显真实报错）
 run() {
     log_info "执行: $*"
     if [[ $DRY_RUN -eq 1 ]]; then log_info "[dry-run] 跳过"; return 0; fi
-    "$@" >>"$WS_LOG" 2>&1
-    local rc=$?
-    (( rc == 0 )) || die "命令失败（退出码 $rc）：$*"
-    return 0
+    local rc=0
+    _ws_run_capture "$@" || rc=$?
+    (( rc == 0 )) && return 0
+    log_error "命令失败（退出码 $rc）：$*"
+    ws_show_cmd_tail
+    die_finish
 }
 
 # 同上，但失败只返回非 0，用于探测类命令
@@ -167,9 +210,13 @@ has_systemd() {
 }
 
 pkg_installed() {
+    local p=$1
     case $PKG_MGR in
-        apt) dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'ok installed' ;;
-        dnf|yum) rpm -q "$1" >/dev/null 2>&1 ;;
+        apt) dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'ok installed' ;;
+        # RHEL 系有大量「虚拟提供」包名：pkgconfig ← pkgconf-pkg-config，
+        # mysql-server ← mysql-community-server。只查 rpm -q 会永远判定缺失，
+        # 于是每次安装都在「安装一个其实已经装好的包」，还容易整批失败。
+        dnf|yum) rpm -q --whatprovides "$p" >/dev/null 2>&1 || rpm -q "$p" >/dev/null 2>&1 ;;
         *) return 1 ;;
     esac
 }
@@ -182,16 +229,29 @@ apt_update_once() {
     APT_UPDATED=1
 }
 
+# 真正的安装动作（不做诊断、不 die）：供捕获式调用复用
+pkg_install_raw() {
+    case $PKG_MGR in
+        apt) env DEBIAN_FRONTEND=noninteractive \
+                 apt-get install -y --no-install-recommends "$@" ;;
+        dnf) dnf install -y "$@" ;;
+        yum) yum install -y "$@" ;;
+        *)   return 1 ;;
+    esac
+}
+
+# 整批安装：调用方已自行决定这是「必须成功」的动作，失败即中止
 pkg_install() {
     local pkgs=("$@")
     ((${#pkgs[@]} == 0)) && return 0
     [[ $DRY_RUN -eq 1 ]] && { log_info "[dry-run] 将安装: ${pkgs[*]}"; return 0; }
-    case $PKG_MGR in
-        apt) apt_update_once; run env DEBIAN_FRONTEND=noninteractive \
-                 apt-get install -y --no-install-recommends "${pkgs[@]}" ;;
-        dnf) run dnf install -y "${pkgs[@]}" ;;
-        yum) run yum install -y "${pkgs[@]}" ;;
-    esac
+    [[ $PKG_MGR == apt ]] && apt_update_once
+    local rc=0
+    _ws_run_capture pkg_install_raw "${pkgs[@]}" || rc=$?
+    (( rc == 0 )) && return 0
+    log_error "软件包安装失败（退出码 $rc）：${pkgs[*]}"
+    ws_show_cmd_tail
+    die_finish
 }
 
 # 包是否可安装（不同发行版包名有差异，缺哪个跳哪个，不让整批失败）
@@ -204,24 +264,233 @@ pkg_available() {
     esac
 }
 
+# ---------------------------------------------------------------------------
+# 逻辑依赖：把「用途」和「包名」解耦
+# ---------------------------------------------------------------------------
+# 同一用途在各发行版/各版本里包名并不一致（pkgconfig / pkgconf-pkg-config、
+# pcre2-devel / pcre-devel、cronie / cron）。按逻辑名声明需求，再逐个候选尝试，
+# 才能既不漏装，也不因为一个名字不适用就把整批安装拖死。
+pkg_candidates() {
+    local logical=$1
+    local IFS=$' \t\n'
+    case $PKG_MGR in
+        apt) case $logical in
+                 pkgconfig)  printf 'pkg-config' ;;
+                 pcre-devel) printf 'libpcre2-dev' ;;
+                 zlib-devel) printf 'zlib1g-dev' ;;
+                 ssl-devel)  printf 'libssl-dev' ;;
+                 cron)       printf 'cron' ;;
+                 *)          printf '%s' "$logical" ;;
+             esac ;;
+        *)   case $logical in
+                 pkgconfig)  printf 'pkgconf-pkg-config pkgconf pkgconfig' ;;
+                 pcre-devel) printf 'pcre2-devel pcre-devel' ;;
+                 zlib-devel) printf 'zlib-devel' ;;
+                 ssl-devel)  printf 'openssl-devel' ;;
+                 cron)       printf 'cronie cron' ;;
+                 *)          printf '%s' "$logical" ;;
+             esac ;;
+    esac
+}
+
+# 逻辑依赖是否已满足：先看包（含虚拟提供），再看可执行文件/头文件
+dep_satisfied() {
+    local logical=$1 cand
+    local IFS=$' \t\n'
+    for cand in $(pkg_candidates "$logical"); do
+        pkg_installed "$cand" && return 0
+    done
+    case $logical in
+        curl|wget|tar|gzip|make|gcc|socat) command -v "$logical" >/dev/null 2>&1 ;;
+        openssl)    command -v openssl >/dev/null 2>&1 || [[ -f /usr/include/openssl/ssl.h ]] ;;
+        pkgconfig)  command -v pkg-config >/dev/null 2>&1 ;;
+        cron)       command -v crond >/dev/null 2>&1 || command -v cron >/dev/null 2>&1 ;;
+        gnupg|gnupg2) command -v gpg >/dev/null 2>&1 ;;
+        pcre-devel) [[ -f /usr/include/pcre2.h || -f /usr/include/pcre.h ]] ;;
+        zlib-devel) [[ -f /usr/include/zlib.h ]] ;;
+        ssl-devel)  [[ -f /usr/include/openssl/ssl.h ]] ;;
+        *) return 1 ;;
+    esac
+}
+
+# 装一个逻辑依赖：候选名逐个试，任一成功即算通过；失败不 die，交给调用方分级
+pkg_install_one() {
+    local logical=$1 cand rc
+    local IFS=$' \t\n'
+    [[ $DRY_RUN -eq 1 ]] && { log_info "[dry-run] 将安装: $logical"; return 0; }
+    [[ $PKG_MGR == apt ]] && apt_update_once
+    for cand in $(pkg_candidates "$logical"); do
+        rc=0
+        _ws_run_capture pkg_install_raw "$cand" || rc=$?
+        if (( rc == 0 )); then
+            log_info "依赖就绪：$logical（包 $cand）"
+            return 0
+        fi
+        log_debug "$logical 的候选包 $cand 安装失败，尝试下一个候选"
+    done
+    log_debug "依赖 $logical 的所有候选包均安装失败"
+    return 1
+}
+
 need_cmd() { command -v "$1" >/dev/null 2>&1 || die "缺少必需命令：$1（请先安装或检查 PATH）"; }
 
-ensure_base_deps() {
-    local deps=() d missing=()
+# 依赖规格：<逻辑名> <等级>，等级 req=必需 / build=仅编译 Nginx 需要 / opt=可选
+_ws_dep_spec() {
     case $PKG_MGR in
-        apt) deps=(curl wget ca-certificates gnupg tar gzip make gcc libc6-dev libpcre2-dev \
-                   zlib1g-dev libssl-dev pkg-config cron socat openssl) ;;
-        *)   deps=(curl wget ca-certificates gnupg2 tar gzip make gcc pcre2-devel \
-                   zlib-devel openssl-devel pkgconfig cronie socat openssl) ;;
+        apt) printf '%s\n' \
+            'curl req' 'ca-certificates req' 'tar req' 'gzip req' 'make req' 'gcc req' 'libc6-dev req' \
+            'pcre-devel build' 'zlib-devel build' 'ssl-devel build' \
+            'openssl opt' 'socat opt' 'cron opt' 'gnupg opt' 'wget opt' 'pkgconfig opt' ;;
+        *)   printf '%s\n' \
+            'curl req' 'ca-certificates req' 'tar req' 'gzip req' 'make req' 'gcc req' 'glibc-devel req' \
+            'pcre-devel build' 'zlib-devel build' 'ssl-devel build' \
+            'openssl opt' 'socat opt' 'cron opt' 'gnupg2 opt' 'wget opt' 'pkgconfig opt' ;;
     esac
-    for d in "${deps[@]}"; do pkg_installed "$d" || missing+=("$d"); done
-    if ((${#missing[@]} > 0)); then
-        log_step "安装基础/编译依赖：${missing[*]}"
-        pkg_install "${missing[@]}"
-    else
-        log_info "基础依赖已齐备，跳过"
+}
+
+# 必需依赖装不上：把真实报错、可能原因、下一步一次给全，别只丢一句「失败」
+_deps_fail_exit() {
+    local label=$1 tail=${2:-}
+    shift
+    (( $# > 0 )) && shift
+    log_error "必需依赖安装失败（$label）：$*"
+    ws_show_cmd_tail "$tail"
+    log_error '可能原因与处理：'
+    case $PKG_MGR in
+        dnf|yum)
+            log_error '  1) 软件仓库未启用 / 不可达：sudo dnf repolist --all 查看；必要时 sudo dnf config-manager --set-enabled <repo>'
+            log_error '  2) 包名不适用于当前系统版本：sudo dnf search <关键字> 确认真实包名后再装'
+            log_error '  3) 订阅型 RHEL 未注册：sudo subscription-manager status；注册后 sudo dnf makecache' ;;
+        apt)
+            log_error '  1) 索引过期 / 仓库不可达：sudo apt-get update 后重试'
+            log_error '  2) 包名不适用于当前系统版本：apt-cache search <关键字> 确认真实包名后再装' ;;
+    esac
+    if [[ ${MIRROR_PROFILE:-off} != off && ${MIRROR_OS_REPOS:-yes} == yes ]]; then
+        log_error "  4) 本次启用了国内镜像（档位 ${MIRROR_PROFILE}）：可用 --no-mirror 重跑，排除改源导致的仓库不可达"
     fi
-    for d in curl tar make gcc openssl; do need_cmd "$d"; done
+    # 按报错特征给定向提示，比通用清单有用得多
+    if [[ -n $tail ]]; then
+        local pkgmgr=${PKG_MGR:-dnf}
+        if printf '%s' "$tail" | grep -qiE 'conflict|Transaction check|nothing provides'; then
+            log_error "  提示：输出里有依赖冲突 / 缺少提供者。可试 sudo $pkgmgr install -y --allowerasing <包>（会移除冲突包，执行前先确认没有关键业务依赖）"
+        fi
+        if printf '%s' "$tail" | grep -qiE 'GPG|signature|NOKEY'; then
+            log_error '  提示：GPG 签名校验失败。检查仓库密钥（rpm --import / apt-key）与系统时间是否正确'
+        fi
+        if printf '%s' "$tail" | grep -qiE 'Could not resolve host|Connection refused|timed out|Failed to download|Temporary failure'; then
+            log_error '  提示：网络不可达。检查 DNS / 出网策略与代理设置，或换镜像档位（--mirror cn / --no-mirror）后重试'
+        fi
+        if printf '%s' "$tail" | grep -qiE 'No space left|磁盘空间'; then
+            log_error '  提示：磁盘空间不足。清理后重试，编译 Nginx + 数据库建议 ≥2GB 可用'
+        fi
+    fi
+    log_error '手工装好上述包后重新运行同一命令即可，已完成的步骤会自动跳过。'
+    log_error '未安装任何组件、未创建站点、未写入 Nginx / PHP / 数据库配置'
+    die_finish
+}
+
+ensure_base_deps() {
+    local comps=${1:-} need_build=0 name kind miss_line=''
+    local miss_req=() miss_build=() miss_opt=() bad_req=() bad_build=() bad_opt=()
+    local batch=() cand fail_tail='' batch_tail=''
+
+    if [[ -z $comps ]] && declare -F opt >/dev/null 2>&1; then comps=$(opt components); fi
+    case " $comps " in *' nginx '*) need_build=1 ;; esac
+    # --all 时组件清单在计划阶段才展开，这里直接看开关，避免漏装编译依赖
+    if declare -F flag >/dev/null 2>&1 && flag all; then need_build=1; fi
+    if [[ -z $comps && -n ${DEFAULT_COMPONENTS:-} ]]; then
+        case " $DEFAULT_COMPONENTS " in *' nginx '*) need_build=1 ;; esac
+    fi
+
+    while read -r name kind; do
+        [[ -n ${name:-} ]] || continue
+        if [[ $kind == build ]] && (( need_build == 0 )); then continue; fi
+        dep_satisfied "$name" && continue
+        case $kind in
+            req)   miss_req+=("$name") ;;
+            build) miss_build+=("$name") ;;
+            *)     miss_opt+=("$name") ;;
+        esac
+    done < <(_ws_dep_spec)
+
+    if (( ${#miss_req[@]} + ${#miss_build[@]} + ${#miss_opt[@]} == 0 )); then
+        log_info '基础依赖已齐备，跳过安装'
+    else
+        miss_line="${miss_req[*]-} ${miss_build[*]-} ${miss_opt[*]-}"
+        miss_line=$(printf '%s' "$miss_line" | tr -s ' ' | sed -e 's/^ //' -e 's/ $//')
+        log_step "补齐依赖（必需 ${#miss_req[@]} / 编译 ${#miss_build[@]} / 可选 ${#miss_opt[@]}）：$miss_line"
+        if [[ $DRY_RUN -eq 1 ]]; then
+            log_info "[dry-run] 跳过依赖安装"
+        else
+            # 先整批一次事务装（最快，也让包管理器自己解依赖）；失败再逐个降级，
+            # 避免「一个包名不适用」把整批 17 个包全部拖下水。
+            for name in "${miss_req[@]-}" "${miss_build[@]-}" "${miss_opt[@]-}"; do
+                [[ -n $name ]] || continue
+                cand=$(pkg_candidates "$name" | awk '{print $1}')
+                [[ -n $cand ]] && batch+=("$cand")
+            done
+            if ((${#batch[@]})); then
+                [[ $PKG_MGR == apt ]] && apt_update_once
+                log_info "整批尝试（一次事务）：${batch[*]}"
+                if ! _ws_run_capture pkg_install_raw "${batch[@]}"; then
+                    batch_tail=${WS_CMD_TAIL:-}
+                    log_warn '整批安装未成功，改为逐个安装并按等级判定'
+                fi
+            fi
+            # 逐个兜底：已装上的会直接跳过，只重试真正没装上的。
+            # 失败瞬间就把报错存住 —— 后续成功的安装会把 WS_CMD_TAIL 清空。
+            for name in "${miss_req[@]-}"; do
+                [[ -n $name ]] || continue
+                dep_satisfied "$name" && continue
+                if ! pkg_install_one "$name"; then
+                    bad_req+=("$name"); [[ -z $fail_tail && -n ${WS_CMD_TAIL:-} ]] && fail_tail=$WS_CMD_TAIL
+                fi
+            done
+            for name in "${miss_build[@]-}"; do
+                [[ -n $name ]] || continue
+                dep_satisfied "$name" && continue
+                if ! pkg_install_one "$name"; then
+                    bad_build+=("$name"); [[ -z $fail_tail && -n ${WS_CMD_TAIL:-} ]] && fail_tail=$WS_CMD_TAIL
+                fi
+            done
+            for name in "${miss_opt[@]-}"; do
+                [[ -n $name ]] || continue
+                dep_satisfied "$name" && continue
+                if ! pkg_install_one "$name"; then
+                    bad_opt+=("$name"); [[ -z $fail_tail && -n ${WS_CMD_TAIL:-} ]] && fail_tail=$WS_CMD_TAIL
+                fi
+            done
+        fi
+    fi
+
+    if (( ${#bad_opt[@]} > 0 )); then
+        log_warn "可选依赖未装上（不影响主流程，相关功能降级）：${bad_opt[*]}"
+        ws_show_cmd_tail "${fail_tail:-$batch_tail}"
+    fi
+    if (( ${#bad_build[@]} > 0 )); then
+        _deps_fail_exit '编译 Nginx 所需的开发库缺失' "${fail_tail:-$batch_tail}" "${bad_build[@]}"
+    fi
+    if (( ${#bad_req[@]} > 0 )); then
+        _deps_fail_exit '基础依赖缺失' "${fail_tail:-$batch_tail}" "${bad_req[@]}"
+    fi
+
+    # 最后用「命令是否存在」复核一遍：包装上了但二进制没落到 PATH 的情况也拦一下
+    local c
+    for c in curl tar make gcc; do need_cmd "$c"; done
+    # 编译 Nginx 需要头文件；缺了会在 ./configure 阶段才报错，这里提前给出确切修法
+    if (( need_build == 1 )) && [[ $DRY_RUN -eq 0 ]]; then
+        local hdr_bad=''
+        [[ -f /usr/include/zlib.h ]] || hdr_bad="$hdr_bad zlib"
+        [[ -f /usr/include/openssl/ssl.h ]] || hdr_bad="$hdr_bad openssl"
+        { [[ -f /usr/include/pcre2.h || -f /usr/include/pcre.h ]]; } || hdr_bad="$hdr_bad pcre"
+        if [[ -n $hdr_bad ]]; then
+            log_warn "缺少编译头文件（${hdr_bad# }）：Nginx ./configure 会失败"
+            case $PKG_MGR in
+                apt) log_warn "  建议手工安装：sudo apt-get install -y zlib1g-dev libssl-dev libpcre2-dev" ;;
+                *)   log_warn "  建议手工安装：sudo ${PKG_MGR} install -y zlib-devel openssl-devel pcre2-devel" ;;
+            esac
+        fi
+    fi
 }
 
 check_disk_space() {
@@ -554,10 +823,24 @@ ws_init() {
         . "$WS_LIB_DIR/mirror.sh" || die "加载模块失败：mirror.sh（检查文件完整性、行尾是否为 LF、以及是否用 bash 执行）"
     fi
     WS_STARTED=1                 # 此后 die 才提示"可重复执行同一命令"
-    log_step "webstack 启动（PID $$，配置 $cfg）"
+    log_step "webstack 启动（PID $$，代码版本 $(ws_code_version)，配置 $cfg）"
     if [[ ${WS_DEFER_DIRS:-0} -eq 1 ]]; then
         log_info "日志/备份目录将在阶段 3 确认清单后创建：$LOG_DIR"
     fi
+}
+
+# 当前代码版本（短哈希）。服务器上最常见的一类误判是「其实在跑旧代码」，
+# 启动横幅带上版本号，比对一眼就知道有没有 git pull 到位。
+ws_code_version() {
+    local v='' dirty=''
+    if [[ -d $WS_ROOT/.git ]] && command -v git >/dev/null 2>&1; then
+        v=$(git -C "$WS_ROOT" rev-parse --short HEAD 2>/dev/null || printf '')
+        if [[ -n $v ]]; then
+            dirty=$(git -C "$WS_ROOT" status --porcelain 2>/dev/null | head -n 1)
+            [[ -n $dirty ]] && v="$v+改动未提交"
+        fi
+    fi
+    printf '%s' "${v:-未纳入 git（离线包）}"
 }
 
 ws_summary() {

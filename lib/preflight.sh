@@ -52,10 +52,43 @@ _ws_pkg_installed() {
     if command -v dpkg-query >/dev/null 2>&1; then
         dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'ok installed'
     elif command -v rpm >/dev/null 2>&1; then
-        rpm -q "$p" >/dev/null 2>&1
+        # --whatprovides 才能命中 RHEL 系的虚拟提供包名（如 pkgconfig）
+        rpm -q --whatprovides "$p" >/dev/null 2>&1 || rpm -q "$p" >/dev/null 2>&1
     else
         return 1
     fi
+}
+
+# 启用的软件仓库数量：为 0 时「清单确认后装依赖」必然失败，属于启动前就该知道的事。
+# 先读缓存（-C）避免体检阶段拉远端索引；读不到再放开，且都有超时兜底。
+# 注意：timeout 不可用 / 无法执行时必须回退到直接执行，否则会静默返回 0，
+# 把「探测失败」误报成「没有仓库」。
+_ws_tmo() {
+    local secs=$1; shift
+    if command -v timeout >/dev/null 2>&1; then timeout "$secs" "$@"; else "$@"; fi
+}
+
+_ws_repo_lines() {
+    local mgr=${WS_ENV_PKG_MGR:-unknown} out='' flags
+    case $mgr in
+        dnf|yum)
+            for flags in '-C' ''; do
+                out=$(_ws_tmo 25 "$mgr" $flags -q repolist --enabled 2>/dev/null \
+                      | awk 'NF>2 && $1 != "repo"' || true)
+                [[ -n $out ]] && break
+            done ;;
+        apt)
+            out=$(grep -rhE '^[[:space:]]*deb(-src)?[[:space:]]' \
+                      /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null || true) ;;
+    esac
+    printf '%s' "$out"
+}
+
+_ws_repo_count() {
+    local n
+    n=$(_ws_repo_lines | grep -c . || true)
+    [[ ${n:-} =~ ^[0-9]+$ ]] || n=0
+    printf '%s' "$n"
 }
 
 # ---------------------------------------------------------------------------
@@ -197,7 +230,7 @@ ws_probe_env() {
 #   report-only preflight 动作：不要求 root、不暂停、不改变任何东西
 # ---------------------------------------------------------------------------
 preflight_check() {
-    local mode=${1:-normal} i nf nw ans osline identity notes=''
+    local mode=${1:-normal} i nf nw ans osline identity notes='' repos=0
     PF_FAIL_ITEM=();  PF_FAIL_REASON=();  PF_FAIL_FIX=()
     PF_WARN_ITEM=();  PF_WARN_REASON=();  PF_WARN_FIX=()
 
@@ -263,6 +296,13 @@ preflight_check() {
             '请确认是受支持的发行版且包管理器已安装；脚本不会在未知包管理器上猜测包名。'
     else
         pf_ok '包管理器' "$WS_ENV_PKG_MGR  /  init=$WS_ENV_INIT"
+        repos=$(_ws_repo_count)
+        if (( repos == 0 )); then
+            pf_warn '软件仓库' '未检测到启用的软件仓库（或元数据为空）' \
+                '清单确认后的依赖安装会失败：请先确认 dnf repolist 能看到仓库 / apt-get update 正常；RHEL 订阅版需 subscription-manager register --auto-attach，或在阶段 1 改用 --no-mirror 排除改源问题。'
+        else
+            pf_ok '软件仓库' "已启用 ${repos} 个仓库"
+        fi
     fi
     [[ $WS_ENV_INIT == 'systemd（运行中）' ]] || \
         pf_warn '初始化系统' "$WS_ENV_INIT" \

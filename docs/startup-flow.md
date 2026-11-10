@@ -49,12 +49,13 @@
 | 3 | 当前用户身份与权限 | `id -un` / `id -u` / `id -g` / `$EUID` / `sudo -n true` | 安装类动作要求 `EUID=0`；只读动作不要求 | 非 root 且动作需要 root → 前置 `require_root_or_exit` 直接 **FAIL**（退出码 1） |
 | 4 | 解释器 | `$BASH_VERSINFO` | 要求 bash ≥ 4.2 | 低于 → **FAIL** |
 | 5 | 包管理器 / init | `command -v apt-get/dnf/yum`、`/run/systemd/system` | 三者之一；`systemd（运行中）` 为佳 | 找不到包管理器 → **FAIL**；非运行中 systemd → WARN |
+| 5b | 软件仓库 | `dnf -C -q repolist --enabled`（30s 超时，先读缓存）／`apt` 统计 `deb` 行 | 启用仓库数 ≥1 | 为 0 → WARN（确认清单后装依赖会失败，提前告知） |
 | 6 | 目录写权限 | `[[ -w /etc ]]` / `[[ -w /usr/local ]]` | root 时两处都必须可写 | 任一不可写 → **FAIL** |
 | 7 | 磁盘空间 | `df -Pm /usr/local`（回落 `/`） | `<1024MB` → **FAIL**；`<2048MB` → WARN；默认建议 ≥2048MB | — |
 | 8 | 物理内存 | `/proc/meminfo` 的 `MemTotal` | `<1024MB` → WARN（建议把「编译并发数」设为 1）；读不到 → WARN | — |
 | 9 | 端口 80 / 443 | `ss -ltn`（回落 `netstat -ltn`） | 被占用 → WARN（HTTP-01 需要 80 端口） | — |
 | 10 | 核心命令 | `awk sed grep df id uname date cat tr sort head install cp mkdir chmod` | 全部必须存在 | 缺任一 → **FAIL** |
-| 11 | 编译依赖 | `curl wget make gcc openssl` | 允许缺失，确认清单后自动安装 | 缺失 → WARN |
+| 11 | 编译依赖（二进制） | `command -v curl wget make gcc openssl` | 允许缺失，确认清单后自动安装 | 缺失 → WARN |
 | 12 | 已有软件冲突 | `dpkg-query` / `rpm -q`、`-x ${NGINX_PREFIX}/sbin/nginx`、面板目录 | 发行版 nginx 包 + 无源码版 Nginx → **FAIL**；已装数据库 / Apache / 宝塔面板 → WARN | — |
 | 13 | 系统时钟 | `timedatectl` 的 `synchronized` | `yes` → OK；`no` / 无 `timedatectl` → WARN | — |
 
@@ -221,6 +222,43 @@ y 确认安装 / e 返回阶段 2 修改 / n 或 q 取消 [n]
 
 ---
 
+## 阶段 4：确认后的依赖准备（唯一会装系统包的前置动作）
+
+确认清单之后、安装组件之前，`check_prerequisites` 做三件事：解析镜像档位（`mirror_init`）→ 按需改写系统软件源 → `ensure_base_deps` 补齐编译依赖。
+
+### 依赖按「等级」区分，不搞一刀切
+
+| 等级 | 内容（RHEL 系 / Debian 系） | 装不上的后果 |
+|---|---|---|
+| 必需 `req` | `curl`、`ca-certificates`、`tar`、`gzip`、`make`、`gcc`、`glibc-devel` / `libc6-dev` | **中止**（exit 1），给出真实报错与处理建议 |
+| 编译 `build` | `pcre2-devel`、`zlib-devel`、`openssl-devel` / `libpcre2-dev`、`zlib1g-dev`、`libssl-dev`；**仅在本次要编译 Nginx 时才要求** | **中止**，并在提示里甩出 `dnf install -y zlib-devel openssl-devel pcre2-devel` 的现成命令 |
+| 可选 `opt` | `openssl`、`socat`、`cronie`/`cron`、`gnupg2`、`wget`、`pkgconf-pkg-config` | 只 WARN，主流程继续 |
+
+### 三个避免「无谓失败」的机制
+
+1. **虚拟包名识别**：RHEL 系的 `pkgconfig`、`mysql-server` 等只是*虚拟提供*，`rpm -q pkgconfig` 永远查不到。改用 `rpm -q --whatprovides` 先查提供者，已装就不再重复安装。
+2. **候选包名回落**：同一用途在各发行版包名不同，按逻辑名声明需求、逐个候选尝试 —— `pkgconfig → pkgconf-pkg-config / pkgconf / pkgconfig`、`pcre-devel → pcre2-devel / pcre-devel`、`cron → cronie / cron`。
+3. **整批失败即降级为逐个**：先按一次事务装（最快），失败则逐个重试并各自判定等级。一个包名不适用，不会把整批依赖一起拖死。
+
+### 失败提示文案（会带上真实报错）
+
+```
+[FAIL] 必需依赖安装失败（基础依赖缺失）：make gcc
+       真实输出（末尾 2 行）：
+         Error: Unable to find a match: make
+         Last metadata expiration check: 0:12:31 ago
+[FAIL] 可能原因与处理：
+[FAIL]   1) 软件仓库未启用 / 不可达：sudo dnf repolist --all 查看；必要时 sudo dnf config-manager --set-enabled <repo>
+[FAIL]   2) 包名不适用于当前系统版本：sudo dnf search <关键字> 确认真实包名后再装
+[FAIL]   3) 订阅型 RHEL 未注册：sudo subscription-manager status；注册后 sudo dnf makecache
+[FAIL] 手工装好上述包后重新运行同一命令即可，已完成的步骤会自动跳过。
+[FAIL] 未安装任何组件、未创建站点、未写入 Nginx / PHP / 数据库配置
+```
+
+> 之前这里只输出 `命令失败（退出码 1）：dnf install -y pkgconfig`，真实报错全被吞进日志。现在 `run` / `pkg_install` 都会捕获输出尾部（末尾 12 行）并回显；`die` 拆出 `die_finish`，顺序固定为「失败原因 → 真实输出 → 排查指引 → 日志路径」。
+
+---
+
 ## 取消操作矩阵
 
 | 场景 | 入口 | 结果 |
@@ -263,4 +301,5 @@ y 确认安装 / e 返回阶段 2 修改 / n 或 q 取消 [n]
 - 全量 `bash -n`（主入口 + 全部 `lib/*.sh` + `tools/*.sh`）、`--help`、`--list-versions` 通过。
 - `bash webstack.sh preflight` 在 Windows 开发机上按预期阻断（缺 `/etc/os-release` 与包管理器），退出码 3，输出原因/影响/建议。
 - 离线驱动模拟合规 Debian 12 / x86_64 主机，覆盖：阶段 0 阻断（i686 → 不进入阶段 1）、完整全套选择、数据库灰显拒绝 + `7` 解锁改选、`u` 撤销 / `c` 清空、阶段 1 逐项改路径、`q`/`n` 取消（各阶段均零安装）、阶段 3 `e` 返回修改后重新出清单、`-y` 非交互默认组合。
+- 依赖层用桩程序模拟 RHEL（`dnf` + `rpm`）验证：`pkgconfig` 经 `--whatprovides` 判为已装、`pcre2-devel` 缺失自动回落 `pcre-devel`、必需依赖失败带真实输出中止（exit 1）、可选依赖失败仅 WARN（exit 0）、`pkg_install` 严格失败回显报错。
 - 完整安装（编译 Nginx / 装包 / 签发证书）仍需在目标 Linux 主机复验。
