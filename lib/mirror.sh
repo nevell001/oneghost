@@ -331,8 +331,8 @@ mirror_restore_all() {
     case ${PKG_MGR:-} in
         apt) APT_UPDATED=0; apt-get update -qq >>"${WS_LOG:-/dev/null}" 2>&1 || \
                  log_warn '恢复后 apt 索引刷新失败，请手工执行 apt-get update' ;;
-        dnf|yum) "$PKG_MGR" makecache -y >>"${WS_LOG:-/dev/null}" 2>&1 || \
-                 log_warn "恢复后 $PKG_MGR makecache 失败，请手工处理" ;;
+        dnf|yum) "${PKG_MGR:-}" makecache -y >>"${WS_LOG:-/dev/null}" 2>&1 || \
+                 log_warn "恢复后 ${PKG_MGR:-} makecache 失败，请手工处理" ;;
     esac
     return 0
 }
@@ -346,7 +346,7 @@ mirror_verify_repos() {
             apt-get update -qq >>"${WS_LOG:-/dev/null}" 2>&1 || ok=0
             ;;
         dnf|yum)
-            "$PKG_MGR" makecache -y >>"${WS_LOG:-/dev/null}" 2>&1 || ok=0
+            "${PKG_MGR:-}" makecache -y >>"${WS_LOG:-/dev/null}" 2>&1 || ok=0
             ;;
         *) return 0 ;;
     esac

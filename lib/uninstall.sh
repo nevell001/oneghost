@@ -584,7 +584,7 @@ un_pkg_remove() {
     fi
     log_info "卸载软件包：${avail[*]}（$desc）"
     case ${PKG_MGR:-} in
-        dnf|yum) _ws_run_capture "$PKG_MGR" remove -y "${avail[@]}" || rc=$? ;;
+        dnf|yum) _ws_run_capture "${PKG_MGR:-}" remove -y "${avail[@]}" || rc=$? ;;
         apt)     _ws_run_capture env DEBIAN_FRONTEND=noninteractive apt-get remove -y "${avail[@]}" || rc=$? ;;
         *)       log_warn "未知包管理器（${PKG_MGR:-空}），请手工卸载：${avail[*]}"; return 1 ;;
     esac

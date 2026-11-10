@@ -215,7 +215,7 @@ db_mysql_repo_yum() {
     if [[ $owner == foreign ]]; then
         log_warn "检测到用户自建 MySQL 仓库：$file（不覆盖，只校验它能否提供 mysql-community-server）"
         DB_REPO_SOURCE='用户自建（脚本未改动）'
-        run_nofail "$PKG_MGR" -q makecache >/dev/null 2>&1 || log_warn '仓库缓存刷新失败，请手工执行 makecache'
+        run_nofail "${PKG_MGR:-}" -q makecache >/dev/null 2>&1 || log_warn '仓库缓存刷新失败，请手工执行 makecache'
         return 0
     fi
 
@@ -235,7 +235,7 @@ db_mysql_repo_yum() {
     fi
     db_mysql_repo_write "$ver" "$base" "$file"
     DB_REPO_SOURCE=$base
-    run_nofail "$PKG_MGR" -q makecache || log_warn '仓库缓存刷新失败，继续尝试安装（详见日志）'
+    run_nofail "${PKG_MGR:-}" -q makecache || log_warn '仓库缓存刷新失败，继续尝试安装（详见日志）'
 }
 
 db_pick_package() {
@@ -262,14 +262,14 @@ db_diag_missing_pkg() {
             log_error "  repo 文件：${DB_REPO_FILE:-（未设置）}"
             log_error "  源地址  ：${DB_REPO_SOURCE:-未知}"
             local repos
-            repos=$("$PKG_MGR" -q repolist --enabled 2>/dev/null | grep -iE 'mysql|mariadb' | head -n 8)
+            repos=$("${PKG_MGR:-}" -q repolist --enabled 2>/dev/null | grep -iE 'mysql|mariadb' | head -n 8)
             if [[ -n $repos ]]; then
                 while IFS= read -r line; do log_error "  已启用  ：$line"; done <<<"$repos"
             else
                 log_error '  已启用  ：没有任何 mysql / mariadb 仓库（repo 文件可能未生效）'
             fi
             local avail
-            avail=$("$PKG_MGR" -q --showduplicates list available 'mysql-community-server*' 2>&1 | tail -n 8)
+            avail=$("${PKG_MGR:-}" -q --showduplicates list available 'mysql-community-server*' 2>&1 | tail -n 8)
             if [[ -n $avail ]]; then
                 while IFS= read -r line; do log_error "  可见包  ：$line"; done <<<"$avail"
             else

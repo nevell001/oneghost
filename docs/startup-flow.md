@@ -466,6 +466,30 @@ www 记录不存在就只签主域名（CA 对每个 `-d` 单独做 HTTP-01，�
 
 **安全阈值**：路径必须是绝对路径、不含 `..` / 空白、不在禁止清单（`/`、`/usr/local`、`/etc/nginx`、`/var/lib` …）内、目录层级 ≥ 2 级；含 `--purge-*` 时即使 `-y` 也要现场输入 `yes`，要静默跳过必须同时给 `--force`。
 
+### 卸载也是「先探测再用」：`PKG_MGR` 必须就位
+
+线上（2026-11-10，Anolis 8.10）执行 `sudo bash webstack.sh uninstall --with all --purge-sites --purge-data`，
+刚打出启动信息就退出：
+
+```
+lib/common.sh: line 371: PKG_MGR: unbound variable
+```
+
+`PKG_MGR` / `OS_*` 只在 `detect_os()` 里赋值。`install`、`vhost`、`https`、`menu` 都会先经
+`check_prerequisites → detect_os` 走一遍，所以从没暴露；`uninstall`（以及 `status`、`backup`）直接进自己的流程，
+第一次 `pkg_installed` 就撞上 `set -u`。
+
+修法不是「在 `do_uninstall` 里补一句 `detect_os`」——那样只是把同一个坑留给下一个动作。三层一起收口：
+
+| 层 | 做法 |
+|---|---|
+| 变量 | `PKG_MGR` / `OS_ID` / `OS_VERSION_ID` / `OS_CODENAME` / `OS_MAJOR` / `OS_LIKE` / `OS_FAMILY` 在公共库里有空字符串默认值，永远不存在「未定义」 |
+| 函数 | `ensure_os()` 惰性探测：包相关函数（`pkg_installed` / `pkg_available` / `pkg_candidates` / `pkg_install*` / `_ws_dep_spec`）各自先自愈，探测不到包管理器就降级为「当作没装」，**不 die** |
+| 入口 | 参数解析完、动作分发前统一 `ensure_os`，任何动作进来时变量都是齐的；之后 `detect_os` 仍会把结果覆盖成精确值 |
+
+配套规矩：**可能为空的全局量一律写成 `${VAR:-}`**，`case $VAR in` 这种写法在 `set -u` 下等于埋雷；
+测试也不要整体桩掉 `pkg_installed` —— 老测试正是把这条路桩没了，才让线上第一次真调用就崩。
+
 ---
 
 ## 验证记录（2026-11-10，开发机 bash 5.3.15）
@@ -481,4 +505,5 @@ www 记录不存在就只签主域名（CA 对每个 `-d` 单独做 HTTP-01，�
 - 数据库单元层（`tests/test-db-unit-offline.sh`，35 项断言）：`text_has` 在长文本里不被 SIGPIPE 误判；单元探测按安装类型排候选（mysql → `mysqld`/`mysql`/`mariadb`）、只有 mariadb 时才回落 mariadb、什么都没有时不再硬编码成 mariadb；`systemctl` 输出里能定位 `mysqld.service`；凭据读取；重入时已有密码能登录则保持不变、失效时才重新生成并记 STATUS；`enable → 等就绪（60s）→ 设密码` 的顺序；单元缺失时点名候选并中止、不去 enable 猜出来的单元；进度条格数 / 百分比 / 时长格式化 / 无总格数时退化。
 - root 密码层（`tests/test-db-root-password-offline.sh`，51 项断言）：SQL 转义（单引号 / 反斜杠 / 混合）、随机密码长度与字符集、手动密码门槛（空 / 7 位 / 含换行）、auto/manual/config 三种策略落法、清单只显示位数不回显明文、密码来源三层优先、三条改密策略各自生效、兜底只对新装实例开放且临时配置必删、全失败返回 1 不 die、计划阶段拦下空值/过短、收尾结论两种状态、密码不写进日志、dry-run 不落盘。
 - 证书失败路径（`tests/test-https-fail-offline.sh`，23 项断言）：签发成功经 `HTTPS_PRIMARY` 返回、www 解析不到时剔除 www、签发/部署失败退出码为 1（`die` 不再被 `$( )` 吞掉）、主域名为空提前拦截、证书为空或文件不存在时拒绝渲染且不落盘、源码层不含 `$(https_issue ...)`、全链路上 CA 失败时原 HTTP vhost 字节级不变且不生成任何 443 配置、进度条超预算不撑大总数。
+- 卸载入口层（`tests/test-uninstall-cli-offline.sh`，28 项断言）：未探测系统时 `pkg_installed` / `pkg_available` / `pkg_candidates` / `_ws_dep_spec` 全部自愈且不出现 `unbound variable`；`ensure_os` 正确认出 apt（debian）/ dnf（rhel）并在已探测时保持幂等；直接跑 `--with all --purge-sites --purge-data` 的规划阶段与 `do_uninstall` dry-run 全流程不崩、计划含文件 / 单元 / `wipedir` 条目、dry-run 不删文件不产备份包；静态护栏确保入口分发前调用 `ensure_os` 且全仓没有裸 `$PKG_MGR`。
 - 完整安装（编译 Nginx / 装包 / 签发证书）仍需在目标 Linux 主机复验。

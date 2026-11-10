@@ -131,7 +131,7 @@ php_repo_setup() {
             # remi-release RPM 本身也走镜像候选，失败自动回落官方
             if ! rpm -q remi-release >/dev/null 2>&1; then
                 repo_rpm=$(mirror_pick remi_rpm "PATH=$repo_rpm")
-                run "$PKG_MGR" install -y "$repo_rpm"
+                run "${PKG_MGR:-}" install -y "$repo_rpm"
             else
                 log_info 'remi-release 已安装，跳过'
             fi

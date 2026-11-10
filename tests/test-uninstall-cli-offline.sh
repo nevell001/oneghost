@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+# 离线回归：卸载命令从入口到计划渲染全流程不得因「未初始化的全局变量」崩掉
+#
+# 线上事故（2026-11-10，CentOS/Anolis 8.10，手工装在一台干净机器上）：
+#   $ sudo bash webstack.sh uninstall --with all --purge-sites --purge-data
+#   [ OK ] 日志：/var/log/webstack/webstack-20261110.log   备份：/var/backups/webstack/run-...
+#   [ >> ] webstack 启动（PID 100154，代码版本 760ed6b，配置 .../config/versions.conf）
+#   /home/nevell/oneghost/lib/common.sh: line 371: PKG_MGR: unbound variable
+#
+# 根因：PKG_MGR / OS_* 只在 detect_os() 里赋值，而 install / vhost / https 这些动作
+# 都会经 check_prerequisites → detect_os 走一遍；uninstall（还有 status、backup）
+# 直接进自己的流程，第一次调用 pkg_installed 就撞上 set -u。
+# 老测试把 pkg_installed 整体打了个桩，正好把这条真实路径盖住了。
+#
+# 这里锁死四件事：
+#   1) 没探测过系统时，pkg_installed / pkg_available / pkg_candidates 一律自愈（ensure_os）；
+#   2) 探测不到包管理器时降级为「当作没装」，绝不 terminate；
+#   3) 用户那条命令的规划阶段 + dry-run 全流程都能跑完，且不出现 unbound variable；
+#   4) 入口脚本在任何动作之前统一补齐探测（静态护栏）。
+#
+# 用法：bash tests/test-uninstall-cli-offline.sh
+
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# 真实公共库 / 卸载库：pkg_installed、ensure_os、state_*、list_contains 都用真的，
+# 只有必须 root 或读真实系统的函数才打桩。
+# shellcheck disable=SC1091
+. "$ROOT/lib/common.sh"
+# shellcheck disable=SC1091
+. "$ROOT/lib/uninstall.sh"
+
+PASS=0
+FAIL=0
+ok()  { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1"; }
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-un-cli.XXXXXX")
+command -v cygpath >/dev/null 2>&1 && TMP=$(cygpath -u "$TMP")
+trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
+
+WS_LOG=$TMP/ws.log; : >"$WS_LOG"
+WS_BACKUP_DIR=$TMP/backup; mkdir -p "$WS_BACKUP_DIR"
+LOG_LEVEL=INFO
+DRY_RUN=0
+FORCE=0
+ASSUME_YES=0
+WS_PRECHECK_DONE=1
+
+# 全部可配置路径指向临时树，绝不碰真实系统
+UN_UNIT_DIR=$TMP/systemd
+UN_CRON_DIR=$TMP/cron
+NGINX_PREFIX=$TMP/opt/nginx
+NGINX_CONF=$TMP/etc/nginx/nginx.conf
+NGINX_VHOST_DIR=$TMP/etc/nginx/conf.d
+NGINX_SNIPPET_DIR=$TMP/etc/nginx/snippets
+NGINX_LOG_DIR=$TMP/var/log/nginx
+NGINX_BIN=$NGINX_PREFIX/sbin/nginx
+WEB_ROOT_BASE=$TMP/data/wwwroot
+ACME_WEBROOT=$TMP/data/wwwroot/_acme
+SSL_DIR=$TMP/ssl
+ACME_HOME=$TMP/acme
+STATE_DIR=$TMP/state
+LOG_DIR=$TMP/var/log/webstack
+BACKUP_ROOT=$TMP/var/backups/webstack
+SRC_CACHE_DIR=$TMP/src
+mkdir -p "$UN_UNIT_DIR" "$UN_CRON_DIR" "$NGINX_PREFIX/sbin" "$NGINX_VHOST_DIR" \
+         "$NGINX_SNIPPET_DIR" "$SSL_DIR" "$ACME_HOME" "$STATE_DIR/state" \
+         "$WEB_ROOT_BASE" "$LOG_DIR" "$BACKUP_ROOT" "$(dirname "$NGINX_CONF")"
+: >"$NGINX_BIN"
+MANAGED_MARKER='Managed by webstack.sh'
+
+declare -A OPT=()
+opt()  { printf '%s' "${OPT[$1]-${2-}}"; }
+flag() { [[ -n ${OPT[$1]-} ]]; }
+
+# --- 只读系统的桩（不改真实系统） -------------------------------------------
+db_installed()   { ((${FAKE_DB:-0})); }
+db_detect_unit() { printf 'mariadb'; }
+db_cred_file()   { printf '%s' "$TMP/cred"; }
+php_fpm_list()   { :; }
+php_fpm_unit()   { printf 'php%s-fpm' "$1"; }
+php_conf_dir()   { printf '%s' "$TMP/etc/php/$1/fpm/conf.d"; }
+php_pool_dir()   { printf '%s' "$TMP/etc/php/$1/fpm/pool.d"; }
+vhost_conf_path()   { printf '%s/%s.conf' "$NGINX_VHOST_DIR" "$1"; }
+vhost_file_domain() { printf '%s' "${1//\*/wildcard}"; }
+nginx_version_installed() { printf '1.27.0'; }
+
+printf '\n== 1) 未探测系统时，包相关函数必须自愈，不能 unbound ==\n'
+
+SAVED_PATH=$PATH
+STUB=$TMP/stub-nopkg; mkdir -p "$STUB"
+
+# 1.1 完全没有包管理器
+unset PKG_MGR OS_FAMILY 2>/dev/null || true
+PKG_MGR=''; OS_FAMILY=''
+PATH=$STUB
+ERR=$( { pkg_installed nginx; } 2>&1 >/dev/null )
+rc=$?
+PATH=$SAVED_PATH
+[[ $ERR != *'unbound variable'* ]] && ok '没有包管理器时 pkg_installed 不崩' \
+    || bad "出现 unbound：$ERR"
+(( rc != 0 )) && ok '识别不出包管理器时按「未安装」处理（返回非 0）' \
+    || bad "应返回非 0（实际 $rc）"
+[[ -z ${PKG_MGR:-} ]] && ok 'PKG_MGR 保持空字符串而不是未定义' || bad "PKG_MGR='$PKG_MGR'"
+
+# 1.2 有 apt-get
+STUB_APT=$TMP/stub-apt; mkdir -p "$STUB_APT"
+printf '#!/bin/sh\nexit 0\n' >"$STUB_APT/apt-get"; chmod +x "$STUB_APT/apt-get"
+PKG_MGR=''; OS_FAMILY=''
+PATH=$STUB_APT
+ensure_os
+PATH=$SAVED_PATH
+[[ $PKG_MGR == apt ]] && ok 'ensure_os 认出台式：PKG_MGR=apt' || bad "PKG_MGR='$PKG_MGR'"
+[[ $OS_FAMILY == debian ]] && ok 'OS_FAMILY 同步为 debian' || bad "OS_FAMILY='$OS_FAMILY'"
+
+# 1.3 只有 dnf（且没有 apt-get）
+STUB_DNF=$TMP/stub-dnf; mkdir -p "$STUB_DNF"
+printf '#!/bin/sh\nexit 0\n' >"$STUB_DNF/dnf"; chmod +x "$STUB_DNF/dnf"
+PKG_MGR=''; OS_FAMILY=''
+PATH=$STUB_DNF
+ensure_os
+PATH=$SAVED_PATH
+[[ $PKG_MGR == dnf ]] && ok 'ensure_os 认出 RHEL 系：PKG_MGR=dnf' || bad "PKG_MGR='$PKG_MGR'"
+[[ $OS_FAMILY == rhel ]] && ok 'OS_FAMILY 同步为 rhel' || bad "OS_FAMILY='$OS_FAMILY'"
+
+# 1.4 幂等：已经探测过就不该被覆盖
+PKG_MGR=apt; OS_FAMILY=debian
+PATH=$STUB_DNF
+ensure_os
+PATH=$SAVED_PATH
+[[ $PKG_MGR == apt ]] && ok 'ensure_os 幂等（不覆盖已有结果）' || bad "被改成 '$PKG_MGR'"
+
+# 1.5 detect_os 之外的其余包函数也要自愈
+PKG_MGR=''; OS_FAMILY=''
+PATH=$STUB
+ERR=$( { pkg_available nginx; pkg_candidates cron >/dev/null; _ws_dep_spec >/dev/null; } 2>&1 >/dev/null )
+PATH=$SAVED_PATH
+[[ $ERR != *'unbound variable'* ]] && ok 'pkg_available / pkg_candidates / _ws_dep_spec 均自愈' \
+    || bad "出现 unbound：$ERR"
+
+printf '\n== 2) 复现用户那条命令：PKG_MGR 从未设置，直接进规划阶段 ==\n'
+
+# 造一点「脚本装过」的现场：托管主配置 + 一个站点 + 一份证书状态
+printf '%s\n' "# $MANAGED_MARKER" 'worker_processes 1;' >"$NGINX_CONF"
+printf '%s\n' "# $MANAGED_MARKER" 'server {}' >"$NGINX_VHOST_DIR/example.com.conf"
+mkdir -p "$WEB_ROOT_BASE/example.com" "$SSL_DIR/example.com"
+printf '%s\n' "$WEB_ROOT_BASE/example.com" >"$STATE_DIR/state/vhost-example.com-root"
+printf '%s\n' "$SSL_DIR/example.com" >"$STATE_DIR/state/cert-example.com"
+printf '%s\n' 'mariadb-11.8' >"$STATE_DIR/state/db-mariadb-11.8"
+printf '# %s\nDB_ROOT_PASSWORD=xyz\n' "$MANAGED_MARKER" >"$TMP/cred"
+printf '%s\n' "# $MANAGED_MARKER" '[Unit]' >"$UN_UNIT_DIR/nginx.service"
+FAKE_DB=1
+
+unset PKG_MGR OS_FAMILY 2>/dev/null || true
+PKG_MGR=''; OS_FAMILY=''
+OPT=([components]=all [purge_sites]=1 [purge_data]=1)
+UN_SCOPES=(); UN_PURGE_SITES=0; UN_PURGE_DATA=0
+UN_KEEP_PKGS=0; UN_PURGE_ACME=0; UN_PURGE_BACKUP=0
+OUT=$TMP/plan.out
+ERRF=$TMP/plan.err
+# 注意：不要放进 ( ) 子 shell —— 计划结果在数组里，子 shell 里改了外面看不见
+un_init_from_cli
+un_validate
+un_plan_build >"$OUT" 2>"$ERRF"
+rc=$?
+[[ $rc -eq 0 ]] && ok '规划阶段正常结束（退出码 0）' || bad "退出码 $rc"
+! grep -q 'unbound variable' "$ERRF" && ok '规划阶段没有 unbound variable' \
+    || bad "规划阶段报 unbound：$(grep 'unbound variable' "$ERRF" | head -n1)"
+((${#UN_ITEMS[@]} > 0)) && ok "计划条目非空（${#UN_ITEMS[@]} 项）" || bad '计划为空'
+list_contains "${UN_SCOPES[*]-}" all && bad 'all 没有被展开成具体范围' \
+    || ok '--with all 展开成 nginx/php/db/site/https/webstack'
+has_item() { local kind=$1 it; for it in "${UN_ITEMS[@]-}"; do [[ ${it%%|*} == "$kind" ]] && return 0; done; return 1; }
+has_item file && ok '计划里有要删的文件（托管配置）' || bad '计划里没有文件条目'
+has_item unit && ok '计划里有要停的服务单元' || bad '计划里没有 unit 条目'
+has_item wipedir && ok '--purge-data：数据目录进入「不可恢复」清单' || bad '缺 wipedir 条目'
+printf '%s\n' "${UN_KEEP[@]-}" | grep -q 'webstack_db_credentials\|cred' \
+    && ok 'root 密码凭据登记为「保留」' || bad '凭据文件未登记保留'
+
+printf '\n== 3) 全流程 dry-run：从 do_uninstall 走到汇总 ==\n'
+
+DRY_RUN=1
+ASSUME_YES=1
+UN_SCOPES=(); UN_PURGE_SITES=0; UN_PURGE_DATA=0; UN_ITEMS=(); UN_KEEP=(); UN_FAILED=()
+OPT=([components]=all)
+PKG_MGR=''; OS_FAMILY=''
+OUT=$TMP/run.out; ERRF=$TMP/run.err
+do_uninstall >"$OUT" 2>"$ERRF"
+rc=$?
+[[ $rc -eq 0 ]] && ok 'do_uninstall 正常结束（退出码 0）' || bad "退出码 $rc"
+! grep -q 'unbound variable' "$ERRF" && ok '全流程没有 unbound variable' \
+    || bad "报 unbound：$(grep 'unbound variable' "$ERRF" | head -n1)"
+grep -q '卸载清单\|卸载计划' "$ERRF" && ok '渲染出卸载清单' || bad '没有渲染清单'
+grep -q '卸载结果' "$ERRF" && ok '走到收尾汇总' || bad '没有汇总'
+grep -q '\[dry-run\]' "$ERRF" && ok 'dry-run 下所有破坏性动作被跳过' || bad '缺少 dry-run 提示'
+[[ -f $NGINX_CONF ]] && ok 'dry-run 未删除真实文件' || bad '文件被删了（dry-run 失效）'
+[[ -d $WEB_ROOT_BASE/example.com ]] && ok 'dry-run 未删除站点目录' || bad '站点目录被删了'
+[[ ! -d $BACKUP_ROOT/uninstall-var_data ]] && ok 'dry-run 不产生备份包' || bad '意外产生备份包'
+
+printf '\n== 4) 静态护栏 ==\n'
+
+grep -q '^ensure_os$' "$ROOT/webstack.sh" \
+    && ok 'webstack.sh 在任何动作分发前统一调用 ensure_os' \
+    || bad 'webstack.sh 缺少分发前的 ensure_os'
+# 只查代码行：注释里出现 `$PKG_MGR` 是在讲这个坑，不算违规
+if grep -vE '^[[:space:]]*#' "$ROOT/lib/"*.sh "$ROOT/webstack.sh" 2>/dev/null \
+   | grep -vE '^[^:]*:[0-9]+:[[:space:]]*#' \
+   | grep -qE '(^|[^:{])[$]PKG_MGR([^}]|$)|[$]\{PKG_MGR\}'; then
+    bad '仍有裸 $PKG_MGR（set -u 下随时会崩）'
+else
+    ok '全仓没有裸 $PKG_MGR'
+fi
+grep -q 'PKG_MGR=""' "$ROOT/lib/common.sh" \
+    && ok 'PKG_MGR 在公共库里有空字符串默认值' \
+    || bad 'PKG_MGR 没有默认值'
+
+printf '\n---- 结果：%d 通过 / %d 失败 ----\n' "$PASS" "$FAIL"
+(( FAIL == 0 )) || exit 1

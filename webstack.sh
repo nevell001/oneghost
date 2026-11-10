@@ -826,6 +826,11 @@ case $ACTION in
     vhost|https|renew) validate_option_relations ;;
 esac
 
+# 发行版 / 包管理器一次性补齐：卸载、状态这类动作不走 check_prerequisites，
+# 一旦在「先探测再使用」的假设上出错，就会像 `PKG_MGR: unbound variable` 那样
+# 刚打出启动信息就崩。这里先填好，后面 detect_os 仍会按需覆盖为精确结果。
+ensure_os
+
 case $ACTION in
     status)
         do_status ;;

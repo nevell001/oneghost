@@ -40,6 +40,17 @@ WS_DEFER_DIRS=0              # 1=延迟创建日志/备份目录，直到用户�
 APT_UPDATED=0
 HAS_SYSTEMD=0
 
+# 发行版 / 包管理器的探测结果。detect_os 负责填，未探测时保持空字符串 ——
+# 不能留成「未定义」：本库是 set -u，任何 `case $PKG_MGR in` 都会当场崩掉。
+# （卸载动作不走 check_prerequisites，就踩过 `PKG_MGR: unbound variable`）
+OS_ID=""
+OS_VERSION_ID=""
+OS_CODENAME=""
+OS_MAJOR=""
+OS_LIKE=""
+OS_FAMILY=""
+PKG_MGR=""
+
 WS_CHANGED_DST=()
 WS_CHANGED_BAK=()
 
@@ -359,16 +370,38 @@ detect_os() {
             die "暂不支持的发行版：$OS_ID（支持 Debian/Ubuntu 与 RHEL/CentOS/Rocky/Alma/Fedora 系）" ;;
     esac
     [[ -n $OS_CODENAME ]] || OS_CODENAME=$(lsb_release -cs 2>/dev/null || printf '')
-    log_debug "系统识别：$OS_ID $OS_VERSION_ID (codename=$OS_CODENAME, pkg=$PKG_MGR)"
+    log_debug "系统识别：$OS_ID $OS_VERSION_ID (codename=$OS_CODENAME, pkg=${PKG_MGR:-})"
+}
+
+# 惰性探测：任何动作只要用到包管理器，就先补齐 PKG_MGR，不再依赖
+# 「调用方记得先 detect_os」（安装流程会，卸载 / 状态 / 备份不会）。
+# 只按命令探测、不 die：只读或混装动作不该因为发行版不认识就整体中止；
+# 真正需要严格判定的安装流程仍旧显式调 detect_os。
+ensure_os() {
+    [[ -n ${PKG_MGR:-} ]] && return 0
+    if   command -v apt-get >/dev/null 2>&1; then PKG_MGR=apt
+    elif command -v dnf     >/dev/null 2>&1; then PKG_MGR=dnf
+    elif command -v yum     >/dev/null 2>&1; then PKG_MGR=yum
+    else PKG_MGR=''
+    fi
+    if [[ -z ${OS_FAMILY:-} ]]; then
+        case ${PKG_MGR:-} in
+            apt)      OS_FAMILY=debian ;;
+            dnf|yum)  OS_FAMILY=rhel ;;
+        esac
+    fi
+    log_debug "包管理器探测（惰性）：${PKG_MGR:-未识别}"
+    return 0
 }
 
 has_systemd() {
-    [[ $HAS_SYSTEMD -eq 1 ]] && command -v systemctl >/dev/null 2>&1
+    [[ ${HAS_SYSTEMD:-0} -eq 1 ]] && command -v systemctl >/dev/null 2>&1
 }
 
 pkg_installed() {
     local p=$1
-    case $PKG_MGR in
+    ensure_os
+    case ${PKG_MGR:-} in
         apt) text_has 'ok installed' "$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)" ;;
         # RHEL 系有大量「虚拟提供」包名：pkgconfig ← pkgconf-pkg-config，
         # mysql-server ← mysql-community-server。只查 rpm -q 会永远判定缺失，
@@ -388,7 +421,8 @@ apt_update_once() {
 
 # 真正的安装动作（不做诊断、不 die）：供捕获式调用复用
 pkg_install_raw() {
-    case $PKG_MGR in
+    ensure_os
+    case ${PKG_MGR:-} in
         apt) env DEBIAN_FRONTEND=noninteractive \
                  apt-get install -y --no-install-recommends "$@" ;;
         dnf) dnf install -y "$@" ;;
@@ -400,9 +434,10 @@ pkg_install_raw() {
 # 整批安装：调用方已自行决定这是「必须成功」的动作，失败即中止
 pkg_install() {
     local pkgs=("$@")
+    ensure_os
     ((${#pkgs[@]} == 0)) && return 0
     [[ $DRY_RUN -eq 1 ]] && { log_info "[dry-run] 将安装: ${pkgs[*]}"; return 0; }
-    [[ $PKG_MGR == apt ]] && apt_update_once
+    [[ ${PKG_MGR:-} == apt ]] && apt_update_once
     local rc=0
     _ws_run_capture pkg_install_raw "${pkgs[@]}" || rc=$?
     (( rc == 0 )) && return 0
@@ -413,13 +448,14 @@ pkg_install() {
 
 # 包是否可安装（不同发行版包名有差异，缺哪个跳哪个，不让整批失败）
 pkg_available() {
-    case $PKG_MGR in
+    ensure_os
+    case ${PKG_MGR:-} in
         apt) apt-cache show "$1" >/dev/null 2>&1 ;;
         # dnf/yum 在「无匹配」时的返回码各版本不一致（有的 0 有的 1），
         # 只认退出码会把「空仓库」误判成「有包」，或反过来误报没有包。
         # 因此以输出行为准：一行完整的 <name>.<arch> <version> <repo> 才算命中。
         dnf|yum)
-            "$PKG_MGR" -q list --available "$1" 2>/dev/null \
+            "${PKG_MGR:-}" -q list --available "$1" 2>/dev/null \
                 | awk 'NF >= 3 && $1 ~ /\.(noarch|x86_64|aarch64|arm64|i686|i386)$/ { f=1 } END { exit !f }'
             ;;
         *) return 1 ;;
@@ -434,8 +470,9 @@ pkg_available() {
 # 才能既不漏装，也不因为一个名字不适用就把整批安装拖死。
 pkg_candidates() {
     local logical=$1
+    ensure_os
     local IFS=$' \t\n'
-    case $PKG_MGR in
+    case ${PKG_MGR:-} in
         apt) case $logical in
                  pkgconfig)  printf 'pkg-config' ;;
                  pcre-devel) printf 'libpcre2-dev' ;;
@@ -478,9 +515,10 @@ dep_satisfied() {
 # 装一个逻辑依赖：候选名逐个试，任一成功即算通过；失败不 die，交给调用方分级
 pkg_install_one() {
     local logical=$1 cand rc
+    ensure_os
     local IFS=$' \t\n'
     [[ $DRY_RUN -eq 1 ]] && { log_info "[dry-run] 将安装: $logical"; return 0; }
-    [[ $PKG_MGR == apt ]] && apt_update_once
+    [[ ${PKG_MGR:-} == apt ]] && apt_update_once
     for cand in $(pkg_candidates "$logical"); do
         rc=0
         _ws_run_capture pkg_install_raw "$cand" || rc=$?
@@ -498,7 +536,8 @@ need_cmd() { command -v "$1" >/dev/null 2>&1 || die "缺少必需命令：$1（�
 
 # 依赖规格：<逻辑名> <等级>，等级 req=必需 / build=仅编译 Nginx 需要 / opt=可选
 _ws_dep_spec() {
-    case $PKG_MGR in
+    ensure_os
+    case ${PKG_MGR:-} in
         apt) printf '%s\n' \
             'curl req' 'ca-certificates req' 'tar req' 'gzip req' 'make req' 'gcc req' 'libc6-dev req' \
             'pcre-devel build' 'zlib-devel build' 'ssl-devel build' \
@@ -513,12 +552,13 @@ _ws_dep_spec() {
 # 必需依赖装不上：把真实报错、可能原因、下一步一次给全，别只丢一句「失败」
 _deps_fail_exit() {
     local label=$1 tail=${2:-}
+    ensure_os
     shift
     (( $# > 0 )) && shift
     log_error "必需依赖安装失败（$label）：$*"
     ws_show_cmd_tail "$tail"
     log_error '可能原因与处理：'
-    case $PKG_MGR in
+    case ${PKG_MGR:-} in
         dnf|yum)
             log_error '  1) 软件仓库未启用 / 不可达：sudo dnf repolist --all 查看；必要时 sudo dnf config-manager --set-enabled <repo>'
             log_error '  2) 包名不适用于当前系统版本：sudo dnf search <关键字> 确认真实包名后再装'
@@ -592,7 +632,7 @@ ensure_base_deps() {
                 [[ -n $cand ]] && batch+=("$cand")
             done
             if ((${#batch[@]})); then
-                [[ $PKG_MGR == apt ]] && apt_update_once
+                [[ ${PKG_MGR:-} == apt ]] && apt_update_once
                 log_info "整批尝试（一次事务）：${batch[*]}"
                 if ! _ws_run_capture pkg_install_raw "${batch[@]}"; then
                     batch_tail=${WS_CMD_TAIL:-}
@@ -647,9 +687,9 @@ ensure_base_deps() {
         { [[ -f /usr/include/pcre2.h || -f /usr/include/pcre.h ]]; } || hdr_bad="$hdr_bad pcre"
         if [[ -n $hdr_bad ]]; then
             log_warn "缺少编译头文件（${hdr_bad# }）：Nginx ./configure 会失败"
-            case $PKG_MGR in
+            case ${PKG_MGR:-} in
                 apt) log_warn "  建议手工安装：sudo apt-get install -y zlib1g-dev libssl-dev libpcre2-dev" ;;
-                *)   log_warn "  建议手工安装：sudo ${PKG_MGR} install -y zlib-devel openssl-devel pcre2-devel" ;;
+                *)   log_warn "  建议手工安装：sudo ${PKG_MGR:-dnf} install -y zlib-devel openssl-devel pcre2-devel" ;;
             esac
         fi
     fi
@@ -707,7 +747,7 @@ check_prerequisites() {
     # check 动作与「非 root 只读检查」都不允许改系统源或装依赖
     if [[ ${WS_READONLY_CHECK:-0} -eq 1 ]]; then
         log_warn '只读前提检查：跳过软件源改写与依赖安装'
-        log_info "只读前提检查完成（$OS_ID $OS_VERSION_ID / $PKG_MGR）"
+        log_info "只读前提检查完成（$OS_ID $OS_VERSION_ID / ${PKG_MGR:-}）"
         return 0
     fi
     # 解析镜像档位（含 auto 探测与持久化）；默认 off 时不做任何额外网络请求
@@ -723,7 +763,7 @@ check_prerequisites() {
         log_warn "未检测到运行中的 systemd（容器？）：降级为 service 启动 + @reboot cron"
     fi
     ensure_base_deps
-    log_info "依赖准备完成（$OS_ID $OS_VERSION_ID / $PKG_MGR / systemd=$HAS_SYSTEMD）"
+    log_info "依赖准备完成（$OS_ID $OS_VERSION_ID / ${PKG_MGR:-} / systemd=$HAS_SYSTEMD）"
 }
 
 # ---------------------------------------------------------------------------
