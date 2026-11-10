@@ -11,8 +11,15 @@
 #  4) 每次配置写入都登记，nginx -t / php-fpm -t 失败时可按阶段回滚。
 # ===========================================================================
 
+# 被非 bash 解释器 source 时尽早给出明确报错（主入口另有自动 re-exec 守卫）。
+if [ -z "${BASH_VERSION:-}" ]; then
+    printf '%s\n' '[FAIL] webstack 公共库只能在 bash 下加载，请改用 bash 执行主入口。' >&2
+    exit 1
+fi
+
 set -uo pipefail
 shopt -s nullglob 2>/dev/null || true
+WS_STARTED=0                     # 0=初始化阶段；1=已开始执行动作（die 据此分级提示）
 
 WS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WS_LIB_DIR="$WS_ROOT/lib"
@@ -67,8 +74,18 @@ log_debug() { [[ ${LOG_LEVEL:-INFO} == DEBUG ]] && log_raw DEBUG "$@"; return 0;
 
 die() {
     log_error "$*"
-    log_error "操作已中止。排查日志：${WS_LOG:-<未初始化>}"
-    log_error "修复后可重复执行同一命令；已完成的步骤会自动跳过，用户配置不会被覆盖。"
+    # 启动阶段（配置/模块加载、日志初始化）与执行阶段必须分开提示：
+    # 前者没有日志可查、也没有"已完成的步骤"，混在一起会误导排查方向。
+    if [[ -n ${WS_LOG:-} && ${WS_LOG:-} != /dev/null && -f ${WS_LOG:-} ]]; then
+        log_error "操作已中止。排查日志：$WS_LOG"
+    else
+        log_error '操作已中止（日志尚未初始化，错误详情见上方输出）。'
+    fi
+    if (( ${WS_STARTED:-0} == 1 )); then
+        log_error '修复后可重复执行同一命令；已完成的步骤会自动跳过，用户配置不会被覆盖。'
+    else
+        log_error '本次在启动阶段即失败，未对系统做任何变更；修正后重新运行即可。'
+    fi
     exit 1
 }
 
@@ -453,11 +470,6 @@ ws_init() {
     [[ -f "$cfgdir/mirrors.conf" ]] && mcfg="$cfgdir/mirrors.conf"
     [[ -f $ncfg ]] && . "$ncfg"
     [[ -f $mcfg ]] && . "$mcfg"
-    # 镜像层：只定义函数与默认值，不产生副作用；真正初始化在 check_prerequisites
-    if [[ -f "$WS_LIB_DIR/mirror.sh" ]]; then
-        # shellcheck disable=SC1091
-        . "$WS_LIB_DIR/mirror.sh" || die "加载模块失败：mirror.sh"
-    fi
 
     # 非 root（例如仅查看 status）时回落到工作区，避免直接失败
     if (( EUID != 0 )); then
@@ -484,6 +496,13 @@ ws_init() {
     if [[ ${LOG_LEVEL:-INFO} == DEBUG ]]; then
         trap 'on_err "$LINENO" "$BASH_COMMAND"' ERR
     fi
+    # 镜像层放在日志初始化之后：模块加载失败时 die 能给出真实日志路径，
+    # 而不是 "<未初始化>"。镜像层只定义函数，真正初始化在 check_prerequisites。
+    if [[ -f "$WS_LIB_DIR/mirror.sh" ]]; then
+        # shellcheck disable=SC1091
+        . "$WS_LIB_DIR/mirror.sh" || die "加载模块失败：mirror.sh（检查文件完整性、行尾是否为 LF、以及是否用 bash 执行）"
+    fi
+    WS_STARTED=1                 # 此后 die 才提示"可重复执行同一命令"
     log_step "webstack 启动（PID $$，配置 $cfg）"
     log_info "日志：$WS_LOG   备份：$WS_BACKUP_DIR"
 }

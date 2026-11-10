@@ -19,6 +19,28 @@
 # 目标机自检（无需 root）：bash -n webstack.sh && for f in lib/*.sh tools/*.sh; do bash -n "$f"; done
 # ===========================================================================
 
+# ---------------------------------------------------------------------------
+# 解释器守卫：这一段必须保持 POSIX sh 语法，且位于所有 bash 特性之前。
+# 本脚本用到 [[ ]]、数组、进程替换 < <(...)、local 等 bash 特性；若用
+# `sh webstack.sh` 调用会绕过 shebang，交给 /bin/sh（多数发行版是 dash）解析，
+# 报出 "syntax error near unexpected token `<'" 这类与真实原因无关的错误。
+# 被 sh 调用时自动用 bash 重新执行同一脚本与同一参数；切换失败才明确报错。
+# ---------------------------------------------------------------------------
+if [ -z "${BASH_VERSION:-}" ]; then
+    if [ -r "$0" ] && command -v bash >/dev/null 2>&1 \
+       && [ "${WEBSTACK_REEXEC:-}" != "$0" ]; then
+        # 哨兵记录"已尝试切换的目标"，避免 bash 异常时无限 exec；
+        # 用 $0 而非固定值，保证同一次会话里其它脚本仍可正常自动切换。
+        export WEBSTACK_REEXEC="$0"
+        exec bash "$0" "$@"
+    fi
+    printf '%s\n' \
+        '[FAIL] 本脚本只能用 bash 运行：bash ./webstack.sh（不要用 sh）' \
+        '[FAIL] 原因：脚本依赖 [[ ]]、数组、进程替换等 bash 特性，/bin/sh 不支持。' \
+        '[FAIL] 自动切换失败，请确认 bash 已安装：command -v bash' >&2
+    exit 1
+fi
+
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
@@ -29,6 +51,7 @@ usage() {
 webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + 站点 + HTTPS）
 
 用法: sudo bash webstack.sh [全局选项] <动作> [动作选项]
+注意: 必须用 bash 执行，不要用 sh；误用 sh 时脚本会自动切换到 bash。
 
 动作:
   (无参数|menu)   交互式菜单，逐项选择组件与版本

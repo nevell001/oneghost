@@ -11,6 +11,18 @@
 #   2) 续期后证书剩余有效期是否仍低于 RENEW_REMIND_DAYS。
 # 任一异常都会通过 config/notify.conf 配置的通道推送告警（默认 12h 节流）。
 # ===========================================================================
+# 解释器守卫（POSIX 语法，必须位于所有 bash 特性之前）
+# systemd timer / cron 已显式使用 /bin/bash；这里兜住手工误用 `sh renew-all.sh`。
+if [ -z "${BASH_VERSION:-}" ]; then
+    if [ -r "$0" ] && command -v bash >/dev/null 2>&1 \
+       && [ "${WEBSTACK_REEXEC:-}" != "$0" ]; then
+        export WEBSTACK_REEXEC="$0"
+        exec bash "$0" "$@"
+    fi
+    printf '%s\n' '[FAIL] 续期脚本只能用 bash 运行：bash ./tools/renew-all.sh' >&2
+    exit 1
+fi
+
 set -uo pipefail
 TOOLS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WS_ROOT="$(cd "$TOOLS_DIR/.." && pwd)"
