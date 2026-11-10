@@ -36,6 +36,7 @@ WS_QUIET=0
 FORCE=0
 DRY_RUN=0
 ASSUME_YES=0
+WS_DEFER_DIRS=0              # 1=延迟创建日志/备份目录，直到用户确认安装清单之后
 APT_UPDATED=0
 HAS_SYSTEMD=0
 
@@ -95,6 +96,27 @@ on_err() {
     log_warn "DEBUG/未显式处理的失败（行 $lineno，退出码 $rc）：$cmd"
     return 0
 }
+
+# 统一的「取消」出口：任何阶段的 q / N / Ctrl-C 都走这里，保证话术一致、
+# 退出码一致（130），并且绝不触发安装动作。trap 由主入口在任何交互之前挂上。
+ws_cancel() {
+    printf '\n[CANCEL] 操作已取消，脚本已退出（退出码 130）。\n' >&2
+    if [[ ${WS_DEFER_DIRS:-0} -eq 1 ]]; then
+        printf '[CANCEL] 未创建运行时目录、未安装任何组件、未修改任何系统配置，系统保持原样。\n' >&2
+    else
+        printf '[CANCEL] 未安装任何组件、未修改任何系统配置；最多只留下脚本自身的日志/备份空目录。\n' >&2
+    fi
+    printf '[CANCEL] 需要继续时重新运行同一命令即可，已确认过的选择不会被写入磁盘。\n' >&2
+    # ask / menu_pick 常被 $(...) 调用：子 shell 里的 exit 只结束子 shell，
+    # 父流程会拿着空结果继续往下走。$$ 在子 shell 中仍是顶层 shell 的 PID，
+    # 因此用 USR1 通知顶层 shell 一起退出（顶层 trap 只做 exit，不重复打印）。
+    if (( BASH_SUBSHELL > 0 )); then
+        kill -USR1 "$$" 2>/dev/null || true
+    fi
+    exit 130
+}
+# 内部约定：USR1 只用于「子 shell 内取消 → 顶层同步退出」，不承载其它语义。
+trap 'exit 130' USR1
 
 # 包装外部命令：完整输出写日志，失败即中止
 run() {
@@ -236,9 +258,26 @@ check_existing_stack() {
 }
 
 check_prerequisites() {
-    log_step "系统前提与权限检查"
-    (( EUID == 0 )) || die "需要 root 权限：sudo bash $WS_ROOT/webstack.sh <动作> [选项]（备份、systemd、软件源操作需要 root）"
+    # 阶段 0（只读体检）已在启动阶段完成；这里只做「确认清单之后」才允许的动作：
+    # 解析镜像档位、按需改写系统源、安装编译依赖。发行版/架构/权限/端口/已有软件
+    # 等判定不再重复一遍，避免用户在两个不同环节看到同样的告警。
+    log_step "清单已确认：准备依赖（阶段 0 的只读体检已通过）"
+    if [[ ${WS_PRECHECK_DONE:-0} -ne 1 ]] && declare -F preflight_check >/dev/null 2>&1; then
+        preflight_check quiet
+    fi
+    if (( EUID != 0 )); then
+        if [[ ${WS_ALLOW_READONLY_CHECK:-0} -ne 1 ]]; then
+            die "需要 root 权限：sudo bash $WS_ROOT/webstack.sh <动作> [选项]（备份、systemd、软件源操作需要 root）"
+        fi
+        WS_READONLY_CHECK=1
+    fi
     detect_os
+    # check 动作与「非 root 只读检查」都不允许改系统源或装依赖
+    if [[ ${WS_READONLY_CHECK:-0} -eq 1 ]]; then
+        log_warn '只读前提检查：跳过软件源改写与依赖安装'
+        log_info "只读前提检查完成（$OS_ID $OS_VERSION_ID / $PKG_MGR）"
+        return 0
+    fi
     # 解析镜像档位（含 auto 探测与持久化）；默认 off 时不做任何额外网络请求
     mirror_init
     # 只有安装流程才允许改写系统软件源；check/status/vhost/https 均为只读
@@ -251,19 +290,8 @@ check_prerequisites() {
         HAS_SYSTEMD=0
         log_warn "未检测到运行中的 systemd（容器？）：降级为 service 启动 + @reboot cron"
     fi
-    case $(uname -m) in
-        x86_64|aarch64|arm64) : ;;
-        *) log_warn "架构 $(uname -m) 未做完整测试，第三方仓库可能无对应二进制" ;;
-    esac
-    check_disk_space
-    check_port_conflict
-    check_existing_stack
     ensure_base_deps
-    if command -v timedatectl >/dev/null 2>&1; then
-        timedatectl 2>/dev/null | grep -qi 'synchronized: yes' || \
-            log_warn "系统时钟似乎未同步，ACME 证书签发可能失败，建议启用 chrony/systemd-timesyncd"
-    fi
-    log_info "前提检查完成（$OS_ID $OS_VERSION_ID / $PKG_MGR / systemd=$HAS_SYSTEMD）"
+    log_info "依赖准备完成（$OS_ID $OS_VERSION_ID / $PKG_MGR / systemd=$HAS_SYSTEMD）"
 }
 
 # ---------------------------------------------------------------------------
@@ -461,7 +489,30 @@ confirm() {
     [[ ${ans,,} == y* ]]
 }
 
-# ws_init <版本配置文件>：加载配置、建立日志/备份/状态目录、启用 DEBUG trap
+# 建立本次运行的日志 / 备份 / 状态目录。交互向导会在阶段 1 里允许修改 LOG_DIR
+# / BACKUP_ROOT 等路径，所以目录创建必须能在「确认清单之后」单独调用一次。
+ws_prepare_runtime_dirs() {
+    local d
+    for d in "$LOG_DIR" "$BACKUP_ROOT" "$STATE_DIR" "$SRC_CACHE_DIR"; do
+        mkdir -p "$d" 2>/dev/null || log_warn "无法创建 $d（只读动作可忽略）"
+    done
+    WS_LOG="$LOG_DIR/webstack-$(date +%Y%m%d).log"
+    touch "$WS_LOG" 2>/dev/null || {
+        WS_LOG="$WS_ROOT/.run/log/webstack-$(date +%Y%m%d).log"
+        mkdir -p "$WS_ROOT/.run/log" 2>/dev/null
+        touch "$WS_LOG" 2>/dev/null || WS_LOG=/dev/null
+    }
+    WS_BACKUP_DIR="$BACKUP_ROOT/run-$WS_TIMESTAMP"
+    mkdir -p "$WS_BACKUP_DIR" 2>/dev/null || log_warn '备份目录不可写，回滚能力受限'
+    if [[ -d $WS_BACKUP_DIR ]]; then
+        printf '# webstack 备份清单  %s\n' "$(date -Iseconds)" > "$WS_BACKUP_DIR/MANIFEST.txt"
+        printf '# 原始路径\t备份路径\n' >> "$WS_BACKUP_DIR/MANIFEST.txt"
+    fi
+    log_info "日志：$WS_LOG   备份：$WS_BACKUP_DIR"
+    return 0
+}
+
+# ws_init <版本配置文件>：加载配置、（按需）建立运行目录、启用 DEBUG trap
 ws_init() {
     local cfg=${1:-$WS_CONFIG_DIR/versions.conf}
     [[ -f $cfg ]] || die "找不到版本配置文件：$cfg"
@@ -484,21 +535,14 @@ ws_init() {
         SRC_CACHE_DIR="$WS_ROOT/.run/cache"
         STATE_DIR="$WS_ROOT/.run/state"
     fi
-    local d
-    for d in "$LOG_DIR" "$BACKUP_ROOT" "$STATE_DIR" "$SRC_CACHE_DIR"; do
-        mkdir -p "$d" 2>/dev/null || log_warn "无法创建 $d（只读动作可忽略）"
-    done
+    # 交互向导：阶段 1 允许用户改 LOG_DIR / BACKUP_ROOT，且「确认清单之前零变更」，
+    # 所以这里只算出路径、不创建目录；目录在阶段 3 确认后由 ws_prepare_runtime_dirs 建立。
     WS_LOG="$LOG_DIR/webstack-$(date +%Y%m%d).log"
-    touch "$WS_LOG" 2>/dev/null || {
-        WS_LOG="$WS_ROOT/.run/log/webstack-$(date +%Y%m%d).log"
-        mkdir -p "$WS_ROOT/.run/log" 2>/dev/null
-        touch "$WS_LOG" 2>/dev/null || WS_LOG=/dev/null
-    }
     WS_BACKUP_DIR="$BACKUP_ROOT/run-$WS_TIMESTAMP"
-    mkdir -p "$WS_BACKUP_DIR" 2>/dev/null || log_warn '备份目录不可写，回滚能力受限'
-    if [[ -d $WS_BACKUP_DIR ]]; then
-        printf '# webstack 备份清单  %s\n' "$(date -Iseconds)" > "$WS_BACKUP_DIR/MANIFEST.txt"
-        printf '# 原始路径\t备份路径\n' >> "$WS_BACKUP_DIR/MANIFEST.txt"
+    if [[ ${WS_DEFER_DIRS:-0} -eq 0 ]]; then
+        ws_prepare_runtime_dirs
+    else
+        log_debug "运行目录已延迟创建：$LOG_DIR（确认安装清单后才落盘）"
     fi
     if [[ ${LOG_LEVEL:-INFO} == DEBUG ]]; then
         trap 'on_err "$LINENO" "$BASH_COMMAND"' ERR
@@ -511,7 +555,9 @@ ws_init() {
     fi
     WS_STARTED=1                 # 此后 die 才提示"可重复执行同一命令"
     log_step "webstack 启动（PID $$，配置 $cfg）"
-    log_info "日志：$WS_LOG   备份：$WS_BACKUP_DIR"
+    if [[ ${WS_DEFER_DIRS:-0} -eq 1 ]]; then
+        log_info "日志/备份目录将在阶段 3 确认清单后创建：$LOG_DIR"
+    fi
 }
 
 ws_summary() {

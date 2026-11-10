@@ -45,6 +45,15 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/lib/common.sh"
+# 启动阶段模块：阶段 0 只读体检 + 阶段 1/2 交互向导。两者顶层只定义函数，
+# 必须在 ws_init 之前加载，才能在任何目录创建动作之前完成前置校验。
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/lib/preflight.sh"
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/lib/wizard.sh"
+
+# 全局取消：任何提示处按 Ctrl-C / 收到 TERM，都走统一出口，绝不落到安装动作。
+trap 'ws_cancel' INT TERM
 
 usage() {
     cat <<'EOF'
@@ -53,10 +62,13 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + 站�
 用法: sudo bash webstack.sh [全局选项] <动作> [动作选项]
 注意: 必须用 bash 执行，不要用 sh；误用 sh 时脚本会自动切换到 bash。
 注意: 安装/修改类动作必须 root；普通用户运行时脚本立即中止并给出可直接复制的 sudo 命令
-      （status / check / mirror --mirror-check / --list-versions 等只读动作无需 root）。
+      （status / check / preflight / mirror --mirror-check / --list-versions 等只读动作无需 root）。
+注意: 交互向导按「阶段 0 环境体检 → 阶段 1 配置确认 → 阶段 2 组件清单 → 阶段 3 清单复核」
+      顺序执行；任何提示处输入 q 或按 Ctrl-C 均可取消，确认清单之前零变更。
 
 动作:
-  (无参数|menu)   7 步交互向导：逐项选择 → 生成清单 → 确认 → 安装
+  (无参数|menu)   交互式安装向导（阶段 0 自动体检，之后 3 步交互）
+  preflight       只读环境体检：打印阶段 0 报告，不创建目录、不改任何配置（无需 root）
   install         安装组件（默认动作），可单装或组合安装
   vhost           仅创建/更新站点与虚拟主机（不安装软件）
   https           仅给已有站点启用 HTTPS、申请并部署证书、装自动续期
@@ -76,12 +88,13 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + 站�
   --debug             输出 DEBUG 级日志并挂 ERR trap
   -h, --help          显示本帮助
 
-网络环境 / 镜像加速（交互式向导在「第 1 步」直接询问国内 / 国际，与后续各步的组件选择完全分开）:
+网络环境 / 镜像加速（交互式向导在「阶段 1」的最后一项询问国内 / 国际，与组件清单完全分开）:
   --mirror PROFILE    off(默认) | cn | auto；设置后持久化，后续命令自动沿用
                        cn = 启用国内镜像候选；auto = 上游延迟 >1.5s 时自动启用
   --no-mirror         关闭镜像加速（等同 --mirror off，互动流程里的「国际」）
-  说明：不带参数进入向导时第一步就问「1 国内 / 2 国际」；命令行模式用上面两个开关，
-        已显式指定时向导不再重复询问。非交互 -y 且从未设置过档位时默认 off。
+  说明：不带参数进入向导时，阶段 0 体检通过后会在阶段 1 最后问「1 国内 / 2 国际」；
+        命令行模式用上面两个开关，已显式指定时向导不再重复询问。
+        非交互 -y 且从未设置过档位时默认 off。
   --mirror-provider NAME   系统源镜像站：auto(阿里云) | aliyun | tuna | ustc |
                        huawei | tencent | custom（第三方仓库按可达性自动择优）
   --mirror-os-repos yes|no  是否替换系统软件源（默认 yes，只动白名单官方域名）
@@ -90,15 +103,20 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + 站�
   安全约定：镜像只是加速候选，探活/下载失败自动回落官方上游；系统源改完立刻
             刷新索引，失败自动还原。用户自定义源、私有源一律不动。
 
-交互式向导（不带参数运行，共 7 步；确认之前零变更）:
-  第 1 步  网络环境    国内 / 国际（决定全部下载与仓库来源）
-  第 2 步  Nginx       安装或不安装、版本
-  第 3 步  PHP-FPM     安装或不安装、版本 / 缓存组件 / 常用扩展
-  第 4 步  数据库      MariaDB / MySQL / 不安装；选定一种后另一种立即变灰且不可再选，
-                      输入 c 解锁重选（两者共用 3306 端口与数据目录）
-  第 5 步  站点        PHP 站点 / 纯静态站点 / 不创建；域名、根目录
-  第 6 步  HTTPS 证书  不启用 / 启用；验证方式、DNS 插件、www、HSTS
-  第 7 步  安装清单    统一汇总全部选择，确认后才开始安装；输入 N 则零变更取消
+交互式向导（不带参数运行；阶段 0 自动执行，之后共 3 步交互）:
+  阶段 0  环境体检   自动采集并核对发行版 / 架构 / 用户身份与权限 / 内核 / 包管理器 /
+                     init / 目录写权限 / 磁盘 / 内存 / 端口 / 已有软件 / 时钟 / 必需命令；
+                     硬性不满足时打印「实测值 + 原因 + 影响 + 建议」并终止（退出码 3），
+                     不创建目录、不写入任何配置、不进入配置确认或组件选择。
+                     提醒项不阻断但需显式确认；按回车继续，输入 q 取消。
+  阶段 1  全局配置   逐项确认安装路径、运行身份、关键参数与网络环境（国内 / 国际）。
+                     1 全部采用默认 / 2 逐项确认；逐项模式：回车=默认，输入新值=修改，
+                     输入 - =置空，b=返回上一项，a=采用剩余默认值，q=取消。
+  阶段 2  组件清单   展示全部可选组件及当前状态，按序号进入选择 / 修改 / 移除；
+                     MariaDB 与 MySQL 二选一，选定后另一种立即灰显且输入被拒绝；
+                     7 解锁数据库，u 撤销，c 清空，d 完成，q 取消。
+  阶段 3  清单复核   统一汇总全部选择；y 确认安装 / e 返回阶段 2 修改 / n 或 q 零变更取消。
+  取消约定：任意提示处输入 q、在确认处输入 n/N、或按 Ctrl-C，均立即退出（退出码 130）。
   依赖自动补齐：站点 / HTTPS 需要 Nginx、PHP 站点需要 PHP-FPM，清单里会标注「自动补齐」。
 
 安装选项:
@@ -195,7 +213,7 @@ while (($#)); do
         --mirror-os-repos)  OPT[mirror_os_repos]=${2:-yes}; shift 2 ;;
         --mirror-check)     OPT[mirror_check]=1; shift ;;
         --mirror-restore)   OPT[mirror_restore]=1; shift ;;
-        install|vhost|https|renew|status|backup|check|mirror|menu)
+        install|vhost|https|renew|status|backup|check|mirror|menu|preflight)
                           ACTION=$1; shift ;;
         --with|--components) OPT[components]=${2:-}; shift 2 ;;
         --nginx-version)  OPT[nginx_version]=${2:-}; shift 2 ;;
@@ -276,7 +294,7 @@ probe_latest() {
 (( WANT_LATEST )) && probe_latest
 
 # ---------------------------------------------------------------------------
-# 权限前置检查：必须早于 ws_init
+# 阶段 0：采集基础信息 → 权限判定 → 前置条件核对；全部早于 ws_init
 # ---------------------------------------------------------------------------
 # 先推断动作，使权限判断不依赖后续初始化（--help / --list-versions 已在上面退出）。
 if [[ -z $ACTION ]]; then
@@ -286,12 +304,34 @@ if [[ -z $ACTION ]]; then
     else ACTION=menu; fi
 fi
 
-# 普通用户直接中止：不创建日志/备份目录、不打印启动横幅，也不输出
-# 「排查日志 / 修复后可重复执行」这类在根本没开始安装时会误导排查方向的收尾话术。
+# 让阶段 0 的「源码版 Nginx 是否已存在」探测用上 --config 里的自定义前缀。
+# 这里只做只读 source（配置文件按约定只允许变量赋值），不建立任何目录。
+if [[ -f $CONFIG_FILE ]]; then
+    # shellcheck disable=SC1090
+    . "$CONFIG_FILE" 2>/dev/null || true
+fi
+
+# 1) 自动采集（纯只读，不创建任何目录、不产生输出）
+ws_probe_env
+
+# 只读动作是否允许普通用户：决定阶段 0 报告里「用户与权限」是 OK 还是 WARN
+case $ACTION in
+    status|check|preflight) WS_PREFLIGHT_NEED_ROOT=0 ;;
+    mirror)
+        if flag mirror_check && ! flag mirror_restore && [[ -z $(opt mirror) ]]; then
+            WS_PREFLIGHT_NEED_ROOT=0
+        else
+            WS_PREFLIGHT_NEED_ROOT=1
+        fi ;;
+    *) WS_PREFLIGHT_NEED_ROOT=1 ;;
+esac
+
+# 2) 权限判定：普通用户直接中止，不打印启动横幅、不创建日志/备份目录，
+#    也不输出「排查日志 / 修复后可重复执行」这类会误导排查方向的收尾话术。
 require_root_or_exit() {
     (( EUID == 0 )) && return 0
     case $ACTION in
-        status|check) return 0 ;;
+        status|check|preflight) return 0 ;;
         mirror)
             # mirror --mirror-check 是纯只读探测，允许普通用户执行
             if flag mirror_check && ! flag mirror_restore && [[ -z $(opt mirror) ]]; then
@@ -301,16 +341,32 @@ require_root_or_exit() {
     local cmd="sudo bash ${SCRIPT_DIR}/webstack.sh"
     if (( ${#WS_ARGV[@]} )); then cmd="$cmd ${WS_ARGV[*]}"; fi
     printf '%s\n' \
-        "[FAIL] 权限不足：当前是普通用户（uid=$EUID），动作 $ACTION 需要 root，脚本已中止，未对系统做任何变更。" \
+        "[FAIL] 权限不足：当前用户 ${WS_ENV_USER:-?}（uid=${WS_ENV_UID:-$EUID}, gid=${WS_ENV_GID:-?}, ${WS_ENV_SUDO:-unknown}），动作 $ACTION 需要 root，脚本已中止，未对系统做任何变更。" \
         "       请改用 root 运行：$cmd" \
-        '       只读动作无需 root：bash webstack.sh status | check | --list-versions' >&2
+        '       只读动作无需 root：bash webstack.sh status | check | preflight | --list-versions' >&2
     exit 1
 }
 require_root_or_exit
 
+# 3) 前置条件核对。硬性不满足 → 退出码 3 终止，绝不进入阶段 1 / 2。
+#    只有交互向导在体检报告后设置暂停点与提醒确认；命令行动作只报告不打断，
+#    最后的清单确认仍是它们的取消入口。
+case $ACTION in
+    preflight)
+        preflight_check report-only
+        exit 0 ;;
+    menu)
+        WS_PREFLIGHT_INTERACTIVE=1
+        preflight_check normal ;;
+    install|vhost|https|renew|backup|mirror|check)
+        WS_PREFLIGHT_INTERACTIVE=0
+        preflight_check quiet ;;
+esac
+
 # ---------------------------------------------------------------------------
-# 初始化
+# 初始化（交互向导延迟创建运行目录，直到阶段 3 确认清单之后）
 # ---------------------------------------------------------------------------
+[[ $ACTION == menu ]] && WS_DEFER_DIRS=1
 ws_init "$CONFIG_FILE"
 
 # 镜像 CLI 覆盖（ws_init 已加载 config/mirrors.conf 与 lib/mirror.sh）
@@ -333,432 +389,12 @@ for m in notify nginx php db vhost https; do
 done
 
 # ---------------------------------------------------------------------------
-# 交互式向导
+# 交互向导的全部实现已拆到 lib/wizard.sh（阶段 1 / 2）与 lib/preflight.sh
+# （阶段 0）；本文件只保留「二次保险」式的权限兜底与阶段 3 的清单复核。
 # ---------------------------------------------------------------------------
-ask() {
-    local prompt=$1 default=${2:-} ans
-    if (( ASSUME_YES )); then printf '%s' "$default"; return 0; fi
-    read -r -p "$prompt [${default:-留空}] " ans || true
-    printf '%s' "${ans:-$default}"
-}
-
-# 二次保险：正常流程已在 ws_init 之前由 require_root_or_exit 拦下非 root；
-# 保留此处，防止将来新增调用路径绕过前置检查。
+# 正常流程已在 ws_init 之前由 require_root_or_exit 拦下非 root；保留此处，
+# 防止将来新增调用路径绕过前置检查。
 require_root_for_install() { require_root_or_exit; }
-
-# ---------------------------------------------------------------------------
-# 分步向导绘制助手
-# 所有菜单绘制文字一律写 stderr：ask / menu_pick 的返回值会被 $(...) 捕获，
-# 若菜单文字混进 stdout 会直接污染变量（例如把 "1) Nginx" 当成版本号）。
-# 灰显只在交互终端使用 ANSI 亮黑；非 tty 降级成「[灰显·不可选]」纯文本，
-# 避免日志文件里出现转义符。
-# ---------------------------------------------------------------------------
-MENU_TOTAL=7
-WS_MENU_MODE=0
-declare -a MENU_COMPS=() MENU_AUTO=()
-
-menu_tty() { [[ -t 2 && ${TERM:-dumb} != dumb && -z ${NO_COLOR:-} ]]; }
-
-menu_head() {
-    printf '\n===== 第 %s 步 / 共 %s 步：%s =====\n' "$1" "$MENU_TOTAL" "$2" >&2
-}
-menu_note() { printf '  %s\n' "$*" >&2; }
-
-# menu_item <key> <label> <state: normal|active|locked> [说明]
-menu_item() {
-    local key=$1 label=$2 state=${3:-normal} note=${4:-}
-    local line prefix='   '
-    line=$(printf '%s) %s' "$key" "$label")
-    [[ -n $note ]] && line="${line}  —— ${note}"
-    case $state in
-        active)
-            prefix=' > '
-            if menu_tty; then printf '%s\033[1;32m%s   [已选]\033[0m\n' "$prefix" "$line" >&2
-            else printf '%s%s   [已选]\n' "$prefix" "$line" >&2; fi ;;
-        locked)
-            if menu_tty; then printf '%s\033[90m%s   [不可选]\033[0m\n' "$prefix" "$line" >&2
-            else printf '%s%s   [灰显·不可选]\n' "$prefix" "$line" >&2; fi ;;
-        *) printf '%s%s\n' "$prefix" "$line" >&2 ;;
-    esac
-}
-
-# 清单里同样把「被互斥掉的数据库」画成灰色
-menu_dim() {
-    if menu_tty; then printf '  \033[90m%s\033[0m\n' "$*" >&2
-    else printf '  %s   [灰显·不可选]\n' "$*" >&2; fi
-}
-
-# menu_pick <提示> <默认值> <有效项(空格分隔)>：选中项写 stdout，无效原地重问
-menu_pick() {
-    local prompt=$1 def=$2 valid=$3 ans try=0
-    if (( ASSUME_YES )); then printf '%s' "$def"; return 0; fi
-    while :; do
-        ans=$(ask "$prompt" "$def")
-        ans=${ans,,}
-        [[ -z $ans ]] && ans=$def
-        if [[ " $valid " == *" $ans "* ]]; then printf '%s' "$ans"; return 0; fi
-        (( try++ ))
-        (( try >= 3 )) && die "输入无效：只能选 $valid"
-        log_warn "无效输入 '$ans'，请选择：$valid"
-    done
-}
-
-# menu_add <组件> [自动补齐原因]：登记组件并去重，带原因时记入清单标注
-menu_add() {
-    local c=$1 reason=${2:-}
-    list_contains "${MENU_COMPS[*]-}" "$c" && return 0
-    MENU_COMPS+=("$c")
-    if [[ -n $reason ]]; then
-        MENU_AUTO+=("$c（$reason）")
-        log_warn "已自动补齐组件 $c：$reason"
-    fi
-}
-
-menu_require_nginx() {
-    local reason=$1
-    if ! list_contains "${MENU_COMPS[*]-}" nginx \
-       && ! command -v nginx >/dev/null 2>&1 \
-       && [[ ! -x ${NGINX_BIN:-/usr/sbin/nginx} ]]; then
-        menu_add nginx "$reason"
-    fi
-}
-
-# ---------------------------------------------------------------------------
-# 第 1 步：网络环境。镜像档位是全部下载/仓库的前提，独立于组件清单。
-# 命令行已显式指定档位时不重复提问，避免覆盖用户意图。
-# ---------------------------------------------------------------------------
-choose_network_profile() {
-    if [[ -n ${WS_MIRROR_CLI:-} ]]; then
-        menu_head 1 '网络环境'
-        menu_note "命令行已指定镜像档位 $WS_MIRROR_CLI，跳过选择"
-        return 0
-    fi
-    local saved def ans
-    saved=$(state_get mirror-profile)
-    def=1
-    case ${saved,,} in
-        off|none|no|0|disable*) def=2 ;;
-    esac
-    # 非交互 -y 且从未设置过档位：保持「默认完全关闭」的既有约定，不擅自改系统源
-    if (( ASSUME_YES )) && [[ -z $saved ]]; then def=2; fi
-
-    menu_head 1 '网络环境'
-    menu_item 1 '国内服务器' normal '启用国内镜像加速（下载 / 第三方仓库 / 系统源自动择优，失败回落官方）'
-    menu_item 2 '国际 / 海外' normal '直连官方上游，不修改任何软件源'
-    menu_note '这一步决定所有下载与仓库来源；命令行等价参数：--mirror cn / --no-mirror'
-    ans=$(ask '请选择 1 或 2' "$def")
-    case ${ans,,} in
-        1|cn|china|国内)                    ans=1 ;;
-        2|intl|int|global|off|no|国际|海外)  ans=2 ;;
-        *) log_warn "无法识别 '$ans'，按默认值 $def 处理"; ans=$def ;;
-    esac
-    if [[ $ans == 1 ]]; then
-        OPT[mirror]=cn; WS_MIRROR_CLI=cn; MIRROR_PROFILE=cn
-        menu_item 1 '国内服务器' active '镜像档位将在安装时持久化'
-        log_info '网络环境：国内（镜像加速已启用）'
-    else
-        OPT[mirror]=off; WS_MIRROR_CLI=off; MIRROR_PROFILE=off
-        menu_item 2 '国际 / 海外' active '直连官方上游，不改系统源'
-        log_info '网络环境：国际 / 海外（直连官方上游）'
-    fi
-}
-
-# ---------------------------------------------------------------------------
-# 第 2 步：Nginx
-# ---------------------------------------------------------------------------
-choose_nginx_step() {
-    local ans ver
-    menu_head 2 'Nginx（Web 服务）'
-    menu_item 1 '安装 / 升级 Nginx' normal "源码编译到 $NGINX_PREFIX；可选版本 $NGINX_VERSION_CHOICES"
-    menu_item 2 '不安装 Nginx' normal '沿用本机已有实例；若后面要建站 / 开证书会自动补齐'
-    ans=$(menu_pick '请选择 1 或 2' 1 '1 2')
-    if [[ $ans == 1 ]]; then
-        menu_note "可选 Nginx 版本：$NGINX_VERSION_CHOICES"
-        ver=$(ask '  Nginx 版本' "$NGINX_VERSION_DEFAULT")
-        OPT[nginx_version]=$ver
-        menu_add nginx
-        menu_item 1 "Nginx $ver" active '将源码编译安装'
-    else
-        menu_note '本次不安装 Nginx'
-    fi
-}
-
-# ---------------------------------------------------------------------------
-# 第 3 步：PHP-FPM
-# ---------------------------------------------------------------------------
-choose_php_step() {
-    local ans ver cache ext
-    menu_head 3 'PHP-FPM'
-    menu_item 1 '安装 PHP-FPM' normal "可选版本 $PHP_VERSION_CHOICES；可挑缓存组件与扩展"
-    menu_item 2 '不安装 PHP' normal '纯静态站点无需 PHP；若选了 PHP 站点会自动补齐'
-    ans=$(menu_pick '请选择 1 或 2' 1 '1 2')
-    if [[ $ans == 1 ]]; then
-        menu_note "可选 PHP 版本：$PHP_VERSION_CHOICES"
-        ver=$(ask '  PHP 版本' "$PHP_VERSION_DEFAULT")
-        menu_note "可选缓存组件：$PHP_CACHE_CHOICES"
-        cache=$(ask '  缓存组件（逗号分隔，留空=不装）' "$PHP_CACHE_DEFAULT")
-        menu_note "可选常用扩展：$PHP_EXT_CHOICES"
-        ext=$(ask '  常用扩展（逗号分隔，留空=不装）' "$PHP_EXT_DEFAULT")
-        OPT[php_version]=$ver
-        OPT[php_cache]=$cache
-        OPT[php_ext]=$ext
-        menu_add php
-        menu_item 1 "PHP $ver" active "缓存=${cache:-无}  扩展=${ext:-无}"
-    else
-        menu_note '本次不安装 PHP'
-    fi
-}
-
-# ---------------------------------------------------------------------------
-# 第 4 步：数据库二选一
-# 选定一种后，另一种立刻变灰（locked），此时输入它的序号会被明确拒绝；
-# 输入 c 清除选择并解锁，n（或直接回车）进入下一步。这样「变灰」不只是
-# 显示效果，而是真的选不中。
-# ---------------------------------------------------------------------------
-menu_db_draw() {
-    local choice=$1 ver=$2 s1=normal s2=normal s3=normal n1 n2
-    n1="可选版本 $MARIADB_VERSION_CHOICES"
-    n2="可选版本 $MYSQL_VERSION_CHOICES"
-    case $choice in
-        mariadb) s1=active; s2=locked; n2="已锁定：本次已选 MariaDB $ver，输入 c 解锁" ;;
-        mysql)   s2=active; s1=locked; n1="已锁定：本次已选 MySQL $ver，输入 c 解锁" ;;
-        none)    s3=active ;;
-    esac
-    menu_item 1 'MariaDB LTS' "$s1" "$n1"
-    menu_item 2 'MySQL LTS'   "$s2" "$n2"
-    menu_item 3 '不安装数据库' "$s3" '只装 Web 服务'
-    menu_item c '清除选择 / 解锁' normal '把两种数据库恢复为都可选'
-    menu_item n '下一步' normal '继续配置站点'
-}
-
-choose_database_step() {
-    local choice='' ver='' ans try=0
-    menu_head 4 '数据库（MySQL / MariaDB 二选一）'
-    menu_note '两者共用 3306 端口与数据目录：选定一种后，另一种立即变灰且不可再选。'
-    if (( ASSUME_YES )); then
-        choice=mariadb
-        ver=$MARIADB_VERSION_DEFAULT
-        menu_db_draw "$choice" "$ver"
-        menu_note "非交互模式：采用默认 MariaDB $ver"
-    else
-        while :; do
-            menu_db_draw "$choice" "$ver"
-            ans=$(ask '选 1/2/3 设置数据库；c 解锁重选；n 或回车进入下一步' 'n')
-            ans=${ans,,}
-            case $ans in
-                n|next|'') break ;;
-                c|clear|reset|解锁)
-                    choice=''; ver=''
-                    log_info '已清除数据库选择，MariaDB / MySQL 重新变为可选'
-                    ;;
-                1|mariadb)
-                    if [[ $choice == mysql ]]; then
-                        log_warn 'MySQL 已选中，MariaDB 当前灰显不可选；请先输入 c 解锁再改选'
-                        continue
-                    fi
-                    choice=mariadb
-                    menu_note "可选 MariaDB LTS：$MARIADB_VERSION_CHOICES"
-                    ver=$(ask '  MariaDB 版本' "$MARIADB_VERSION_DEFAULT")
-                    log_info "已选 MariaDB $ver，MySQL LTS 已锁定（灰显）"
-                    ;;
-                2|mysql)
-                    if [[ $choice == mariadb ]]; then
-                        log_warn 'MariaDB 已选中，MySQL 当前灰显不可选；请先输入 c 解锁再改选'
-                        continue
-                    fi
-                    choice=mysql
-                    menu_note "可选 MySQL LTS：$MYSQL_VERSION_CHOICES"
-                    ver=$(ask '  MySQL 版本' "$MYSQL_VERSION_DEFAULT")
-                    log_info "已选 MySQL $ver，MariaDB LTS 已锁定（灰显）"
-                    ;;
-                3|none|no|不装)
-                    choice=none; ver=''
-                    log_info '本次不安装数据库'
-                    ;;
-                *)
-                    (( try++ ))
-                    (( try >= 3 )) && die '数据库选择无效：可输入 1 / 2 / 3 / c / n'
-                    log_warn "无法识别 '$ans'，可输入 1 / 2 / 3 / c / n"
-                    ;;
-            esac
-        done
-    fi
-
-    # 一步都没选就直接回车时，沿用 versions.conf 的默认组合，避免生成空清单
-    if [[ -z $choice ]]; then
-        choice=mariadb
-        ver=$MARIADB_VERSION_DEFAULT
-        menu_note "未做选择，采用默认：MariaDB $ver"
-    fi
-    case $choice in
-        mariadb|mysql)
-            OPT[db]=$choice; OPT[db_version]=$ver; menu_add "$choice" ;;
-        none)
-            OPT[db]=none; unset 'OPT[db_version]' ;;
-    esac
-}
-
-# ---------------------------------------------------------------------------
-# 第 5 步：站点 / 虚拟主机
-# 域名是站点与 HTTPS 的前置条件：原地重问，输入 q 则整组跳过。
-# 注意 flag() 是「非空即真」，取消时必须 unset；写成 0 仍会被判定为启用。
-# ---------------------------------------------------------------------------
-menu_ask_domain() {
-    local try=0 d
-    while :; do
-        d=$(ask '站点域名（例 example.com；输入 q 跳过站点/HTTPS）' "$(opt domain "$DEFAULT_DOMAIN")")
-        if [[ $d == q || $d == Q ]]; then
-            OPT[domain]=''
-            unset 'OPT[https]' 'OPT[need_vhost]' 'OPT[no_php]' 'OPT[php_pool]' \
-                  'OPT[web_root]' 'OPT[email]' 'OPT[issue_mode]' 'OPT[dns_plugin]' \
-                  'OPT[wildcard]' 'OPT[no_www]' 'OPT[hsts]'
-            log_warn '已跳过创建站点与 HTTPS，本次只安装所选组件；之后可用 vhost / https 动作单独补上'
-            return 1
-        fi
-        [[ -n $d ]] && { OPT[domain]=$d; return 0; }
-        (( try++ ))
-        if (( ASSUME_YES )) || (( try >= 3 )); then
-            die '创建站点/HTTPS 必须提供域名：请在向导里填写，或用 --domain example.com 重新运行'
-        fi
-        log_warn '域名不能为空，请重新输入（或输入 q 跳过站点/HTTPS）'
-    done
-}
-
-choose_site_step() {
-    local ans root d site_root
-    menu_head 5 '站点 / 虚拟主机'
-    menu_item 1 '创建 PHP 站点' normal '独立 PHP-FPM pool + fastcgi；未装 PHP 时自动补齐'
-    menu_item 2 '创建纯静态站点' normal '不生成 PHP-FPM pool，适合纯 HTML / 反向代理'
-    menu_item 3 '不创建站点' normal '只装组件，之后可用 vhost 动作单独创建'
-    ans=$(menu_pick '请选择 1 / 2 / 3' 3 '1 2 3')
-    case $ans in
-        1|2)
-            OPT[need_vhost]=1
-            if [[ $ans == 1 ]]; then
-                unset 'OPT[no_php]'
-                OPT[php_pool]=yes
-            else
-                OPT[no_php]=1
-                unset 'OPT[php_pool]'
-            fi
-            menu_ask_domain || return 0
-            d=$(opt domain)
-            menu_note "站点根目录默认：${WEB_ROOT_BASE}/$d"
-            root=$(ask '  站点根目录（直接回车用默认）' "$(opt web_root "$DEFAULT_WEB_ROOT")")
-            if [[ -n $root ]]; then OPT[web_root]=$root; else unset 'OPT[web_root]'; fi
-            site_root=$(opt web_root "${WEB_ROOT_BASE}/$d")
-            if [[ $ans == 1 ]]; then
-                menu_item 1 "PHP 站点  $d" active "独立 pool=yes  根目录=$site_root"
-                if ! list_contains "${MENU_COMPS[*]-}" php && ! php_fpm_present "$(opt php_version "$PHP_VERSION_DEFAULT")"; then
-                    menu_add php '第 5 步选择了 PHP 站点，需要 PHP-FPM'
-                fi
-            else
-                menu_item 2 "纯静态站点  $d" active "不生成 pool  根目录=$site_root"
-            fi
-            menu_require_nginx '第 5 步选择了创建站点，需要 Nginx'
-            ;;
-        3)
-            unset 'OPT[need_vhost]' 'OPT[domain]' 'OPT[no_php]' 'OPT[php_pool]' 'OPT[web_root]'
-            menu_note '本次不创建站点'
-            ;;
-    esac
-}
-
-# ---------------------------------------------------------------------------
-# 第 6 步：HTTPS 证书（隐含建站）
-# ---------------------------------------------------------------------------
-choose_https_step() {
-    local ans mode email dns wild www hsts dns_try=0
-    menu_head 6 'HTTPS 证书与自动续期'
-    menu_item 1 '不启用证书' normal '站点保持 HTTP；之后可用 https 动作单独开启'
-    menu_item 2 '启用 HTTPS + 自动续期' normal 'acme.sh 签发并部署、每日自动续期、失败告警'
-    ans=$(menu_pick '请选择 1 或 2' 1 '1 2')
-    if [[ $ans != 2 ]]; then
-        unset 'OPT[https]' 'OPT[email]' 'OPT[issue_mode]' 'OPT[dns_plugin]' \
-              'OPT[wildcard]' 'OPT[no_www]' 'OPT[hsts]'
-        menu_note '本次不启用 HTTPS'
-        return 0
-    fi
-    OPT[https]=1
-    # 隐含建站：第 5 步没选站点时自动补上，并在这里收齐域名
-    if ! flag need_vhost; then
-        OPT[need_vhost]=1
-        unset 'OPT[no_php]'
-        OPT[php_pool]=yes
-        log_warn '启用 HTTPS 隐含创建站点：已自动补齐「创建站点」'
-    fi
-    # 依赖组件在域名确认之后才补齐：用户在域名处输入 q 跳过时，
-    # 不会把「只为 HTTPS 补的 PHP / Nginx」遗留在安装清单里。
-    [[ -z $(opt domain) ]] && { menu_ask_domain || return 0; }
-    if [[ $(opt php_pool yes) == yes ]] && ! flag no_php \
-       && ! list_contains "${MENU_COMPS[*]-}" php \
-       && ! php_fpm_present "$(opt php_version "$PHP_VERSION_DEFAULT")"; then
-        menu_add php 'PHP 站点 / HTTPS 需要 PHP-FPM'
-    fi
-    menu_require_nginx '启用 HTTPS 需要 Nginx'
-
-    email=$(ask 'ACME 账户邮箱（CA 到期通知用，可留空）' "$(opt email "$ACME_EMAIL")")
-    if [[ -n $email ]]; then OPT[email]=$email; else unset 'OPT[email]'; fi
-
-    mode=$(menu_pick '验证方式：1 webroot / 2 standalone / 3 dns' "$(opt issue_mode "$ACME_ISSUE_MODE")" 'webroot standalone dns 1 2 3')
-    case $mode in 1) mode=webroot ;; 2) mode=standalone ;; 3) mode=dns ;; esac
-    OPT[issue_mode]=$mode
-
-    if [[ $mode == dns ]]; then
-        while :; do
-            dns=$(ask 'acme.sh DNS 插件名（必填，如 dns_ali / dns_dp / dns_cf）' "$(opt dns_plugin "$ACME_DNS_PLUGIN")")
-            [[ -n $dns ]] && break
-            (( dns_try++ ))
-            if (( ASSUME_YES )) || (( dns_try >= 3 )); then
-                die 'DNS-01 必须提供插件名（dns_ali / dns_dp / dns_cf 等），或改用 webroot 模式'
-            fi
-            log_warn 'DNS 插件名不能为空，请重新输入'
-        done
-        OPT[dns_plugin]=$dns
-        menu_note 'DNS-01 需事先 export 对应 API 凭据（例如阿里云 Ali_Key / Ali_Secret）'
-        wild=$(menu_pick '申请泛域名 *.domain？' no 'yes y 1 no n 2')
-        case $wild in yes|y|1) OPT[wildcard]=1 ;; *) unset 'OPT[wildcard]' ;; esac
-    else
-        unset 'OPT[dns_plugin]' 'OPT[wildcard]'
-    fi
-
-    www=$(menu_pick '同时签发 www.domain？' yes 'yes y 1 no n 2')
-    case $www in no|n|2) OPT[no_www]=1 ;; *) unset 'OPT[no_www]' ;; esac
-
-    hsts=$(menu_pick '启用 HSTS？（确认全站 HTTPS 稳定后再开，不易回退）' no 'yes y 1 no n 2')
-    case $hsts in yes|y|1) OPT[hsts]=1 ;; *) unset 'OPT[hsts]' ;; esac
-
-    menu_item 2 "HTTPS  $(opt domain)" active \
-        "验证=$mode  ${OPT[dns_plugin]:+DNS插件=$OPT[dns_plugin]  }邮箱=$(opt email '未填')"
-}
-
-interactive_menu() {
-    require_root_for_install
-    WS_MENU_MODE=1
-    MENU_COMPS=()
-    MENU_AUTO=()
-    printf '\n===== webstack 交互式安装向导 =====\n' >&2
-    menu_note '逐项选择 → 生成清单 → 确认 → 安装；确认之前不会安装组件或修改系统配置。'
-    menu_note '最后一步可输入 N 取消，全过程零变更。'
-
-    choose_network_profile      # 第 1 步：国内 / 国际
-    choose_nginx_step           # 第 2 步：Nginx + 版本
-    choose_php_step             # 第 3 步：PHP + 缓存 / 扩展
-    choose_database_step        # 第 4 步：MySQL / MariaDB 二选一（互斥灰显）
-    choose_site_step            # 第 5 步：站点 + 域名
-    choose_https_step           # 第 6 步：证书 + 自动续期
-    # 第 7 步（统一清单 + 确认）由 do_install → show_plan → confirm 完成
-
-    local c joined=''
-    for c in "${MENU_COMPS[@]-}"; do
-        [[ -z $c ]] && continue
-        [[ -n $joined ]] && joined="$joined,"
-        joined="$joined$c"
-    done
-    OPT[components]=$joined
-    [[ -z $joined ]] && log_warn '没有选择任何组件：本次只做站点 / 证书配置（需本机已装对应服务）'
-    ACTION=install
-}
 
 # ---------------------------------------------------------------------------
 # 计划与执行
@@ -901,14 +537,18 @@ show_plan() {
         flag wildcard && cert_label="$cert_label  泛域名=是"
     fi
 
-    # 向导模式：清单本身就是第 7 步，确认前明确告知「零变更」
+    # 向导模式：清单本身就是阶段 3，确认前明确告知「零变更」
     if [[ ${WS_MENU_MODE:-0} -eq 1 ]]; then
-        menu_head 7 '安装清单（确认后才会开始安装）'
-        menu_note '以下是本次全部选择；确认之前未安装任何组件、未修改任何系统配置。'
+        menu_phase 3 '安装清单复核与确认'
+        menu_note '以下是本次全部选择；确认之前未安装组件、未修改配置、未创建运行时目录。'
+        menu_note '确认方式：y=确认安装 / e=返回阶段 2 修改 / n 或 q=零变更取消。'
     fi
     # 清单是给人看的提示信息，统一写 stderr（stdout 只留给函数返回值）
     printf '\n========== 安装清单 ==========\n' >&2
     printf '  网络环境  : %s\n' "$net_label（镜像档位 ${MIRROR_PROFILE:-off} / 供应商 ${MIRROR_PROVIDER:-auto} / 改系统源 ${MIRROR_OS_REPOS:-yes}）" >&2
+    printf '  安装路径  : Nginx=%s  主配置=%s\n' "$NGINX_PREFIX" "$NGINX_CONF" >&2
+    printf '  目录/身份 : 站点根=%s  日志=%s  备份=%s  运行=%s:%s\n' \
+        "$WEB_ROOT_BASE" "$LOG_DIR" "$BACKUP_ROOT" "$RUN_USER" "$RUN_GROUP" >&2
     printf '  安装组件  : %s\n' "${comps:-（无，仅配置/检查）}" >&2
     if [[ ${WS_MENU_MODE:-0} -eq 1 ]]; then
         for a in "${MENU_AUTO[@]-}"; do
@@ -932,10 +572,10 @@ show_plan() {
     return 0
 }
 
-do_install() {
-    require_root_for_install        # 命令行 install 走这里；menu 已在交互前检查过
-    validate_option_relations      # 向导已填完 / 命令行已解析完，此刻校验选项关系
-    local comps raw phpver ngver dbtype dbver normalized="" token
+# 生成清单所需的计算独立成函数：阶段 3 输入 e 返回阶段 2 修改后，
+# 必须重新解析组件、重新推断数据库类型与版本，不能沿用旧值。
+plan_compute() {
+    local raw token normalized=""
     raw=$(opt components)
     flag all && raw="$DEFAULT_COMPONENTS"
 
@@ -954,46 +594,78 @@ do_install() {
         esac
     done
     IFS=$' \t\n'                   # 恢复默认，后续 list_contains 按空格分词
-    comps=$(normalize_list "$normalized")
-    validate_install_relations "$comps"
+    WS_PLAN_COMPS=$(normalize_list "$normalized")
+    validate_install_relations "$WS_PLAN_COMPS"
 
-    ngver=$(opt nginx_version "$NGINX_VERSION_DEFAULT")
-    phpver=$(opt php_version "$PHP_VERSION_DEFAULT")
-    dbtype=$(opt db "$DB_DEFAULT")
-    dbver=$(opt db_version)
-    if [[ -z $dbver ]]; then
-        [[ $dbtype == mysql ]] && dbver=$MYSQL_VERSION_DEFAULT || dbver=$MARIADB_VERSION_DEFAULT
+    WS_PLAN_NGVER=$(opt nginx_version "$NGINX_VERSION_DEFAULT")
+    WS_PLAN_PHPVER=$(opt php_version "$PHP_VERSION_DEFAULT")
+    WS_PLAN_DBTYPE=$(opt db "$DB_DEFAULT")
+    WS_PLAN_DBVER=$(opt db_version)
+    if [[ -z $WS_PLAN_DBVER ]]; then
+        if [[ $WS_PLAN_DBTYPE == mysql ]]; then WS_PLAN_DBVER=$MYSQL_VERSION_DEFAULT
+        else WS_PLAN_DBVER=$MARIADB_VERSION_DEFAULT; fi
     fi
+    return 0
+}
 
-    validate_choice 'Nginx 版本'   "$ngver"  "$NGINX_VERSION_CHOICES"
-    validate_choice 'PHP 版本'     "$phpver" "$PHP_VERSION_CHOICES"
-    validate_choice '数据库类型'   "$dbtype" "$DB_CHOICES"
-    if [[ $dbtype == mysql ]]; then
-        validate_choice 'MySQL 版本' "$dbver" "$MYSQL_VERSION_CHOICES"
-    elif [[ $dbtype == mariadb ]]; then
-        validate_choice 'MariaDB 版本' "$dbver" "$MARIADB_VERSION_CHOICES"
+plan_validate_versions() {
+    validate_choice 'Nginx 版本'   "$WS_PLAN_NGVER" "$NGINX_VERSION_CHOICES"
+    validate_choice 'PHP 版本'     "$WS_PLAN_PHPVER" "$PHP_VERSION_CHOICES"
+    validate_choice '数据库类型'   "$WS_PLAN_DBTYPE" "$DB_CHOICES"
+    if [[ $WS_PLAN_DBTYPE == mysql ]]; then
+        validate_choice 'MySQL 版本' "$WS_PLAN_DBVER" "$MYSQL_VERSION_CHOICES"
+    elif [[ $WS_PLAN_DBTYPE == mariadb ]]; then
+        validate_choice 'MariaDB 版本' "$WS_PLAN_DBVER" "$MARIADB_VERSION_CHOICES"
     fi
-    [[ $phpver == 8.2 || $phpver == 8.1 ]] && \
-        log_warn "PHP $phpver 已接近或超过 EOL，生产建议 8.4 / 8.5"
+    [[ $WS_PLAN_PHPVER == 8.2 || $WS_PLAN_PHPVER == 8.1 ]] && \
+        log_warn "PHP $WS_PLAN_PHPVER 已接近或超过 EOL，生产建议 8.4 / 8.5"
+    return 0
+}
 
-    show_plan "$comps" "$dbtype" "$dbver"
-    if [[ ${WS_MENU_MODE:-0} -eq 1 ]]; then
-        confirm '以上清单无误，确认开始安装？' || { log_info '已取消，未对系统做任何变更'; exit 0; }
-        log_step '清单已确认，开始安装（此后的每一步才会真正写入系统）'
-    else
-        confirm '确认开始执行？' || { log_info '已取消'; exit 0; }
-    fi
+do_install() {
+    require_root_for_install        # 命令行 install 走这里；menu 已在交互前检查过
+    validate_option_relations      # 向导已填完 / 命令行已解析完，此刻校验选项关系
+    plan_compute
+
+    local ans def=n
+    (( ASSUME_YES )) && def=y
+    while :; do
+        validate_option_relations  # 返回阶段 2 修改后重新校验一次
+        plan_validate_versions
+        show_plan "$WS_PLAN_COMPS" "$WS_PLAN_DBTYPE" "$WS_PLAN_DBVER"
+        if [[ ${WS_MENU_MODE:-0} -eq 1 ]]; then
+            ans=$(ask 'y 确认安装 / e 返回阶段 2 修改 / n 或 q 取消' "$def")
+            case ${ans,,} in
+                y|yes|确认)
+                    log_step '阶段 3 已确认：开始安装（此后的每一步才会真正写入系统）'
+                    break ;;
+                e|edit|修改)
+                    log_info '返回阶段 2：可继续修改组件清单，完成后再次生成清单'
+                    component_catalog
+                    plan_compute
+                    continue ;;
+                *) ws_cancel ;;
+            esac
+        else
+            confirm '确认开始执行？' || { log_info '已取消，未对系统做任何变更'; ws_cancel; }
+            break
+        fi
+    done
+
+    # 交互向导的运行时目录此刻才创建：阶段 1 允许改 LOG_DIR / BACKUP_ROOT，
+    # 且确认清单之前必须保持零变更。
+    if [[ ${WS_DEFER_DIRS:-0} -eq 1 ]]; then ws_prepare_runtime_dirs; fi
     # 仅安装流程允许改写系统软件源；vhost/https/check/status 均保持只读
     WS_APPLY_MIRROR=1
     check_prerequisites
 
     # 组件彼此独立：前一步失败不会重复安装已完成的组件
-    list_contains "$comps" nginx && nginx_install "$ngver"
-    list_contains "$comps" php   && php_install "$phpver" \
+    list_contains "$WS_PLAN_COMPS" nginx && nginx_install "$WS_PLAN_NGVER"
+    list_contains "$WS_PLAN_COMPS" php   && php_install "$WS_PLAN_PHPVER" \
         "$(opt php_cache "$PHP_CACHE_DEFAULT")" "$(opt php_ext "$PHP_EXT_DEFAULT")"
-    if [[ $dbtype != none ]] && \
-       { list_contains "$comps" mysql || list_contains "$comps" mariadb || flag all; }; then
-        db_install "$dbtype" "$dbver"
+    if [[ $WS_PLAN_DBTYPE != none ]] && \
+       { list_contains "$WS_PLAN_COMPS" mysql || list_contains "$WS_PLAN_COMPS" mariadb || flag all; }; then
+        db_install "$WS_PLAN_DBTYPE" "$WS_PLAN_DBVER"
     fi
 
     if [[ -n $(opt domain) ]]; then
@@ -1001,8 +673,8 @@ do_install() {
         domain=$(opt domain)
         root=$(opt web_root "${WEB_ROOT_BASE}/${domain}")
         flag no_php && no_php=1
-        if ! list_contains "$comps" php && ! php_fpm_present "$phpver"; then no_php=1; fi
-        vhost_add "$domain" "$root" "$phpver" "$no_php" "$(opt php_pool yes)"
+        if ! list_contains "$WS_PLAN_COMPS" php && ! php_fpm_present "$WS_PLAN_PHPVER"; then no_php=1; fi
+        vhost_add "$domain" "$root" "$WS_PLAN_PHPVER" "$no_php" "$(opt php_pool yes)"
     fi
 
     if flag https; then
@@ -1077,8 +749,14 @@ case $ACTION in
             mirror_status
         fi
         ws_summary ;;
+    preflight)
+        # 阶段 0 已在初始化之前判定过；这里保留兜底，便于将来加动作时不会漏掉。
+        preflight_check report-only; exit 0 ;;
     check)
-        check_prerequisites; log_info '前提检查通过' ;;
+        # check 是纯检测动作：允许普通用户，且不改系统源、不装依赖
+        WS_READONLY_CHECK=1
+        (( EUID != 0 )) && WS_ALLOW_READONLY_CHECK=1
+        check_prerequisites; log_info '阶段 0 体检 + 前提检查通过' ;;
     backup)
         check_prerequisites
         log_step '仅备份现有配置（不做任何安装/修改）'

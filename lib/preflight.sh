@@ -1,0 +1,393 @@
+#!/usr/bin/env bash
+# ===========================================================================
+# 阶段 0：启动环境体检（只读）
+# ---------------------------------------------------------------------------
+# 目标：在「配置确认」与「组件选择」之前，自动采集并核对发行版、处理器架构、
+#       当前用户身份与权限等基础信息，判断是否满足安装前置条件。
+# 约定：
+#   * 本文件顶层只定义函数与默认值，不输出、不创建目录、不装包、不改软件源；
+#   * ws_probe_env()  只采集事实到 WS_ENV_*，不做判定、不退出；
+#   * preflight_check() 才展示报告并判定，便于 preflight 只读动作与离线复测复用；
+#   * 任一硬性条件不满足 → 打印「实测值 / 原因 / 影响 / 建议」并以退出码 3 终止，
+#     此时尚未创建目录、尚未写入任何配置、尚未进入任何交互；
+#   * 提醒项不阻断，但交互向导里必须显式确认才能继续；任何阶段都可取消。
+# ===========================================================================
+
+if [ -z "${BASH_VERSION:-}" ]; then
+    printf '%s\n' '[FAIL] webstack 环境体检模块只能在 bash 下加载。' >&2
+    exit 1
+fi
+
+WS_PRECHECK_DONE=0
+WS_PREFLIGHT_NEED_ROOT=${WS_PREFLIGHT_NEED_ROOT:-1}
+WS_PREFLIGHT_INTERACTIVE=${WS_PREFLIGHT_INTERACTIVE:-0}
+
+declare -ga PF_FAIL_ITEM=()  PF_FAIL_REASON=()  PF_FAIL_FIX=()
+declare -ga PF_WARN_ITEM=()  PF_WARN_REASON=() PF_WARN_FIX=()
+
+# 报告统一走 stderr：stdout 只留给函数返回值，避免命令替换被报告文本污染。
+pf_row()  { printf '  %-7s %-16s %s\n' "$1" "$2" "$3" >&2; }
+pf_ok()   { pf_row '[ OK ]' "$1" "$2"; }
+pf_fail() {
+    PF_FAIL_ITEM+=("$1"); PF_FAIL_REASON+=("$2"); PF_FAIL_FIX+=("$3")
+    pf_row '[FAIL]' "$1" "$2"
+}
+pf_warn() {
+    PF_WARN_ITEM+=("$1"); PF_WARN_REASON+=("$2"); PF_WARN_FIX+=("$3")
+    pf_row '[WARN]' "$1" "$2"
+}
+
+_ws_port_busy() {
+    local p=$1 out=''
+    if command -v ss >/dev/null 2>&1; then
+        out=$(ss -ltn 2>/dev/null | awk '{print $4}')
+    elif command -v netstat >/dev/null 2>&1; then
+        out=$(netstat -ltn 2>/dev/null | awk '{print $4}')
+    fi
+    [[ -n $out ]] && printf '%s\n' "$out" | grep -qE "[:.]${p}$"
+}
+
+_ws_pkg_installed() {
+    local p=$1
+    if command -v dpkg-query >/dev/null 2>&1; then
+        dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'ok installed'
+    elif command -v rpm >/dev/null 2>&1; then
+        rpm -q "$p" >/dev/null 2>&1
+    else
+        return 1
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# 只采集，不判定
+# ---------------------------------------------------------------------------
+ws_probe_env() {
+    local osfile='' line key val fam='' d c p tmp
+    for osfile in "${WEBSTACK_OS_RELEASE_FILE:-/etc/os-release}" /etc/os-release /usr/lib/os-release; do
+        [[ -n $osfile && -r $osfile ]] && break
+        osfile=''
+    done
+    WS_ENV_OS_FILE=$osfile
+    WS_ENV_OS_ID=unknown
+    WS_ENV_OS_NAME=unknown
+    WS_ENV_OS_VER=0
+    WS_ENV_OS_CODENAME=''
+    WS_ENV_OS_LIKE=''
+    if [[ -n $osfile ]]; then
+        # 逐行取值而不 source：os-release 里可能出现带空格 / 引号的值
+        while IFS= read -r line || [[ -n $line ]]; do
+            [[ $line == \#* || $line != *=* ]] && continue
+            key=${line%%=*}; val=${line#*=}
+            val=${val#\"}; val=${val%\"}; val=${val#\'}; val=${val%\'}
+            case $key in
+                ID)               WS_ENV_OS_ID=$val ;;
+                NAME)             WS_ENV_OS_NAME=$val ;;
+                VERSION_ID)       WS_ENV_OS_VER=$val ;;
+                VERSION_CODENAME) WS_ENV_OS_CODENAME=$val ;;
+                ID_LIKE)          WS_ENV_OS_LIKE=$val ;;
+            esac
+        done < "$osfile"
+    fi
+
+    case "${WS_ENV_OS_ID,,} ${WS_ENV_OS_LIKE,,}" in
+        *debian*|*ubuntu*) fam=debian ;;
+        *rhel*|*fedora*|*centos*|*rocky*|*almalinux*|*ol*) fam=rhel ;;
+        *) fam='' ;;
+    esac
+    WS_ENV_OS_FAMILY=$fam
+    WS_ENV_OS_TESTED=no
+    case "${WS_ENV_OS_ID,,}:${WS_ENV_OS_VER}" in
+        debian:11|debian:12|debian:13|ubuntu:22.04|ubuntu:24.04|ubuntu:26.04| \
+        rhel:8*|rhel:9*|rocky:8*|rocky:9*|almalinux:8*|almalinux:9*| \
+        centos:8*|centos:9*|ol:8*|ol:9*|fedora:*) WS_ENV_OS_TESTED=yes ;;
+    esac
+
+    WS_ENV_KERNEL=$(uname -srm 2>/dev/null || printf 'unknown')
+    WS_ENV_ARCH=$(uname -m 2>/dev/null || printf 'unknown')
+    WS_ENV_BASH="${BASH_VERSINFO[0]:-0}.${BASH_VERSINFO[1]:-0}.${BASH_VERSINFO[2]:-0}"
+    WS_ENV_USER=$(id -un 2>/dev/null || printf 'unknown')
+    WS_ENV_UID=$(id -u 2>/dev/null || printf '%s' "$EUID")
+    WS_ENV_GID=$(id -g 2>/dev/null || printf '0')
+    WS_ENV_EUID=$EUID
+    WS_ENV_HOME=${HOME:-unknown}
+
+    if (( EUID == 0 )); then
+        WS_ENV_SUDO='已是 root'
+    elif command -v sudo >/dev/null 2>&1; then
+        if sudo -n true >/dev/null 2>&1; then WS_ENV_SUDO='可免密 sudo'
+        else WS_ENV_SUDO='已装 sudo，需输入密码'; fi
+    else
+        WS_ENV_SUDO='未安装 sudo'
+    fi
+
+    if command -v apt-get >/dev/null 2>&1; then WS_ENV_PKG_MGR=apt
+    elif command -v dnf >/dev/null 2>&1;    then WS_ENV_PKG_MGR=dnf
+    elif command -v yum >/dev/null 2>&1;    then WS_ENV_PKG_MGR=yum
+    else WS_ENV_PKG_MGR=unknown; fi
+
+    if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
+        WS_ENV_INIT='systemd（运行中）'
+    elif command -v systemctl >/dev/null 2>&1; then
+        WS_ENV_INIT='systemd（未运行）'
+    else
+        WS_ENV_INIT='sysvinit / 其他'
+    fi
+
+    WS_ENV_WRITE_ETC=no;   [[ -w /etc ]]        && WS_ENV_WRITE_ETC=yes
+    WS_ENV_WRITE_LOCAL=no; [[ -w /usr/local ]]  && WS_ENV_WRITE_LOCAL=yes
+
+    WS_ENV_DISK_MB=0
+    d=$(df -Pm /usr/local 2>/dev/null | awk 'NR==2{print $4}')
+    [[ ${d:-} =~ ^[0-9]+$ ]] || d=$(df -Pm / 2>/dev/null | awk 'NR==2{print $4}')
+    [[ ${d:-} =~ ^[0-9]+$ ]] && WS_ENV_DISK_MB=$d
+
+    WS_ENV_MEM_MB=0
+    if [[ -r /proc/meminfo ]]; then
+        tmp=$(awk '/MemTotal/{printf "%d", $2/1024}' /proc/meminfo 2>/dev/null)
+        [[ ${tmp:-} =~ ^[0-9]+$ ]] && WS_ENV_MEM_MB=$tmp
+    fi
+
+    WS_ENV_BUSY_PORTS=''
+    for p in 80 443; do
+        _ws_port_busy "$p" && WS_ENV_BUSY_PORTS="$WS_ENV_BUSY_PORTS $p"
+    done
+    WS_ENV_BUSY_PORTS=${WS_ENV_BUSY_PORTS# }
+
+    WS_ENV_CORE_MISSING=''
+    for c in awk sed grep df id uname date cat tr sort head install cp mkdir chmod; do
+        command -v "$c" >/dev/null 2>&1 || WS_ENV_CORE_MISSING="$WS_ENV_CORE_MISSING $c"
+    done
+    WS_ENV_CORE_MISSING=${WS_ENV_CORE_MISSING# }
+    WS_ENV_BUILD_MISSING=''
+    for c in curl wget make gcc openssl; do
+        command -v "$c" >/dev/null 2>&1 || WS_ENV_BUILD_MISSING="$WS_ENV_BUILD_MISSING $c"
+    done
+    WS_ENV_BUILD_MISSING=${WS_ENV_BUILD_MISSING# }
+
+    WS_ENV_NGINX_PKG=no
+    _ws_pkg_installed nginx && WS_ENV_NGINX_PKG=yes
+    WS_ENV_NGINX_SRC=no
+    [[ -x ${NGINX_PREFIX:-/usr/local/nginx}/sbin/nginx ]] && WS_ENV_NGINX_SRC=yes
+    WS_ENV_DB_PKG=''
+    for c in mariadb-server mysql-server mysql-community-server; do
+        _ws_pkg_installed "$c" && WS_ENV_DB_PKG="$WS_ENV_DB_PKG $c"
+    done
+    WS_ENV_DB_PKG=${WS_ENV_DB_PKG# }
+    WS_ENV_APACHE=no
+    { _ws_pkg_installed apache2 || _ws_pkg_installed httpd; } && WS_ENV_APACHE=yes
+    WS_ENV_PANEL=no
+    [[ -d /www/server/panel || -d /usr/local/btsoft ]] && WS_ENV_PANEL=yes
+
+    WS_ENV_TIME_SYNC=unknown
+    if command -v timedatectl >/dev/null 2>&1; then
+        if timedatectl 2>/dev/null | grep -qi 'synchronized: yes'; then
+            WS_ENV_TIME_SYNC=yes
+        else
+            WS_ENV_TIME_SYNC=no
+        fi
+    fi
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# 展示报告 + 判定
+# 用法：preflight_check [normal|quiet|report-only]
+#   normal      向导模式：报告 + 提醒确认 + 「回车继续 / q 取消」暂停点
+#   quiet       命令行模式：只报告与判定，不额外暂停（最后的清单确认仍可取消）
+#   report-only preflight 动作：不要求 root、不暂停、不改变任何东西
+# ---------------------------------------------------------------------------
+preflight_check() {
+    local mode=${1:-normal} i nf nw ans osline identity notes=''
+    PF_FAIL_ITEM=();  PF_FAIL_REASON=();  PF_FAIL_FIX=()
+    PF_WARN_ITEM=();  PF_WARN_REASON=();  PF_WARN_FIX=()
+
+    if [[ $mode == report-only ]]; then
+        printf '\n===== 阶段 0：系统环境体检（只读报告，不做任何变更）=====\n' >&2
+    elif [[ $mode == normal ]]; then
+        printf '\n===== 阶段 0：系统环境体检（自动采集，只读；共 3 步交互）=====\n' >&2
+        printf '  说明：本阶段不创建目录、不安装依赖、不修改软件源、不写入任何配置。\n' >&2
+    else
+        printf '\n===== 阶段 0：系统环境体检（自动采集，只读）=====\n' >&2
+    fi
+    printf '  %-7s %-16s %s\n' '结论' '检测项' '实测值 / 说明' >&2
+    printf '  %s\n' '----------------------------------------------------------------------------' >&2
+
+    # 1) 发行版
+    osline="$WS_ENV_OS_NAME ($WS_ENV_OS_ID $WS_ENV_OS_VER${WS_ENV_OS_CODENAME:+, $WS_ENV_OS_CODENAME}) / ${WS_ENV_OS_FAMILY:-未识别} 系 / $WS_ENV_PKG_MGR"
+    if [[ -z $WS_ENV_OS_FILE ]]; then
+        pf_fail '发行版' '无法读取 /etc/os-release 与 /usr/lib/os-release' \
+            '仅支持 Debian/Ubuntu 与 RHEL 系；请确认系统文件完整，或换用受支持的发行版。'
+    elif [[ -z $WS_ENV_OS_FAMILY ]]; then
+        pf_fail '发行版' "$WS_ENV_OS_ID $WS_ENV_OS_VER 不在支持清单内" \
+            '支持 Debian 11/12/13、Ubuntu 22.04/24.04、RHEL 8/9 及兼容发行版、Fedora；不支持 Alpine / Arch / SUSE。'
+    elif [[ $WS_ENV_OS_TESTED == no ]]; then
+        pf_warn '发行版' "$osline（该版本未列入已验证清单）" \
+            '可继续，但第三方仓库包名可能不同；建议先在预发布机试跑。'
+    else
+        pf_ok '发行版' "$osline"
+    fi
+
+    # 2) 处理器架构与内核
+    case $WS_ENV_ARCH in
+        x86_64|aarch64|arm64) pf_ok '处理器架构' "$WS_ENV_ARCH  /  $WS_ENV_KERNEL" ;;
+        *) pf_fail '处理器架构' "$WS_ENV_ARCH 不在支持清单（x86_64 / aarch64 / arm64）内" \
+               '第三方 PHP/DB 仓库与源码编译参数只在这三类架构上验证过；请换用 x86_64 或 ARM64 主机。' ;;
+    esac
+
+    # 3) 当前用户身份与权限
+    identity="$WS_ENV_USER (uid=$WS_ENV_UID, gid=$WS_ENV_GID, euid=$WS_ENV_EUID) / $WS_ENV_SUDO"
+    if (( EUID != 0 )); then
+        if [[ ${WS_PREFLIGHT_NEED_ROOT:-1} -eq 1 && $mode != report-only ]]; then
+            pf_fail '用户与权限' "$identity —— 当前动作需要 root 权限" \
+                "请改用 root 运行：sudo bash ${WS_ROOT}/webstack.sh <动作> [选项]（status / check / preflight 只读动作除外）。"
+        else
+            pf_warn '用户与权限' "$identity —— 只读体检无需 root" \
+                '执行安装 / 修改类动作时必须切换到 root；脚本会在权限检查处直接中止。'
+        fi
+    else
+        pf_ok '用户与权限' "$identity"
+    fi
+
+    # 4) 解释器
+    if (( ${BASH_VERSINFO[0]:-0} > 4 )) || \
+       { (( ${BASH_VERSINFO[0]:-0} == 4 )) && (( ${BASH_VERSINFO[1]:-0} >= 2 )); }; then
+        pf_ok '解释器' "bash $WS_ENV_BASH（要求 >= 4.2）"
+    else
+        pf_fail '解释器' "bash $WS_ENV_BASH 过低" \
+            '脚本使用关联数组、declare -g、${var,,} 等 bash 4.2+ 特性；请先升级 bash 或用 bash 运行而非 sh。'
+    fi
+
+    # 5) 包管理器与初始化系统
+    if [[ $WS_ENV_PKG_MGR == unknown ]]; then
+        pf_fail '包管理器' '未找到 apt-get / dnf / yum' \
+            '请确认是受支持的发行版且包管理器已安装；脚本不会在未知包管理器上猜测包名。'
+    else
+        pf_ok '包管理器' "$WS_ENV_PKG_MGR  /  init=$WS_ENV_INIT"
+    fi
+    [[ $WS_ENV_INIT == 'systemd（运行中）' ]] || \
+        pf_warn '初始化系统' "$WS_ENV_INIT" \
+            '无运行中的 systemd 时，服务开机自启与证书续期会降级为 service + @reboot cron；功能可用但需自行核验。'
+
+    # 6) 关键目录写权限
+    if (( EUID == 0 )); then
+        if [[ $WS_ENV_WRITE_ETC == yes && $WS_ENV_WRITE_LOCAL == yes ]]; then
+            pf_ok '目录写权限' '/etc 可写  /  /usr/local 可写'
+        else
+            pf_fail '目录写权限' "/etc 可写=$WS_ENV_WRITE_ETC，/usr/local 可写=$WS_ENV_WRITE_LOCAL" \
+                '请检查只读文件系统、容器挂载与 SELinux 策略；安装需要写入这两处。'
+        fi
+    else
+        pf_ok '目录写权限' '非 root 只读体检，跳过写入权限判定'
+    fi
+
+    # 7) 磁盘与内存
+    if (( WS_ENV_DISK_MB < 1024 )); then
+        pf_fail '磁盘空间' "/usr/local 可用 ${WS_ENV_DISK_MB}MB，低于 1024MB 底线" \
+            '请清理磁盘或扩容；编译 Nginx + 安装数据库至少需要 2GB 可用空间。'
+    elif (( WS_ENV_DISK_MB < 2048 )); then
+        pf_warn '磁盘空间' "/usr/local 可用 ${WS_ENV_DISK_MB}MB" \
+            '低于建议值 2048MB；源码编译中途可能空间不足，建议先扩容。'
+    else
+        pf_ok '磁盘空间' "/usr/local 可用 ${WS_ENV_DISK_MB}MB"
+    fi
+    if (( WS_ENV_MEM_MB > 0 && WS_ENV_MEM_MB < 1024 )); then
+        pf_warn '物理内存' "${WS_ENV_MEM_MB}MB" \
+            '低于 1GB：编译 Nginx 或数据库启动可能失败，可在阶段 1 把「编译并发数」设为 1。'
+    elif (( WS_ENV_MEM_MB > 0 )); then
+        pf_ok '物理内存' "${WS_ENV_MEM_MB}MB"
+    else
+        pf_warn '物理内存' '无法读取 /proc/meminfo' \
+            '无法预估编译并发；若内存较小，请在阶段 1 把「编译并发数」设为 1。'
+    fi
+
+    # 8) 端口占用
+    if [[ -n $WS_ENV_BUSY_PORTS ]]; then
+        pf_warn '端口 80/443' "已被占用：$WS_ENV_BUSY_PORTS" \
+            '若占用者不是本脚本管理的 Nginx，请先停用；HTTP-01 证书验证必须使用 80 端口。'
+    else
+        pf_ok '端口 80/443' '空闲（或无法探测，安装时仍会复查）'
+    fi
+
+    # 9) 必需命令 / 可自动补齐的编译依赖
+    if [[ -n $WS_ENV_CORE_MISSING ]]; then
+        pf_fail '核心命令' "缺少：$WS_ENV_CORE_MISSING" \
+            '这些是脚本自身运行必需的工具，请先手工安装后重试。'
+    else
+        pf_ok '核心命令' '齐备（awk/sed/grep/df/id/uname/date/install 等）'
+    fi
+    if [[ -n $WS_ENV_BUILD_MISSING ]]; then
+        pf_warn '编译依赖' "缺少：$WS_ENV_BUILD_MISSING" \
+            '不阻断：清单确认后脚本会自动安装基础依赖；若软件源不可用请预先安装。'
+    else
+        pf_ok '编译依赖' 'curl / wget / make / gcc / openssl 齐备'
+    fi
+
+    # 10) 已有软件冲突
+    if [[ $WS_ENV_NGINX_PKG == yes && $WS_ENV_NGINX_SRC == no ]]; then
+        pf_fail '已有软件' '检测到发行版仓库安装的 nginx 包，且未发现本脚本编译的 Nginx' \
+            '源码版会与仓库版争抢 /etc/nginx 与 80 端口：请先卸载仓库版，或本次只装 php / 数据库；脚本不会自动删除已有软件。'
+    else
+        [[ -n $WS_ENV_DB_PKG ]]  && notes="$notes 已装数据库($WS_ENV_DB_PKG)"
+        [[ $WS_ENV_APACHE == yes ]] && notes="$notes 检测到 Apache/httpd"
+        [[ $WS_ENV_PANEL == yes ]]  && notes="$notes 检测到其他面板目录"
+        if [[ -n $notes ]]; then
+            pf_warn '已有软件' "${notes# }" \
+                '数据库已装时本次会跳过安装且绝不重置 root 密码；Apache / 面板可能占用端口或改动配置路径，请自行确认。'
+        else
+            pf_ok '已有软件' '未发现 nginx 包冲突 / 已装数据库 / Apache / 面板'
+        fi
+    fi
+
+    # 11) 系统时钟
+    case $WS_ENV_TIME_SYNC in
+        yes) pf_ok '系统时钟' '已同步（timedatectl）' ;;
+        no)  pf_warn '系统时钟' '未同步（timedatectl: synchronized: no）' \
+                 'ACME 证书签发对时间敏感，建议启用 chrony / systemd-timesyncd 后重试。' ;;
+        *)   pf_warn '系统时钟' '无法判定（缺少 timedatectl）' \
+                 '签发证书前请手工确认 date 与网络时间一致。' ;;
+    esac
+
+    printf '  %s\n' '----------------------------------------------------------------------------' >&2
+    nf=${#PF_FAIL_ITEM[@]}
+    nw=${#PF_WARN_ITEM[@]}
+
+    # 硬性失败：终止，且绝不进入后续配置 / 组件选择
+    if (( nf > 0 )); then
+        printf '\n[FAIL] 前置条件不满足，共 %d 项阻断，脚本已终止：\n' "$nf" >&2
+        for ((i=0; i<nf; i++)); do
+            printf '  %d) %s\n      实测/原因：%s\n      影响：本次无法安全安装组件与写入配置。\n      建议：%s\n' \
+                "$((i+1))" "${PF_FAIL_ITEM[$i]}" "${PF_FAIL_REASON[$i]}" "${PF_FAIL_FIX[$i]}" >&2
+        done
+        printf '\n[FAIL] 未创建任何目录、未写入任何配置、未进入配置确认或组件选择，系统保持原样。\n' >&2
+        printf '[FAIL] 可随时运行只读体检复核：bash webstack.sh preflight\n' >&2
+        exit 3
+    fi
+
+    WS_PRECHECK_DONE=1
+    if (( nw > 0 )); then
+        printf '\n[WARN] 体检通过，但有 %d 项提醒（不阻断）：\n' "$nw" >&2
+        for ((i=0; i<nw; i++)); do
+            printf '  %d) %s：%s\n      处理：%s\n' "$((i+1))" \
+                "${PF_WARN_ITEM[$i]}" "${PF_WARN_REASON[$i]}" "${PF_WARN_FIX[$i]}" >&2
+        done
+    else
+        printf '\n[ OK ] 环境体检通过：0 项阻断、0 项提醒，前置条件全部满足。\n' >&2
+    fi
+
+    # 交互暂停点：让用户看得完报告，并提供明确的取消入口
+    if [[ $mode == normal && ${ASSUME_YES:-0} -eq 0 && ${WS_PREFLIGHT_INTERACTIVE:-0} -eq 1 ]]; then
+        if (( nw > 0 )); then
+            read -r -p '存在提醒项，仍要继续进入「阶段 1：安装路径与全局配置」？[y/N] ' ans || ws_cancel
+            case ${ans,,} in
+                y|yes) : ;;
+                *) ws_cancel ;;
+            esac
+        else
+            read -r -p '按回车进入「阶段 1：安装路径与全局配置」，输入 q 取消 > ' ans || ws_cancel
+            case ${ans,,} in
+                q|quit|exit|cancel) ws_cancel ;;
+            esac
+        fi
+    fi
+    return 0
+}
