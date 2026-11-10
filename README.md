@@ -20,7 +20,7 @@
 - **网络环境前置**：阶段 1 最后一项选「国内 / 国际」，决定全部下载与仓库来源；默认关闭镜像，逐 URL 探活择优，失败自动回落官方上游
 - **选项关系校验**：互斥（MariaDB / MySQL）、依赖（站点与 HTTPS 需要 Nginx、泛域名需要 DNS-01）在动系统之前就拦下，向导自动补齐依赖组件并在清单里标注
 - **数据库 root 密码**：安装时就要设好 —— 向导里紧跟「选数据库类型/版本」问一次（自动生成 / 手动指定 / 沿用配置），输入隐藏但**每位显示一个 `*`**（退格同步回删，Ctrl-U 清空）；自动生成的是 24 位、大小写+数字+特殊字符齐备（满足 MySQL 8.4 默认的 `validate_password`）；改密前先读实例实际策略，不达标就换合规密码或沿用已生效的旧密码，改完**用新密码真登录一次**才认；密码只显示在终端、不写入日志，落 `/root/.webstack_db_credentials`（600）；忘记或需要轮换时用 `db-passwd` 单独重置，不改组件、不碰站点
-- **忘记密码可自助重置**：`sudo bash webstack.sh db-passwd`（或 `tools/reset-db-password.sh`）按「现有凭据 → socket 免密 → 首次临时密码」依次尝试，成功后回读验证并更新凭据文件；确实无法登录时显式加 `--force-reset`，才允许临时 `skip-grant-tables` 重启重置，期间会短暂中断数据库连接
+- **忘记密码可自助重置**：`sudo bash webstack.sh db-passwd`（或 `tools/reset-db-password.sh`）改密前先确认实例已启动且可连接（没起来会先启动，起不来就打印诊断并中止、不改密码）；按「现有凭据 → socket 免密 → 首次临时密码」依次尝试，交互输入的密码不达标或两次不一致会提示重输而不退出；成功后回读验证并更新凭据文件；确实无法登录时显式加 `--force-reset`，才允许临时 `skip-grant-tables` 重启重置，期间会短暂中断数据库连接
 - **安装完成信息汇总**：成功收尾时不再只给日志路径，而是一次列出本次安装的组件与版本、程序 / 主配置 / 数据目录、站点地址与 Nginx 配置、证书与私钥路径、root 账号与凭据文件、日志 / 备份位置、常用命令与下一步；数据库密码只在该终端显示，不写入日志文件；密码未生效、数据库未安装、沿用本机已有组件等情况会如实标注，不冒充成功
 - **装库前先停旧库**：安装 MySQL/MariaDB 前先检测残留的 `mysqld` / `mariadbd` 进程并优雅停止（systemd / service → `mysqladmin shutdown`）；停不下来就点名 PID 给出手工命令并中止，不带着运行中的旧库硬解包
 - **不覆盖用户配置**：托管标记 + 时间戳备份 + `nginx -t` / `php-fpm -t` 校验通过才 reload + 按阶段回滚
@@ -265,8 +265,8 @@ tests/
   test-nginx-start-order-offline.sh  安装期顺序契约：nginx -t 失败不启动、端口被占不启动、失败必回滚（17 项断言）
   test-uninstall-plan-offline.sh     卸载护栏：系统目录拒删、无标记不删、数据默认保留、清单去重（37 项断言）
   test-uninstall-cli-offline.sh      卸载入口全流程：未探测系统时包函数自愈 + 用户那条 --with all 命令的规划与 dry-run（28 项断言）
-  test-db-unit-offline.sh    数据库单元探测（按类型选 mysqld/mariadb，无单元不凭空兜底）+ 既有实例三类软失败不中止 + 安装前停止残留库进程 + 启动→就绪→设密码顺序 + 重入不轮换密码 + 真实进度条（84 项断言）
-  test-db-root-password-offline.sh  root 密码：SQL 转义 / 策略优先级 / 三条改密策略 / 兜底护栏 / 回读验证 / 重置动作 / 密码不进日志（84 项断言）
+  test-db-unit-offline.sh    数据库单元探测（按类型选 mysqld/mariadb，无单元不凭空兜底）+ 既有实例三类软失败不中止 + 安装前停止残留库进程 + 启动→就绪→设密码顺序 + 重入不轮换密码 + systemd 惰性探测 + 真实进度条（87 项断言）
+  test-db-root-password-offline.sh  root 密码：SQL 转义 / 策略优先级 / 三条改密策略 / 兜底护栏 / 回读验证 / 重置动作（改密前健康检查、交互重输）/ 密码不进日志（104 项断言）
   test-db-password-policy-offline.sh  密码 vs 实例策略：逐条判定 / 生成器四类齐备 / 对齐三策略 / ERROR 1819 定向提示（34 项断言）
   test-https-fail-offline.sh 证书失败不得生成 443 配置 + die 不被 $( ) 吞掉 + 进度条不超预算（23 项断言）
   test-menu-flow-offline.sh  首屏快速部署 / 推荐预设 / 快照式撤销 / 站点根目录默认值（28 项断言）
@@ -359,7 +359,7 @@ sudo systemctl daemon-reload
 
 | 级别 | 项 |
 |---|---|
-| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-10 又在开发机用 bash 5.3 跑通**全量 `bash -n`**（主入口 + 全部 12 个 lib/tools 脚本）、`--help` / `--list-versions` / `preflight` 实跑；随后在 Debian 13 / bash 5.2 容器（`--network none`）中跑通全部 14 个离线测试脚本（共 488 项断言），并实际走通「快速部署 / 自定义安装 / `--dry-run install --all`」三条向导路径。**但完整安装流程（编译 Nginx / 装包 / 签发证书）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
+| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-10 又在开发机用 bash 5.3 跑通**全量 `bash -n`**（主入口 + 全部 12 个 lib/tools 脚本）、`--help` / `--list-versions` / `preflight` 实跑；随后在 Debian 13 / bash 5.2 容器（`--network none`）中跑通全部 14 个离线测试脚本（共 511 项断言），并实际走通「快速部署 / 自定义安装 / `--dry-run install --all`」三条向导路径。**但完整安装流程（编译 Nginx / 装包 / 签发证书）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
 | **Mid** | sury / ondrej / remi / repo.mysql.com 的 URL 与包名随发行版变化；脚本逐包探测，缺包告警跳过。MySQL 9.7 仓库在部分发行版尚未提供，建议用 8.4。 |
 | **Mid** | acme.sh tarball 默认拉 GitHub，国内不通时开 `--mirror cn`（Gitee 镜像）或设置 `ACME_TARBALL_URL`；首次签发前确认 DNS 已指向本机、80 端口未被占用。 |
 | **Low** | `--force` 会覆盖无托管标记的用户配置（仍先备份）；`http2 on;` 要求 Nginx ≥ 1.25.1，清单内版本均满足。 |
