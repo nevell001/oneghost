@@ -235,6 +235,12 @@ db_mariadb_repo_hint() {
     log_error "改选可用版本后重跑同一命令；已完成的组件会自动跳过"
 }
 
+# MySQL apt 源的组件名是 mysql-<版本>-lts（上游 Release 实测；没有 -community 后缀）。
+db_mysql_apt_repo_line() {
+    local keyring=$1 base=$2 codename=$3 ver=$4
+    printf 'deb [signed-by=%s] %s %s mysql-%s-lts\n' "$keyring" "$base" "$codename" "$ver"
+}
+
 db_repo_setup() {
     local type=$1 ver=$2 tmp repo_file setup_script key_tmp keyring
     local mysql_base mysql_yum mirror_apt mirror_yum mark f
@@ -281,13 +287,22 @@ db_repo_setup() {
             ;;
         mysql)
             if [[ ${PKG_MGR:-} == apt ]]; then
-                repo_file=/etc/apt/sources.list.d/webstack-mysql.list
+                # DB_REPO_APT_DIR 仅用于离线测试注入；生产环境一律 /etc/apt/sources.list.d
+                repo_file="${DB_REPO_APT_DIR:-/etc/apt/sources.list.d}/webstack-mysql.list"
                 DB_REPO_FILE=$repo_file
                 if [[ $(db_repo_owner "$repo_file") == foreign ]]; then
                     log_warn "检测到用户自建 MySQL 仓库：$repo_file（不覆盖，只校验它能否提供 mysql-community-server）"
                     DB_REPO_SOURCE='用户自建（脚本未改动）'
                     apt_update_once
                 else
+                    # 官方 apt 仓库只发布 amd64/i386 包（trixie 仅 amd64），arm64 写进去也是空仓库
+                    case $(uname -m) in
+                        x86_64|amd64|i386|i686) ;;
+                        *)
+                            log_error "MySQL 官方 apt 仓库只提供 amd64/i386 包，本机架构是 $(uname -m)"
+                            log_error '  Debian/Ubuntu arm64 请改用 MariaDB（官方 apt 源覆盖 arm64），或使用 MySQL 官方 tar 包 / 自建源'
+                            return 1 ;;
+                    esac
                     keyring=/usr/share/keyrings/mysql-webstack.gpg
                     if [[ ! -f $keyring ]]; then
                         key_tmp=$(mktemp)
@@ -299,13 +314,13 @@ db_repo_setup() {
                             || { rm -f "$key_tmp" "$keyring"; die 'MySQL 仓库公钥 dearmor 失败'; }
                         rm -f "$key_tmp"
                     fi
-                    # 中科大 mysql-repo 与官方 apt 布局一致；镜像不可达时 mirror_pick 返回官方地址
+                    # 中科大 / 清华与官方 apt 布局一致；镜像不可达时 mirror_pick 返回官方地址
                     mysql_base=$(mirror_pick mysql_apt "OS=${OS_ID}" "CODENAME=${OS_CODENAME}")
                     [[ $(db_repo_owner "$repo_file") == ours ]] && \
                         log_info "MySQL 仓库由本脚本托管，按当前版本 ${ver} 校验并同步：$repo_file"
                     tmp=$(mktemp)
-                    printf '# Managed by webstack.sh — DO NOT EDIT\ndeb [signed-by=%s] %s %s mysql-%s-lts-community\n' \
-                        "$keyring" "$mysql_base" "${OS_CODENAME}" "$ver" > "$tmp"
+                    { printf '# Managed by webstack.sh — DO NOT EDIT\n'
+                      db_mysql_apt_repo_line "$keyring" "$mysql_base" "${OS_CODENAME}" "$ver"; } > "$tmp"
                     safe_install "$tmp" "$repo_file" 0644
                     rm -f "$tmp"
                     DB_REPO_SOURCE=$mysql_base
@@ -1336,7 +1351,7 @@ db_install() {
     [[ $type == mysql && $ver == 9.7 ]] && \
         log_warn 'MySQL 9.7 LTS 的官方仓库在部分发行版尚未提供；若下一步找不到包，请改用 8.4'
 
-    db_repo_setup "$type" "$ver"
+    db_repo_setup "$type" "$ver" || die "${type} ${ver} 仓库配置失败（原因见上）"
     # apt 系仓库脚本执行后需要刷新索引
     [[ ${PKG_MGR:-} == apt ]] && apt_update_once
 

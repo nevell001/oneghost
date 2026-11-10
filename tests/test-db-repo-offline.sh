@@ -35,6 +35,7 @@ log_error() { printf '[ERR] %s\n' "$*" >&2; }
 log_step()  { :; }
 log_debug() { :; }
 run_nofail() { return 0; }
+apt_update_once() { :; }
 safe_install() { install -D -m "${3:-0644}" -- "$1" "$2"; }
 MANAGED_MARKER='Managed by webstack.sh'
 OS_MAJOR=8
@@ -48,7 +49,7 @@ MIRROR='https://mirrors.tuna.tsinghua.edu.cn/mysql/yum'
 mirror_tpl() { local s=$1; shift; local kv; for kv in "$@"; do s=${s//%${kv%%=*}%/${kv#*=}}; done; printf '%s' "$s"; }
 mirror_pick() { printf '%s' "$MIRROR"; }
 
-# curl 桩：MIRROR 上 8.4 返回 404（真实情况，见 2026-11-10 实测），官方 200
+# curl 桩：MIRROR 上 8.4 返回 404（模拟「有目录、缺该版本」；TUNA 的扁平布局在官方路径上确实 404），官方 200
 curl() {
     local u=${@: -1}
     [[ $u == *"$MIRROR"* ]] && return 22
@@ -163,6 +164,33 @@ out=$(db_mariadb_repo_hint 10.11 "$USTC" 2>&1)
 has '点名不支持的版本与发行版' 'MariaDB 10.11 没有为 Debian trixie 提供仓库' "$out"
 has '列出实际可用的版本' '11.8 11.4' "$out"
 has '给出系统自带候选' '11.8.3' "$out"
+
+echo '== 10) MySQL apt 源组件名 =='
+line=$(db_mysql_apt_repo_line /usr/share/keyrings/mysql-webstack.gpg https://repo.mysql.com/apt/debian trixie 8.4)
+has '8.4 组件为 mysql-8.4-lts' 'mysql-8.4-lts' "$line"
+grep -qF 'mysql-8.4-lts-community' <<<"$line" && bad '组件名仍带 -community' || ok '组件名无 -community 后缀'
+has 'signed-by 与套件保留' 'signed-by=/usr/share/keyrings/mysql-webstack.gpg] https://repo.mysql.com/apt/debian trixie' "$line"
+line=$(db_mysql_apt_repo_line k https://mirrors.ustc.edu.cn/mysql-repo/apt/debian bookworm 9.7)
+has '9.7 组件为 mysql-9.7-lts' 'mysql-9.7-lts' "$line"
+
+echo '== 11) MySQL apt 架构守卫 =='
+DB_REPO_APT_DIR=$TMP/apt-sources
+mkdir -p "$DB_REPO_APT_DIR"
+PKG_MGR=apt
+OS_ID=debian
+OS_CODENAME=trixie
+uname() { printf 'aarch64\n'; }
+out=$(db_repo_setup mysql 8.4 2>&1); rc=$?
+[[ $rc -ne 0 ]] && ok 'arm64 返回失败' || bad 'arm64 未被拦截'
+has '说明官方源只提供 amd64/i386' '只提供 amd64/i386' "$out"
+has '建议改用 MariaDB' 'MariaDB' "$out"
+[[ -f $DB_REPO_APT_DIR/webstack-mysql.list ]] && bad 'arm64 仍写入了源文件' || ok 'arm64 未写源文件'
+# 用户自建源可能是内网 arm64 源：不拦、不改
+printf '[my-mysql]\nbaseurl=https://example.com/mysql/8.4/\n' >"$DB_REPO_APT_DIR/webstack-mysql.list"
+out=$(db_repo_setup mysql 8.4 2>&1); rc=$?
+[[ $rc -eq 0 ]] && ok '用户自建源不拦截' || bad '误拦用户自建源'
+has '用户内容保持不变' 'example.com/mysql/8.4' "$(cat "$DB_REPO_APT_DIR/webstack-mysql.list")"
+unset -f uname
 
 echo
 printf 'PASS=%d FAIL=%d\n' "$PASS" "$FAIL"
