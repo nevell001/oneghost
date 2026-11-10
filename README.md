@@ -63,7 +63,7 @@ scp -r webstack/ root@server:/opt/
 cd /opt/webstack
 bash -n webstack.sh && for f in lib/*.sh tools/*.sh; do bash -n "$f"; done
 bash tests/test-deps-offline.sh        # 22 项断言，不需要 root、不联网
-bash tests/test-db-repo-offline.sh     # 32 项断言，MySQL/MariaDB 仓库选择 / 镜像改写 / 自愈 / 模板渲染
+bash tests/test-db-repo-offline.sh     # 42 项断言，MySQL/MariaDB 仓库选择 / 镜像改写 / 自愈 / apt 组件名与架构守卫 / 模板渲染
 bash tests/test-menu-flow-offline.sh   # 28 项断言，快速部署 / 推荐预设 / 快照撤销
 bash tests/test-dry-run-offline.sh     # 13 项断言，预演不建目录、不改源、不误报
 bash tests/test-nginx-configure-fail-offline.sh  # 19 项断言，编译失败回显真实报错 + 链接探测
@@ -260,7 +260,7 @@ tools/
   reset-db-password.sh      重置数据库 root 密码（等价于 webstack.sh db-passwd）
 tests/
   test-deps-offline.sh      依赖层离线回归（桩模拟 RHEL，22 项断言，不需要 root；含逗号分隔组件清单）
-  test-db-repo-offline.sh   MySQL/MariaDB 仓库选择/自愈 + MariaDB 官方源镜像改写 + nginx 出厂配置 + 模板渲染（32 项断言）
+  test-db-repo-offline.sh   MySQL/MariaDB 仓库选择/自愈 + MariaDB 官方源镜像改写 + MySQL apt 组件名与 arm64 拦截 + nginx 出厂配置 + 模板渲染（42 项断言）
   test-cfg-validate-offline.sh 阶段 1 路径校验：目录填进文件项 / 非 .conf / 交叉冲突 / 手误路径（20 项断言）
   test-nginx-start-order-offline.sh  安装期顺序契约：nginx -t 失败不启动、端口被占不启动、失败必回滚（17 项断言）
   test-uninstall-plan-offline.sh     卸载护栏：系统目录拒删、无标记不删、数据默认保留、清单去重（37 项断言）
@@ -359,7 +359,7 @@ sudo systemctl daemon-reload
 
 | 级别 | 项 |
 |---|---|
-| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-10 又在开发机用 bash 5.3 跑通**全量 `bash -n`**（主入口 + 全部 12 个 lib/tools 脚本）、`--help` / `--list-versions` / `preflight` 实跑；随后在 Debian 13 / bash 5.2 容器（`--network none`）中跑通全部 14 个离线测试脚本（共 511 项断言），并实际走通「快速部署 / 自定义安装 / `--dry-run install --all`」三条向导路径。**但完整安装流程（编译 Nginx / 装包 / 签发证书）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
+| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-10 又在开发机用 bash 5.3 跑通**全量 `bash -n`**（主入口 + 全部 12 个 lib/tools 脚本）、`--help` / `--list-versions` / `preflight` 实跑；随后在 Debian 13 / bash 5.2 容器（`--network none`）中跑通全部 14 个离线测试脚本（共 521 项断言），并实际走通「快速部署 / 自定义安装 / `--dry-run install --all`」三条向导路径。**但完整安装流程（编译 Nginx / 装包 / 签发证书）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
 | **Mid** | sury / ondrej / remi / repo.mysql.com 的 URL 与包名随发行版变化；脚本逐包探测，缺包告警跳过。MySQL 9.7 仓库在部分发行版尚未提供，建议用 8.4。 |
 | **Mid** | acme.sh tarball 默认拉 GitHub，国内不通时开 `--mirror cn`（Gitee 镜像）或设置 `ACME_TARBALL_URL`；首次签发前确认 DNS 已指向本机、80 端口未被占用。 |
 | **Low** | `--force` 会覆盖无托管标记的用户配置（仍先备份）；`http2 on;` 要求 Nginx ≥ 1.25.1，清单内版本均满足。 |
