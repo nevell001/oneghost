@@ -38,7 +38,9 @@ DRY_RUN=0
 ASSUME_YES=0
 WS_DEFER_DIRS=0              # 1=延迟创建日志/备份目录，直到用户确认安装清单之后
 APT_UPDATED=0
-HAS_SYSTEMD=0
+# 空 = 尚未探测。惰性探测让不过 check_prerequisites 的动作（db-passwd / 卸载）
+# 也能正确识别 systemd，而不是一律当成「非 systemd 环境」。
+HAS_SYSTEMD=''
 
 # 发行版 / 包管理器的探测结果。detect_os 负责填，未探测时保持空字符串 ——
 # 不能留成「未定义」：本库是 set -u，任何 `case $PKG_MGR in` 都会当场崩掉。
@@ -668,7 +670,14 @@ ensure_os() {
 }
 
 has_systemd() {
-    [[ ${HAS_SYSTEMD:-0} -eq 1 ]] && command -v systemctl >/dev/null 2>&1
+    if [[ -z ${HAS_SYSTEMD:-} ]]; then
+        if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
+            HAS_SYSTEMD=1
+        else
+            HAS_SYSTEMD=0
+        fi
+    fi
+    [[ $HAS_SYSTEMD -eq 1 ]] && command -v systemctl >/dev/null 2>&1
 }
 
 pkg_installed() {

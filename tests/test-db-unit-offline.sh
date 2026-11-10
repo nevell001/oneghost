@@ -26,6 +26,9 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck disable=SC1091
 . "$ROOT/lib/db.sh"
 
+# 本文件后面会用桩替换 has_systemd；第 10 节要验证真实实现，先留一份定义。
+REAL_HAS_SYSTEMD=$(declare -f has_systemd)
+
 PASS=0
 FAIL=0
 ok()  { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
@@ -503,6 +506,16 @@ out=$( ( sleep() { :; }; has_systemd() { return 1; }; service() { :; }
 if [[ $out != *'rc-ok'* ]]; then ok '无法停止进程时中止安装'; else bad "进程停不掉却继续了：$out"; fi
 has '无法停止时给出 mysqladmin 命令' 'sudo mysqladmin shutdown'
 has '无法停止时明确未做安装变更' '未做任何安装变更'
+
+echo '== 10) systemd 惰性探测：不走 check_prerequisites 的动作也能正确判断 =='
+( eval "$REAL_HAS_SYSTEMD"; HAS_SYSTEMD=0; systemctl() { :; }; has_systemd ) \
+    && bad 'HAS_SYSTEMD=0 应判否' || ok 'HAS_SYSTEMD=0 判否'
+( eval "$REAL_HAS_SYSTEMD"; HAS_SYSTEMD=1; systemctl() { :; }; has_systemd ) \
+    && ok 'HAS_SYSTEMD=1 且 systemctl 存在时判是' || bad 'HAS_SYSTEMD=1 应判是'
+( eval "$REAL_HAS_SYSTEMD"; unset HAS_SYSTEMD; has_systemd
+  [[ ${HAS_SYSTEMD:-x} == 0 || ${HAS_SYSTEMD:-x} == 1 ]] ) \
+    && ok '未探测时惰性探测并缓存结果（不报未定义）' \
+    || bad '惰性探测后 HAS_SYSTEMD 未落值'
 
 echo
 printf ' 结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
