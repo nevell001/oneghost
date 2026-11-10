@@ -70,8 +70,11 @@ db_repo_setup() {
         mysql)
             if [[ ${PKG_MGR:-} == apt ]]; then
                 repo_file=/etc/apt/sources.list.d/webstack-mysql.list
-                if [[ -f $repo_file ]]; then
-                    log_info "MySQL 仓库文件已存在：$repo_file（不覆盖）"
+                DB_REPO_FILE=$repo_file
+                if [[ $(db_repo_owner "$repo_file") == foreign ]]; then
+                    log_warn "检测到用户自建 MySQL 仓库：$repo_file（不覆盖，只校验它能否提供 mysql-community-server）"
+                    DB_REPO_SOURCE='用户自建（脚本未改动）'
+                    apt_update_once
                 else
                     keyring=/usr/share/keyrings/mysql-webstack.gpg
                     if [[ ! -f $keyring ]]; then
@@ -86,36 +89,109 @@ db_repo_setup() {
                     fi
                     # 中科大 mysql-repo 与官方 apt 布局一致；镜像不可达时 mirror_pick 返回官方地址
                     mysql_base=$(mirror_pick mysql_apt "OS=${OS_ID}" "CODENAME=${OS_CODENAME}")
+                    [[ $(db_repo_owner "$repo_file") == ours ]] && \
+                        log_info "MySQL 仓库由本脚本托管，按当前版本 ${ver} 校验并同步：$repo_file"
                     tmp=$(mktemp)
                     printf '# Managed by webstack.sh — DO NOT EDIT\ndeb [signed-by=%s] %s %s mysql-%s-lts-community\n' \
                         "$keyring" "$mysql_base" "${OS_CODENAME}" "$ver" > "$tmp"
                     safe_install "$tmp" "$repo_file" 0644
                     rm -f "$tmp"
+                    DB_REPO_SOURCE=$mysql_base
                     apt_update_once
                 fi
             else
-                repo_file=/etc/yum.repos.d/webstack-mysql.repo
-                if [[ -f $repo_file ]]; then
-                    log_info "MySQL 仓库文件已存在：$repo_file（不覆盖）"
-                else
-                    mysql_yum=$(mirror_pick mysql_yum)
-                    tmp=$(mktemp)
-                    cat > "$tmp" <<EOF
+                db_mysql_repo_yum "$ver"
+            fi ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
+# MySQL 官方 / 镜像仓库
+# ---------------------------------------------------------------------------
+# 旧实现「仓库文件存在就不覆盖」有两个坑：
+#   1) 上次写的文件可能指向另一个版本，或指向根本没有该版本 repodata 的镜像目录，
+#      结果就是后面 `dnf list --available` 找不到包，报「仓库中找不到服务端包」，
+#      而用户完全看不出是仓库的问题；
+#   2) 用户自己配过 repo 时，脚本也不该替他改写。
+# 现在按「谁写的文件 + 该 URL 上是否真有 repodata」决定：脚本托管的文件可安全重写
+# （safe_install 会先备份），用户自建的只校验不动手，镜像探不到就回落官方源。
+
+# 仓库文件归属：ours=脚本托管（可改写）/ foreign=用户自建（绝不覆盖）/ absent
+db_repo_owner() {
+    local f=$1
+    [[ -f $f ]] || { printf 'absent'; return 0; }
+    grep -qF "$MANAGED_MARKER" "$f" 2>/dev/null && printf 'ours' || printf 'foreign'
+}
+
+# 该 baseurl 上是否真的有 mysql-<ver> 的 repodata：只探目录首页会被骗，
+# 因为镜像常常镜像了 /mysql/yum 却不含新版本子目录。
+db_mysql_repodata_ok() {
+    local base=$1 ver=$2 url
+    [[ ${DRY_RUN:-0} -eq 1 ]] && return 0
+    url="${base%/}/mysql-${ver}-community/el/${OS_MAJOR}/$(uname -m)/repodata/repomd.xml"
+    log_debug "探测 repodata：$url"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --max-time 15 --range 0-0 -o /dev/null "$url" 2>/dev/null && return 0
+        curl -fsSIL --max-time 15 -o /dev/null "$url" 2>/dev/null && return 0
+        return 1
+    fi
+    if command -v wget >/dev/null 2>&1; then
+        wget -q --spider --timeout=15 --tries=1 "$url" >/dev/null 2>&1
+        return $?
+    fi
+    return 0        # 两种工具都没有：不阻断，交给后续安装报错
+}
+
+# 写 repo 文件（safe_install 内部会判断是否脚本托管：托管则备份重写，用户自建则只落 .dist）
+db_mysql_repo_write() {
+    local ver=$1 base=$2 file=$3 tmp
+    tmp=$(mktemp)
+    cat > "$tmp" <<EOF
 # Managed by webstack.sh — DO NOT EDIT
 [mysql-${ver}-lts-community]
 name=MySQL ${ver} LTS Community Server
-baseurl=${mysql_yum}/mysql-${ver}-community/el/${OS_MAJOR}/\$basearch/
+baseurl=${base%/}/mysql-${ver}-community/el/${OS_MAJOR}/\$basearch/
 enabled=1
 gpgcheck=1
-gpgkey=https://repo.mysql.com/RPM-GPG-KEY-mysql-2023
+gpgkey=${MIRROR_MYSQL_KEY_OFFICIAL:-https://repo.mysql.com/RPM-GPG-KEY-mysql-2023}
 module_hotfixes=true
 EOF
-                    safe_install "$tmp" "$repo_file" 0644
-                    rm -f "$tmp"
-                    run_nofail "$PKG_MGR" makecache -y || log_warn '仓库缓存刷新失败，请手工检查'
-                fi
-            fi ;;
-    esac
+    safe_install "$tmp" "$file" 0644
+    rm -f "$tmp"
+}
+
+db_mysql_repo_yum() {
+    # DB_REPO_YUM_DIR 仅用于离线测试注入；生产环境一律 /etc/yum.repos.d
+    local ver=$1 file="${DB_REPO_YUM_DIR:-/etc/yum.repos.d}/webstack-mysql.repo"
+    local owner official base
+    DB_REPO_FILE=$file
+    owner=$(db_repo_owner "$file")
+    official=$(mirror_tpl "${MIRROR_MYSQL_YUM_OFFICIAL:-https://repo.mysql.com/yum}")
+
+    if [[ $owner == foreign ]]; then
+        log_warn "检测到用户自建 MySQL 仓库：$file（不覆盖，只校验它能否提供 mysql-community-server）"
+        DB_REPO_SOURCE='用户自建（脚本未改动）'
+        run_nofail "$PKG_MGR" -q makecache >/dev/null 2>&1 || log_warn '仓库缓存刷新失败，请手工执行 makecache'
+        return 0
+    fi
+
+    # 版本化探针：镜像必须真的带该版本的 repodata，否则写进去也是空仓库
+    base=$(mirror_pick mysql_yum "VER=$ver" "OS_MAJOR=$OS_MAJOR" "ARCH=$(uname -m)")
+    if ! db_mysql_repodata_ok "$base" "$ver"; then
+        log_warn "镜像上没有 mysql ${ver}（el/${OS_MAJOR}/$(uname -m)）的 repodata：$base"
+        [[ $base == "$official" ]] || log_warn "改为回落官方源：$official"
+        base=$official
+    fi
+    if ! db_mysql_repodata_ok "$base" "$ver"; then
+        log_warn "官方源也探测不到 mysql ${ver}（el/${OS_MAJOR}）的 repodata；该版本可能尚未提供，建议改用 8.4"
+    fi
+
+    if [[ $owner == ours ]]; then
+        log_info "MySQL 仓库由本脚本托管，按当前版本 ${ver} 校验并同步：$file"
+    fi
+    db_mysql_repo_write "$ver" "$base" "$file"
+    DB_REPO_SOURCE=$base
+    run_nofail "$PKG_MGR" -q makecache || log_warn '仓库缓存刷新失败，继续尝试安装（详见日志）'
 }
 
 db_pick_package() {
@@ -130,6 +206,50 @@ db_pick_package() {
         if pkg_available "$p"; then printf '%s' "$p"; return 0; fi
     done
     return 1
+}
+
+# 包里找不到时的诊断：只说「找不到包」用户没法判断是版本不对、仓库没生效还是网络问题。
+# 这里把仓库归属、已启用仓库、实际可见的候选包、repodata 可达性一次性摊开。
+db_diag_missing_pkg() {
+    local type=$1 ver=$2
+    log_error "仓库诊断（${type} ${ver}）"
+    case ${PKG_MGR:-} in
+        dnf|yum)
+            log_error "  repo 文件：${DB_REPO_FILE:-（未设置）}"
+            log_error "  源地址  ：${DB_REPO_SOURCE:-未知}"
+            local repos
+            repos=$("$PKG_MGR" -q repolist --enabled 2>/dev/null | grep -iE 'mysql|mariadb' | head -n 8)
+            if [[ -n $repos ]]; then
+                while IFS= read -r line; do log_error "  已启用  ：$line"; done <<<"$repos"
+            else
+                log_error '  已启用  ：没有任何 mysql / mariadb 仓库（repo 文件可能未生效）'
+            fi
+            local avail
+            avail=$("$PKG_MGR" -q --showduplicates list available 'mysql-community-server*' 2>&1 | tail -n 8)
+            if [[ -n $avail ]]; then
+                while IFS= read -r line; do log_error "  可见包  ：$line"; done <<<"$avail"
+            else
+                log_error '  可见包  ：仓库里没有任何 mysql-community-server* 包'
+            fi
+            ;;
+        apt)
+            log_error "  sources ：${DB_REPO_FILE:-（未设置）}  源地址：${DB_REPO_SOURCE:-未知}"
+            local cand
+            cand=$(apt-cache policy mysql-community-server 2>/dev/null | head -n 5)
+            [[ -n $cand ]] && while IFS= read -r line; do log_error "  $line"; done <<<"$cand"
+            ;;
+    esac
+    if [[ ${DB_REPO_SOURCE:-} == '用户自建（脚本未改动）' ]]; then
+        log_error '  处置建议：该仓库是用户自建的，脚本不会改写。请确认它确实提供该版本，'
+        log_error '            或删除/重命名该文件后重跑，让脚本按官方源生成。'
+    elif [[ $type == mysql ]]; then
+        log_error '  处置建议：1) 核对版本，MySQL 8.4 的 el 仓库最完整，9.7 多数发行版尚未提供；'
+        log_error '            2) 换 --no-mirror 直连官方源重跑，排除镜像缺版本；'
+        log_error '            3) 手工验证：dnf --showduplicates list available "mysql-community-server*"'
+    else
+        log_error '  处置建议：换 --no-mirror 重跑，或核对 mariadb_repo_setup 是否支持该版本。'
+    fi
+    log_error '  系统未安装数据库，可直接修复后重跑同一命令（已完成的组件会自动跳过）。'
 }
 
 db_buffer_pool() {
@@ -239,8 +359,10 @@ db_install() {
     # apt 系仓库脚本执行后需要刷新索引
     [[ ${PKG_MGR:-} == apt ]] && apt_update_once
 
-    pkg=$(db_pick_package "$type") || die \
-        "仓库中找不到 ${type} ${ver} 的服务端包。请核对版本与发行版兼容性（--list-versions），或手工配置官方仓库后重试。"
+    pkg=$(db_pick_package "$type") || {
+        db_diag_missing_pkg "$type" "$ver"
+        die "仓库中找不到 ${type} ${ver} 的服务端包（诊断见上）。版本 / 发行版兼容性见 --list-versions。"
+    }
     log_info "安装服务端包：$pkg"
     pkg_install "$pkg"
 

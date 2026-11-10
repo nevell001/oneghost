@@ -16,9 +16,9 @@ server {
     ssl_certificate_key {{SSL_KEY}};
     # OCSP stapling 需要完整的中间证书链
     ssl_trusted_certificate {{SSL_FULLCHAIN}};
-    include {{NGINX_ETC}}/snippets/ssl-params.conf;
+    include {{NGINX_SNIPPET_DIR}}/ssl-params.conf;
 
-    include {{NGINX_ETC}}/snippets/acme-challenge.conf;
+    include {{NGINX_SNIPPET_DIR}}/acme-challenge.conf;
     {{PHP_INCLUDE}}
 
     location / {

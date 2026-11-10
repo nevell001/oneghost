@@ -159,7 +159,8 @@ https_detect_php_lines() {
     local fd=$1 conf=$2 frag php_include index_line try_line
     frag=$(state_get "vhost-${fd}-php")
     if [[ -z $frag && -f $conf ]]; then
-        frag=$(grep -oE 'include[[:space:]]+[^;]*snippets/php-[^;]+\.conf;' "$conf" 2>/dev/null \
+        # 片段目录可被用户改掉，不能按 snippets 这个目录名硬匹配，认文件名即可
+        frag=$(grep -oE 'include[[:space:]]+[^;]*/php-[^;]+\.conf;' "$conf" 2>/dev/null \
                | head -n1 | sed -E 's/^include[[:space:]]+//; s/;$//')
     fi
     if [[ -n $frag && -f $frag ]]; then
@@ -208,6 +209,7 @@ https_render_vhost() {
         "FILE_DOMAIN=$fd"
         "WEB_ROOT=$root"
         "NGINX_ETC=$etc"
+        "NGINX_SNIPPET_DIR=$NGINX_SNIPPET_DIR"
         "NGINX_LOG_DIR=$NGINX_LOG_DIR"
         "PHP_INCLUDE=$php_include"
         "INDEX_LINE=$index_line"

@@ -233,10 +233,15 @@ cfg_validate() {
 cfg_postcheck() {
     local conf_dir
     conf_dir=$(dirname "$NGINX_CONF")
+    # vhost 模板里的 include 直接引用 $NGINX_SNIPPET_DIR，不再假定目录名叫 snippets；
+    # 因此这里只做提示，不要求用户去同步模板。
     if [[ $NGINX_SNIPPET_DIR != "$conf_dir/snippets" ]]; then
-        log_warn "NGINX_SNIPPET_DIR=$NGINX_SNIPPET_DIR 与模板约定不符（应为 $conf_dir/snippets）"
-        log_warn '模板按 $(dirname NGINX_CONF)/snippets 写 include，请同步调整片段目录，或改回默认值'
+        log_info "片段目录已自定义：$NGINX_SNIPPET_DIR（vhost 的 include 会按该路径生成，无需再同步模板）"
     fi
+    case $NGINX_SNIPPET_DIR in
+        */snippet|*/snippets) : ;;
+        *) log_warn "片段目录名不是 snippets（$NGINX_SNIPPET_DIR），若这是手误请返回修改；确认无误可继续" ;;
+    esac
     return 0
 }
 
@@ -335,7 +340,7 @@ choose_global_config() {
         printf '  %-4s %-26s %-8s %s\n' "$((i+1))" "${WS_CFG_LABELS[$i]}" \
             "${WS_CFG_KINDS[$i]}" "$(cfg_get "${WS_CFG_KEYS[$i]}")" >&2
     done
-    menu_note '注意：改 NGINX_CONF 时请同步调整 NGINX_SNIPPET_DIR（模板按 $(dirname NGINX_CONF)/snippets 写 include）。'
+    menu_note '说明：片段目录可自定义，vhost 的 include 会按 NGINX_SNIPPET_DIR 渲染，不需要同步改模板。'
     menu_note '逐项模式：回车=采用默认值；输入新值=修改；输入 - =置空；b=返回上一项；a=采用剩余全部默认值；q=取消。'
     mode=$(menu_pick '1 全部采用默认并继续 / 2 逐项确认或修改' 1 '1 2')
     if [[ $mode == 2 ]]; then cfg_walk; else menu_note '已全部采用默认值（如需修改可在阶段 3 输入 e 返回）。'; fi

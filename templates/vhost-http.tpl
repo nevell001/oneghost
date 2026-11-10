@@ -12,7 +12,7 @@ server {
     error_log  {{NGINX_LOG_DIR}}/{{FILE_DOMAIN}}.error.log warn;
 
     # ACME HTTP-01 验证（^~ 优先于下面的业务 rewrite，必须保留）
-    include {{NGINX_ETC}}/snippets/acme-challenge.conf;
+    include {{NGINX_SNIPPET_DIR}}/acme-challenge.conf;
 
     {{PHP_INCLUDE}}
 

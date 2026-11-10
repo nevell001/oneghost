@@ -91,9 +91,23 @@ nginx_compile() {
     log_info "Nginx $ver 编译完成：$NGINX_BIN"
 }
 
+# 「刚编译安装出来的 nginx.conf」算不算用户自定义？
+# nginx make install 会把 conf/nginx.conf 和 conf/nginx.conf.default 写成同样内容，
+# 这个文件没有托管标记，但它是出厂配置而不是用户改过的。若按「用户配置不覆盖」处理，
+# 主配置里就不会有 include conf.d/*.conf，站点全部静默不生效——比覆盖更危险。
+nginx_conf_is_stock() {
+    local conf=$1 dflt
+    [[ -f $conf ]] || return 1
+    grep -qF "$MANAGED_MARKER" "$conf" 2>/dev/null && return 1
+    for dflt in "${conf}.default" "${NGINX_PREFIX}/conf/nginx.conf.default"; do
+        [[ -f $dflt ]] && cmp -s "$conf" "$dflt" && return 0
+    done
+    return 1
+}
+
 nginx_configure() {
     log_step "生成 Nginx 主配置 / systemd 单元 / 日志轮转"
-    local etc tmp unit logrotate
+    local etc tmp unit logrotate bak
     etc=$(dirname "$NGINX_CONF")
     mkdir -p "$etc" "$NGINX_VHOST_DIR" "$NGINX_SNIPPET_DIR" "$NGINX_LOG_DIR" "$ACME_WEBROOT"
     chown -R "$RUN_USER:$RUN_GROUP" "$ACME_WEBROOT" 2>/dev/null || true
@@ -106,7 +120,20 @@ nginx_configure() {
         "VHOST_DIR=$NGINX_VHOST_DIR" \
         "NGINX_LOG_DIR=$NGINX_LOG_DIR" \
         "CLIENT_MAX_BODY_SIZE=${CLIENT_MAX_BODY_SIZE:-64m}"
-    safe_install "$tmp" "$NGINX_CONF" 0644
+    if nginx_conf_is_stock "$NGINX_CONF"; then
+        # 出厂配置：备份后直接替换成带托管标记的模板，后续即可按托管文件增量维护
+        log_info "检测到 Nginx 出厂配置（与 nginx.conf.default 一致），按脚本模板替换（原文件会先备份）"
+        if [[ $DRY_RUN -eq 1 ]]; then
+            log_info "[dry-run] 将写入配置：$NGINX_CONF"
+        else
+            bak=$(backup_path "$NGINX_CONF")
+            install -D -m 0644 -- "$tmp" "$NGINX_CONF" || die "写入失败：$NGINX_CONF"
+            mark_changed "$NGINX_CONF" "$bak"
+            log_info "原文件已备份：$bak"
+        fi
+    else
+        safe_install "$tmp" "$NGINX_CONF" 0644
+    fi
     rm -f "$tmp"
 
     # HTTP-01 验证片段：所有站点共用，先于业务 rewrite 生效

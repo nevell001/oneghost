@@ -151,12 +151,14 @@
 请选择 1 或 2 [1]
 ```
 
-**一致性异常处理**：改了 `NGINX_CONF` 但没同步 `NGINX_SNIPPET_DIR` 时只告警不阻断：
+**一致性异常处理**：vhost 模板里的 `include` 直接渲染 `NGINX_SNIPPET_DIR`，不再假定目录名叫 `snippets`，所以改 `NGINX_CONF` / `NGINX_SNIPPET_DIR` 不需要同步改模板。只做提示，不阻断：
 
 ```
-[WARN] NGINX_SNIPPET_DIR=/etc/nginx/snippets 与模板约定不符（应为 /etc/custom/snippets）
-[WARN] 模板按 $(dirname NGINX_CONF)/snippets 写 include，请同步调整片段目录，或改回默认值
+[ OK ] 片段目录已自定义：/usr/local/nginx/snipets（vhost 的 include 会按该路径生成，无需再同步模板）
+[WARN] 片段目录名不是 snippets（/usr/local/nginx/snipets），若这是手误请返回修改；确认无误可继续
 ```
+
+第二条是为了兜住手误：目录名拼错仍能装完，但运维看目录时会以为错了。
 
 阶段结束打印「阶段 1 配置摘要」（Nginx 前缀、主配置、站点根、证书目录、日志/备份/状态、运行身份、网络环境），然后进入阶段 2。
 
@@ -302,4 +304,5 @@ y 确认安装 / e 返回阶段 2 修改 / n 或 q 取消 [n]
 - `bash webstack.sh preflight` 在 Windows 开发机上按预期阻断（缺 `/etc/os-release` 与包管理器），退出码 3，输出原因/影响/建议。
 - 离线驱动模拟合规 Debian 12 / x86_64 主机，覆盖：阶段 0 阻断（i686 → 不进入阶段 1）、完整全套选择、数据库灰显拒绝 + `7` 解锁改选、`u` 撤销 / `c` 清空、阶段 1 逐项改路径、`q`/`n` 取消（各阶段均零安装）、阶段 3 `e` 返回修改后重新出清单、`-y` 非交互默认组合。
 - 依赖层用桩程序模拟 RHEL（`dnf` + `rpm`）验证：`pkgconfig` 经 `--whatprovides` 判为已装、`pcre2-devel` 缺失自动回落 `pcre-devel`、必需依赖失败带真实输出中止（exit 1）、可选依赖失败仅 WARN（exit 0）、`pkg_install` 严格失败回显报错。
+- MySQL 仓库层（`tests/test-db-repo-offline.sh`，23 项断言）：镜像有目录但缺该版本 repodata → 回落官方；脚本托管文件指向旧版本 → 备份重写；用户自建 repo → 不覆盖且 `DB_REPO_SOURCE` 标记为用户自建；出厂 `nginx.conf`（与 `.default` 一致）→ 走替换分支；vhost 模板按自定义片段目录渲染且无残留占位符。
 - 完整安装（编译 Nginx / 装包 / 签发证书）仍需在目标 Linux 主机复验。

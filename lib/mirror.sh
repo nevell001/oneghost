@@ -92,7 +92,7 @@ mirror_load_table() {
     mirror_register mariadb_apt "${MIRROR_MARIADB_APT_URLS:-}" "${MIRROR_MARIADB_APT_OFFICIAL:-https://apt.mariadb.org/mariadb/repo}" ''
     mirror_register mariadb_yum "${MIRROR_MARIADB_YUM_URLS:-}" "${MIRROR_MARIADB_YUM_OFFICIAL:-http://yum.mariadb.org}" ''
     mirror_register mysql_apt "${MIRROR_MYSQL_APT_URLS:-}" "${MIRROR_MYSQL_APT_OFFICIAL:-https://repo.mysql.com/apt/%OS%}" "${MIRROR_MYSQL_APT_PROBE:-dists/%CODENAME%/Release}"
-    mirror_register mysql_yum "${MIRROR_MYSQL_YUM_URLS:-}" "${MIRROR_MYSQL_YUM_OFFICIAL:-https://repo.mysql.com/yum}" ''
+    mirror_register mysql_yum "${MIRROR_MYSQL_YUM_URLS:-}" "${MIRROR_MYSQL_YUM_OFFICIAL:-https://repo.mysql.com/yum}" "${MIRROR_MYSQL_YUM_PROBE:-mysql-%VER%-community/el/%OS_MAJOR%/%ARCH%/repodata/repomd.xml}"
     mirror_register mysql_key "${MIRROR_MYSQL_KEY_URLS:-}" "${MIRROR_MYSQL_KEY_OFFICIAL:-https://repo.mysql.com/RPM-GPG-KEY-mysql-2023}" ''
     mirror_register acme "${MIRROR_ACME_URLS:-}" "$acme_official" ''
     mirror_register acme_single "${MIRROR_ACME_SINGLE_URLS:-}" "${MIRROR_ACME_SINGLE_OFFICIAL:-}" ''

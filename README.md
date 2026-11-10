@@ -53,10 +53,11 @@
 # 0) 上传整个目录到服务器（保持 *.sh 为 LF 行尾）
 scp -r webstack/ root@server:/opt/
 
-# 1) 语法自检 + 依赖层离线回归 —— 上生产前务必在目标机跑一次
+# 1) 语法自检 + 离线回归 —— 上生产前务必在目标机跑一次
 cd /opt/webstack
 bash -n webstack.sh && for f in lib/*.sh tools/*.sh; do bash -n "$f"; done
 bash tests/test-deps-offline.sh        # 16 项断言，不需要 root、不联网
+bash tests/test-db-repo-offline.sh     # 23 项断言，MySQL 仓库选择 / 自愈 / 模板渲染
 
 # 2) 只读环境体检（无需 root；打印阶段 0 报告，零变更）
 bash webstack.sh preflight
@@ -172,6 +173,9 @@ sudo bash webstack.sh --no-mirror install --all        # 关闭
 2. 系统源只做**白名单域名替换**，改前留 `*.webstack-orig`，改完立即刷新索引，失败按阶段自动还原；私有源与已换过的国内源一律跳过；
 3. 只有 `install` / 交互向导允许改系统源，`check` / `status` / `vhost` / `https` / `renew` 全部只读。
 
+MySQL 的 yum 镜像还多一层**版本化探针**：镜像站普遍镜像了 `/mysql/yum` 目录，却不一定含新版本子目录（实测清华 `/mysql/yum/` 返回 200，但 `mysql-8.4-community/el/8/x86_64/repodata/repomd.xml` 是 404）。
+只探目录首页就会挑中「有目录、没包」的镜像，随后 dnf 报「仓库中找不到服务端包」。现在探针带 `%VER% / %OS_MAJOR% / %ARCH%` 直接探该版本的 `repomd.xml`，探不到就回落官方源。
+
 ## 目录结构
 
 ```
@@ -195,6 +199,7 @@ tools/
   renew-all.sh              每日续期任务（flock 防并发 + 双层失败判定）
 tests/
   test-deps-offline.sh      依赖层离线回归（桩模拟 RHEL，16 项断言，不需要 root）
+  test-db-repo-offline.sh   MySQL 仓库选择/自愈 + nginx 出厂配置 + 模板渲染（23 项断言）
 templates/                  13 个配置模板：nginx 主配置、systemd unit、HTTP/HTTPS vhost、
                             SSL 参数、ACME 片段、FPM pool、PHP ini、DB 调优、续期 service
 ```
@@ -242,6 +247,8 @@ sudo bash webstack.sh --config /path/to/versions.local.conf install --all
 | 开了国内镜像后所有仓库都 404 | 系统源被改到了与发行版不匹配的镜像 | 加 `--no-mirror` 重跑（脚本本身失败会自动还原 `*.webstack-orig`） |
 | `缺少编译头文件（zlib openssl pcre）` | 只装了运行时包，没装 `-devel` | `sudo dnf install -y zlib-devel openssl-devel pcre2-devel`（Debian：`zlib1g-dev libssl-dev libpcre2-dev`） |
 | 阶段 0 报 `未检测到启用的软件仓库` | 体检阶段就发现装不了包 | 先修好仓库再跑向导，避免填完整套菜单才失败 |
+| `仓库中找不到 mysql 8.4 的服务端包` | 仓库文件指向了没有该版本 repodata 的镜像目录（或文件是旧的脚本托管文件、指向别的版本） | 新版会先探该版本 `repomd.xml`，探不到自动回落官方源，并打印「已启用仓库 / 可见包」诊断；旧版请删掉 `/etc/yum.repos.d/webstack-mysql.repo` 后重跑 |
+| `检测到用户自定义配置，未覆盖：…/nginx.conf` | 该文件没有托管标记 | 若是 `make install` 出的出厂配置（与 `nginx.conf.default` 内容一致），新版会直接替换；若是你自己改过的，脚本只在旁边留 `.webstack.dist` |
 
 阶段 0 的只读体检也会报告「软件仓库」这一项，属于**提前告知**：那时不会装任何东西。
 

@@ -148,6 +148,7 @@ vhost_add() {
         "FILE_DOMAIN=$fd" \
         "WEB_ROOT=$root" \
         "NGINX_ETC=$etc" \
+        "NGINX_SNIPPET_DIR=$NGINX_SNIPPET_DIR" \
         "NGINX_LOG_DIR=$NGINX_LOG_DIR" \
         "PHP_INCLUDE=$php_include" \
         "INDEX_LINE=$index_line" \

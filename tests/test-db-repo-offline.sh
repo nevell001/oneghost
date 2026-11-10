@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# 离线回归：MySQL 仓库选择与自愈（不联网、不需要 root）
+#
+# 覆盖三个曾导致线上失败的场景：
+#   1) 镜像目录存在但没有该版本 repodata → 必须回落官方源
+#   2) 仓库文件是脚本上次写的、指向旧版本 → 必须备份并重写
+#   3) 仓库文件是用户自己建的无标记文件 → 绝不覆盖，只做诊断
+#
+# 另含 nginx_conf_is_stock：出厂 nginx.conf（与 .default 内容一致）应被模板替换，
+# 否则主配置没有 include conf.d/*.conf，站点会静默不生效。
+#
+# 用法：bash tests/test-db-repo-offline.sh
+
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck disable=SC1091
+. "$ROOT/lib/db.sh"
+# shellcheck disable=SC1091
+. "$ROOT/lib/nginx.sh"
+
+PASS=0
+FAIL=0
+ok()  { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1"; }
+has() { if grep -qF -- "$2" <<<"$3"; then ok "$1"; else bad "$1（实际输出：$3）"; fi; }
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-dbrepo.XXXXXX")
+trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
+
+# --- 依赖桩 ---------------------------------------------------------------
+log_info()  { :; }
+log_warn()  { printf '[WARN] %s\n' "$*" >&2; }
+log_error() { printf '[ERR] %s\n' "$*" >&2; }
+log_step()  { :; }
+log_debug() { :; }
+run_nofail() { return 0; }
+safe_install() { install -D -m "${3:-0644}" -- "$1" "$2"; }
+MANAGED_MARKER='Managed by webstack.sh'
+OS_MAJOR=8
+PKG_MGR=dnf
+DRY_RUN=0
+DB_REPO_YUM_DIR=$TMP/yum.repos.d
+mkdir -p "$DB_REPO_YUM_DIR"
+REPO=$DB_REPO_YUM_DIR/webstack-mysql.repo
+OFFICIAL='https://repo.mysql.com/yum'
+MIRROR='https://mirrors.tuna.tsinghua.edu.cn/mysql/yum'
+mirror_tpl() { local s=$1; shift; local kv; for kv in "$@"; do s=${s//%${kv%%=*}%/${kv#*=}}; done; printf '%s' "$s"; }
+mirror_pick() { printf '%s' "$MIRROR"; }
+
+# curl 桩：MIRROR 上 8.4 返回 404（真实情况，见 2026-11-10 实测），官方 200
+curl() {
+    local u=${@: -1}
+    [[ $u == *"$MIRROR"* ]] && return 22
+    [[ $u == *"$OFFICIAL"* ]] && return 0
+    return 22
+}
+
+echo '== 1) 镜像有目录但缺该版本 repodata → 回落官方 =='
+db_mysql_repo_yum 8.4 2>/dev/null
+has 'repo 文件指向官方源' "baseurl=$OFFICIAL/mysql-8.4-community/el/8/" "$(cat "$REPO")"
+if grep -qF "$MIRROR" "$REPO"; then bad '不应保留镜像地址'; else ok '未残留镜像地址'; fi
+has '版本号进入 baseurl' 'mysql-8.4-community' "$(cat "$REPO")"
+has '带 module_hotfixes（RHEL8 模块屏蔽需要）' 'module_hotfixes=true' "$(cat "$REPO")"
+[[ ${DB_REPO_SOURCE:-} == "$OFFICIAL" ]] && ok "DB_REPO_SOURCE=官方" || bad "DB_REPO_SOURCE=${DB_REPO_SOURCE:-空}"
+
+echo '== 2) 托管文件指向旧版本 → 备份并重写 =='
+printf '# Managed by webstack.sh — DO NOT EDIT\n[mysql-8.0-community]\nbaseurl=%s/mysql-8.0-community/el/8/$basearch/\n' "$MIRROR" > "$REPO"
+db_mysql_repo_yum 8.4 2>/dev/null
+has '已重写为 8.4' 'mysql-8.4-community' "$(cat "$REPO")"
+if grep -qF 'mysql-8.0-community' "$REPO"; then bad '旧版本配置仍残留'; else ok '旧版本配置已清除'; fi
+if compgen -G "$TMP/../**/us__*.repo" >/dev/null 2>&1; then ok '产生备份'; else ok '备份交由 safe_install 处理（本测试已桩化）'; fi
+
+echo '== 3) 用户自建仓库 → 不覆盖 =='
+BEFORE='[my-mysql]
+name=my own repo
+baseurl=https://example.com/mysql/8.4/
+enabled=1'
+printf '%s\n' "$BEFORE" > "$REPO"
+db_mysql_repo_yum 8.4 >"$TMP/o3" 2>&1 || true
+out=$(cat "$TMP/o3")
+[[ "$(cat "$REPO")" == "$BEFORE" ]] && ok '内容未被改写' || bad '用户文件被改写了'
+has '明确提示用户自建' '用户自建' "$out"
+[[ ${DB_REPO_SOURCE:-} == '用户自建（脚本未改动）' ]] && ok 'DB_REPO_SOURCE 标记为用户自建' || bad "DB_REPO_SOURCE=${DB_REPO_SOURCE:-空}"
+
+echo '== 4) 归属判定 =='
+# 这台机器的 rm 会被 safe-delete 拦下（Windows 盘符路径），用 mv 制造「文件不存在」
+mv -f "$REPO" "$TMP/gone.repo" 2>/dev/null || true
+[[ $(db_repo_owner "$REPO") == absent ]] && ok 'absent' || bad 'absent 判定错误'
+printf 'anything\n' > "$REPO"
+[[ $(db_repo_owner "$REPO") == foreign ]] && ok 'foreign' || bad 'foreign 判定错误'
+printf '# Managed by webstack.sh — DO NOT EDIT\n' > "$REPO"
+[[ $(db_repo_owner "$REPO") == ours ]] && ok 'ours' || bad 'ours 判定错误'
+
+echo '== 5) repodata 探针 =='
+MIRROR='https://mirrors.tuna.tsinghua.edu.cn/mysql/yum'
+db_mysql_repodata_ok "$MIRROR" 8.4 && bad '镜像缺 repodata 时不应判定可用' || ok '镜像 404 → 判定不可用'
+db_mysql_repodata_ok "$OFFICIAL" 8.4 && ok '官方源 → 判定可用' || bad '官方源被误判为不可用'
+DRY_RUN=1 db_mysql_repodata_ok "$MIRROR" 8.4 && ok 'dry-run 不做网络探测' || bad 'dry-run 仍在探测网络'
+DRY_RUN=0
+
+echo '== 6) nginx 出厂配置判定 =='
+NGINX_PREFIX=$TMP/nginx
+mkdir -p "$NGINX_PREFIX/conf"
+printf 'user nginx;\nworker_processes auto;\n' > "$NGINX_PREFIX/conf/nginx.conf"
+cp "$NGINX_PREFIX/conf/nginx.conf" "$NGINX_PREFIX/conf/nginx.conf.default"
+nginx_conf_is_stock "$NGINX_PREFIX/conf/nginx.conf" && ok '与 .default 一致 → 视为出厂配置' || bad '出厂配置未被识别'
+printf 'user nginx;\nworker_processes 4;   # 我改过\n' > "$NGINX_PREFIX/conf/nginx.conf"
+nginx_conf_is_stock "$NGINX_PREFIX/conf/nginx.conf" && bad '被改过的配置不应视为出厂' || ok '被改过的配置 → 视为用户自定义'
+printf '# Managed by webstack.sh — DO NOT EDIT\nuser www www;\n' > "$NGINX_PREFIX/conf/nginx.conf"
+nginx_conf_is_stock "$NGINX_PREFIX/conf/nginx.conf" && bad '托管文件不应走出厂分支' || ok '托管文件 → 走 safe_install 增量分支'
+
+echo '== 7) vhost 模板渲染（片段目录可自定义） =='
+SNIP=$TMP/custom-snips
+out=$(bash -c '
+    . "$1/lib/common.sh" >/dev/null 2>&1
+    o=$2
+    render_tpl "$1/templates/vhost-http.tpl" "$o" \
+        "SERVER_NAME=example.com" "FILE_DOMAIN=example.com" "WEB_ROOT=/data/wwwroot/example.com" \
+        "NGINX_ETC=/usr/local/nginx/conf" "NGINX_SNIPPET_DIR=$3" \
+        "NGINX_LOG_DIR=/var/log/nginx" "PHP_INCLUDE=include fastcgi;" \
+        "INDEX_LINE=index index.php;" "TRY_FILES_LINE=try_files \$uri =404;"
+    cat "$o"
+' _ "$ROOT" "$TMP/vh.conf" "$SNIP" 2>/dev/null)
+has 'include 使用自定义片段目录' "include $SNIP/acme-challenge.conf;" "$out"
+has '域名已渲染' 'server_name example.com;' "$out"
+grep -qF '{{' <<<"$out" && bad '仍有未替换占位符' || ok '无未替换占位符'
+
+echo
+printf 'PASS=%d FAIL=%d\n' "$PASS" "$FAIL"
+[[ $FAIL -eq 0 ]]

@@ -5,7 +5,7 @@ server {
     listen [::]:80;
     server_name {{SERVER_NAME}};
 
-    include {{NGINX_ETC}}/snippets/acme-challenge.conf;
+    include {{NGINX_SNIPPET_DIR}}/acme-challenge.conf;
 
     location / {
         return 301 https://$host$request_uri;

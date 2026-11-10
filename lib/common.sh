@@ -258,8 +258,13 @@ pkg_install() {
 pkg_available() {
     case $PKG_MGR in
         apt) apt-cache show "$1" >/dev/null 2>&1 ;;
-        dnf) dnf list --available "$1" >/dev/null 2>&1 ;;
-        yum) yum list available "$1" >/dev/null 2>&1 ;;
+        # dnf/yum 在「无匹配」时的返回码各版本不一致（有的 0 有的 1），
+        # 只认退出码会把「空仓库」误判成「有包」，或反过来误报没有包。
+        # 因此以输出行为准：一行完整的 <name>.<arch> <version> <repo> 才算命中。
+        dnf|yum)
+            "$PKG_MGR" -q list --available "$1" 2>/dev/null \
+                | awk 'NF >= 3 && $1 ~ /\.(noarch|x86_64|aarch64|arm64|i686|i386)$/ { f=1 } END { exit !f }'
+            ;;
         *) return 1 ;;
     esac
 }
