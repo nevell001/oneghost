@@ -177,5 +177,20 @@ has "$(cat "$ASK_LOG")" \
 [[ -z ${OPT[web_root]-} ]] && ok '回车不写死 web_root（由域名推导）' \
     || bad "web_root=${OPT[web_root]-}"
 
+echo '== 6) 版本号只取 major.minor =='
+out=$(bash -c '
+    . "$1/lib/common.sh"
+    for v in 8.4.14 12.3 11.8.9.1 ""; do version_branch "$v"; printf "|"; done
+' _ "$ROOT" 2>/dev/null)
+[[ $out == '8.4|12.3|11.8||' ]] && ok '补丁号被截断，分支号原样保留' || bad "实际输出：$out"
+dbg=$(bash -c '. "$1/lib/common.sh"; LOG_LEVEL=DEBUG; version_branch 12.3.3' _ "$ROOT" 2>&1)
+has "$dbg" '版本号只取分支：12.3.3 → 12.3' 'DEBUG 下记录一次截断'
+grep -qF 'OPT[php_version]=$(version_branch' "$ROOT/webstack.sh" \
+    && ok '--php-version 入口截断' || bad '--php-version 未走 version_branch'
+grep -qF 'WS_PLAN_DBVER=$(version_branch' "$ROOT/webstack.sh" \
+    && ok '数据库版本默认值兜底截断' || bad '数据库默认值未兜底'
+grep -qF -- '--nginx-version)  OPT[nginx_version]=${2:-}' "$ROOT/webstack.sh" \
+    && ok 'Nginx 保留完整补丁号' || bad 'Nginx 版本被误截断'
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

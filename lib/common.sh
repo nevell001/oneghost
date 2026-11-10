@@ -1382,6 +1382,19 @@ normalize_list() {
     done
     printf '%s' "${out[*]-}"
 }
+# PHP / MariaDB / MySQL 的包名、仓库路径和状态键只认 major.minor（php8.4-fpm、
+# mariadb-12.3、mysql-8.4-community）。多写的补丁号静默截断，DEBUG 下留一行记录。
+# Nginx 例外：源码包必须是完整补丁号（nginx-1.30.6.tar.gz），不要对它调用。
+version_branch() {
+    local orig v
+    v=$(printf '%s' "${1:-}" | tr -d '[:space:]')
+    orig=$v
+    while [[ $v == *.*.* ]]; do v=${v%.*}; done
+    if [[ $v != "$orig" ]]; then
+        log_debug "版本号只取分支：$orig → $v"
+    fi
+    printf '%s' "$v"
+}
 confirm() {
     [[ $ASSUME_YES -eq 1 ]] && return 0
     local ans

@@ -721,7 +721,7 @@ configure_php() {
     case $ans in
         1)
             menu_note "可选 PHP 版本：$PHP_VERSION_CHOICES"
-            ver=$(ask '  PHP 版本' "$(opt php_version "$PHP_VERSION_DEFAULT")")
+            ver=$(version_branch "$(ask '  PHP 版本' "$(opt php_version "$PHP_VERSION_DEFAULT")")")
             menu_note "可选缓存组件：$PHP_CACHE_CHOICES"
             cache=$(ask '  缓存组件（逗号分隔，输入 - 置空）' "$(opt php_cache "$PHP_CACHE_DEFAULT")")
             menu_note "可选常用扩展：$PHP_EXT_CHOICES"
@@ -856,10 +856,10 @@ configure_db() {
         1)
             if [[ $type == mysql ]]; then
                 menu_note "可选 MySQL LTS：$MYSQL_VERSION_CHOICES"
-                ver=$(ask '  MySQL 版本' "$(opt db_version "$MYSQL_VERSION_DEFAULT")")
+                ver=$(version_branch "$(ask '  MySQL 版本' "$(opt db_version "$MYSQL_VERSION_DEFAULT")")")
             else
                 menu_note "可选 MariaDB LTS：$MARIADB_VERSION_CHOICES"
-                ver=$(ask '  MariaDB 版本' "$(opt db_version "$MARIADB_VERSION_DEFAULT")")
+                ver=$(version_branch "$(ask '  MariaDB 版本' "$(opt db_version "$MARIADB_VERSION_DEFAULT")")")
             fi
             OPT[db]=$type
             OPT[db_version]=$ver
