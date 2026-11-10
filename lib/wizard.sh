@@ -342,6 +342,16 @@ cfg_path_audit() {
             printf '  %-24s %-42s %s\n' "$p" "${!p}" '将创建' >&2
         fi
     done
+
+    # 片段目录名手误（snippets → snipets / snippeds）：vhost 的 include 是按变量渲染的，
+    # 写错照样能跑，但后面看一眼配置会以为漏了目录。归到「需要确认」这一类，
+    # 让用户在自检这里就能说「不对，我去改」，而不是等到装完才发现。
+    local snip=${NGINX_SNIPPET_DIR##*/}
+    if [[ $snip != snippets && $snip == snip* ]]; then
+        printf '  %-24s %-42s %s\n' '（片段目录名）' "$snip" \
+            '⚠ 与默认名 snippets 高度相似，疑似手误' >&2
+        hit=1
+    fi
     return $hit
 }
 
@@ -400,7 +410,7 @@ cfg_postcheck() {
     fi
     case $NGINX_SNIPPET_DIR in
         */snippet|*/snippets) : ;;
-        *) log_warn "片段目录名不是 snippets（$NGINX_SNIPPET_DIR），若这是手误请返回修改；确认无误可继续" ;;
+        *) log_warn "片段目录名不是默认的 snippets（$NGINX_SNIPPET_DIR）：vhost 会按这个路径 include，功能不受影响" ;;
     esac
     return 0
 }

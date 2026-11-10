@@ -210,7 +210,13 @@ progress_step() {
     local label=$1 pct
     (( WS_TASK_TOTAL > 0 )) || { log_step "$label"; return 0; }
     WS_TASK_IDX=$(( WS_TASK_IDX + 1 ))
-    (( WS_TASK_IDX > WS_TASK_TOTAL )) && WS_TASK_TOTAL=$WS_TASK_IDX
+    # 步骤数超预算说明调用方算漏了（曾经把站点/证书各算两次，进度条一路 [7/7] [8/8] 往上爬）。
+    # 这里钉死总数、封顶 100%，只在日志里留痕，终端不给用户看这种内部错乱。
+    if (( WS_TASK_IDX > WS_TASK_TOTAL )); then
+        [[ -n ${WS_LOG:-} ]] && printf '[%s] [WARN ] 步骤数超出预估总数（%d > %d）：%s\n' \
+            "$(date '+%Y-%m-%d %H:%M:%S')" "$WS_TASK_IDX" "$WS_TASK_TOTAL" "$label" >> "$WS_LOG" 2>/dev/null
+        WS_TASK_IDX=$WS_TASK_TOTAL
+    fi
     pct=$(( WS_TASK_IDX * 100 / WS_TASK_TOTAL ))
     [[ -n ${WS_LOG:-} ]] && printf '[%s] [STEP ] (%d/%d %d%%) %s\n' \
         "$(date '+%Y-%m-%d %H:%M:%S')" "$WS_TASK_IDX" "$WS_TASK_TOTAL" "$pct" "$label" >> "$WS_LOG" 2>/dev/null

@@ -239,6 +239,7 @@ tests/
   test-nginx-start-order-offline.sh  安装期顺序契约：nginx -t 失败不启动、端口被占不启动、失败必回滚（17 项断言）
   test-uninstall-plan-offline.sh     卸载护栏：系统目录拒删、无标记不删、数据默认保留、清单去重（37 项断言）
   test-db-unit-offline.sh    数据库单元探测（按类型选 mysqld/mariadb）+ 启动→就绪→设密码顺序 + 重入不轮换密码 + 进度条（33 项断言）
+  test-https-fail-offline.sh 证书失败不得生成 443 配置 + die 不被 $( ) 吞掉 + 进度条不超预算（23 项断言）
 templates/                  14 个配置模板：nginx 主配置、systemd unit、日志轮转、HTTP/HTTPS vhost、
                             SSL 参数、ACME 片段、FPM pool、PHP ini、DB 调优、续期 service
 ```
@@ -289,9 +290,10 @@ sudo bash webstack.sh --config /path/to/versions.local.conf install --all
 | `仓库中找不到 mysql 8.4 的服务端包` | 仓库文件指向了没有该版本 repodata 的镜像目录（或文件是旧的脚本托管文件、指向别的版本） | 新版会先探该版本 `repomd.xml`，探不到自动回落官方源，并打印「已启用仓库 / 可见包」诊断；旧版请删掉 `/etc/yum.repos.d/webstack-mysql.repo` 后重跑 |
 | `检测到用户自定义配置，未覆盖：…/nginx.conf` | 该文件没有托管标记 | 若是 `make install` 出的出厂配置（与 `nginx.conf.default` 内容一致），新版会直接替换；若是你自己改过的，脚本只在旁边留 `.webstack.dist` |
 | `Failed to enable unit: Unit file mariadb.service does not exist` | 装的是 MySQL（单元名 `mysqld`），但探测走了硬编码兜底 `mariadb`。根因是 `systemctl list-unit-files \| grep -q` 在 `set -o pipefail` 下必然失败：grep 一命中就退出，systemctl 收到 SIGPIPE（141），管道整体被判为「没匹配」 | 新版按安装类型排候选（mysql → `mysqld`/`mysql`/`mariadb`）并直接检查单元文件是否存在，不再解析命令输出；找不到时会打印候选名单与本机实际存在的相关单元。旧版可手工 `sudo systemctl enable --now mysqld` 后重跑 |
-| `无法自动设置 root 密码` 但服务其实正常 | 老版在装完包、**服务还没启动**时就去 `ALTER USER`，新装的 MySQL 连都连不上 | 新版顺序是「配置 → 启动 → 等就绪（最多 60s）→ 设密码」，重入时若已有密码能登录就保持不变，不会把密码轮换掉 |
+| `无法自动设置 root 密码` 但服务其实正常 | ① 老版在装完包、**服务还没启动**时就去 `ALTER USER`；② MySQL 8.4 首次初始化给的是**临时密码**，只写在错误日志里，路径随发行版而变（`/var/log/mysqld.log`、`/var/log/mysql/error.log`、datadir 下 `*.err`） | 新版顺序是「配置 → 启动 → 等就绪（最多 120s）→ 设密码」，并逐个候选错误日志找 `temporary password` 行；重入时若已有密码能登录就保持不变。仍失败时终端会给出取临时密码的确切命令 |
 | `Job for nginx.service failed because the control process exited with error code` | 常见三种：① 阶段 1 的「Nginx 主配置文件」填成了目录（如 `/usr/local/nginx`），主配置写到了错误位置；② 主配置目录里没有 `mime.types`；③ 80/443 被别的进程占着 | 新版**先 `nginx -t` 再启动**，失败时直接打印 `nginx -t` 的真实报错行、端口占用者 PID/进程名、`journalctl -u nginx` 与 `error.log` 尾部，然后回滚本次写入；阶段 1 现在也会拒绝「文件项填目录」与非 `.conf` 路径，并对 `/usr/localcal` 这类手误提示确认 |
 
+| `nginx: [emerg] invalid number of arguments in "ssl_certificate"` | 证书没签下来，但主流程没停：`primary=$(https_issue ...)` 的命令替换开了子 shell，`die` 里的 `exit` 只退出子 shell，主流程拿着空字符串继续渲染，443 配置里就出现 `ssl_certificate ;`。空路径还会把 80→443 跳转一起写进去，等于顺手把还能用的 HTTP 站点打挂 | 新版把结果改成全局变量（`HTTPS_PRIMARY` / `HTTPS_CERT`），`die` 能真正终止；渲染前再查一遍证书非空且文件存在。签发失败时**一行配置都不写**，原 HTTP 站点原样可用。重跑只补证书这一步 |
 阶段 0 的只读体检也会报告「软件仓库」这一项，属于**提前告知**：那时不会装任何东西。
 
 ### 装到一半失败后怎么恢复

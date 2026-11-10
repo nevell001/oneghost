@@ -357,6 +357,23 @@ db_wait_ready() {
     return 1
 }
 
+# MySQL 首次初始化会把临时密码写进错误日志，但位置随发行版/配置而变：
+# 官方 8.4 包默认 /var/log/mysqld.log，部分发行版是 /var/log/mysql/error.log，
+# 还有把 log_error 配到 datadir 下 *.err 的。逐个探，探到为止。
+db_temp_password() {
+    local f line
+    local -a cands=(/var/log/mysqld.log /var/log/mysql/error.log /var/log/mysql/mysqld.log
+                    /var/lib/mysql/*.err /var/lib/mysql/*.log)
+    for f in "${cands[@]}"; do
+        [[ -f $f ]] || continue
+        line=$(grep -i 'temporary password' "$f" 2>/dev/null | tail -n1)
+        [[ -n $line ]] || continue
+        printf '%s' "${line##* }"
+        return 0
+    done
+    return 1
+}
+
 db_secure_new() {
     local type=$1 pass cred tmp_pass sql_rc=1
     cred=/root/.webstack_db_credentials
@@ -398,12 +415,15 @@ db_secure_new() {
         printf "ALTER USER 'root'@'localhost' IDENTIFIED BY '%s';\n" "$pass" \
             | "$client" --protocol=socket -uroot >>"$WS_LOG" 2>&1 && sql_rc=0
     fi
-    # 2) MySQL 首次安装会生成临时密码
-    if (( sql_rc != 0 )) && [[ -f /var/log/mysqld.log ]]; then
-        tmp_pass=$(grep -i 'temporary password' /var/log/mysqld.log | tail -n1 | awk '{print $NF}')
+    # 2) MySQL 首次安装会生成临时密码（位置因发行版而异，见 db_temp_password）
+    if (( sql_rc != 0 )); then
+        tmp_pass=$(db_temp_password 2>/dev/null || printf '')
         if [[ -n ${tmp_pass:-} ]]; then
+            log_info '检测到首次安装的临时密码，用它登录并改密'
             printf "ALTER USER 'root'@'localhost' IDENTIFIED BY '%s';\n" "$pass" \
                 | "$client" -uroot -p"$tmp_pass" --connect-expired-password >>"$WS_LOG" 2>&1 && sql_rc=0
+        else
+            log_debug '未在任何候选错误日志中找到 temporary password 行'
         fi
     fi
     if (( sql_rc == 0 )); then
@@ -414,8 +434,11 @@ db_secure_new() {
         log_info "数据库 root 密码已设置，凭据文件：$cred（600）"
     else
         printf 'DB_ROOT_PASSWORD_STATUS=未自动生效（请手工执行 ALTER USER，或检查 unix_socket 认证）\n' >> "$cred"
-        log_warn "无法自动设置 root 密码（常见于服务尚未就绪 / unix_socket 认证 / 临时密码已过期）"
+        log_warn "无法自动设置 root 密码（服务未就绪 / unix_socket 认证 / 临时密码已被前一次尝试消费）"
         log_warn "密码已记录在 $cred，请手工核对后删除该文件的 STATUS 行"
+        log_warn "手工修复：grep -i 'temporary password' /var/log/mysqld.log 取临时密码登录，"
+        log_warn "        再执行 ALTER USER 'root'@'localhost' IDENTIFIED BY '<$cred 里的密码>';"
+        log_warn "        （密码本身是对的，只是没写进数据库；站点建库/建用户不依赖这一步）"
     fi
 }
 

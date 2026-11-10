@@ -89,10 +89,23 @@ https_precheck() {
     esac
 }
 
+# 域名是否可解析（getent 不可用时按「可解析」处理，不阻断签发）
+https_resolves() {
+    local d=${1#\*.}
+    command -v getent >/dev/null 2>&1 || return 0
+    getent ahostsv4 "$d" >/dev/null 2>&1
+}
+
+# 结果通过全局变量返回，不用 `$(https_issue ...)`。
+# 命令替换会开子 shell，die 里的 exit 只退出那个子 shell，调用方拿到空字符串继续往下跑 ——
+# 线上正是这样生成了 `ssl_certificate ;` 的坏配置（先看到「签发失败」，紧接着「部署失败」，
+# 然后照常生成 443 站点，直到 nginx -t 才炸）。
+HTTPS_PRIMARY=''
 https_issue() {
     local domain=$1 email=$2 mode=$3 dns_plugin=$4
     local -a args=()
     local primary=$domain
+    HTTPS_PRIMARY=''
     log_step "申请证书：$domain（CA=${ACME_CA:-letsencrypt}，模式=$mode）"
 
     args+=(--issue --server "${ACME_CA:-letsencrypt}" --keylength 2048)
@@ -105,8 +118,15 @@ https_issue() {
     else
         args+=(-d "$domain")
         if [[ ${ACME_INCLUDE_WWW:-yes} == yes && -z ${OPT[no_www]-} && $domain != www.* && $domain != \*.* ]]; then
-            args+=(-d "www.${domain}")
-            log_info "同时签发 www.${domain}（请确保该记录已解析，否则用 --no-www）"
+            # www 没解析是签发失败的头号原因：CA 对每个 -d 单独做一次 HTTP-01，
+            # www 解析不到就会让整个订单失败（连带主域名）。先探一次，解析不到就只签主域名。
+            if https_resolves "www.${domain}"; then
+                args+=(-d "www.${domain}")
+                log_info "同时签发 www.${domain}"
+            else
+                log_warn "www.${domain} 当前无法解析，本次只签发 ${domain}"
+                log_warn "补好 www 的 A 记录后重跑本命令可一并签发；确定不需要 www 时加 --no-www 可跳过此步询问"
+            fi
         fi
     fi
 
@@ -122,7 +142,7 @@ https_issue() {
             (( stopped == 1 )) && systemctl start nginx >>"$WS_LOG" 2>&1
             (( rc == 0 )) || die "standalone 签发失败（退出码 $rc），nginx 已恢复；详见 $WS_LOG"
             log_info 'standalone 签发完成，nginx 已恢复'
-            printf '%s' "$primary"
+            HTTPS_PRIMARY=$primary
             return 0 ;;
         dns)        args+=(--dns "$dns_plugin") ;;
     esac
@@ -131,14 +151,18 @@ https_issue() {
         args+=(--force)
     fi
     if ! acme "${args[@]}" >>"$WS_LOG" 2>&1; then
-        log_error "证书签发失败。常见原因：DNS 未指向本机、80 端口被占、www 子域未解析、CA 限流"
-        die "acme.sh --issue 失败，详见 $WS_LOG 末尾（可加 --no-www 或改 --issue-mode dns 重试）"
+        log_error "证书签发失败。常见原因：DNS 未指向本机、80 端口被占（HTTP-01 必须能访问）、www 子域未解析、CA 限流"
+        log_error "站点本身不受影响：HTTP 访问仍然正常，证书这一步可以单独重试"
+        die "acme.sh --issue 失败，详见 $WS_LOG 末尾（可加 --no-www，或改 --issue-mode dns）"
     fi
-    printf '%s' "$primary"
+    HTTPS_PRIMARY=$primary
 }
 
+HTTPS_CERT=''
 https_deploy_cert() {
     local primary=$1 fd=$2 cert key
+    HTTPS_CERT=''
+    [[ -n $primary ]] || die '内部错误：证书主域名为空（签发步骤未返回结果）'
     cert="$SSL_DIR/$fd/fullchain.pem"
     key="$SSL_DIR/$fd/privkey.pem"
     mkdir -p "$SSL_DIR/$fd"
@@ -148,11 +172,11 @@ https_deploy_cert() {
         --fullchain-file "$cert" \
         --key-file "$key" \
         --reloadcmd "$NGINX_BIN -c $NGINX_CONF -s reload" >>"$WS_LOG" 2>&1; then
-        die "证书部署失败：acme.sh --install-cert -d $primary"
+        die "证书部署失败：acme.sh --install-cert -d $primary（详见 $WS_LOG）"
     fi
     [[ -s $cert && -s $key ]] || die "证书文件未生成：$cert / $key"
     chmod 600 "$key"; chmod 644 "$cert"
-    printf '%s' "$cert"
+    HTTPS_CERT=$cert
 }
 
 https_detect_php_lines() {
@@ -179,6 +203,14 @@ https_render_vhost() {
     local etc mark tmp_r tmp_s merged params
     etc=$(dirname "$NGINX_CONF")
     mark=${#WS_CHANGED_DST[@]}
+
+    # 兜底：证书为空时绝不生成 443 站点。空值渲染出来就是 `ssl_certificate ;`，
+    # nginx -t 只会报 invalid number of arguments，真正的原因（签发失败）被彻底淹掉；
+    # 而且 80 跳转 443 会被一起写进去，等于把还活着的 HTTP 站点也一起打挂。
+    [[ -n $cert && -n $key ]] \
+        || die "拒绝生成 SSL 配置：证书/私钥路径为空（签发或部署步骤没有成功）"
+    [[ -s $cert ]] || die "拒绝生成 SSL 配置：证书文件不存在或为空 —— $cert"
+    [[ -s $key ]]  || die "拒绝生成 SSL 配置：私钥文件不存在或为空 —— $key"
 
     # 全站共用 TLS 参数；HSTS 默认关闭（开了不好回退）
     params=$(mktemp)
@@ -326,13 +358,20 @@ https_enable() {
     fd=$(vhost_file_domain "$domain")
     conf=$(vhost_conf_path "$fd")
 
+    if [[ $DRY_RUN -eq 1 ]]; then
+        log_info "[dry-run] 将申请并部署证书：$domain（模式=$mode），并生成 80→443 跳转；本次不访问 CA、不写配置"
+        return 0
+    fi
+
     https_precheck "$domain" "$mode" "$dns_plugin"
     https_install_acme "$email"
     [[ -n $email ]] && run_nofail acme --register-account -m "$email" || true
 
-    primary=$(https_issue "$domain" "$email" "$mode" "$dns_plugin")
+    https_issue "$domain" "$email" "$mode" "$dns_plugin"     # die 会直接终止，不再被命令替换吞掉
+    primary=$HTTPS_PRIMARY
+    https_deploy_cert "$primary" "$fd"
+    cert=$HTTPS_CERT
     key="$SSL_DIR/$fd/privkey.pem"
-    cert=$(https_deploy_cert "$primary" "$fd")
 
     https_render_vhost "$domain" "$fd" "$cert" "$key" "$conf"
     https_record_cert "$domain" "$primary" "$fd" "$cert" "$key" "$mode"

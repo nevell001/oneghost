@@ -313,6 +313,37 @@ y 确认安装 / e 返回阶段 2 修改 / n 或 q 取消 [n]
 - 卸载复用同一套：每个待删条目 1 格（`停止并删除服务单元` / `删除配置文件` / `打包后删除目录` …），
   外加「清理状态记录」「收尾」两格。
 
+## 执行期：证书这一步失败时不许动站点
+
+HTTPS 是整条链里**唯一依赖外部条件**（DNS 指向、80 可达、CA 限流）的步骤，
+失败是常态而不是异常。它必须满足两条硬约束：
+
+1. **失败即停，不降级继续**。签发 / 部署失败后不能接着渲染 443 配置——
+   拿不到证书时渲染出来的就是 `ssl_certificate ;`，`nginx -t` 报的是
+   `invalid number of arguments`，真因（签发失败）反而被盖掉；更糟的是
+   80→443 跳转会被一起写进去，把本来还能用的 HTTP 站点也打挂。
+2. **失败不写盘**。证书没下来就一行配置都不改，原 vhost 原样保留，
+   用户至少还能通过 HTTP 访问；重跑只补证书这一步。
+
+实现上的坑（线上踩过）：`primary=$(https_issue ...)` 这种「命令替换取返回值」的写法，
+`die` 里的 `exit` 只退出子 shell，主流程拿到空字符串继续往下跑，于是出现了
+「先报签发失败 → 又报部署失败 → 照样生成 443 站点 → nginx -t 炸」的连环日志。
+现在结果一律走全局变量：
+
+| 函数 | 结果变量 | 失败行为 |
+|---|---|---|
+| `https_issue` | `HTTPS_PRIMARY` | `die`（退出码 1） |
+| `https_deploy_cert` | `HTTPS_CERT` | `die`；主域名为空时提前拦截 |
+
+渲染前还有一层兜底：`https_render_vhost` 在动手写文件之前检查证书 / 私钥
+**非空且文件存在**，否则直接 `die`。三道闸门任意一道命中，都不会产生坏配置。
+
+顺带一个降低失败率的改动：加 `-d www.example.com` 之前先探一次解析，
+www 记录不存在就只签主域名（CA 对每个 `-d` 单独做 HTTP-01，缺一条就整单失败，
+而 www 通常只是可选别名）。`--no-www` 可显式跳过。
+
+`--dry-run` 下整段 HTTPS 直接跳过，只打印「将会做什么」，不访问 CA、不写配置。
+
 ## 执行期：Nginx 配置校验与启动顺序
 
 2026-11-10 之前的顺序是「先 `systemctl restart`，再 `nginx -t`」——配置有问题时，用户看到的只有 systemd 的 `Job for nginx.service failed because the control process exited with error code`，真正的原因（哪个 `include` 找不到文件）被吞进 journal。现在固定为：
@@ -408,4 +439,5 @@ y 确认安装 / e 返回阶段 2 修改 / n 或 q 取消 [n]
 - 安装期顺序契约（`tests/test-nginx-start-order-offline.sh`，17 项断言）：`nginx -t` 失败 → 不起服务 + 回滚 + 打印真实报错；端口被外部进程占用 → 不起服务 + 回滚；端口被本脚本 nginx 占用（重启场景）→ 正常启动；启动失败 → 打印诊断 + 回滚。
 - 卸载层（`tests/test-uninstall-plan-offline.sh`，37 项断言）：`/`、`/usr/local`、`/etc/nginx`、`/var/lib`、含 `..`、相对路径、带空格路径全部拒绝；托管配置删 / 无标记配置留；站点目录默认保留、`--purge-sites` 才删、记录异常（等于基址）拒绝删；证书目录 + acme 续期表同步摘除；仍有其他证书时保留续期定时器、全清后移除；同一路径被多 scope 命中只登记一次。
 - 数据库单元层（`tests/test-db-unit-offline.sh`，33 项断言）：`text_has` 在长文本里不被 SIGPIPE 误判；单元探测按安装类型排候选（mysql → `mysqld`/`mysql`/`mariadb`）、只有 mariadb 时才回落 mariadb、什么都没有时不再硬编码成 mariadb；`systemctl` 输出里能定位 `mysqld.service`；凭据读取；重入时已有密码能登录则保持不变、失效时才重新生成并记 STATUS；`enable → 等就绪（60s）→ 设密码` 的顺序；单元缺失时点名候选并中止、不去 enable 猜出来的单元；进度条格数 / 百分比 / 时长格式化 / 无总格数时退化。
+- 证书失败路径（`tests/test-https-fail-offline.sh`，23 项断言）：签发成功经 `HTTPS_PRIMARY` 返回、www 解析不到时剔除 www、签发/部署失败退出码为 1（`die` 不再被 `$( )` 吞掉）、主域名为空提前拦截、证书为空或文件不存在时拒绝渲染且不落盘、源码层不含 `$(https_issue ...)`、全链路上 CA 失败时原 HTTP vhost 字节级不变且不生成任何 443 配置、进度条超预算不撑大总数。
 - 完整安装（编译 Nginx / 装包 / 签发证书）仍需在目标 Linux 主机复验。

@@ -731,13 +731,13 @@ do_install() {
         root=$(opt web_root "${WEB_ROOT_BASE}/${domain}")
         flag no_php && no_php=1
         if ! list_contains "$WS_PLAN_COMPS" php && ! php_fpm_present "$WS_PLAN_PHPVER"; then no_php=1; fi
-        progress_step "创建站点：$domain"
+        # 进度格由 vhost_add 自己打（该函数也用于单独的 vhost 动作），此处不再重复
         vhost_add "$domain" "$root" "$WS_PLAN_PHPVER" "$no_php" "$(opt php_pool yes)"
     fi
 
     if flag https; then
         [[ -n $(opt domain) ]] || die '启用 HTTPS 需要 --domain'
-        progress_step "申请证书并启用 HTTPS：$(opt domain)"
+        # 同上：进度格由 https_enable 打
         https_enable "$(opt domain)" "$(opt email "$ACME_EMAIL")" \
             "$(opt issue_mode "$ACME_ISSUE_MODE")" "$(opt dns_plugin "$ACME_DNS_PLUGIN")"
     fi
