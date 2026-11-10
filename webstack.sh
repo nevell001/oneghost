@@ -817,11 +817,12 @@ do_install() {
 do_db_passwd() {
     local type pass unit
     db_server_present || die '未检测到 MySQL / MariaDB 服务端：本命令只用于重置已安装实例的 root 密码'
-    type=$(db_installed_type)
+    type=$(db_installed_type 2>/dev/null) || type=''
+    [[ -n $type ]] || die '检测到数据库服务端，但无法判断是 MySQL 还是 MariaDB：请先确认服务单元与安装包'
     DB_INSTALLED_VERSION=$(db_installed_version)
-    unit=$(db_detect_unit "$type")
+    unit=$(db_detect_unit "$type" 2>/dev/null) || unit=''
 
-    log_step "重置数据库 root 密码（实例：${type}${DB_INSTALLED_VERSION:+ $DB_INSTALLED_VERSION}，unit=$unit）"
+    log_step "重置数据库 root 密码（实例：${type}${DB_INSTALLED_VERSION:+ $DB_INSTALLED_VERSION}，unit=${unit:-未找到服务单元}）"
     if (( DRY_RUN )); then
         log_info "[dry-run] 将确认数据库可连接后重置 root 密码，并更新 $(db_cred_file)（600）"
         flag force_reset && log_info '[dry-run] 已允许 --force-reset：常规方式失败时会临时 skip-grant-tables 重启'
@@ -844,11 +845,18 @@ do_db_passwd() {
 
     # 已在运行就别重启：重置密码不该带来一次无谓的数据库中断
     if ! db_wait_ready 1; then
-        log_info "数据库未就绪，先启动 $unit"
-        service_ctl enable-now "$unit"
+        if [[ -n $unit ]]; then
+            log_info "数据库未就绪，先启动 $unit"
+            if ! service_start_soft "$unit"; then
+                log_warn "$unit 启动失败：仍会尝试改密，失败时请按下面的诊断处理"
+                db_show_start_failure "$unit"
+            fi
+        else
+            log_warn '数据库未就绪，且找不到服务单元：跳过启动，直接尝试改密'
+        fi
     fi
     if ! db_wait_ready 60 && ! db_wait_ready 60; then
-        log_warn "unit=$unit 已启动，但 120 秒内未能连接；仍会尝试改密"
+        log_warn "${unit:+unit=$unit }120 秒内未能连接数据库；仍会尝试改密"
     fi
 
     if db_secure_new "$type"; then

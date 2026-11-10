@@ -64,7 +64,7 @@ if text_has '^mysqld\.service' "$big"; then ok '长文本里命中'; else bad '�
 if text_has_i '^MYSQLD\.SERVICE' "$big"; then ok '忽略大小写命中'; else bad '忽略大小写应命中'; fi
 text_has '^mariadb\.service' "$big" && bad '不该命中 mariadb' || ok '未命中的不误报'
 
-echo '== 2) 单元探测：按安装类型排优先级，且不靠解析命令输出 =='
+echo '== 2) 单元探测：按安装类型排优先级，且不靠解析命令输出、不凭空造单元 =='
 : >"$DB_UNIT_DIRS/mysqld.service"
 eq 'mysql 类型 → mysqld' "$(db_detect_unit mysql)" 'mysqld'
 has_systemd() { return 1; }
@@ -76,8 +76,12 @@ eq '只有 mariadb 时 → mariadb' "$(db_detect_unit mariadb)" 'mariadb'
 eq 'mysql 类型在只有 mariadb 时回落到 mariadb' "$(db_detect_unit mysql)" 'mariadb'
 
 rm -f "$DB_UNIT_DIRS/mariadb.service"
-eq '本机什么都没有时，mysql 类型回落 mysqld 而不是 mariadb' "$(db_detect_unit mysql)" 'mysqld'
-eq '不给类型时按 mysqld 优先' "$(db_detect_unit)" 'mysqld'
+out=$(db_detect_unit mysql); RC=$?
+eq '本机没有单元时不凭空返回候选' "$out" ''
+(( RC != 0 )) && ok '没有单元时返回非 0' || bad "没有单元时应返回非 0，实际 $RC"
+out=$(db_detect_unit); RC=$?
+eq '不给类型时同样返回空' "$out" ''
+(( RC != 0 )) && ok '不给类型且无单元时返回非 0' || bad "不给类型且无单元时应返回非 0，实际 $RC"
 
 echo '== 3) 兜底走 systemctl 时也不会被 SIGPIPE 误判 =='
 : >"$DB_UNIT_DIRS/mysqld.service"
@@ -167,25 +171,25 @@ eq '沿用凭据文件里的密码' "$(db_cred_password "$CRED2")" 'old-pass'
 grep -q 'DB_ROOT_PASSWORD_STATUS=ok' "$CRED2" && ok '记下「已验证可用」状态' || bad '应记录 STATUS=ok'
 PATH=$SAVED_PATH
 
-echo '== 6) 启动顺序：先 enable → 等就绪 → 再设密码 =='
+echo '== 6) 启动顺序：先启动（enable + start）→ 等就绪 → 再设密码 =='
 : >"$DB_UNIT_DIRS/mysqld.service"
 : >"$LOG"
 (
     has_systemd() { return 1; }
-    service_ctl()   { printf 'svc:%s %s\n' "$1" "$2" >>"$LOG"; }
+    service_start_soft() { printf 'svc:start %s\n' "$1" >>"$LOG"; return 0; }
     db_wait_ready() { printf 'wait:%s\n' "$1" >>"$LOG"; return 0; }
     db_secure_new() { printf 'secure:%s\n' "$1" >>"$LOG"; }
     DB_BIND_ADDRESS=127.0.0.1
     db_start_and_secure mysql
 ) >/dev/null 2>&1
-has '先启动服务'        'svc:enable-now mysqld'
+has '先启动服务'        'svc:start mysqld'
 has '等数据库就绪（首轮）' 'wait:60'
 has '之后才设 root 密码' 'secure:mysql'
-if [[ $(grep -n 'svc:enable-now' "$LOG" | head -1 | cut -d: -f1) -lt \
+if [[ $(grep -n 'svc:start' "$LOG" | head -1 | cut -d: -f1) -lt \
       $(grep -n 'secure:mysql' "$LOG" | head -1 | cut -d: -f1) ]]; then
-    ok 'enable 在 secure 之前'
+    ok '启动在 secure 之前'
 else
-    bad '顺序错了：secure 跑到了 enable 之前'
+    bad '顺序错了：secure 跑到了启动之前'
 fi
 [[ -f $STATE_DIR/state/db-mysql-unit ]] && ok '记录 unit 名（卸载/排错可用）' || bad '未记录 unit 名'
 
@@ -194,14 +198,75 @@ echo '== 7) 单元缺失：点名候选与实际存在的相关单元后中止 =
 rm -f "$DB_UNIT_DIRS/mysqld.service"
 (
     has_systemd() { return 1; }
-    service_ctl() { printf 'svc:%s\n' "$2" >>"$LOG"; }
+    service_start_soft() { printf 'svc:start %s\n' "$1" >>"$LOG"; return 0; }
     db_start_and_secure mysql
 ) >/dev/null 2>&1
 RC=$?
 (( RC != 0 )) && ok '中止（非 0 退出）' || bad "应中止，实际 $RC"
 has '报出候选单元'   '候选'
 has '带上类型'       'mysql 已安装但无法设为开机自启'
-hasnt '不会去 enable 一个猜出来的单元' 'svc:mariadb'
+hasnt '不会去启动一个猜出来的单元' 'svc:start'
+
+echo '== 7b) 外部实例：类型不符 / 无单元 / 启动失败都不中止安装 =='
+# 桩掉 db_install 前面的步骤，只走「已有实例（非本脚本安装）」分支
+_run_adopt() {   # $1=实例类型  $2=单元探测输出  $3=启动返回码
+    local inst_type=$1 det_unit=$2 start_rc=$3
+    : >"$LOG"
+    (
+        progress_step() { :; }
+        state_has() { return 1; }
+        has_systemd() { return 1; }
+        db_server_present() { return 0; }
+        db_installed_type() { printf '%s' "$inst_type"; }
+        db_detect_unit() { [[ -n $det_unit ]] || return 1; printf '%s' "$det_unit"; }
+        service_start_soft() { printf 'svc:start %s\n' "$1" >>"$LOG"; return "$start_rc"; }
+        db_show_start_failure() { printf 'diag:%s\n' "$1" >>"$LOG"; }
+        db_install mariadb 10.11
+    ) >/dev/null 2>&1
+}
+
+_run_adopt mysql mysqld 0
+RC=$?
+(( RC == 0 )) && ok '类型不匹配：不中止安装' || bad "类型不匹配时应继续，实际 $RC"
+has '类型不匹配：点名已有实例' '已有实例是 mysql'
+has '类型不匹配：给出改用建议' '--with mysql'
+hasnt '类型不匹配：不去启动既有实例' 'svc:start'
+
+_run_adopt mariadb '' 0
+RC=$?
+(( RC == 0 )) && ok '无服务单元：不中止安装' || bad "无服务单元时应继续，实际 $RC"
+has '无服务单元：点名候选' '找不到服务单元'
+hasnt '无服务单元：不调用启动' 'svc:start'
+
+_run_adopt mariadb mariadb 1
+RC=$?
+(( RC == 0 )) && ok '启动失败：不中止安装' || bad "启动失败时应继续，实际 $RC"
+has '启动失败：给出诊断' 'diag:mariadb'
+has '启动失败：提示不影响其余组件' '不影响其余组件'
+
+# 已经在运行的既有实例不该被重启（别人的库，重启就是计划外中断）
+: >"$LOG"
+(
+    progress_step() { :; }
+    state_has() { return 1; }
+    has_systemd() { return 0; }
+    systemctl() { return 0; }
+    db_server_present() { return 0; }
+    db_installed_type() { printf 'mariadb'; }
+    db_detect_unit() { printf 'mariadb'; }
+    service_start_soft() { printf 'svc:start %s\n' "$1" >>"$LOG"; return 0; }
+    db_install mariadb 10.11
+) >/dev/null 2>&1
+RC=$?
+(( RC == 0 )) && ok '已在运行：不中止安装' || bad "已在运行时应继续，实际 $RC"
+has '已在运行：标明未做改动' '既有实例已在运行'
+hasnt '已在运行：不去重启' 'svc:start'
+
+_run_adopt '' '' 0
+RC=$?
+(( RC == 0 )) && ok '无法判断类型：不中止安装' || bad "无法判断类型时应继续，实际 $RC"
+has '无法判断类型：只告警' '无法从包名 / 服务单元判断'
+hasnt '无法判断类型：不去启动' 'svc:start'
 
 echo '== 8) 进度条基础件 =='
 OLD=$WS_QUIET

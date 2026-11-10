@@ -44,13 +44,16 @@ db_related_units() {
     printf '%s\n' "$out" | awk '{print $1}' | grep -iE 'mysql|maria' | tr '\n' ' '
 }
 
-# 传 type 时按类型优先（mysql → mysqld 优先）；不传则按 mysqld/mariadb/mysql 顺序
+# 传 type 时按类型优先（mysql → mysqld 优先）；不传则按 mysqld/mariadb/mysql 顺序。
+# 候选顺序只决定「优先挑哪个」，不负责「造一个」：没有任何单元时输出为空并返回非 0。
+# 线上事故：兜底返回候选列表第一项 mysqld，随后 systemctl start mysqld 失败，
+# 把已经装好的 Nginx / PHP 一起拖下水；调用方现在必须先判断 unit 是否为空。
 db_detect_unit() {
     local want=${1:-} u
     for u in $(db_unit_candidates "$want"); do
         if db_unit_exists "$u"; then printf '%s' "$u"; return 0; fi
     done
-    db_unit_candidates "$want" | head -n1
+    return 1
 }
 
 db_client_bin() { command -v mariadb || command -v mysql || printf ''; }
@@ -67,14 +70,14 @@ db_server_present() {
     if pkg_installed mariadb-server || pkg_installed mysql-community-server || pkg_installed mysql-server; then
         return 0
     fi
-    u=$(db_detect_unit)
-    db_unit_exists "$u"
+    u=$(db_detect_unit 2>/dev/null) || u=''
+    [[ -n $u ]]
 }
 
 # 已安装实例的类型 / 版本：优先读本脚本的状态记录（db-mariadb-11.8），
 # 其次看服务端包名，最后按服务单元名判断。
 db_installed_type() {
-    local f
+    local f u
     for f in "${STATE_DIR:-}/state"/db-mysql-* "${STATE_DIR:-}/state"/db-mariadb-*; do
         [[ -f $f ]] || continue
         f=${f##*/db-}
@@ -84,7 +87,9 @@ db_installed_type() {
     done
     if pkg_installed mariadb-server; then printf 'mariadb'; return 0; fi
     if pkg_installed mysql-community-server || pkg_installed mysql-server; then printf 'mysql'; return 0; fi
-    if [[ $(db_detect_unit) == mariadb ]]; then printf 'mariadb'; else printf 'mysql'; fi
+    u=$(db_detect_unit 2>/dev/null) || u=''
+    [[ -n $u ]] || return 1
+    if [[ $u == mariadb ]]; then printf 'mariadb'; else printf 'mysql'; fi
 }
 
 db_installed_version() {
@@ -97,6 +102,22 @@ db_installed_version() {
         return 0
     done
     printf ''
+}
+
+# systemd 只回「control process exited with error code」时，真正的根因在 status / journal
+# 末尾（端口占用、datadir 权限、配置语法…）。只读诊断，不改变任何状态。
+db_show_start_failure() {
+    local unit=$1 line
+    [[ -n $unit ]] || return 0
+    if has_systemd; then
+        while IFS= read -r line; do
+            [[ -n $line ]] && log_error "  journal: $line"
+        done < <(journalctl -u "$unit" -n 15 --no-pager 2>/dev/null | tail -n 15)
+        while IFS= read -r line; do
+            [[ -n $line ]] && log_error "  status: $line"
+        done < <(systemctl status "$unit" --no-pager -l 2>/dev/null | head -n 15)
+    fi
+    log_error "手工排查：systemctl status $unit；journalctl -xeu $unit；修复后重跑（已完成的步骤会跳过）"
 }
 
 # 正在运行的数据库进程。上一次安装中断、systemd 单元又不存在时会留下这种进程；
@@ -975,7 +996,8 @@ db_reset_cleanup() {
 
 db_reset_root_by_skip_grant() {
     local type=$1 pass=$2 unit dir cnf tmp client rc=1
-    unit=$(db_detect_unit "$type")
+    unit=$(db_detect_unit "$type" 2>/dev/null) || unit=''
+    [[ -n $unit ]] || { log_error "找不到 ${type} 的服务单元，无法用 skip-grant-tables 兜底重启"; return 1; }
     dir=$(db_config_dir)
     cnf="$dir/zz-webstack-root-reset.cnf"
     client=$(db_client_bin)
@@ -1202,8 +1224,47 @@ db_temp_password() {
     return 1
 }
 
+# 接管已有实例：只确保它在跑，不改配置、不碰密码。
+# 类型不匹配、找不到单元、启动失败都只告警——这些都是既有实例自己的问题，
+# 不能因为它们让已经装好的 Nginx / PHP / 站点陪葬（线上事故：mysqld 启动失败整轮中止）。
+db_adopt_existing() {
+    local type=$1 found unit
+    log_warn '检测到已有数据库实例（非本脚本安装）：跳过安装与配置、不重置 root 密码（保护既有数据）'
+    log_warn "如需由本脚本接管密码：先备份数据，再用 --db-root-password 或 DB_ROOT_PASSWORD 显式指定"
+
+    found=$(db_installed_type 2>/dev/null) || found=''
+    if [[ -z $found ]]; then
+        log_warn '无法从包名 / 服务单元判断已有实例类型：不改动它，安装继续'
+        return 0
+    fi
+    if [[ $found != "$type" ]]; then
+        log_warn "已有实例是 ${found}，与本次选择的 ${type} 不同：不会启动或改写它（两者共用 3306 与数据目录）"
+        log_warn "如需使用 ${found}，请改用 --with ${found}；如确要 ${type}，请先备份并停用现有 ${found} 实例"
+        return 0
+    fi
+
+    unit=$(db_detect_unit "$type" 2>/dev/null) || unit=''
+    if [[ -z $unit ]]; then
+        log_warn "检测到 ${type} 服务端，但找不到服务单元（候选：$(db_unit_candidates "$type" | tr '\n' ' ')）：跳过启动，安装继续"
+        return 0
+    fi
+
+    # 已经在跑就别重启：这是别人的实例，重启一次就是一次计划外中断
+    if has_systemd && systemctl is-active --quiet "$unit"; then
+        log_info "既有实例已在运行（unit=$unit）"
+        return 0
+    fi
+    if service_start_soft "$unit"; then
+        log_info "已确保既有实例在运行（unit=$unit）"
+        return 0
+    fi
+    log_warn "既有实例 $unit 启动失败：不影响其余组件，安装继续"
+    db_show_start_failure "$unit"
+    return 0
+}
+
 db_install() {
-    local type=$1 ver=$2 pkg unit
+    local type=$1 ver=$2 pkg
     progress_step "组件：${type} ${ver}（仓库安装 + 初始化）"
     [[ $type == none ]] && { log_info '按配置跳过数据库安装'; return 0; }
     DB_INSTALLED_VERSION=$ver
@@ -1213,19 +1274,17 @@ db_install() {
         return 0
     fi
 
-    # 已有实例但状态里没有「本脚本装过」的标记 → 别人装的，只保证服务在跑，
+    # 已有服务端但状态里没有「本脚本装过」的标记 → 别人装的，只保证服务在跑，
     # 绝不改配置、不重置密码（保护既有数据）。
-    if db_installed && ! state_has "db-${type}-${ver}"; then
-        log_warn '检测到已有数据库实例（非本脚本安装）：跳过安装与配置、不重置 root 密码（保护既有数据）'
-        log_warn "如需由本脚本接管密码：先备份数据，再用 --db-root-password 或 DB_ROOT_PASSWORD 显式指定"
-        unit=$(db_detect_unit "$type")
-        service_ctl enable-now "$unit"
+    # 用 db_server_present 而不是 db_installed：只剩客户端的机器上没有实例可接管。
+    if db_server_present && ! state_has "db-${type}-${ver}"; then
+        db_adopt_existing "$type"
         return 0
     fi
 
     # 本脚本装过（状态标记存在）：上一次可能停在装包之后、启用服务之前，
     # 重入时补齐「配置 + 启动 + 密码」，不重建数据目录、不覆盖已有密码。
-    if db_installed; then
+    if db_server_present; then
         log_info "检测到本脚本已安装 ${type} ${ver}：跳过装包，补齐配置 / 服务 / root 密码（重复执行安全）"
         DB_ALLOW_ROOT_RESET=1
         db_configure "$type"
@@ -1264,9 +1323,9 @@ db_install() {
 # 只会得到一条「无法自动设置 root 密码」的误导告警。
 db_start_and_secure() {
     local type=$1 unit related
-    unit=$(db_detect_unit "$type")
+    unit=$(db_detect_unit "$type" 2>/dev/null) || unit=''
 
-    if ! db_unit_exists "$unit"; then
+    if [[ -z $unit ]]; then
         log_error "找不到 ${type} 的服务单元（候选：$(db_unit_candidates "$type" | tr '\n' ' ')）"
         related=$(db_related_units)
         if [[ -n $related ]]; then
@@ -1277,7 +1336,13 @@ db_start_and_secure() {
         die "${type} 已安装但无法设为开机自启：服务单元缺失（排查日志 $WS_LOG）"
     fi
 
-    service_ctl enable-now "$unit"
+    # 本脚本亲手装的新实例启动失败是真实故障（datadir 权限 / 端口冲突 / 配置语法），
+    # 仍中止本次安装；但必须先把 systemd 的真实报错摊开，而不是只留一句「退出码 1」。
+    if ! service_start_soft "$unit"; then
+        log_error "${type} 服务启动失败（unit=$unit）"
+        db_show_start_failure "$unit"
+        die "${type} 已安装但启动失败：按上面的真实报错处理后重跑本命令（已完成的步骤会跳过）"
+    fi
     state_set "db-${type}-unit" "$unit"
 
     # 首次启动要初始化数据目录（1~2GB 内存的小机器上要几十秒），60 秒不够时再等一轮

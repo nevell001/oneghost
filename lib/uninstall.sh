@@ -712,7 +712,7 @@ un_detect_line() {
 }
 
 un_inventory() {
-    local ver out=''
+    local ver out='' unit
     un_phase 1 '清点本机由脚本安装 / 托管的内容（只读）'
     un_note '本阶段只读：不停止服务、不删除文件、不修改任何配置。'
 
@@ -728,8 +728,13 @@ un_inventory() {
 
     out=$(un_php_versions)
     un_detect_line 'PHP' "${out:-未安装}"
-    if db_installed; then
-        un_detect_line '数据库' "$(db_detect_unit) 运行中=$(systemctl is-active "$(db_detect_unit)" 2>/dev/null || printf '?')"
+    if db_server_present; then
+        unit=$(db_detect_unit 2>/dev/null) || unit=''
+        if [[ -n $unit ]]; then
+            un_detect_line '数据库' "$unit 运行中=$(systemctl is-active "$unit" 2>/dev/null || printf '?')"
+        else
+            un_detect_line '数据库' '已安装服务端（未找到服务单元）'
+        fi
     else
         un_detect_line '数据库' '未安装'
     fi

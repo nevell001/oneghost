@@ -43,6 +43,8 @@ WS_LOG=$TMP/webstack.log
 DRY_RUN=0
 DB_CONFIG_DIR=$TMP/conf
 mkdir -p "$DB_CONFIG_DIR"
+DB_UNIT_DIRS=$TMP/units
+mkdir -p "$DB_UNIT_DIRS"
 
 log_info()  { printf 'info:%s\n'  "$*" >>"$LOG"; }
 log_warn()  { printf 'warn:%s\n'  "$*" >>"$LOG"; }
@@ -233,6 +235,7 @@ systemctl() { printf 'systemctl:%s\n' "$*" >>"$LOG"
     return 0
 }
 has_systemd() { return 0; }
+: >"$DB_UNIT_DIRS/mysqld.service"   # 严格探测：有单元才允许走重启兜底
 DB_ALLOW_ROOT_RESET=1 DB_ROOT_PASSWORD='RootPass-ccc3' DB_CRED_FILE=$CRED \
     db_secure_new mysql >/dev/null 2>&1
 RC=$?
@@ -241,6 +244,7 @@ eq '兜底后密码为目标值' "$(cat "$FAKE_DB/pass" 2>/dev/null)" 'RootPass-
 [[ -f $DB_CONFIG_DIR/zz-webstack-root-reset.cnf ]] && bad '临时免密配置没删掉（严重安全隐患）' \
     || ok '临时免密配置已删除'
 eq '重启两次（进免密 + 恢复）' "$(grep -c '^systemctl:restart' "$LOG")" '2'
+rm -f "$DB_UNIT_DIRS/mysqld.service"
 
 echo '== 10) 禁止兜底：非本脚本新装实例绝不动 skip-grant-tables =='
 reset_db
