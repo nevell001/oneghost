@@ -1,0 +1,35 @@
+# Managed by webstack.sh — DO NOT EDIT
+# HTTPS 虚拟主机（443）。与 80 跳转块拼接后写入同一 .conf。
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name {{SERVER_NAME}};
+    root {{WEB_ROOT}};
+    {{INDEX_LINE}}
+    charset utf-8;
+
+    access_log {{NGINX_LOG_DIR}}/{{FILE_DOMAIN}}.access.log main;
+    error_log  {{NGINX_LOG_DIR}}/{{FILE_DOMAIN}}.error.log warn;
+
+    ssl_certificate     {{SSL_FULLCHAIN}};
+    ssl_certificate_key {{SSL_KEY}};
+    # OCSP stapling 需要完整的中间证书链
+    ssl_trusted_certificate {{SSL_FULLCHAIN}};
+    include {{NGINX_ETC}}/snippets/ssl-params.conf;
+
+    include {{NGINX_ETC}}/snippets/acme-challenge.conf;
+    {{PHP_INCLUDE}}
+
+    location / {
+        {{TRY_FILES_LINE}}
+    }
+
+    location ~* \.(?:css|js|jpg|jpeg|png|gif|ico|webp|svg|woff2?|ttf|eot|map)$ {
+        expires 30d;
+        access_log off;
+        add_header Cache-Control "public, immutable";
+    }
+
+    location ~ /\.(?!well-known) { deny all; }
+}

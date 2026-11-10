@@ -1,0 +1,486 @@
+#!/usr/bin/env bash
+# ===========================================================================
+# webstack 国内镜像加速层（可选）
+# ---------------------------------------------------------------------------
+# 设计要点：
+#  1) 默认关闭。不显式 --mirror cn/auto，就完全不改机器、不做额外网络探测。
+#  2) 镜像只是「候选」：逐 URL 探活 + 下载失败自动回落官方上游。镜像站挂了、
+#     路径变了、版本没同步，都不会让部署失败，最多是慢一点。
+#  3) 系统软件源只做白名单域名替换；先留 <原文件>.webstack-orig，改完立刻
+#     刷新包索引，失败自动还原原始文件，绝不留下一个装不上包的坏源。
+#  4) 诊断一律走 stderr，stdout 只返回 URL / 路径，避免污染命令替换。
+# ===========================================================================
+
+: "${MIRROR_PROFILE:=off}"
+: "${MIRROR_PROVIDER:=auto}"
+: "${MIRROR_OS_REPOS:=yes}"
+: "${MIRROR_PROBE_ENABLED:=yes}"
+: "${MIRROR_PROBE_TIMEOUT:=4}"
+: "${MIRROR_DOWNLOAD_TIMEOUT:=300}"
+: "${MIRROR_DOWNLOAD_RETRY:=2}"
+: "${MIRROR_AUTO_LATENCY:=1.5}"
+
+declare -A MIRROR_URLS=() MIRROR_OFFICIAL=() MIRROR_PROBE=()
+declare -A MIRROR_PROBE_CACHE=() MIRROR_CHOSEN=()
+WS_MIRROR_ORIG_FILES=()
+MIRROR_USED_URL=""
+MIRROR_KEYS="nginx sury_key sury_base remi_rpm remi_base mariadb_setup mariadb_apt mariadb_yum mysql_apt mysql_yum mysql_key acme acme_single"
+
+# ---------------------------------------------------------------------------
+# 档位
+# ---------------------------------------------------------------------------
+mirror_enabled() {
+    case ${MIRROR_PROFILE,,} in
+        cn|china|on|yes|custom) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+mirror_resolve_auto() {
+    local cache_line ts val now t res=off
+    now=$(date +%s)
+    cache_line=$(state_get mirror-auto)
+    if [[ -n $cache_line ]]; then
+        ts=${cache_line%% *}; val=${cache_line#* }
+        if [[ ${ts:-0} =~ ^[0-9]+$ ]] && (( now - ts < 86400 )); then
+            printf '%s' "$val"; return 0
+        fi
+    fi
+    # 测官方上游（nginx.org 首页目录）的握手+首字节耗时；超时/失败按「需要加速」处理
+    if command -v curl >/dev/null 2>&1; then
+        t=$(curl -o /dev/null -sS -w '%{time_total}' --connect-timeout 3 \
+              --max-time 8 https://nginx.org/download/ 2>/dev/null) || t=999
+    else
+        t=999
+    fi
+    [[ -n $t ]] || t=999
+    if awk -v t="$t" -v th="${MIRROR_AUTO_LATENCY}" 'BEGIN{exit !(t+0 > th+0)}'; then res=cn; fi
+    state_set mirror-auto "$now $res"
+    printf '%s' "$res"
+}
+
+mirror_register() {
+    MIRROR_URLS[$1]=$2
+    MIRROR_OFFICIAL[$1]=$3
+    MIRROR_PROBE[$1]=${4:-}
+}
+
+# 从 mirrors.conf 载入 URL 表；放在 mirror_init 中执行，确保用户配置已 source
+mirror_load_table() {
+    MIRROR_URLS=(); MIRROR_OFFICIAL=(); MIRROR_PROBE=()
+    local nginx_official acme_official
+    nginx_official=${MIRROR_NGINX_OFFICIAL:-}
+    [[ -z $nginx_official ]] && \
+        nginx_official="${NGINX_DOWNLOAD_BASE:-https://nginx.org/download}/%FILE%"
+    acme_official=${MIRROR_ACME_OFFICIAL:-}
+    [[ -z $acme_official ]] && \
+        acme_official="${ACME_TARBALL_URL:-https://github.com/acmesh-official/acme.sh/archive/refs/heads/master.tar.gz}"
+
+    mirror_register nginx "${MIRROR_NGINX_URLS:-}" "$nginx_official" ''
+    mirror_register sury_key "${MIRROR_SURY_KEY_URLS:-}" "${MIRROR_SURY_KEY_OFFICIAL:-https://packages.sury.org/php/apt.gpg}" ''
+    mirror_register sury_base "${MIRROR_SURY_BASE_URLS:-}" "${MIRROR_SURY_BASE_OFFICIAL:-https://packages.sury.org/php/}" "${MIRROR_SURY_BASE_PROBE:-dists/%CODENAME%/Release}"
+    mirror_register remi_rpm "${MIRROR_REMI_RPM_URLS:-}" "${MIRROR_REMI_RPM_OFFICIAL:-https://rpms.remirepo.net/%PATH%}" ''
+    mirror_register remi_base "${MIRROR_REMI_BASE_URLS:-}" "${MIRROR_REMI_BASE_OFFICIAL:-https://rpms.remirepo.net/}" ''
+    mirror_register mariadb_setup "${MIRROR_MARIADB_SETUP_URLS:-}" "${MIRROR_MARIADB_SETUP_OFFICIAL:-https://downloads.mariadb.com/MariaDB/mariadb_repo_setup}" ''
+    mirror_register mariadb_apt "${MIRROR_MARIADB_APT_URLS:-}" "${MIRROR_MARIADB_APT_OFFICIAL:-https://apt.mariadb.org/mariadb/repo}" ''
+    mirror_register mariadb_yum "${MIRROR_MARIADB_YUM_URLS:-}" "${MIRROR_MARIADB_YUM_OFFICIAL:-http://yum.mariadb.org}" ''
+    mirror_register mysql_apt "${MIRROR_MYSQL_APT_URLS:-}" "${MIRROR_MYSQL_APT_OFFICIAL:-https://repo.mysql.com/apt/%OS%}" "${MIRROR_MYSQL_APT_PROBE:-dists/%CODENAME%/Release}"
+    mirror_register mysql_yum "${MIRROR_MYSQL_YUM_URLS:-}" "${MIRROR_MYSQL_YUM_OFFICIAL:-https://repo.mysql.com/yum}" ''
+    mirror_register mysql_key "${MIRROR_MYSQL_KEY_URLS:-}" "${MIRROR_MYSQL_KEY_OFFICIAL:-https://repo.mysql.com/RPM-GPG-KEY-mysql-2023}" ''
+    mirror_register acme "${MIRROR_ACME_URLS:-}" "$acme_official" ''
+    mirror_register acme_single "${MIRROR_ACME_SINGLE_URLS:-}" "${MIRROR_ACME_SINGLE_OFFICIAL:-}" ''
+}
+
+# WS_MIRROR_CLI 由主入口在解析到 --mirror 时设置；档位会持久化到 state 目录
+mirror_init() {
+    local saved
+    if [[ -n ${WS_MIRROR_CLI:-} ]]; then
+        MIRROR_PROFILE=$WS_MIRROR_CLI
+        state_set mirror-profile "$MIRROR_PROFILE"
+        log_info "镜像档位已设置并持久化：$MIRROR_PROFILE"
+    else
+        saved=$(state_get mirror-profile)
+        [[ -n $saved ]] && MIRROR_PROFILE=$saved
+    fi
+    case ${MIRROR_PROFILE,,} in
+        off|none|no|0|disable*) MIRROR_PROFILE=off ;;
+        auto) MIRROR_PROFILE=$(mirror_resolve_auto)
+              log_info "auto 探测官方上游后的档位：$MIRROR_PROFILE" ;;
+        cn|china|on|yes|custom) MIRROR_PROFILE=cn ;;
+        *) log_warn "未知镜像档位 '$MIRROR_PROFILE'，按 off 处理"; MIRROR_PROFILE=off ;;
+    esac
+    mirror_load_table
+    if mirror_enabled; then
+        log_info "镜像加速：启用（provider=${MIRROR_PROVIDER}，系统源=${MIRROR_OS_REPOS}）"
+    else
+        log_debug '镜像加速：关闭，全部直连官方上游'
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# URL 候选 / 探活 / 下载
+# ---------------------------------------------------------------------------
+# %KEY% 占位符替换（不会碰 shell 的 $变量）
+mirror_tpl() {
+    local s=$1 kv k v
+    shift
+    for kv in "$@"; do
+        [[ $kv == *=* ]] || continue
+        k=${kv%%=*}; v=${kv#*=}
+        s=${s//%$k%/$v}
+    done
+    printf '%s' "$s"
+}
+
+mirror_probe_url() {
+    local url=$1 rc
+    if [[ ${MIRROR_PROBE_CACHE[$url]+set} ]]; then
+        return "${MIRROR_PROBE_CACHE[$url]}"
+    fi
+    if ! is_true "${MIRROR_PROBE_ENABLED}"; then
+        rc=0
+    elif curl -fsSIL --connect-timeout 3 --max-time "${MIRROR_PROBE_TIMEOUT}" \
+            -o /dev/null "$url" >>"${WS_LOG:-/dev/null}" 2>&1; then
+        rc=0
+    # 部分镜像站拒绝 HEAD，退回 Range GET（只取 1 字节，max-time 兜底防整包下载）
+    elif curl -fsSL --connect-timeout 3 --max-time "${MIRROR_PROBE_TIMEOUT}" \
+            --range 0-0 -o /dev/null "$url" >>"${WS_LOG:-/dev/null}" 2>&1; then
+        rc=0
+    else
+        rc=1
+    fi
+    MIRROR_PROBE_CACHE[$url]=$rc
+    return "$rc"
+}
+
+mirror_raw_candidates() {
+    local key=$1; shift
+    local u urls official
+    urls=$(mirror_tpl "${MIRROR_URLS[$key]:-}" "$@")
+    official=$(mirror_tpl "${MIRROR_OFFICIAL[$key]:-}" "$@")
+    for u in $urls; do [[ -n $u ]] && printf '%s\n' "$u"; done
+    [[ -n $official ]] && printf '%s\n' "$official"
+}
+
+# 实际使用的候选：关闭镜像时只留官方，开启时「镜像在前、官方兜底」
+mirror_candidates() {
+    local key=$1; shift
+    if ! mirror_enabled; then
+        local official
+        official=$(mirror_tpl "${MIRROR_OFFICIAL[$key]:-}" "$@")
+        [[ -n $official ]] && printf '%s\n' "$official"
+        return 0
+    fi
+    mirror_raw_candidates "$key" "$@"
+}
+
+# 择优结果落盘：mirror_pick 常在 $(...) 子 shell 中运行，内存数组传不回主进程
+mirror_note_chosen() {
+    local k=$1 v=$2 d="${STATE_DIR:-/var/lib/webstack}/mirror-chosen"
+    mkdir -p "$d" 2>/dev/null || return 0
+    printf '%s\n' "$v" > "$d/$k" 2>/dev/null || true
+}
+
+# 返回「首个可达」的 URL（用于把仓库 base 写进配置文件），无可达镜像则官方
+mirror_pick() {
+    local key=$1; shift
+    local official probe_tpl u purl
+    official=$(mirror_tpl "${MIRROR_OFFICIAL[$key]:-}" "$@")
+    mirror_enabled || { printf '%s' "$official"; return 0; }
+    probe_tpl=${MIRROR_PROBE[$key]:-}
+    while IFS= read -r u; do
+        [[ -n $u && $u != "$official" ]] || continue
+        purl=$u
+        if [[ -n $probe_tpl ]]; then
+            purl="${u%/}/$(mirror_tpl "$probe_tpl" "$@")"
+        fi
+        if mirror_probe_url "$purl"; then
+            MIRROR_CHOSEN[$key]=$u
+            mirror_note_chosen "$key" "$u"
+            log_debug "镜像择优：$key → $u"
+            printf '%s' "$u"
+            return 0
+        fi
+    done < <(mirror_candidates "$key" "$@")
+    mirror_note_chosen "$key" "$official"
+    printf '%s' "$official"
+}
+
+# 逐个候选下载，全失败返回 1（由调用方决定 die 还是继续）；成功时 MIRROR_USED_URL 记录来源
+mirror_download() {
+    local key=$1 dest=$2 label=$3; shift 3
+    local u
+    mkdir -p "$(dirname "$dest")" 2>/dev/null || return 1
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        log_info "[dry-run] 将下载 $label → $dest"
+        return 0
+    fi
+    while IFS= read -r u; do
+        [[ -n $u ]] || continue
+        log_info "下载 $label：$u"
+        if curl -fsSL --retry "${MIRROR_DOWNLOAD_RETRY}" --retry-delay 1 \
+                --connect-timeout 10 --max-time "${MIRROR_DOWNLOAD_TIMEOUT}" \
+                -o "${dest}.part" "$u" >>"${WS_LOG:-/dev/null}" 2>&1 \
+           && [[ -s "${dest}.part" ]]; then
+            # 防「200 但是错误页/HTML」：tarball 先验证完整性再接受该候选
+            if [[ $dest == *.tar.gz || $dest == *.tgz ]] \
+               && ! tar tzf "${dest}.part" >/dev/null 2>&1; then
+                log_warn "候选返回的不是有效 tarball，跳过：$u"
+                rm -f "${dest}.part"
+                continue
+            fi
+            mv -f "${dest}.part" "$dest" || return 1
+            MIRROR_USED_URL=$u
+            log_info "下载完成：$label（$(wc -c < "$dest" | tr -d '[:space:]') bytes）"
+            return 0
+        fi
+        log_warn "候选不可用，尝试下一个：$u"
+        rm -f "${dest}.part"
+    done < <(mirror_candidates "$key" "$@")
+    log_error "所有下载候选均失败：$label"
+    return 1
+}
+
+# ---------------------------------------------------------------------------
+# 仓库文件：备份 → 前缀替换 → 刷新索引 → 失败回滚
+# ---------------------------------------------------------------------------
+mirror_os_base() {
+    case ${MIRROR_PROVIDER:-auto} in
+        tuna)     printf 'https://mirrors.tuna.tsinghua.edu.cn' ;;
+        ustc)     printf 'https://mirrors.ustc.edu.cn' ;;
+        huawei)   printf 'https://repo.huaweicloud.com' ;;
+        tencent)  printf 'https://mirrors.cloud.tencent.com' ;;
+        custom)   printf '%s' "${MIRROR_CUSTOM_OS_BASE:-https://mirrors.aliyun.com}" ;;
+        *)        printf 'https://mirrors.aliyun.com' ;;
+    esac
+}
+
+# 留一份 .webstack-orig（同名保留 = 可反复恢复），并登记到常规备份清单
+mirror_backup_repo_file() {
+    local f=$1 orig="${1}.webstack-orig"
+    [[ -f $f ]] || return 1
+    if [[ ! -f $orig ]]; then
+        cp -a -- "$f" "$orig" 2>/dev/null || return 1
+    fi
+    WS_MIRROR_ORIG_FILES+=("$f")
+    backup_path "$f" >/dev/null 2>&1 || true
+    printf '%s' "$orig"
+}
+
+# 把文件里的官方仓库前缀替换成镜像前缀；无匹配时不动文件
+mirror_rewrite_repo_file() {
+    local f=$1 off=$2 mir=$3 orig tmp lit
+    [[ -f $f ]] || return 1
+    grep -qF "$off" "$f" 2>/dev/null || { log_debug "未匹配官方前缀，跳过：$f"; return 0; }
+    [[ $off == "$mir" ]] && return 0
+    orig=$(mirror_backup_repo_file "$f") || { log_warn "无法备份仓库文件：$f"; return 1; }
+    # 转义正则元字符，避免 URL 里的 . / ? 造成误匹配
+    lit=$(printf '%s' "$off" | sed -e 's/[][\\.^$*+?(){}|]/\\&/g')
+    tmp=$(mktemp)
+    sed -e "s|${lit}|${mir}|g" "$f" > "$tmp"
+    if ! grep -qF "$MANAGED_MARKER" "$tmp"; then
+        { printf '# %s — mirror source; original saved at %s\n' "$MANAGED_MARKER" "$orig"; cat "$tmp"; } > "${tmp}.2"
+        mv -f "${tmp}.2" "$tmp"
+    fi
+    cat "$tmp" > "$f" || { rm -f "$tmp"; log_warn "写入镜像源失败：$f"; return 1; }
+    rm -f "$tmp"
+    log_info "仓库源已指向国内镜像：$f → $mir"
+    return 0
+}
+
+# 恢复本次会话中从 start 下标起被改写的文件
+mirror_restore_from() {
+    local start=${1:-0} i f orig
+    (( start < 0 )) && start=0
+    for ((i=start; i<${#WS_MIRROR_ORIG_FILES[@]}; i++)); do
+        f=${WS_MIRROR_ORIG_FILES[$i]}
+        orig="$f.webstack-orig"
+        if [[ -f $orig ]]; then
+            cp -a -- "$orig" "$f" && log_warn "已还原原始源文件：$f"
+        fi
+    done
+}
+
+# 全局恢复：扫描所有 .webstack-orig，供 mirror --restore 与「切换回 off」使用
+mirror_restore_all() {
+    local orig f found=0
+    for orig in /etc/apt/sources.list.webstack-orig \
+                /etc/apt/sources.list.d/*.webstack-orig \
+                /etc/yum.repos.d/*.webstack-orig; do
+        [[ -f $orig ]] || continue
+        f=${orig%.webstack-orig}
+        if cp -a -- "$orig" "$f" 2>/dev/null; then
+            log_info "已恢复：$f（备份保留在 $orig）"
+            found=$((found + 1))
+        else
+            log_warn "恢复失败，请手工处理：$f"
+        fi
+    done
+    if (( found == 0 )); then
+        log_info '未发现被 webstack 改写过的源文件，无需恢复'
+        return 0
+    fi
+    # 恢复后强制刷新索引
+    case ${PKG_MGR:-} in
+        apt) APT_UPDATED=0; apt-get update -qq >>"${WS_LOG:-/dev/null}" 2>&1 || \
+                 log_warn '恢复后 apt 索引刷新失败，请手工执行 apt-get update' ;;
+        dnf|yum) "$PKG_MGR" makecache -y >>"${WS_LOG:-/dev/null}" 2>&1 || \
+                 log_warn "恢复后 $PKG_MGR makecache 失败，请手工处理" ;;
+    esac
+    return 0
+}
+
+# 刷新包索引；失败只回滚本阶段改写的文件，不误伤更早完成的组件
+mirror_verify_repos() {
+    local start=${1:-0} ok=1
+    case ${PKG_MGR:-} in
+        apt)
+            APT_UPDATED=0
+            apt-get update -qq >>"${WS_LOG:-/dev/null}" 2>&1 || ok=0
+            ;;
+        dnf|yum)
+            "$PKG_MGR" makecache -y >>"${WS_LOG:-/dev/null}" 2>&1 || ok=0
+            ;;
+        *) return 0 ;;
+    esac
+    if (( ok == 0 )); then
+        log_warn '镜像源刷新索引失败，自动还原本阶段改写的源文件并回落到官方上游'
+        mirror_restore_from "$start"
+        APT_UPDATED=0
+        return 1
+    fi
+    APT_UPDATED=1
+    return 0
+}
+
+# 系统软件源：仅替换白名单里的官方域名，用户自定义源一律不动
+mirror_setup_os_repos() {
+    mirror_enabled || return 0
+    is_true "${MIRROR_OS_REPOS}" || {
+        log_info '镜像加速已启用，但按配置保持系统软件源不变'
+        return 0
+    }
+    local base f tmp mark=${#WS_MIRROR_ORIG_FILES[@]} changed=0 orig
+    base=$(mirror_os_base)
+    log_step "配置系统软件源国内镜像（$base，仅替换发行版官方域名）"
+
+    if [[ ${OS_FAMILY:-} == debian ]]; then
+        for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list \
+                 /etc/apt/sources.list.d/*.sources; do
+            [[ -f $f ]] || continue
+            # 已托管 = 之前由本脚本换过，重复执行直接跳过（幂等）
+            grep -qF "$MANAGED_MARKER" "$f" 2>/dev/null && continue
+            grep -qE 'deb\.debian\.org|security\.debian\.org|archive\.ubuntu\.com|security\.ubuntu\.com|ports\.ubuntu\.com' "$f" 2>/dev/null || continue
+            orig=$(mirror_backup_repo_file "$f") || continue
+            tmp=$(mktemp)
+            sed -E \
+                -e "s|https?://deb\.debian\.org/debian|${base}/debian|g" \
+                -e "s|https?://security\.debian\.org/debian-security|${base}/debian-security|g" \
+                -e "s|https?://[a-z0-9.-]*archive\.ubuntu\.com/ubuntu|${base}/ubuntu|g" \
+                -e "s|https?://security\.ubuntu\.com/ubuntu|${base}/ubuntu|g" \
+                -e "s|https?://ports\.ubuntu\.com/ubuntu-ports|${base}/ubuntu-ports|g" \
+                "$f" > "$tmp"
+            if ! cmp -s "$tmp" "$f"; then
+                { printf '# %s — mirror source; original saved at %s\n' "$MANAGED_MARKER" "$orig"; cat "$tmp"; } > "${tmp}.2"
+                cat "${tmp}.2" > "$f"
+                rm -f "${tmp}.2"
+                changed=$((changed + 1))
+                log_info "系统源已切换：$f"
+            fi
+            rm -f "$tmp"
+        done
+    else
+        # RHEL 系：只在文件里已有明确 baseurl 时做域名替换，绝不猜测 metalink 布局；
+        # Fedora 使用 metalink 就近调度，默认不动它的系统源。
+        for f in /etc/yum.repos.d/*.repo; do
+            [[ -f $f ]] || continue
+            grep -qF "$MANAGED_MARKER" "$f" 2>/dev/null && continue
+            grep -qE '^baseurl=.*(mirror\.centos\.org|dl\.rockylinux\.org|repo\.almalinux\.org)' "$f" 2>/dev/null || continue
+            orig=$(mirror_backup_repo_file "$f") || continue
+            tmp=$(mktemp)
+            sed -E \
+                -e "s|^(baseurl=)https?://mirror\.centos\.org/centos|\\1${base}/centos|g" \
+                -e "s|^(baseurl=)https?://dl\.rockylinux\.org/pub/rocky|\\1${base}/rocky|g" \
+                -e "s|^(baseurl=)https?://repo\.almalinux\.org/almalinux|\\1${base}/almalinux|g" \
+                -e 's|^(mirrorlist|metalink)=|# \1=|g' \
+                "$f" > "$tmp"
+            if ! cmp -s "$tmp" "$f"; then
+                { printf '# %s — mirror source; original saved at %s\n' "$MANAGED_MARKER" "$orig"; cat "$tmp"; } > "${tmp}.2"
+                cat "${tmp}.2" > "$f"
+                rm -f "${tmp}.2"
+                changed=$((changed + 1))
+                log_info "系统源已切换：$f"
+            fi
+            rm -f "$tmp"
+        done
+        if (( changed == 0 )); then
+            log_warn 'RHEL 系系统源多为 metalink/私有源，未做改动；第三方仓库（remi/MariaDB/MySQL）仍走镜像'
+        fi
+    fi
+
+    if (( changed == 0 )); then
+        log_info '未发现可安全替换的官方系统源（可能已经是国内源或私有源），保持原样'
+        return 0
+    fi
+    if ! mirror_verify_repos "$mark"; then
+        log_warn '系统源已还原为原始配置，本次继续使用官方上游（不影响后续安装）'
+        MIRROR_OS_REPOS=no
+        return 1
+    fi
+    log_info "系统源镜像生效（改写了 $changed 个文件，原始副本 *.webstack-orig 已保留）"
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# 状态 / 探测（只读）
+# ---------------------------------------------------------------------------
+mirror_status() {
+    printf '\n===== 镜像加速状态 =====\n'
+    printf '  档位        : %s（持久化：%s）\n' "$MIRROR_PROFILE" \
+        "$(state_get mirror-profile | grep -v '^$' || printf '未设置')"
+    printf '  供应商      : %s  系统源替换: %s\n' "${MIRROR_PROVIDER}" "${MIRROR_OS_REPOS}"
+    printf '  实际选用    :\n'
+    local k f found=0
+    for f in "${STATE_DIR:-/var/lib/webstack}"/mirror-chosen/*; do
+        [[ -f $f ]] || continue
+        printf '    %-14s → %s\n' "$(basename "$f")" "$(cat "$f")"
+        found=$((found + 1))
+    done
+    if (( found == 0 )); then
+        for k in "${!MIRROR_CHOSEN[@]}"; do
+            printf '    %-14s → %s\n' "$k" "${MIRROR_CHOSEN[$k]}"
+            found=$((found + 1))
+        done
+    fi
+    (( found > 0 )) || printf '    （本次尚未触发下载/仓库择优）\n'
+    printf '  最近下载来源: %s\n' "${MIRROR_USED_URL:-（无）}"
+    printf '  恢复命令    : sudo bash webstack.sh mirror --restore\n'
+}
+
+mirror_check() {
+    printf '\n===== 镜像候选探测（只读，不改任何配置）=====\n'
+    printf '  当前档位: %s  探活超时: %ss\n' "$MIRROR_PROFILE" "$MIRROR_PROBE_TIMEOUT"
+    local sample_kv=(
+        "FILE=nginx-${NGINX_VERSION_DEFAULT:-1.30.6}.tar.gz"
+        "CODENAME=${OS_CODENAME:-bookworm}"
+        "OS=${OS_ID:-debian}"
+        "MAJOR=${OS_MAJOR:-12}"
+        "PATH=enterprise/remi-release-${OS_MAJOR:-9}.rpm"
+        "VER=8.4"
+    )
+    local key probe_tpl u purl state
+    for key in $MIRROR_KEYS; do
+        probe_tpl=${MIRROR_PROBE[$key]:-}
+        while IFS= read -r u; do
+            [[ -n $u ]] || continue
+            purl=$u
+            if [[ -n $probe_tpl ]]; then
+                purl="${u%/}/$(mirror_tpl "$probe_tpl" "${sample_kv[@]}")"
+            fi
+            if mirror_probe_url "$purl"; then state='可达'; else state='不可达'; fi
+            printf '  %-14s %-7s %s\n' "$key" "$state" "$u"
+        done < <(mirror_raw_candidates "$key" "${sample_kv[@]}")
+    done
+    printf '\n  说明：不可达的候选会被自动跳过，最后一个官方地址是必然兜底。\n'
+    printf '  启用：sudo bash webstack.sh --mirror cn install --all\n\n'
+}

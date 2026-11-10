@@ -1,0 +1,35 @@
+# ===== 本地配置副本（可能含 webhook / 邮箱 / 私有镜像地址）=====
+*.local.conf
+config/*.local.conf
+
+# ===== 本机生成的凭据与运行时状态 =====
+*.cred
+*.secret
+*_token.txt
+webstack-state/
+state/
+
+# ===== 备份 / 临时文件 / 日志 =====
+*.log
+*.part
+*.tmp
+*.bak
+*.orig
+*.webstack-orig
+*.webstack.dist
+
+# ===== 打包产物（Release 里提供，不进仓库）=====
+*.zip
+*.tar.gz
+dist/
+build/
+
+# ===== 编辑器与操作系统 =====
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp
+*.swo
+*~

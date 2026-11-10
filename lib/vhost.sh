@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+# 站点 / 虚拟主机配置：目录、Nginx server 块、独立 PHP-FPM pool
+# 所有写入都登记，nginx -t 或 php-fpm -t 失败时按范围回滚。
+
+vhost_conf_path() { printf '%s/%s.conf' "$NGINX_VHOST_DIR" "$1"; }
+vhost_file_domain() { printf '%s' "${1//\*/wildcard}"; }
+
+vhost_validate_domain() {
+    local d=$1
+    [[ $d =~ ^[a-zA-Z0-9*]([a-zA-Z0-9.*-]*[a-zA-Z0-9])?$ ]] \
+        || die "非法域名/文件名：$d（只允许字母数字、点、连字符，通配符域名请用 *.example.com）"
+    [[ $d != *..* && $d != */* && ${#d} -le 253 ]] \
+        || die "域名含非法字符序列或过长：$d"
+}
+
+vhost_ensure_root() {
+    local domain=$1 root=$2 fresh=0
+    if [[ ! -d $root ]]; then
+        mkdir -p "$root" || die "无法创建站点目录：$root"
+        fresh=1
+    fi
+    local index="$root/index.html"
+    if [[ ! -e $index ]]; then
+        cat > "$index" <<'EOF'
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>webstack</title></head>
+<body><h1>It works.</h1><p>该站点由 webstack 创建。请替换 index.html / 部署你的应用。</p></body></html>
+EOF
+        log_info "已生成默认首页（未覆盖任何已有文件）：$index"
+    fi
+    # 已有目录只调整顶层属主，不递归改动用户文件内容
+    if (( fresh )); then
+        chown -R "$RUN_USER:$RUN_GROUP" "$root"
+    else
+        chown "$RUN_USER:$RUN_GROUP" "$root" 2>/dev/null || true
+    fi
+    chmod 755 "$root"
+    mkdir -p "$ACME_WEBROOT/.well-known/acme-challenge"
+    chown -R "$RUN_USER:$RUN_GROUP" "$ACME_WEBROOT" 2>/dev/null || true
+    log_info "站点目录：$root（属主 $RUN_USER:$RUN_GROUP）"
+}
+
+# 生成站点级 PHP-FPM 配置；返回使用的 socket 路径
+vhost_php_setup() {
+    local domain=$1 root=$2 phpver=$3 use_pool=$4 fd etc socket
+    fd=$(vhost_file_domain "$domain")
+    etc=$(dirname "$NGINX_CONF")
+
+    if ! php_fpm_present "$phpver"; then
+        log_warn "未找到 PHP ${phpver} FPM，站点将按纯静态生成（稍后可执行 install --with php 后重跑 vhost）"
+        printf ''; return 1
+    fi
+
+    if [[ $use_pool == yes ]]; then
+        socket=$(php_socket_path "$fd" "$phpver")
+        local tmp pool_file max_children mem
+        pool_file="$(php_pool_dir "$phpver")/${fd}.conf"
+        mem=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo 2>/dev/null || printf 1024)
+        max_children=$(( mem / 64 ))
+        (( max_children < 4 )) && max_children=4
+        (( max_children > 50 )) && max_children=50
+        tmp=$(mktemp)
+        render_tpl "$WS_TPL_DIR/php-fpm-pool.conf.tpl" "$tmp" \
+            "POOL_NAME=$fd" \
+            "RUN_USER=$RUN_USER" \
+            "RUN_GROUP=$RUN_GROUP" \
+            "PHP_SOCKET=$socket" \
+            "WEB_ROOT=$root" \
+            "PM_MAX_CHILDREN=$max_children"
+        safe_install "$tmp" "$pool_file" 0644
+        rm -f "$tmp"
+        log_info "独立 PHP-FPM pool：$pool_file（socket=$socket）"
+    else
+        case ${OS_FAMILY:-debian} in
+            debian) socket="/run/php/php${phpver}-fpm.sock" ;;
+            *)      socket=/run/php-fpm/www.sock ;;
+        esac
+        log_info "复用发行版默认 pool：$socket"
+    fi
+
+    # fastcgi location 片段（单行 include 引入，避免多行模板替换）
+    local frag="$NGINX_SNIPPET_DIR/php-${fd}.conf" t
+    t=$(mktemp)
+    render_tpl "$WS_TPL_DIR/php-location.conf.tpl" "$t" \
+        "PHP_SOCKET=$socket" \
+        "NGINX_ETC=$etc"
+    safe_install "$t" "$frag" 0644
+    rm -f "$t"
+
+    # 校验 FPM 配置后再 reload，避免把 PHP 全部站点打挂
+    local fpmbin unit
+    fpmbin=$(command -v "php-fpm${phpver}" 2>/dev/null || command -v php-fpm 2>/dev/null || printf '')
+    if [[ -n $fpmbin ]]; then
+        if ! "$fpmbin" -t >>"$WS_LOG" 2>&1; then
+            log_error 'php-fpm -t 校验失败'
+            return 1
+        fi
+        unit=$(php_fpm_unit "$phpver")
+        service_ctl enable-now "$unit"
+    else
+        log_warn '未找到 php-fpm 二进制，跳过 FPM 配置校验（请手工确认）'
+    fi
+    printf '%s' "$frag"
+}
+
+vhost_add() {
+    local domain=$1 root=$2 phpver=$3 no_php=${4:-0} use_pool=${5:-yes}
+    log_step "创建站点：$domain"
+    vhost_validate_domain "$domain"
+    [[ -x $NGINX_BIN ]] || die 'Nginx 尚未安装，请先执行 install --with nginx'
+    local fd etc conf frag php_include="# 静态站点：未启用 PHP"
+    local index_line try_line
+    fd=$(vhost_file_domain "$domain")
+    etc=$(dirname "$NGINX_CONF")
+    conf=$(vhost_conf_path "$fd")
+    local mark=${#WS_CHANGED_DST[@]}
+
+    if [[ $no_php -eq 1 ]]; then
+        log_info '按参数生成纯静态站点'
+    fi
+
+    vhost_ensure_root "$domain" "$root"
+
+    if [[ $no_php -ne 1 ]]; then
+        frag=$(vhost_php_setup "$domain" "$root" "$phpver" "$use_pool") || {
+            log_warn 'PHP 配置不可用，自动降级为静态站点'
+            frag=""
+            no_php=1
+        }
+    else
+        frag=""
+    fi
+
+    if [[ $no_php -ne 1 && -n $frag ]]; then
+        php_include="include $frag;"
+        index_line="index index.php index.html index.htm;"
+        try_line='try_files $uri $uri/ /index.php?$query_string;'
+    else
+        index_line="index index.html index.htm;"
+        try_line='try_files $uri $uri/ =404;'
+    fi
+
+    local server_name=$domain
+    [[ $domain == \*.* ]] && server_name=$domain
+    local tmp; tmp=$(mktemp)
+    render_tpl "$WS_TPL_DIR/vhost-http.tpl" "$tmp" \
+        "SERVER_NAME=$server_name" \
+        "FILE_DOMAIN=$fd" \
+        "WEB_ROOT=$root" \
+        "NGINX_ETC=$etc" \
+        "NGINX_LOG_DIR=$NGINX_LOG_DIR" \
+        "PHP_INCLUDE=$php_include" \
+        "INDEX_LINE=$index_line" \
+        "TRY_FILES_LINE=$try_line"
+    safe_install "$tmp" "$conf" 0644
+    rm -f "$tmp"
+
+    if ! nginx_test_and_reload; then
+        rollback_since "$mark"
+        die "站点 $domain 配置校验失败，本次写入已回滚（原配置保持原样）"
+    fi
+
+    # 记录站点参数，供后续 https 动作复用同一套 PHP / 静态配置
+    state_set "vhost-${fd}-root" "$root"
+    state_set "vhost-${fd}-php" "${frag:-}"
+    state_set "vhost-${fd}-static" "$no_php"
+    log_info "站点已生效：http://${domain}  →  $root"
+    log_info "配置文件：$conf（带托管标记；手工改动后请去掉首行以免被覆盖）"
+}
+
+vhost_list() {
+    local f found=0 name
+    for f in "$NGINX_VHOST_DIR"/*.conf; do
+        [[ -f $f ]] || continue
+        name=$(grep -m1 -E '^\s*server_name\s+' "$f" 2>/dev/null | sed -E 's/.*server_name\s+([^;]+);.*/\1/')
+        printf '  %-28s %s\n' "$(basename "$f")" "${name:-?}"
+        found=1
+    done
+    (( found == 1 )) || return 1
+}

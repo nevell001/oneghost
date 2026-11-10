@@ -1,0 +1,362 @@
+#!/usr/bin/env bash
+# HTTPS：acme.sh 申请 / 部署证书 / SSL 虚拟主机 / 自动续期 / 续期失败提醒
+# 续期统一由 tools/renew-all.sh 托管（systemd timer 或 cron），
+# 不启用 acme.sh 自带 cron，避免两条定时任务重复续期。
+
+ACME_TARBALL_URL=${ACME_TARBALL_URL:-https://github.com/acmesh-official/acme.sh/archive/refs/heads/master.tar.gz}
+acme() { "$ACME_HOME/acme.sh" "$@"; }
+
+https_install_acme() {
+    local email=${1:-} tarball src="" d fallback_dir single
+    if [[ -x $ACME_HOME/acme.sh ]]; then
+        log_info "acme.sh 已安装：$ACME_HOME（跳过）"
+        return 0
+    fi
+    log_step '安装 acme.sh（下载到本地后执行，不使用 curl|sh 管道）'
+    tarball="$SRC_CACHE_DIR/acme.sh.tar.gz"
+    if [[ ! -f $tarball ]]; then
+        # --mirror cn 时优先 Gitee 镜像仓库，失败自动回落 ACME_TARBALL_URL（GitHub）
+        if ! mirror_download acme "$tarball" 'acme.sh 源码包'; then
+            if mirror_enabled; then
+                log_warn 'tarball 候选均不可用，尝试 Gitee 单文件版（不含 dnsapi 插件，DNS-01 需另行补装）'
+                fallback_dir="$SRC_CACHE_DIR/acme.sh-single"
+                mkdir -p "$fallback_dir/dnsapi" "$fallback_dir/deploy" "$fallback_dir/notify" 2>/dev/null
+                single="$fallback_dir/acme.sh"
+                if mirror_download acme_single "$single" 'acme.sh 单文件'; then
+                    chmod +x "$single"
+                    src=$fallback_dir
+                fi
+            fi
+            [[ -n $src ]] || die "acme.sh 下载失败：可加 --mirror cn、设置 ACME_TARBALL_URL，或手工把源码包放到 $tarball"
+        fi
+    fi
+
+    if [[ -z $src ]]; then
+        # 只清理解压出来的目录，不动缓存的 tarball（便于重复执行与离线部署）
+        for d in "$SRC_CACHE_DIR"/acme.sh*; do
+            [[ -d $d ]] && rm -rf -- "$d"
+        done
+        tar tzf "$tarball" >/dev/null 2>&1 || { rm -f "$tarball"; die 'acme.sh 源码包损坏，已删除缓存以便下次重新下载'; }
+        run tar -xzf "$tarball" -C "$SRC_CACHE_DIR"
+        # Gitee 归档解压目录可能是 acme.sh 或 acme.sh-master，按「内含 acme.sh 文件」判定
+        for d in "$SRC_CACHE_DIR"/acme.sh*; do
+            [[ -d $d && -f "$d/acme.sh" ]] || continue
+            src=$d
+            break
+        done
+        [[ -n $src ]] || die 'acme.sh 解压后目录结构异常（找不到含 acme.sh 的目录）'
+    fi
+
+    ( cd "$src" && ./acme.sh --install --home "$ACME_HOME" \
+        --accountemail "${email:-}" --nocron ) >>"$WS_LOG" 2>&1 \
+        || die "acme.sh 安装失败，详见 $WS_LOG"
+    [[ -x $ACME_HOME/acme.sh ]] || die 'acme.sh 安装后未找到可执行文件'
+    log_info "acme.sh 安装完成：$ACME_HOME（已用 --nocron 禁用其自带定时任务）"
+}
+
+https_precheck() {
+    local domain=$1 mode=$2 dns_plugin=$3
+    [[ -x $NGINX_BIN ]] || die '启用 HTTPS 前需要先安装 Nginx'
+    local fd; fd=$(vhost_file_domain "$domain")
+    # 没有 server 块就没有 HTTP-01 验证入口，必须要求站点先存在
+    if [[ ! -f $(vhost_conf_path "$fd") ]] && \
+       ! grep -rql "server_name.*${domain#\*.}" "$NGINX_VHOST_DIR" 2>/dev/null; then
+        die "找不到 $domain 的虚拟主机配置，请先执行：sudo bash webstack.sh vhost --domain ${domain#\*.}"
+    fi
+
+    # DNS 检查只提示，不阻断（内网/泛域名/多 IP 场景很常见）
+    if command -v getent >/dev/null 2>&1 && ! getent ahostsv4 "${domain#\*.}" >/dev/null 2>&1; then
+        log_warn "域名 ${domain#\*.} 当前无法解析，请确认 A/AAAA 记录指向本机，否则证书签发会失败"
+    else
+        log_info "域名解析检查通过（或已跳过）：${domain#\*.}"
+    fi
+
+    case $mode in
+        webroot)
+            [[ -d $ACME_WEBROOT ]] || mkdir -p "$ACME_WEBROOT"
+            chown -R "$RUN_USER:$RUN_GROUP" "$ACME_WEBROOT" 2>/dev/null || true
+            [[ -f "$NGINX_SNIPPET_DIR/acme-challenge.conf" ]] \
+                || die '缺少 ACME 验证片段，请先执行 install --with nginx'
+            ;;
+        standalone)
+            log_warn 'standalone 模式需要临时停止 nginx 占用 80 端口；脚本会确保随后恢复服务'
+            ;;
+        dns)
+            [[ -n $dns_plugin ]] || die 'DNS-01 模式必须提供 --dns-plugin（如 dns_ali / dns_dp / dns_cf）'
+            log_warn 'DNS-01 需要事先 export 对应 API 凭据环境变量（如 Ali_Key/Ali_Secret、CF_Token 等）'
+            ;;
+        *) die "未知的证书验证方式：$mode（可用 webroot / standalone / dns）" ;;
+    esac
+}
+
+https_issue() {
+    local domain=$1 email=$2 mode=$3 dns_plugin=$4
+    local -a args=()
+    local primary=$domain
+    log_step "申请证书：$domain（CA=${ACME_CA:-letsencrypt}，模式=$mode）"
+
+    args+=(--issue --server "${ACME_CA:-letsencrypt}" --keylength 2048)
+    if [[ ${ACME_WILDCARD:-no} == yes || ${OPT[wildcard]-} == 1 ]]; then
+        [[ $mode == dns ]] || die '泛域名证书必须使用 --issue-mode dns（DNS-01）'
+        [[ $domain == \*.* ]] || domain="*.${domain}"
+        primary=$domain
+        args+=(-d "$domain" -d "${domain#\*.}")
+        log_info "泛域名：同时签发 ${domain#\*.} 与 $domain"
+    else
+        args+=(-d "$domain")
+        if [[ ${ACME_INCLUDE_WWW:-yes} == yes && -z ${OPT[no_www]-} && $domain != www.* && $domain != \*.* ]]; then
+            args+=(-d "www.${domain}")
+            log_info "同时签发 www.${domain}（请确保该记录已解析，否则用 --no-www）"
+        fi
+    fi
+
+    case $mode in
+        webroot)    args+=(--webroot "$ACME_WEBROOT") ;;
+        standalone)
+            # 显式 stop / start，保证任何分支都恢复 nginx
+            local stopped=0 rc=0
+            if has_systemd && systemctl is-active --quiet nginx 2>/dev/null; then
+                systemctl stop nginx >>"$WS_LOG" 2>&1; stopped=1
+            fi
+            acme "${args[@]}" --standalone >>"$WS_LOG" 2>&1 || rc=$?
+            (( stopped == 1 )) && systemctl start nginx >>"$WS_LOG" 2>&1
+            (( rc == 0 )) || die "standalone 签发失败（退出码 $rc），nginx 已恢复；详见 $WS_LOG"
+            log_info 'standalone 签发完成，nginx 已恢复'
+            printf '%s' "$primary"
+            return 0 ;;
+        dns)        args+=(--dns "$dns_plugin") ;;
+    esac
+
+    if [[ -n ${OPT[force_renew]-} || ${ACME_FORCE_RENEW:-no} == yes ]]; then
+        args+=(--force)
+    fi
+    if ! acme "${args[@]}" >>"$WS_LOG" 2>&1; then
+        log_error "证书签发失败。常见原因：DNS 未指向本机、80 端口被占、www 子域未解析、CA 限流"
+        die "acme.sh --issue 失败，详见 $WS_LOG 末尾（可加 --no-www 或改 --issue-mode dns 重试）"
+    fi
+    printf '%s' "$primary"
+}
+
+https_deploy_cert() {
+    local primary=$1 fd=$2 cert key
+    cert="$SSL_DIR/$fd/fullchain.pem"
+    key="$SSL_DIR/$fd/privkey.pem"
+    mkdir -p "$SSL_DIR/$fd"
+    chmod 700 "$SSL_DIR/$fd"
+    # --install-cert 会把续期后的新证书自动同步到这两个路径，并执行 reloadcmd
+    if ! acme --install-cert -d "$primary" \
+        --fullchain-file "$cert" \
+        --key-file "$key" \
+        --reloadcmd "$NGINX_BIN -c $NGINX_CONF -s reload" >>"$WS_LOG" 2>&1; then
+        die "证书部署失败：acme.sh --install-cert -d $primary"
+    fi
+    [[ -s $cert && -s $key ]] || die "证书文件未生成：$cert / $key"
+    chmod 600 "$key"; chmod 644 "$cert"
+    printf '%s' "$cert"
+}
+
+https_detect_php_lines() {
+    local fd=$1 conf=$2 frag php_include index_line try_line
+    frag=$(state_get "vhost-${fd}-php")
+    if [[ -z $frag && -f $conf ]]; then
+        frag=$(grep -oE 'include[[:space:]]+[^;]*snippets/php-[^;]+\.conf;' "$conf" 2>/dev/null \
+               | head -n1 | sed -E 's/^include[[:space:]]+//; s/;$//')
+    fi
+    if [[ -n $frag && -f $frag ]]; then
+        printf 'include %s;\n' "$frag"
+        printf 'index index.php index.html index.htm;\n'
+        printf 'try_files $uri $uri/ /index.php?$query_string;\n'
+    else
+        printf '# 站点未启用 PHP（或未找到 fastcgi 片段）\n'
+        printf 'index index.html index.htm;\n'
+        printf 'try_files $uri $uri/ =404;\n'
+    fi
+}
+
+https_render_vhost() {
+    local domain=$1 fd=$2 cert=$3 key=$4 conf=$5
+    local etc mark tmp_r tmp_s merged params
+    etc=$(dirname "$NGINX_CONF")
+    mark=${#WS_CHANGED_DST[@]}
+
+    # 全站共用 TLS 参数；HSTS 默认关闭（开了不好回退）
+    params=$(mktemp)
+    if is_true "${OPT[hsts]-${NGINX_HSTS:-no}}"; then
+        render_tpl "$WS_TPL_DIR/ssl-params.conf" "$params" \
+            'HSTS_LINE=add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;'
+        log_warn '已启用 HSTS：浏览器会在 max-age 内强制 HTTPS，请确认全站可正常访问'
+    else
+        render_tpl "$WS_TPL_DIR/ssl-params.conf" "$params" \
+            'HSTS_LINE=# HSTS 默认关闭；确认全站 HTTPS 稳定后用 --hsts 开启'
+    fi
+    safe_install "$params" "$NGINX_SNIPPET_DIR/ssl-params.conf" 0644
+    rm -f "$params"
+
+    local server_name=$domain root php_include index_line try_line
+    server_name=$domain
+    root=$(state_get "vhost-${fd}-root")
+    [[ -n $root ]] || root="${WEB_ROOT_BASE}/${fd}"
+    # 从原 vhost 复用 PHP/静态设置，避免开 HTTPS 后把 PHP 站点变成静态
+    local -a lines=()
+    mapfile -t lines < <(https_detect_php_lines "$fd" "$conf")
+    php_include=${lines[0]:-'# 未启用 PHP'}
+    index_line=${lines[1]:-'index index.html index.htm;'}
+    try_line=${lines[2]:-'try_files $uri $uri/ =404;'}
+
+    local common_kv=(
+        "SERVER_NAME=$server_name"
+        "FILE_DOMAIN=$fd"
+        "WEB_ROOT=$root"
+        "NGINX_ETC=$etc"
+        "NGINX_LOG_DIR=$NGINX_LOG_DIR"
+        "PHP_INCLUDE=$php_include"
+        "INDEX_LINE=$index_line"
+        "TRY_FILES_LINE=$try_line"
+        "SSL_FULLCHAIN=$cert"
+        "SSL_KEY=$key"
+    )
+    tmp_r=$(mktemp); tmp_s=$(mktemp); merged=$(mktemp)
+    render_tpl "$WS_TPL_DIR/vhost-redirect.tpl" "$tmp_r" "${common_kv[@]}"
+    render_tpl "$WS_TPL_DIR/vhost-https.tpl" "$tmp_s" "${common_kv[@]}"
+
+    if [[ -f $conf ]] && ! grep -qF "$MANAGED_MARKER" "$conf"; then
+        # 用户手写 vhost：绝不改写，只追加一个独立的 443 server 文件
+        if grep -qE 'listen[[:space:]]+443' "$conf"; then
+            die "$conf 已包含 443 监听且是用户自定义配置，请手工合并 SSL 配置（脚本不会覆盖）"
+        fi
+        cat "$tmp_s" > "$merged"
+        local target="$NGINX_VHOST_DIR/${fd}-ssl.conf"
+        safe_install "$merged" "$target" 0644
+        log_warn "原 vhost 为用户自定义，未做任何修改：$conf"
+        log_warn "已单独生成 443 配置：$target；如需 80→443 跳转，请在原配置里手动加 return 301"
+    else
+        cat "$tmp_r" "$tmp_s" > "$merged"
+        safe_install "$merged" "$conf" 0644
+        log_info "已生成 80 跳转 + 443 站点：$conf"
+    fi
+    rm -f "$tmp_r" "$tmp_s" "$merged"
+
+    if ! nginx_test_and_reload; then
+        rollback_since "$mark"
+        die "$domain 的 SSL 配置校验失败，本次写入已回滚（站点 HTTP 访问不受影响）"
+    fi
+}
+
+https_record_cert() {
+    local domain=$1 primary=$2 fd=$3 cert=$4 key=$5 mode=$6
+    mkdir -p "$STATE_DIR/certs"
+    local meta="$STATE_DIR/certs/$fd"
+    if [[ -f $meta ]]; then backup_path "$meta" >/dev/null; fi
+    cat > "$meta" <<EOF
+# webstack 证书元数据（renew-all.sh 读取）
+domain=$domain
+primary=$primary
+file_domain=$fd
+fullchain=$cert
+privkey=$key
+ca=${ACME_CA:-letsencrypt}
+issue_mode=$mode
+dns_plugin=${ACME_DNS_PLUGIN:-}
+webroot=$ACME_WEBROOT
+reloadcmd=$NGINX_BIN -c $NGINX_CONF -s reload
+updated=$(date -Iseconds)
+EOF
+    chmod 600 "$meta"
+    state_set "cert-${fd}" "$primary"
+    log_info "证书元数据：$meta"
+}
+
+https_install_renew_schedule() {
+    log_step '配置证书自动续期与失败提醒'
+    local cfg=${CONFIG_FILE:-$WS_CONFIG_DIR/versions.conf} svc tmp
+    if has_systemd; then
+        tmp=$(mktemp)
+        render_tpl "$WS_TPL_DIR/webstack-renew.service.tpl" "$tmp" \
+            "TOOLS_DIR=$WS_TOOLS_DIR" \
+            "CONFIG_FILE=$cfg"
+        safe_install "$tmp" /etc/systemd/system/webstack-renew.service 0644
+        rm -f "$tmp"
+
+        tmp=$(mktemp)
+        cat > "$tmp" <<EOF
+# Managed by webstack.sh — DO NOT EDIT
+[Unit]
+Description=Daily webstack certificate renewal
+
+[Timer]
+OnCalendar=${RENEW_CHECK_TIME:-*-*-* 03:17:00}
+RandomizedDelaySec=${RENEW_RANDOM_DELAY:-6h}
+Persistent=true
+Unit=webstack-renew.service
+
+[Install]
+WantedBy=timers.target
+EOF
+        safe_install "$tmp" /etc/systemd/system/webstack-renew.timer 0644
+        rm -f "$tmp"
+        run systemctl daemon-reload
+        run systemctl enable --now webstack-renew.timer
+        log_info "已启用 systemd timer：$(systemctl list-timers webstack-renew.timer --no-pager 2>/dev/null | tail -n1)"
+    else
+        tmp=$(mktemp)
+        printf '# Managed by webstack.sh — DO NOT EDIT\n17 3 * * * root /bin/bash %s/renew-all.sh --config %s --quiet\n' \
+            "$WS_TOOLS_DIR" "$cfg" > "$tmp"
+        safe_install "$tmp" /etc/cron.d/webstack-renew 0644
+        rm -f "$tmp"
+        log_info '非 systemd 环境：已写入 /etc/cron.d/webstack-renew（每日 03:17）'
+    fi
+
+    # 没配提醒通道就明确提示，避免"续期失败但没人知道"
+    if [[ -z ${NOTIFY_WEBHOOK_URL:-} && -z ${NOTIFY_MAIL_TO:-} ]]; then
+        log_warn '尚未配置任何提醒通道：续期失败只会写日志。请在 config/notify.conf 填写 NOTIFY_WEBHOOK_URL 或 NOTIFY_MAIL_TO'
+    else
+        log_info '续期失败提醒已启用（通道：'"${NOTIFY_CHANNELS:-none}"'）'
+    fi
+    svc=$WS_TOOLS_DIR/renew-all.sh
+    chmod +x "$svc" 2>/dev/null || true
+}
+
+https_enable() {
+    local domain=$1 email=$2 mode=$3 dns_plugin=$4
+    log_step "启用 HTTPS：$domain"
+    vhost_validate_domain "$domain"
+    local fd conf primary cert key
+    fd=$(vhost_file_domain "$domain")
+    conf=$(vhost_conf_path "$fd")
+
+    https_precheck "$domain" "$mode" "$dns_plugin"
+    https_install_acme "$email"
+    [[ -n $email ]] && run_nofail acme --register-account -m "$email" || true
+
+    primary=$(https_issue "$domain" "$email" "$mode" "$dns_plugin")
+    key="$SSL_DIR/$fd/privkey.pem"
+    cert=$(https_deploy_cert "$primary" "$fd")
+
+    https_render_vhost "$domain" "$fd" "$cert" "$key" "$conf"
+    https_record_cert "$domain" "$primary" "$fd" "$cert" "$key" "$mode"
+    https_install_renew_schedule
+
+    local enddate
+    enddate=$(openssl x509 -in "$cert" -noout -enddate 2>/dev/null || printf 'unknown')
+    log_info "HTTPS 已生效：https://${domain}  （${enddate}）"
+    log_info "证书：$cert  私钥：$key（600）"
+    log_info "手动续期：sudo bash $WS_TOOLS_DIR/renew-all.sh --domain ${domain}"
+}
+
+https_list() {
+    local f found=0 domain cert end epoch days
+    for f in "$STATE_DIR"/certs/*; do
+        [[ -f $f ]] || continue
+        domain=$(grep -m1 '^domain=' "$f" | cut -d= -f2-)
+        cert=$(grep -m1 '^fullchain=' "$f" | cut -d= -f2-)
+        end=$(openssl x509 -in "$cert" -noout -enddate 2>/dev/null | cut -d= -f2-)
+        days='?'
+        if [[ -n $end ]]; then
+            epoch=$(date -d "$end" +%s 2>/dev/null || printf '')
+            [[ -n $epoch ]] && days=$(( (epoch - $(date +%s)) / 86400 ))
+        fi
+        printf '  %-28s 剩余 %-5s 天  到期 %s\n' "$domain" "$days" "${end:-unknown}"
+        found=1
+    done
+    (( found == 1 )) || return 1
+}

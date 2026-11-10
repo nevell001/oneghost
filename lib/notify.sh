@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# 通知模块：续期失败 / 安装异常时推送。任何通知失败都只告警，绝不中断主流程。
+# 依赖 common.sh 提供的 log_*、STATE_DIR、WS_LOG。
+
+notify_json_escape() {
+    local s=$1
+    s=${s//\\/\\\\}
+    s=${s//\"/\\\"}
+    s=${s//$'\n'/\\n}
+    s=${s//$'\r'/}
+    s=${s//$'\t'/\\t}
+    printf '%s' "$s"
+}
+
+# 同一类告警的节流：返回 0 = 允许发送，1 = 仍在冷却期
+notify_throttle() {
+    local key=$1
+    key=${key//[^A-Za-z0-9_.-]/_}
+    local f="$STATE_DIR/notify/$key.last"
+    [[ -f $f ]] || return 0
+    local last now
+    last=$(cat "$f" 2>/dev/null || printf '0')
+    now=$(date +%s)
+    [[ ${last:-0} =~ ^[0-9]+$ ]] || last=0
+    (( now - last >= NOTIFY_THROTTLE_SECONDS )) && return 0
+    return 1
+}
+
+notify_mark_sent() {
+    local key=$1
+    key=${key//[^A-Za-z0-9_.-]/_}
+    mkdir -p "$STATE_DIR/notify"
+    date +%s > "$STATE_DIR/notify/$key.last"
+}
+
+notify_webhook() {
+    [[ -n ${NOTIFY_WEBHOOK_URL:-} ]] || {
+        log_warn "提醒通道 webhook 已启用但未配置 NOTIFY_WEBHOOK_URL，跳过"
+        return 0
+    }
+    command -v curl >/dev/null 2>&1 || { log_warn "缺少 curl，无法发送 webhook"; return 0; }
+
+    local text="$1" payload
+    text="[webstack@$(hostname)] $text"
+    case ${NOTIFY_WEBHOOK_TYPE:-generic} in
+        wecom)
+            payload=$(printf '{"msgtype":"text","text":{"content":"%s"}}' "$(notify_json_escape "$text")") ;;
+        dingtalk)
+            [[ -n ${NOTIFY_WEBHOOK_KEYWORD:-} ]] && text="$NOTIFY_WEBHOOK_KEYWORD $text"
+            # 加签需要 timestamp+sign（HMAC-SHA256 + base64 + urlencode），
+            # 由使用者在机器人侧关闭加签或改用 IP 白名单，这里只做关键词兼容。
+            payload=$(printf '{"msgtype":"text","text":{"content":"%s"}}' "$(notify_json_escape "$text")") ;;
+        feishu)
+            payload=$(printf '{"msg_type":"text","content":{"text":"%s"}}' "$(notify_json_escape "$text")") ;;
+        slack|generic|*)
+            payload=$(printf '{"text":"%s"}' "$(notify_json_escape "$text")") ;;
+    esac
+
+    local tmp; tmp=$(mktemp)
+    local code
+    code=$(curl -sS -o "$tmp" -w '%{http_code}' --max-time "${NOTIFY_TIMEOUT:-10}" \
+        -H 'Content-Type: application/json' -X POST --data "$payload" \
+        "$NOTIFY_WEBHOOK_URL" 2>>"$WS_LOG") || code="000"
+    if [[ $code == 2* ]]; then
+        log_info "Webhook 提醒已发送 (HTTP $code)"
+    else
+        log_warn "Webhook 提醒失败 (HTTP $code): $(head -c 200 "$tmp" 2>/dev/null)"
+    fi
+    rm -f "$tmp"
+}
+
+notify_mail() {
+    [[ -n ${NOTIFY_MAIL_TO:-} ]] || {
+        log_warn "提醒通道 mail 已启用但未配置 NOTIFY_MAIL_TO，跳过"
+        return 0
+    }
+    local subject="$1" body="$2" bin=${NOTIFY_MAIL_BIN:-auto}
+    if [[ $bin == auto ]]; then
+        for c in mail sendmail msmtp; do
+            if command -v "$c" >/dev/null 2>&1; then bin=$c; break; fi
+        done
+    fi
+    if [[ $bin == auto ]] || ! command -v "$bin" >/dev/null 2>&1; then
+        log_warn "未找到可用的邮件发送程序（mail/sendmail/msmtp），跳过邮件提醒"
+        return 0
+    fi
+    case $bin in
+        mail)
+            printf '%s\n' "$body" | mail -s "$subject" \
+                -r "${NOTIFY_MAIL_FROM:-webstack@localhost}" "$NOTIFY_MAIL_TO" 2>>"$WS_LOG" \
+                && log_info "邮件提醒已发送至 $NOTIFY_MAIL_TO" \
+                || log_warn "邮件提醒发送失败（检查本机 MTA）" ;;
+        sendmail)
+            { printf 'To: %s\nFrom: %s\nSubject: %s\n\n' \
+                "$NOTIFY_MAIL_TO" "${NOTIFY_MAIL_FROM:-webstack@localhost}" "$subject"
+              printf '%s\n' "$body"; } | sendmail -t 2>>"$WS_LOG" \
+                && log_info "邮件提醒已发送" || log_warn "邮件提醒发送失败" ;;
+        msmtp)
+            { printf 'To: %s\nFrom: %s\nSubject: %s\n\n' \
+                "$NOTIFY_MAIL_TO" "${NOTIFY_MAIL_FROM:-webstack@localhost}" "$subject"
+              printf '%s\n' "$body"; } | msmtp -t 2>>"$WS_LOG" \
+                && log_info "邮件提醒已发送" || log_warn "邮件提醒发送失败" ;;
+    esac
+}
+
+# notify_send <级别> <主题> <正文> [节流key]
+# 失败类告警自动节流；级别 SUCCESS 且 NOTIFY_ON_FAILURE_ONLY=yes 时不发送。
+notify_send() {
+    local level=$1 subject=$2 body=$3 key=${4:-}
+    log_info "通知事件 [$level] $subject"
+
+    if [[ $level == SUCCESS && ${NOTIFY_ON_FAILURE_ONLY:-yes} == yes ]]; then
+        return 0
+    fi
+    if [[ -n $key ]] && ! notify_throttle "$key"; then
+        log_info "同类告警仍在冷却期，跳过推送（$key）"
+        return 0
+    fi
+
+    local ch
+    local IFS=','
+    for ch in ${NOTIFY_CHANNELS:-none}; do
+        ch=$(printf '%s' "$ch" | tr -d '[:space:]')
+        case $ch in
+            webhook) notify_webhook "$(printf '%s\n%s' "$subject" "$body")" ;;
+            mail)    notify_mail "[webstack][$level] $subject" "$body" ;;
+            none|'') : ;;
+            *)       log_warn "未知通知通道: $ch" ;;
+        esac
+    done
+    [[ -n $key ]] && notify_mark_sent "$key"
+}

@@ -1,0 +1,30 @@
+# Managed by webstack.sh — DO NOT EDIT
+# HTTP 虚拟主机。手工定制后请删掉首行托管标记，脚本便不会再覆盖它。
+server {
+    listen 80;
+    listen [::]:80;
+    server_name {{SERVER_NAME}};
+    root {{WEB_ROOT}};
+    {{INDEX_LINE}}
+    charset utf-8;
+
+    access_log {{NGINX_LOG_DIR}}/{{FILE_DOMAIN}}.access.log main;
+    error_log  {{NGINX_LOG_DIR}}/{{FILE_DOMAIN}}.error.log warn;
+
+    # ACME HTTP-01 验证（^~ 优先于下面的业务 rewrite，必须保留）
+    include {{NGINX_ETC}}/snippets/acme-challenge.conf;
+
+    {{PHP_INCLUDE}}
+
+    location / {
+        {{TRY_FILES_LINE}}
+    }
+
+    location ~* \.(?:css|js|jpg|jpeg|png|gif|ico|webp|svg|woff2?|ttf|eot|map)$ {
+        expires 30d;
+        access_log off;
+        add_header Cache-Control "public, immutable";
+    }
+
+    location ~ /\.(?!well-known) { deny all; }
+}

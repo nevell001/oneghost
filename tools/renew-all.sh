@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# ===========================================================================
+# webstack 证书续期（由 systemd timer / cron 每日调用，也可手工运行）
+#   sudo bash tools/renew-all.sh                      续期全部
+#   sudo bash tools/renew-all.sh --domain example.com 只续期一个
+#   sudo bash tools/renew-all.sh --force             强制续签（注意 CA 限流）
+#   sudo bash tools/renew-all.sh --quiet             静默（定时任务用）
+#
+# 失败判定有两层，避免"acme.sh 返回 0 但证书其实没换上"的假成功：
+#   1) acme.sh --renew 退出码；
+#   2) 续期后证书剩余有效期是否仍低于 RENEW_REMIND_DAYS。
+# 任一异常都会通过 config/notify.conf 配置的通道推送告警（默认 12h 节流）。
+# ===========================================================================
+set -uo pipefail
+TOOLS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WS_ROOT="$(cd "$TOOLS_DIR/.." && pwd)"
+# shellcheck disable=SC1091
+. "$WS_ROOT/lib/common.sh"
+
+CONFIG_FILE="$WS_CONFIG_DIR/versions.conf"
+DOMAIN_FILTER=""
+FORCE=0
+QUIET=0
+while (($#)); do
+    case $1 in
+        --config)  CONFIG_FILE=${2:-}; shift 2 ;;
+        --domain)  DOMAIN_FILTER=${2:-}; shift 2 ;;
+        --force)   FORCE=1; shift ;;
+        --quiet)   QUIET=1; shift ;;
+        -h|--help) printf '用法: renew-all.sh [--config FILE] [--domain NAME] [--force] [--quiet]\n'; exit 0 ;;
+        *) printf '未知参数: %s\n' "$1" >&2; exit 2 ;;
+    esac
+done
+
+WS_QUIET=$QUIET
+ws_init "$CONFIG_FILE"
+# shellcheck disable=SC1091
+. "$WS_LIB_DIR/notify.sh"
+[[ -d /run/systemd/system ]] && HAS_SYSTEMD=1 || HAS_SYSTEMD=0
+
+acme() { "$ACME_HOME/acme.sh" "$@"; }
+meta_get() { grep -m1 "^$2=" "$1" 2>/dev/null | cut -d= -f2-; }
+
+# ---------- 单实例锁（timer 与 cron 同时存在时也不会并发）----------
+mkdir -p "$STATE_DIR"
+if command -v flock >/dev/null 2>&1; then
+    exec 9>"$STATE_DIR/renew.lock"
+    flock -n 9 || { log_warn '已有续期任务在运行，本次退出'; exit 0; }
+else
+    LOCK_DIR="$STATE_DIR/renew.lock.d"
+    mkdir "$LOCK_DIR" 2>/dev/null || { log_warn '已有续期任务在运行，本次退出'; exit 0; }
+    trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+fi
+
+[[ -x $ACME_HOME/acme.sh ]] || { log_error "acme.sh 未安装：$ACME_HOME"; exit 1; }
+if [[ ! -d $STATE_DIR/certs ]] || ! compgen -G "$STATE_DIR/certs/*" >/dev/null; then
+    log_info '暂无证书记录，无需续期'
+    exit 0
+fi
+
+failures=()
+ok_list=()
+total=0
+
+for meta in "$STATE_DIR"/certs/*; do
+    [[ -f $meta ]] || continue
+    domain=$(meta_get "$meta" domain)
+    primary=$(meta_get "$meta" primary)
+    fullchain=$(meta_get "$meta" fullchain)
+    privkey=$(meta_get "$meta" privkey)
+    ca=$(meta_get "$meta" ca)
+    reloadcmd=$(meta_get "$meta" reloadcmd)
+    [[ -n $domain && -n $primary ]] || { log_warn "跳过无效元数据：$meta"; continue; }
+    [[ -n $DOMAIN_FILTER && $domain != "$DOMAIN_FILTER" ]] && continue
+    total=$((total + 1))
+    log_step "续期检查：$domain"
+
+    local_args=(--renew -d "$primary" --server "${ca:-letsencrypt}")
+    (( FORCE == 1 )) && local_args+=(--force)
+    if ! acme "${local_args[@]}" >>"$WS_LOG" 2>&1; then
+        failures+=("$domain：acme.sh --renew 执行失败")
+        log_error "$domain 续期命令失败"
+        continue
+    fi
+
+    # 把续期后的证书同步回站点使用的路径，并触发 nginx reload
+    if [[ -n $fullchain && -n $privkey ]]; then
+        if ! acme --install-cert -d "$primary" \
+                --fullchain-file "$fullchain" --key-file "$privkey" \
+                --reloadcmd "${reloadcmd:-$NGINX_BIN -c $NGINX_CONF -s reload}" >>"$WS_LOG" 2>&1; then
+            failures+=("$domain：证书部署到 $fullchain 失败")
+            continue
+        fi
+    fi
+
+    # 第二层判定：证书剩余天数
+    days='?'
+    if [[ -s $fullchain ]]; then
+        end=$(openssl x509 -in "$fullchain" -noout -enddate 2>/dev/null | cut -d= -f2-)
+        if [[ -n $end ]]; then
+            epoch=$(date -d "$end" +%s 2>/dev/null || printf '')
+            [[ -n $epoch ]] && days=$(( (epoch - $(date +%s)) / 86400 ))
+        fi
+        if [[ $days == '?' ]]; then
+            failures+=("$domain：无法解析证书到期时间")
+            continue
+        fi
+        if (( days < RENEW_REMIND_DAYS )); then
+            failures+=("$domain：续期后仅剩 ${days} 天（阈值 ${RENEW_REMIND_DAYS} 天），证书可能未真正更新")
+            log_warn "$domain 证书剩余 ${days} 天，低于阈值"
+            continue
+        fi
+    else
+        failures+=("$domain：证书文件缺失 $fullchain")
+        continue
+    fi
+
+    ok_list+=("$domain（剩余 ${days} 天）")
+    log_info "$domain 续期检查通过，剩余 ${days} 天"
+done
+
+if (( total == 0 )); then
+    log_info "没有匹配的证书记录（--domain ${DOMAIN_FILTER:-未指定}）"
+    exit 0
+fi
+
+body=$(printf '主机: %s\n时间: %s\n检查数量: %s\n成功: %s\n失败: %s\n' \
+    "$(hostname)" "$(date -Iseconds)" "$total" "${#ok_list[@]}" "${#failures[@]}")
+body=$(printf '%s\n\n修复建议:\n  1. 查看日志 %s 中 acme.sh 的原始报错；\n  2. 手工重试：sudo bash %s/renew-all.sh --domain <域名>；\n  3. 检查 80 端口、DNS 解析、ACME 账户邮箱、CA 限流；\n  4. 确认 nginx 已 reload：sudo nginx -t && sudo systemctl reload nginx。\n' \
+    "$body" "$WS_LOG" "$TOOLS_DIR")
+
+if ((${#failures[@]} > 0)); then
+    {
+        printf '%s\n\n失败明细:\n' "$body"
+        printf '  - %s\n' "${failures[@]}"
+        [[ ${#ok_list[@]} -gt 0 ]] && { printf '\n正常证书:\n'; printf '  - %s\n' "${ok_list[@]}"; }
+    } > "$STATE_DIR/last-renew-report.txt"
+    notify_send CRITICAL "证书续期失败（${#failures[@]} 个域名）" \
+        "$(cat "$STATE_DIR/last-renew-report.txt")" "renew-fail"
+    log_error "续期完成，${#failures[@]} 个域名异常；报告：$STATE_DIR/last-renew-report.txt"
+    exit 1
+fi
+
+notify_send SUCCESS "证书续期正常（${total} 个域名）" "$body" "renew-ok"
+log_info "全部 ${total} 个证书状态正常"
+exit 0

@@ -1,0 +1,532 @@
+#!/usr/bin/env bash
+# ===========================================================================
+# webstack —— 类 oneinstack 的 LNMP 环境部署脚本（可单装 / 可组合 / 可重复执行）
+# ---------------------------------------------------------------------------
+# 快速开始：
+#   sudo bash webstack.sh                          # 交互式菜单（推荐第一次用）
+#   sudo bash webstack.sh install --all --domain example.com --email a@b.com --https
+#   sudo bash webstack.sh install --with nginx,php,mariadb \
+#          --nginx-version 1.30.6 --php-version 8.4 --db-version 11.8 \
+#          --php-cache opcache,apcu,redis --php-ext curl,gd,zip,intl
+#   sudo bash webstack.sh vhost --domain example.com --php-version 8.4
+#   sudo bash webstack.sh https --domain example.com --email a@b.com
+#   sudo bash webstack.sh renew --domain example.com ; sudo bash webstack.sh status
+# ---------------------------------------------------------------------------
+# 安全约定（重复执行时）：
+#   * 已安装且版本匹配的组件跳过安装；用户配置一律不覆盖，只备份 + 留 .dist 参考；
+#   * nginx -t / php-fpm -t 校验通过才 reload，失败按阶段回滚本次写入；
+#   * 已存在的数据库绝不重置 root 密码、绝不改写原有 my.cnf。
+# 目标机自检（无需 root）：bash -n webstack.sh && for f in lib/*.sh tools/*.sh; do bash -n "$f"; done
+# ===========================================================================
+
+set -uo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/lib/common.sh"
+
+usage() {
+    cat <<'EOF'
+webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + 站点 + HTTPS）
+
+用法: sudo bash webstack.sh [全局选项] <动作> [动作选项]
+
+动作:
+  (无参数|menu)   交互式菜单，逐项选择组件与版本
+  install         安装组件（默认动作），可单装或组合安装
+  vhost           仅创建/更新站点与虚拟主机（不安装软件）
+  https           仅给已有站点启用 HTTPS、申请并部署证书、装自动续期
+  renew           手动续期证书（不传 --domain 则续期全部）
+  status          查看组件版本、服务状态、站点与证书到期日（只读）
+  backup          仅备份现有配置，不做任何变更
+  check           仅做系统前提 / 权限 / 依赖检测
+  mirror          镜像加速：状态 / 候选探测 / 切换档位 / 恢复系统源
+  --list-versions 打印可选版本清单与支持周期提示（无需 root）
+  --latest        尝试联网探测上游最新版本（尽力而为，不修改配置）
+
+全局选项:
+  --config FILE       指定自定义版本/通知配置副本（默认 config/versions.conf）
+  --force             允许覆盖「非脚本托管」的用户配置（覆盖前仍备份，慎用）
+  --dry-run           只打印将要执行的动作，不落盘
+  -y, --yes           跳过所有交互确认
+  --debug             输出 DEBUG 级日志并挂 ERR trap
+  -h, --help          显示本帮助
+
+镜像加速选项（可选，默认完全关闭、不改任何系统配置）:
+  --mirror PROFILE    off(默认) | cn | auto；设置后持久化，后续命令自动沿用
+                       cn = 启用国内镜像候选；auto = 上游延迟 >1.5s 时自动启用
+  --no-mirror         关闭镜像加速（等同 --mirror off）
+  --mirror-provider NAME   系统源镜像站：auto(阿里云) | aliyun | tuna | ustc |
+                       huawei | tencent | custom（第三方仓库按可达性自动择优）
+  --mirror-os-repos yes|no  是否替换系统软件源（默认 yes，只动白名单官方域名）
+  --mirror-check      mirror 动作：只探测各候选可达性，不改任何配置
+  --mirror-restore    mirror 动作：从 *.webstack-orig 恢复所有被改写的源文件
+  安全约定：镜像只是加速候选，探活/下载失败自动回落官方上游；系统源改完立刻
+            刷新索引，失败自动还原。用户自定义源、私有源一律不动。
+
+安装选项:
+  --with, --components LIST   组件组合：nginx,php,mariadb,mysql（也可写 php8.4）
+                              例：nginx,php,mariadb / nginx / php,mysql
+  --nginx-version VER         Nginx 版本，默认取 versions.conf
+  --php-version VER           PHP 版本，如 8.4 / 8.5 / 8.3
+  --db TYPE                   mariadb | mysql | none
+  --db-version VER            数据库分支版本，如 11.8 / 8.4
+  --php-cache LIST            缓存组件：opcache,apcu,redis,memcached
+  --php-ext LIST              常用扩展：curl,mbstring,gd,zip,bcmath,intl,xml,imagick...
+  --all                       一键安装默认全套；给出 --domain 时顺带创建站点
+
+站点选项:
+  --domain NAME       域名（vhost / https 必填）
+  --root PATH         站点根目录，默认 ${WEB_ROOT_BASE}/${domain}
+  --no-php            创建纯静态站点，不生成 PHP-FPM pool / fastcgi 配置
+  --php-pool yes|no   是否为站点创建独立 PHP-FPM pool（默认 yes）
+
+HTTPS 选项:
+  --email ADDR        ACME 账户邮箱（强烈建议填写）
+  --issue-mode MODE   webroot(默认) | standalone | dns
+  --dns-plugin NAME   dns 模式必填，例如 dns_ali / dns_dp / dns_cf
+  --wildcard          申请泛域名 *.domain（必须配合 --issue-mode dns）
+  --no-www            不额外签发 www.domain
+  --hsts              启用 HSTS（确认全站 HTTPS 稳定后再开，不易回退）
+  --force-renew       忽略到期判断，强制续签
+  --https             在 install 流程末尾顺带启用 HTTPS
+
+示例:
+  # 只装 Nginx（源码编译），不碰 PHP 和数据库
+  sudo bash webstack.sh install --with nginx --nginx-version 1.30.6
+
+  # 已有 Nginx，只补 PHP 8.5 + 缓存/扩展
+  sudo bash webstack.sh install --with php --php-version 8.5 \
+      --php-cache opcache,redis --php-ext gd,zip,intl,imagick
+
+  # 单独给已有站点开 HTTPS，并配置每日自动续期 + 失败提醒
+  sudo bash webstack.sh https --domain example.com --email admin@example.com
+
+  # 泛域名证书（DNS-01，需事先 export 对应 DNS API 凭据）
+  sudo bash webstack.sh https --domain example.com --issue-mode dns \
+      --dns-plugin dns_ali --wildcard --email admin@example.com
+
+  # 国内服务器：一键安装并全程走镜像（系统源 + Nginx/PHP/DB 仓库 + acme.sh）
+  sudo bash webstack.sh --mirror cn install --all --domain example.com --email a@b.com
+
+  # 只加速下载与第三方仓库，保持系统软件源原样
+  sudo bash webstack.sh --mirror cn --mirror-os-repos no install --with nginx,php
+
+  # 探测镜像可达性（只读） / 恢复被替换过的系统源
+  sudo bash webstack.sh mirror --mirror-check
+  sudo bash webstack.sh mirror --mirror-restore
+EOF
+}
+
+# ---------------------------------------------------------------------------
+# 参数解析
+# ---------------------------------------------------------------------------
+declare -A OPT=()
+ACTION=""
+CONFIG_FILE="$WS_CONFIG_DIR/versions.conf"
+WANT_HELP=0
+WANT_LIST=0
+WANT_LATEST=0
+
+opt()  { printf '%s' "${OPT[$1]-${2-}}"; }
+flag() { [[ -n ${OPT[$1]-} ]]; }
+
+while (($#)); do
+    case $1 in
+        -h|--help)        WANT_HELP=1; shift ;;
+        --list-versions)  WANT_LIST=1; shift ;;
+        --latest)         WANT_LATEST=1; shift ;;
+        --config)         CONFIG_FILE=${2:-}; shift 2 ;;
+        --force)          FORCE=1; shift ;;
+        --dry-run)        DRY_RUN=1; shift ;;
+        -y|--yes)         ASSUME_YES=1; shift ;;
+        --debug)          LOG_LEVEL=DEBUG; shift ;;
+        --mirror)         OPT[mirror]=${2:-}; shift 2 ;;
+        --no-mirror)      OPT[mirror]=off; shift ;;
+        --mirror-provider)  OPT[mirror_provider]=${2:-}; shift 2 ;;
+        --mirror-os-repos)  OPT[mirror_os_repos]=${2:-yes}; shift 2 ;;
+        --mirror-check)     OPT[mirror_check]=1; shift ;;
+        --mirror-restore)   OPT[mirror_restore]=1; shift ;;
+        install|vhost|https|renew|status|backup|check|mirror|menu)
+                          ACTION=$1; shift ;;
+        --with|--components) OPT[components]=${2:-}; shift 2 ;;
+        --nginx-version)  OPT[nginx_version]=${2:-}; shift 2 ;;
+        --php-version)    OPT[php_version]=${2:-}; shift 2 ;;
+        --db)             OPT[db]=${2:-}; shift 2 ;;
+        --db-version)     OPT[db_version]=${2:-}; shift 2 ;;
+        --php-cache)      OPT[php_cache]=${2:-}; shift 2 ;;
+        --php-ext)        OPT[php_ext]=${2:-}; shift 2 ;;
+        --domain)         OPT[domain]=${2:-}; shift 2 ;;
+        --root)           OPT[web_root]=${2:-}; shift 2 ;;
+        --php-pool)       OPT[php_pool]=${2:-yes}; shift 2 ;;
+        --email)          OPT[email]=${2:-}; shift 2 ;;
+        --issue-mode)     OPT[issue_mode]=${2:-}; shift 2 ;;
+        --dns-plugin)     OPT[dns_plugin]=${2:-}; shift 2 ;;
+        --no-www)         OPT[no_www]=1; shift ;;
+        --wildcard)       OPT[wildcard]=1; shift ;;
+        --hsts)           OPT[hsts]=1; shift ;;
+        --force-renew)    OPT[force_renew]=1; shift ;;
+        --https)          OPT[https]=1; shift ;;
+        --no-php)         OPT[no_php]=1; shift ;;
+        --all)            OPT[all]=1; shift ;;
+        --*)              printf '未知选项：%s\n' "$1" >&2; usage; exit 2 ;;
+        *)                printf '未知参数：%s\n' "$1" >&2; usage; exit 2 ;;
+    esac
+done
+
+(( WANT_HELP )) && { usage; exit 0; }
+
+# --list-versions / --latest 不需要 root，在初始化日志目录之前完成
+if (( WANT_LIST || WANT_LATEST )); then
+    [[ -f $CONFIG_FILE ]] || { printf '配置文件不存在：%s\n' "$CONFIG_FILE" >&2; exit 1; }
+    # shellcheck disable=SC1090
+    . "$CONFIG_FILE"
+fi
+
+list_versions() {
+    printf '版本清单（配置：%s，基线核对日 2026-11-10）\n' "$CONFIG_FILE"
+    printf '%-10s %-10s %s\n' '组件' '默认' '可选版本'
+    printf '%-10s %-10s %s\n' 'Nginx'   "${NGINX_VERSION_DEFAULT:-}"   "${NGINX_VERSION_CHOICES:-}"
+    printf '%-10s %-10s %s\n' 'PHP'     "${PHP_VERSION_DEFAULT:-}"     "${PHP_VERSION_CHOICES:-}"
+    printf '%-10s %-10s %s\n' 'MariaDB' "${MARIADB_VERSION_DEFAULT:-}"  "${MARIADB_VERSION_CHOICES:-}"
+    printf '%-10s %-10s %s\n' 'MySQL'   "${MYSQL_VERSION_DEFAULT:-}"   "${MYSQL_VERSION_CHOICES:-}"
+    printf '%-10s %-10s %s\n' 'DB类型'  "${DB_DEFAULT:-}"              "${DB_CHOICES:-}"
+    printf '%-10s %-10s %s\n' 'PHP缓存' "${PHP_CACHE_DEFAULT:-}"       "${PHP_CACHE_CHOICES:-}"
+    printf '%-10s %-10s %s\n' 'PHP扩展' '-'                            "${PHP_EXT_CHOICES:-}"
+    cat <<'EOF'
+
+风险提示（2026-11）：
+  * PHP 8.5 / 8.4 为 Active 支持；8.3、8.2 仅安全修复；8.2 于 2026-12-31 EOL；8.1 已 EOL。
+  * MariaDB 10.6 已于 2026-07 EOL；LTS 可选 12.3 / 11.8 / 11.4 / 10.11。
+  * MySQL 8.0 已停止标准支持；生产建议 8.4 LTS。
+  * Nginx 1.31.x 是 mainline（开发分支），生产建议 1.30.x stable。
+EOF
+    exit 0
+}
+
+probe_latest() {
+    printf '尝试联网探测上游最新版本（只提示，不修改任何配置）...\n'
+    if ! command -v curl >/dev/null 2>&1; then
+        printf '  未找到 curl，跳过。\n'; exit 0
+    fi
+    local page v
+    page=$(curl -fsSL --max-time 12 https://nginx.org/ 2>/dev/null || printf '')
+    v=$(printf '%s' "$page" | grep -oE 'nginx-1\.[0-9]+\.[0-9]+ stable' | head -n1 | grep -oE '1\.[0-9]+\.[0-9]+')
+    [[ -n $v ]] && printf '  Nginx stable（上游首页）：%s\n' "$v" || printf '  Nginx 上游不可达或页面结构变化，请手工核对 nginx.org。\n'
+    page=$(curl -fsSL --max-time 12 https://www.php.net/supported-versions.php 2>/dev/null || printf '')
+    if [[ -n $page ]]; then
+        printf '  PHP 受支持分支：%s\n' \
+            "$(printf '%s' "$page" | grep -oE '>8\.[0-9]<' | tr -d '<>' | sort -u | tr '\n' ' ')"
+    else
+        printf '  PHP 上游不可达，请手工核对 php.net/supported-versions.php。\n'
+    fi
+    printf '确认要升级时，修改 versions.conf 后重新执行 install（旧配置会先备份）。\n'
+    exit 0
+}
+
+(( WANT_LIST ))   && list_versions
+(( WANT_LATEST )) && probe_latest
+
+# ---------------------------------------------------------------------------
+# 初始化
+# ---------------------------------------------------------------------------
+ws_init "$CONFIG_FILE"
+
+# 镜像 CLI 覆盖（ws_init 已加载 config/mirrors.conf 与 lib/mirror.sh）
+if [[ -n $(opt mirror) ]]; then
+    WS_MIRROR_CLI=$(opt mirror)
+    MIRROR_PROFILE=$WS_MIRROR_CLI      # 让执行计划在 mirror_init 之前也显示正确档位
+else
+    # 未显式传 --mirror 时沿用上次持久化的档位（计划/状态显示与 mirror_init 一致）
+    saved_mirror_profile=$(state_get mirror-profile)
+    [[ -n $saved_mirror_profile ]] && MIRROR_PROFILE=$saved_mirror_profile
+fi
+[[ -n $(opt mirror_provider) ]] && MIRROR_PROVIDER=$(opt mirror_provider)
+[[ -n $(opt mirror_os_repos) ]] && MIRROR_OS_REPOS=$(opt mirror_os_repos)
+
+if [[ -z $ACTION ]]; then
+    # 带了参数但没写动作 → 直接按 install 处理；完全无参数 → 交互菜单
+    if flag mirror_check || flag mirror_restore; then ACTION=mirror
+    elif flag components || flag all || flag domain; then ACTION=install
+    else ACTION=menu; fi
+fi
+
+# 加载功能模块（顶层仅定义函数，无副作用）
+for m in notify nginx php db vhost https; do
+    [[ -f "$WS_LIB_DIR/$m.sh" ]] || die "缺少模块：$WS_LIB_DIR/$m.sh"
+    # shellcheck disable=SC1091
+    . "$WS_LIB_DIR/$m.sh" || die "加载模块失败：$m.sh"
+done
+
+# ---------------------------------------------------------------------------
+# 交互式菜单
+# ---------------------------------------------------------------------------
+ask() {
+    local prompt=$1 default=${2:-} ans
+    if (( ASSUME_YES )); then printf '%s' "$default"; return 0; fi
+    read -r -p "$prompt [${default:-留空}] " ans || true
+    printf '%s' "${ans:-$default}"
+}
+
+interactive_menu() {
+    printf '\n===== webstack 组件选择（可多选，逗号分隔）=====\n'
+    printf '  1) Nginx（源码编译，可选版本）\n'
+    printf '  2) PHP-FPM（可选版本 / 缓存组件 / 扩展）\n'
+    printf '  3) MariaDB（LTS）\n'
+    printf '  4) MySQL（LTS）\n'
+    printf '  5) 创建站点 / 虚拟主机\n'
+    printf '  6) 为站点启用 HTTPS + 自动续期\n'
+    printf '  7) 启用国内镜像加速（可选，仅加速下载/仓库，系统源可单独关）\n'
+    printf '  0) 什么都不做，退出\n'
+    local sel
+    sel=$(ask '请输入序号（例：1,2,3,5 或 1,2,3,7）' '1,2,3')
+    [[ $sel == 0 ]] && { log_info '已取消'; exit 0; }
+
+    local comps=() x
+    local IFS=','
+    for x in $sel; do
+        x=$(printf '%s' "$x" | tr -d '[:space:]')
+        case $x in
+            1) comps+=(nginx) ;;
+            2) comps+=(php) ;;
+            3) comps+=(mariadb); OPT[db]=mariadb ;;
+            4) comps+=(mysql);   OPT[db]=mysql ;;
+            5) OPT[need_vhost]=1 ;;
+            6) OPT[https]=1; OPT[need_vhost]=1 ;;
+            7) OPT[mirror]=cn; WS_MIRROR_CLI=cn; MIRROR_PROFILE=cn ;;
+            *) log_warn "忽略无效序号：$x" ;;
+        esac
+    done
+    OPT[components]=$(printf '%s,' "${comps[@]-}" | sed 's/,$//')
+
+    if list_contains "$(opt components)" nginx; then
+        printf '\n可选 Nginx 版本：%s\n' "$NGINX_VERSION_CHOICES"
+        OPT[nginx_version]=$(ask '  Nginx 版本' "$NGINX_VERSION_DEFAULT")
+    fi
+    if list_contains "$(opt components)" php; then
+        printf '\n可选 PHP 版本：%s\n' "$PHP_VERSION_CHOICES"
+        OPT[php_version]=$(ask '  PHP 版本' "$PHP_VERSION_DEFAULT")
+        printf '可选缓存组件：%s\n' "$PHP_CACHE_CHOICES"
+        OPT[php_cache]=$(ask '  缓存组件（逗号分隔）' "$PHP_CACHE_DEFAULT")
+        printf '可选常用扩展：%s\n' "$PHP_EXT_CHOICES"
+        OPT[php_ext]=$(ask '  常用扩展（逗号分隔）' "$PHP_EXT_DEFAULT")
+    fi
+    if list_contains "$(opt components)" mariadb; then
+        printf '\n可选 MariaDB LTS：%s\n' "$MARIADB_VERSION_CHOICES"
+        OPT[db_version]=$(ask '  MariaDB 版本' "$MARIADB_VERSION_DEFAULT")
+    elif list_contains "$(opt components)" mysql; then
+        printf '\n可选 MySQL LTS：%s\n' "$MYSQL_VERSION_CHOICES"
+        OPT[db_version]=$(ask '  MySQL 版本' "$MYSQL_VERSION_DEFAULT")
+    fi
+    if flag need_vhost || flag https; then
+        OPT[domain]=$(ask '\n站点域名' "$(opt domain "$DEFAULT_DOMAIN")")
+        [[ -z $(opt domain) ]] && die '创建站点/HTTPS 必须提供域名'
+    fi
+    if flag https; then
+        OPT[email]=$(ask 'ACME 账户邮箱' "$(opt email "$ACME_EMAIL")")
+        OPT[issue_mode]=$(ask '验证方式 webroot|standalone|dns' "$ACME_ISSUE_MODE")
+        [[ $(opt issue_mode) == dns ]] && \
+            OPT[dns_plugin]=$(ask 'acme.sh DNS 插件名（如 dns_ali）' "$ACME_DNS_PLUGIN")
+    fi
+    ACTION=install
+}
+
+# ---------------------------------------------------------------------------
+# 计划与执行
+# ---------------------------------------------------------------------------
+validate_choice() {
+    local label=$1 value=$2 list=$3
+    [[ -z $value ]] && return 0
+    list_contains "$list" "$value" || \
+        die "$label '$value' 不在允许清单内：$list（可在 versions.conf 里扩展 *_VERSION_CHOICES）"
+}
+
+show_plan() {
+    local comps=$1
+    printf '\n===== 执行计划 =====\n'
+    printf '  组件      : %s\n' "${comps:-（无，仅配置/检查）}"
+    printf '  Nginx     : %s（源码编译 → %s）\n' "$(opt nginx_version "$NGINX_VERSION_DEFAULT")" "$NGINX_PREFIX"
+    printf '  PHP       : %s  缓存=%s  扩展=%s\n' \
+        "$(opt php_version "$PHP_VERSION_DEFAULT")" "$(opt php_cache "$PHP_CACHE_DEFAULT")" "$(opt php_ext "$PHP_EXT_DEFAULT")"
+    printf '  数据库    : %s %s\n' "$(opt db "$DB_DEFAULT")" "$(opt db_version)"
+    printf '  站点      : %s\n' "$(opt domain '（不创建）')"
+    printf '  HTTPS     : %s\n' "$(flag https && printf '是' || printf '否')"
+    printf '  强制覆盖  : %s   dry-run: %s\n' \
+        "$([[ $FORCE -eq 1 ]] && printf '是' || printf '否')" \
+        "$([[ $DRY_RUN -eq 1 ]] && printf '是' || printf '否')"
+    printf '  镜像加速  : %s  供应商: %s  改系统源: %s\n' \
+        "${MIRROR_PROFILE:-off}" "${MIRROR_PROVIDER:-auto}" "${MIRROR_OS_REPOS:-yes}"
+    printf '====================\n\n'
+}
+
+do_install() {
+    local comps raw phpver ngver dbtype dbver normalized="" token
+    raw=$(opt components)
+    flag all && raw="$DEFAULT_COMPONENTS"
+
+    # 支持 --with php8.4 这类把版本写在组件名里的写法
+    local IFS=','
+    for token in $raw; do
+        token=$(printf '%s' "$token" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+        [[ -z $token ]] && continue
+        case $token in
+            php[0-9]*)
+                OPT[php_version]=${token#php}
+                normalized="$normalized php" ;;
+            nginx|php|mysql|mariadb|none)
+                normalized="$normalized $token" ;;
+            *) die "未知组件：$token（可用：nginx php mysql mariadb）" ;;
+        esac
+    done
+    comps=$(normalize_list "$normalized")
+    if list_contains "$comps" mysql && list_contains "$comps" mariadb; then
+        die 'MySQL 与 MariaDB 不能同时安装，请只选一个'
+    fi
+
+    ngver=$(opt nginx_version "$NGINX_VERSION_DEFAULT")
+    phpver=$(opt php_version "$PHP_VERSION_DEFAULT")
+    dbtype=$(opt db "$DB_DEFAULT")
+    dbver=$(opt db_version)
+    if [[ -z $dbver ]]; then
+        [[ $dbtype == mysql ]] && dbver=$MYSQL_VERSION_DEFAULT || dbver=$MARIADB_VERSION_DEFAULT
+    fi
+
+    validate_choice 'Nginx 版本'   "$ngver"  "$NGINX_VERSION_CHOICES"
+    validate_choice 'PHP 版本'     "$phpver" "$PHP_VERSION_CHOICES"
+    validate_choice '数据库类型'   "$dbtype" "$DB_CHOICES"
+    if [[ $dbtype == mysql ]]; then
+        validate_choice 'MySQL 版本' "$dbver" "$MYSQL_VERSION_CHOICES"
+    elif [[ $dbtype == mariadb ]]; then
+        validate_choice 'MariaDB 版本' "$dbver" "$MARIADB_VERSION_CHOICES"
+    fi
+    [[ $phpver == 8.2 || $phpver == 8.1 ]] && \
+        log_warn "PHP $phpver 已接近或超过 EOL，生产建议 8.4 / 8.5"
+
+    show_plan "$comps"
+    confirm '确认开始执行？' || { log_info '已取消'; exit 0; }
+    # 仅安装流程允许改写系统软件源；vhost/https/check/status 均保持只读
+    WS_APPLY_MIRROR=1
+    check_prerequisites
+
+    # 组件彼此独立：前一步失败不会重复安装已完成的组件
+    list_contains "$comps" nginx && nginx_install "$ngver"
+    list_contains "$comps" php   && php_install "$phpver" \
+        "$(opt php_cache "$PHP_CACHE_DEFAULT")" "$(opt php_ext "$PHP_EXT_DEFAULT")"
+    if [[ $dbtype != none ]] && \
+       { list_contains "$comps" mysql || list_contains "$comps" mariadb || flag all; }; then
+        db_install "$dbtype" "$dbver"
+    fi
+
+    if [[ -n $(opt domain) ]]; then
+        local domain root no_php=0
+        domain=$(opt domain)
+        root=$(opt web_root "${WEB_ROOT_BASE}/${domain}")
+        flag no_php && no_php=1
+        if ! list_contains "$comps" php && ! php_fpm_present "$phpver"; then no_php=1; fi
+        vhost_add "$domain" "$root" "$phpver" "$no_php" "$(opt php_pool yes)"
+    fi
+
+    if flag https; then
+        [[ -n $(opt domain) ]] || die '启用 HTTPS 需要 --domain'
+        https_enable "$(opt domain)" "$(opt email "$ACME_EMAIL")" \
+            "$(opt issue_mode "$ACME_ISSUE_MODE")" "$(opt dns_plugin "$ACME_DNS_PLUGIN")"
+    fi
+
+    ws_summary
+    [[ $DRY_RUN -eq 1 ]] && log_warn '本次为 dry-run，未做任何实际变更'
+}
+
+do_status() {
+    mirror_init
+    printf '\n===== webstack 运行状态 =====\n'
+    printf '%-12s %s\n' '系统' "$(. /etc/os-release 2>/dev/null; printf '%s %s' "${ID:-?}" "${VERSION_ID:-?}")"
+    if [[ -x $NGINX_BIN ]]; then
+        printf '%-12s %s\n' 'Nginx' "$("$NGINX_BIN" -v 2>&1 | head -n1)"
+    else
+        printf '%-12s %s\n' 'Nginx' '未安装'
+    fi
+    if command -v php >/dev/null 2>&1; then
+        printf '%-12s %s\n' 'PHP CLI' "$(php -v 2>/dev/null | head -n1)"
+    else
+        printf '%-12s %s\n' 'PHP CLI' '未安装'
+    fi
+    local u
+    for u in nginx mariadb mysql mysqld php-fpm; do
+        if command -v systemctl >/dev/null 2>&1 && \
+           systemctl list-unit-files 2>/dev/null | grep -q "^${u}\.service"; then
+            printf '%-12s %s / %s\n' "$u" \
+                "$(systemctl is-active "$u" 2>/dev/null)" "$(systemctl is-enabled "$u" 2>/dev/null)"
+        fi
+    done
+    printf '\n-- 已安装 PHP-FPM --\n'; php_fpm_list 2>/dev/null || printf '  （无）\n'
+    printf '\n-- 站点 --\n';           vhost_list 2>/dev/null  || printf '  （无）\n'
+    printf '\n-- 证书 --\n';           https_list 2>/dev/null  || printf '  （无）\n'
+    mirror_status
+    printf '\n日志：%s   备份：%s\n' "${LOG_DIR:-}" "${BACKUP_ROOT:-}"
+}
+
+# ---------------------------------------------------------------------------
+# dispatch（顶层不要用 local，bash 会直接报语法错误）
+# ---------------------------------------------------------------------------
+case $ACTION in
+    status)
+        do_status ;;
+    mirror)
+        # 镜像管理：状态 / 只读探测 / 切换档位 / 恢复源文件
+        detect_os
+        mirror_init
+        if flag mirror_restore; then
+            mirror_restore_all
+            state_set mirror-profile off
+            log_info '镜像档位已重置为 off'
+        elif flag mirror_check; then
+            mirror_check
+        elif [[ -n $(opt mirror) ]]; then
+            if mirror_enabled && is_true "${MIRROR_OS_REPOS}"; then
+                mirror_setup_os_repos || true
+            else
+                mirror_restore_all
+            fi
+            mirror_status
+        else
+            mirror_status
+        fi
+        ws_summary ;;
+    check)
+        check_prerequisites; log_info '前提检查通过' ;;
+    backup)
+        check_prerequisites
+        log_step '仅备份现有配置（不做任何安装/修改）'
+        backup_targets=("$NGINX_CONF" "$NGINX_VHOST_DIR" "/etc/mysql" "/etc/my.cnf" "/etc/php")
+        for p in "${backup_targets[@]}"; do
+            [[ -e $p ]] && backup_path "$p" >/dev/null || true
+        done
+        log_info "备份清单：$WS_BACKUP_DIR/MANIFEST.txt" ;;
+    renew)
+        check_prerequisites
+        renew_args=(--config "$CONFIG_FILE")
+        flag force_renew && renew_args+=(--force)
+        [[ -n $(opt domain) ]] && renew_args+=(--domain "$(opt domain)")
+        bash "$WS_TOOLS_DIR/renew-all.sh" "${renew_args[@]}" || die '证书续期失败，详见日志' ;;
+    vhost)
+        check_prerequisites
+        [[ -n $(opt domain) ]] || die 'vhost 需要 --domain'
+        vhost_phpver=$(opt php_version "$PHP_VERSION_DEFAULT")
+        vhost_no_php=0
+        flag no_php && vhost_no_php=1
+        vhost_add "$(opt domain)" "$(opt web_root "${WEB_ROOT_BASE}/$(opt domain)")" \
+            "$vhost_phpver" "$vhost_no_php" "$(opt php_pool yes)"
+        ws_summary ;;
+    https)
+        check_prerequisites
+        [[ -n $(opt domain) ]] || die 'https 需要 --domain'
+        https_enable "$(opt domain)" "$(opt email "$ACME_EMAIL")" \
+            "$(opt issue_mode "$ACME_ISSUE_MODE")" "$(opt dns_plugin "$ACME_DNS_PLUGIN")"
+        ws_summary ;;
+    menu)
+        interactive_menu
+        do_install ;;
+    install)
+        do_install ;;
+    *)
+        die "未知动作：$ACTION" ;;
+esac

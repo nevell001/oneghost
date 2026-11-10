@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+# PHP-FPM 安装（Debian: sury / Ubuntu: ondrej PPA / RHEL 系: remi）
+# 扩展、缓存组件按包名映射；仓库里不存在的包只告警跳过，不中断整批安装。
+
+php_fpm_unit() {
+    case ${OS_FAMILY:-debian} in
+        debian) printf 'php%s-fpm' "$1" ;;
+        *)      printf 'php-fpm' ;;
+    esac
+}
+php_pool_dir() {
+    case ${OS_FAMILY:-debian} in
+        debian) printf '/etc/php/%s/fpm/pool.d' "$1" ;;
+        *)      printf '/etc/php-fpm.d' ;;
+    esac
+}
+php_conf_dir() {
+    case ${OS_FAMILY:-debian} in
+        debian) printf '/etc/php/%s/fpm/conf.d' "$1" ;;
+        *)      printf '/etc/php.d' ;;
+    esac
+}
+php_socket_path() {
+    case ${OS_FAMILY:-debian} in
+        debian) printf '/run/php/php%s-fpm-%s.sock' "$2" "$1" ;;
+        *)      printf '/run/php-fpm/%s.sock' "$1" ;;
+    esac
+}
+php_fpm_present() {
+    case ${OS_FAMILY:-debian} in
+        debian) [[ -d "/etc/php/$1/fpm" ]] ;;
+        *)      [[ -f /etc/php-fpm.conf ]] ;;
+    esac
+}
+php_fpm_list() {
+    local d found=0
+    for d in /etc/php/*/fpm; do
+        [[ -d $d ]] || continue
+        printf '  %s\n' "$(basename "$(dirname "$d")")"
+        found=1
+    done
+    [[ $found -eq 1 ]] || { [[ -f /etc/php-fpm.conf ]] && printf '  php-fpm (remi)\n' || return 1; }
+}
+
+# <扩展名> -> <发行版包名>；返回空表示"内置/由基础包提供"
+php_ext_pkg() {
+    local ver=$1 ext=$2
+    case ${OS_FAMILY:-debian} in
+        debian)
+            case $ext in
+                mysql|mysqlnd) printf 'php%s-mysql' "$ver" ;;
+                fileinfo|core|common) printf '' ;;
+                *) printf 'php%s-%s' "$ver" "$ext" ;;
+            esac ;;
+        *)
+            case $ext in
+                mysql|mysqlnd)  printf 'php-mysqlnd' ;;
+                apcu|redis|memcached|imagick) printf 'php-pecl-%s' "$ext" ;;
+                fileinfo|core|common) printf '' ;;
+                *) printf 'php-%s' "$ext" ;;
+            esac ;;
+    esac
+}
+php_cache_pkg() {
+    local ver=$1 c=$2
+    case $c in
+        opcache) case ${OS_FAMILY:-debian} in debian) printf 'php%s-opcache' "$ver" ;; *) printf 'php-opcache' ;; esac ;;
+        apcu|redis|memcached) case ${OS_FAMILY:-debian} in
+            debian) printf 'php%s-%s' "$ver" "$c" ;;
+            *)      printf 'php-pecl-%s' "$c" ;; esac ;;
+        *) printf '' ;;
+    esac
+}
+
+php_repo_setup() {
+    local ver=$1 keyring src tmp use_sury_mirror=0 sury_base official_base
+    local repo_rpm remi_base mark f
+    log_step "配置 PHP ${ver} 软件源（${OS_FAMILY}）"
+    official_base="${MIRROR_SURY_BASE_OFFICIAL:-https://packages.sury.org/php/}"
+
+    # launchpad 没有可靠的国内 PPA 镜像：镜像可用时 Ubuntu 也改走 sury（同样提供 Ubuntu 包）
+    if mirror_enabled; then
+        sury_base=$(mirror_pick sury_base "CODENAME=${OS_CODENAME:-}")
+        [[ $sury_base != "$official_base" ]] && use_sury_mirror=1
+    fi
+    sury_base=${sury_base:-$official_base}
+
+    case ${OS_FAMILY:-debian} in
+        debian)
+            if [[ ${OS_ID:-} == ubuntu && $use_sury_mirror -eq 0 ]]; then
+                if compgen -G '/etc/apt/sources.list.d/*ondrej*' >/dev/null; then
+                    log_info 'ondrej/php PPA 已存在，跳过'
+                else
+                    log_warn 'sury 镜像不可用：Ubuntu 改用官方 ondrej PPA（launchpad 无可靠国内镜像）'
+                    pkg_install software-properties-common ca-certificates
+                    run add-apt-repository -y ppa:ondrej/php
+                    apt_update_once
+                fi
+            else
+                keyring=/usr/share/keyrings/debsuryorg-archive-keyring.gpg
+                if [[ ! -f $keyring ]]; then
+                    log_info '导入 sury 签名公钥'
+                    tmp=$(mktemp)
+                    if ! mirror_download sury_key "$tmp" 'sury 签名公钥'; then
+                        rm -f "$tmp"
+                        die 'sury 公钥下载失败（检查网络，或加 --mirror cn 走国内镜像）'
+                    fi
+                    gpg --dearmor -o "$keyring" "$tmp" >>"$WS_LOG" 2>&1 \
+                        || { rm -f "$tmp" "$keyring"; die 'sury 公钥 dearmor 失败（检查 gnupg）'; }
+                    rm -f "$tmp"
+                fi
+                src=/etc/apt/sources.list.d/webstack-php.list
+                if [[ -f $src ]]; then
+                    log_info "PHP 源文件已存在：$src（用户配置不会被覆盖）"
+                else
+                    [[ -n $OS_CODENAME ]] || die '无法识别 Debian/Ubuntu 版本代号（/etc/os-release 缺少 VERSION_CODENAME）'
+                    tmp=$(mktemp)
+                    printf '# Managed by webstack.sh — DO NOT EDIT\ndeb [signed-by=%s] %s %s main\n' \
+                        "$keyring" "$sury_base" "$OS_CODENAME" > "$tmp"
+                    safe_install "$tmp" "$src" 0644
+                    rm -f "$tmp"
+                    apt_update_once
+                fi
+            fi ;;
+        rhel)
+            if [[ ${OS_ID:-} == fedora ]]; then
+                repo_rpm="fedora/remi-release-${OS_MAJOR}.rpm"
+            else
+                repo_rpm="enterprise/remi-release-${OS_MAJOR}.rpm"
+            fi
+            # remi-release RPM 本身也走镜像候选，失败自动回落官方
+            if ! rpm -q remi-release >/dev/null 2>&1; then
+                repo_rpm=$(mirror_pick remi_rpm "PATH=$repo_rpm")
+                run "$PKG_MGR" install -y "$repo_rpm"
+            else
+                log_info 'remi-release 已安装，跳过'
+            fi
+            # 安装 remi-release 后生成的 .repo 仍指向官方域名，逐文件做前缀替换
+            if mirror_enabled; then
+                remi_base=$(mirror_pick remi_base)
+                mark=${#WS_MIRROR_ORIG_FILES[@]}
+                for f in /etc/yum.repos.d/remi*.repo; do
+                    [[ -f $f ]] || continue
+                    mirror_rewrite_repo_file "$f" \
+                        "${MIRROR_REMI_BASE_OFFICIAL:-https://rpms.remirepo.net/}" "$remi_base"
+                    mirror_rewrite_repo_file "$f" 'http://rpms.remirepo.net/' "$remi_base"
+                done
+                mirror_verify_repos "$mark" || \
+                    log_warn 'remi 镜像刷新失败，已还原官方 remi 源（不影响后续安装）'
+            fi
+            if command -v dnf >/dev/null 2>&1; then
+                run_nofail dnf module reset php -y || log_warn 'dnf module reset php 失败（可忽略，继续尝试 enable）'
+                if ! dnf module enable "php:remi-${ver}" -y >>"$WS_LOG" 2>&1; then
+                    log_warn "remi 暂无 php:remi-${ver} 模块流，将尝试使用仓库默认 PHP 版本"
+                fi
+            fi ;;
+    esac
+}
+
+php_install() {
+    local ver=$1 cache_list=${2:-} ext_list=${3:-}
+    log_step "组件：PHP ${ver}（FPM + 缓存 + 扩展）"
+    local key="php-${ver}"
+    if php_fpm_present "$ver" && state_has "$key"; then
+        log_info "PHP ${ver} FPM 已安装且状态标记存在 → 跳过安装"
+    else
+        php_repo_setup "$ver"
+        local pkgs=() mandatory=() p
+        case ${OS_FAMILY:-debian} in
+            debian) mandatory=("php${ver}-cli" "php${ver}-fpm" "php${ver}-common" "php${ver}-mysql") ;;
+            *)      mandatory=(php-cli php-fpm php-common php-mysqlnd) ;;
+        esac
+        for p in "${mandatory[@]}"; do
+            pkg_available "$p" || die "仓库中找不到核心包 $p：请确认 PHP ${ver} 在当前发行版可用（--list-versions 查看推荐版本）"
+            pkgs+=("$p")
+        done
+
+        local c e pkg
+        local IFS=','
+        for c in $cache_list; do
+            c=$(printf '%s' "$c" | tr -d '[:space:]'); [[ -z $c ]] && continue
+            pkg=$(php_cache_pkg "$ver" "$c")
+            [[ -z $pkg ]] && { log_warn "未知缓存组件：$c（跳过）"; continue; }
+            pkg_available "$pkg" && pkgs+=("$pkg") \
+                || log_warn "仓库无 $pkg，跳过缓存组件 $c（可稍后用 pecl 安装）"
+        done
+        for e in $ext_list; do
+            e=$(printf '%s' "$e" | tr -d '[:space:]'); [[ -z $e ]] && continue
+            pkg=$(php_ext_pkg "$ver" "$e")
+            [[ -z $pkg ]] && continue
+            pkg_available "$pkg" && pkgs+=("$pkg") \
+                || log_warn "仓库无 $pkg，跳过扩展 $e"
+        done
+        # 去重
+        local uniq=() x
+        for x in "${pkgs[@]}"; do list_contains "${uniq[*]-}" "$x" || uniq+=("$x"); done
+        log_info "将安装 ${#uniq[@]} 个 PHP 包：${uniq[*]}"
+        pkg_install "${uniq[@]}"
+        php_fpm_present "$ver" || die "安装后仍未找到 PHP ${ver} FPM 配置目录，请检查 $WS_LOG"
+        state_set "$key" "$ver"
+    fi
+
+    php_configure "$ver" "$cache_list"
+    local unit
+    unit=$(php_fpm_unit "$ver")
+    service_ctl enable-now "$unit"
+    if command -v php >/dev/null 2>&1; then
+        log_info "PHP CLI：$(php -v 2>/dev/null | head -n1)"
+    fi
+    log_info "PHP-FPM 服务 $unit 已启动并设为开机自启"
+}
+
+php_configure() {
+    local ver=$1 cache_list=${2:-} tmp cdir pdir
+    cdir=$(php_conf_dir "$ver")
+    pdir=$(php_pool_dir "$ver")
+    mkdir -p "$cdir" "$pdir" /var/log/php-fpm 2>/dev/null || true
+
+    tmp=$(mktemp)
+    render_tpl "$WS_TPL_DIR/php-overrides.ini.tpl" "$tmp" \
+        "PHP_MEMORY_LIMIT=${PHP_MEMORY_LIMIT:-256M}" \
+        "PHP_UPLOAD_MAX_FILESIZE=${PHP_UPLOAD_MAX_FILESIZE:-64M}" \
+        "PHP_POST_MAX_SIZE=${PHP_POST_MAX_SIZE:-${PHP_UPLOAD_MAX_FILESIZE:-64M}}"
+    safe_install "$tmp" "$cdir/99-webstack.ini" 0644
+    rm -f "$tmp"
+
+    if list_contains "${cache_list//,/ }" opcache; then
+        tmp=$(mktemp)
+        render_tpl "$WS_TPL_DIR/php-opcache.ini.tpl" "$tmp" \
+            "PHP_OPCACHE_MEMORY=${PHP_OPCACHE_MEMORY:-128}"
+        safe_install "$tmp" "$cdir/10-webstack-opcache.ini" 0644
+        rm -f "$tmp"
+    else
+        log_debug '未启用 opcache，跳过 opcache 调优片段'
+    fi
+    # 不动发行版自带的 www.conf；站点使用独立 pool（见 vhost.sh）
+}
