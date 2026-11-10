@@ -448,6 +448,55 @@ MySQL 的 root 此时既没有密码、也没有可用的认证插件状态。�
 - 密码输入（向导与 `--db-root-password -`）逐字符读入、每位回显 `*`：既不泄露内容，
   也能看出输了几位、退格有没有生效（老实现 `read -s` 全程一片空白，只能盲打）。
 
+## 忘记密码 / 需要轮换：`db-passwd`
+
+安装期那套密码逻辑是给「装完立刻设好」用的；密码用久了要轮换、或者压根忘了，
+需要一个**不重装、不碰站点**的独立入口：
+
+```bash
+sudo bash webstack.sh db-passwd                        # 交互输入新密码（两次）
+sudo bash webstack.sh db-passwd -y                     # 自动生成 24 位随机密码
+sudo bash webstack.sh db-passwd --db-root-password 'Str0ng!Pass9'
+sudo bash webstack.sh db-passwd --force-reset          # 忘记密码、常规方式连不上时
+sudo bash tools/reset-db-password.sh                   # 等价入口
+```
+
+流程与安装期共用同一套改密实现，但边界更明确：
+
+| 步骤 | 行为 |
+|---|---|
+| 识别实例 | 先读脚本的状态记录（`db-mariadb-11.8`），其次看服务端包名，最后看服务单元；只有客户端没有服务端时直接拒绝 |
+| 新密码 | 显式参数 > 交互输入 > 非交互（`-y`）自动生成；不走凭据文件里的旧密码（重置的目的就是换掉它）；强度门槛与安装期一致 |
+| 起服务 | 已在运行时**不重启**，避免无谓中断；没起来才启动并等就绪（最多 120s） |
+| 改密 | 依次尝试现有凭据 → socket 免密 → 首次临时密码；成功后**用新密码真登录一次**才认 |
+| 收尾 | 更新 `/root/.webstack_db_credentials`（600）并提示旧密码立即失效；只换密码，**不清匿名用户 / test 库** |
+| 兜底 | 常规方式全部失败时，只有显式 `--force-reset` 才允许写 `skip-grant-tables` 临时配置并重启；交互模式还会再确认一次，完成后无论成败都恢复配置并重启 |
+
+`--force-reset` 是唯一会让数据库短暂拒绝网络连接的路径：执行前请避开业务高峰，
+并确保知道哪些应用在用 `root`（虽然正常的站点连接应使用独立账号）。
+没有该开关时，命令失败只打印原因和下一步命令，不会擅自重启既有实例。
+
+## 执行期：安装完成信息汇总
+
+组件、站点、证书全部走完后，`install` 不再只打印日志与备份路径，而是输出一块
+「安装完成」清单（`ws_install_report`，`lib/common.sh`；dry-run 仍走原来的
+`ws_summary`，不会冒充安装成功）：
+
+| 区块 | 内容 |
+|---|---|
+| 组件 | 本次已就绪 / 沿用本机已有的 Nginx、PHP、数据库，版本取自真实二进制或状态记录；程序、主配置、站点配置 / 片段、PHP-FPM 服务与 pool 目录、数据库调优配置与数据目录、监听地址。是否「本次已就绪」按脚本状态标记判断，二进制存在但没有标记的按「沿用本机已有」展示 |
+| 站点 | 访问地址（HTTP / HTTPS）与根目录、Nginx 配置文件、证书与私钥路径、自动续期任务；未建站点时给创建命令 |
+| root 账号 | 账号、密码、凭据文件（600）、连接方式；密码**只 printf 到终端，不经过任何 `log_*`**，因此不会进日志文件 |
+| 目录 | 站点根、脚本日志、配置备份、状态目录、SSL 目录，以及本次日志与备份清单 |
+| 常用命令 / 下一步 | `status`、`nginx -t`、`db-passwd`、`renew`；放置网站文件、DNS 指向、改配置后的校验顺序 |
+
+如实标注的边界：
+
+- 凭据文件 `STATUS` 不是 `ok` 时，**不打印一个不能用的密码**，只提示未生效并给出重跑命令；
+- 检测到数据库服务端但凭据文件不存在（别人装的实例）时，明确写「未由本脚本管理，密码未改动」；
+- 组件不在本次清单里但本机已存在时，标注「沿用本机已有」，不冒充本次安装；
+- 未安装数据库时，不出现 root 账号与 `db-passwd` 命令。
+
 ## 执行期：证书这一步失败时不许动站点
 
 HTTPS 是整条链里**唯一依赖外部条件**（DNS 指向、80 可达、CA 限流）的步骤，
@@ -601,7 +650,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 安装期顺序契约（`tests/test-nginx-start-order-offline.sh`，17 项断言）：`nginx -t` 失败 → 不起服务 + 回滚 + 打印真实报错；端口被外部进程占用 → 不起服务 + 回滚；端口被本脚本 nginx 占用（重启场景）→ 正常启动；启动失败 → 打印诊断 + 回滚。
 - 卸载层（`tests/test-uninstall-plan-offline.sh`，37 项断言）：`/`、`/usr/local`、`/etc/nginx`、`/var/lib`、含 `..`、相对路径、带空格路径全部拒绝；托管配置删 / 无标记配置留；站点目录默认保留、`--purge-sites` 才删、记录异常（等于基址）拒绝删；证书目录 + acme 续期表同步摘除；仍有其他证书时保留续期定时器、全清后移除；同一路径被多 scope 命中只登记一次。
 - 数据库单元层（`tests/test-db-unit-offline.sh`，66 项断言）：`text_has` 在长文本里不被 SIGPIPE 误判；单元探测按安装类型排候选（mysql → `mysqld`/`mysql`/`mariadb`）、只有 mariadb 时才回落 mariadb、什么都没有时不再硬编码成 mariadb；`systemctl` 输出里能定位 `mysqld.service`；凭据读取；重入时已有密码能登录则保持不变、失效时才重新生成并记 STATUS；`enable → 等就绪（60s）→ 设密码` 的顺序；单元缺失时点名候选并中止、不去 enable 猜出来的单元；进度条格数 / 百分比 / 时长格式化 / 无总格数时退化 / 上一步耗时 / 下载进度（百分比 + 字节 + 速度、无总大小时只报已下载）/ 装包进度按已装数量推进 / apt 真实待装清单与待下包数 / 外层条按下载字节与编译目标数插值且封顶 99% / 编译日志末行 / 命令结束后清空实时进度来源；安装前识别并停止残留 `mysqld` / `mariadbd`，停不掉时点名 PID 中止且不改系统。
-- root 密码层（`tests/test-db-root-password-offline.sh`，60 项断言）：SQL 转义（单引号 / 反斜杠 / 混合）、随机密码长度与字符集、手动密码门槛（空 / 7 位 / 含换行）、auto/manual/config 三种策略落法、清单只显示位数不回显明文、密码来源三层优先、三条改密策略各自生效、兜底只对新装实例开放且临时配置必删、全失败返回 1 不 die、计划阶段拦下空值/过短、收尾结论两种状态、密码不写进日志、dry-run 不落盘。
+- root 密码层（`tests/test-db-root-password-offline.sh`，84 项断言）：SQL 转义（单引号 / 反斜杠 / 混合）、随机密码长度与字符集、手动密码门槛（空 / 7 位 / 含换行）、auto/manual/config 三种策略落法、清单只显示位数不回显明文、密码来源三层优先、三条改密策略各自生效、兜底只对新装实例开放且临时配置必删、全失败返回 1 不 die、计划阶段拦下空值/过短、收尾结论两种状态、密码不写进日志、dry-run 不落盘；重置动作的密码来源（显式 / 交互两次确认 / `-y` 随机、不沿用旧凭据）、实例类型与版本识别、重置只换密码不清理匿名用户 / test 库、`db-passwd` 与独立脚本的入口接线。
 - 密码策略层（`tests/test-db-password-policy-offline.sh`，34 项断言）：按 `policy/length/mixed/number/special` 逐条判定并给出具体理由（纯数字点出缺小写/大写/特殊字符，长度不够点出位数）；生成器连抽 100 次全部满足 STRONG/length=12 且不含需转义字符；读策略的三种通道（socket / 临时密码 / 无组件视为放行）；对齐三分支（合规不动 / 凭据里能登录就沿用 / 都没有才换新的）；端到端复现线上那一幕（8 位纯数字 + MEDIUM 策略）最终改密成功且凭据记录 NOTE；合规密码不被替换；重跑不轮换；失败时文案点名 ERROR 1819；门槛默认拒绝弱密码、`--allow-weak-db-password` 才放行。
 - 证书失败路径（`tests/test-https-fail-offline.sh`，23 项断言）：签发成功经 `HTTPS_PRIMARY` 返回、www 解析不到时剔除 www、签发/部署失败退出码为 1（`die` 不再被 `$( )` 吞掉）、主域名为空提前拦截、证书为空或文件不存在时拒绝渲染且不落盘、源码层不含 `$(https_issue ...)`、全链路上 CA 失败时原 HTTP vhost 字节级不变且不生成任何 443 配置、进度条超预算不撑大总数。
 - 卸载入口层（`tests/test-uninstall-cli-offline.sh`，28 项断言）：未探测系统时 `pkg_installed` / `pkg_available` / `pkg_candidates` / `_ws_dep_spec` 全部自愈且不出现 `unbound variable`；`ensure_os` 正确认出 apt（debian）/ dnf（rhel）并在已探测时保持幂等；直接跑 `--with all --purge-sites --purge-data` 的规划阶段与 `do_uninstall` dry-run 全流程不崩、计划含文件 / 单元 / `wipedir` 条目、dry-run 不删文件不产备份包；静态护栏确保入口分发前调用 `ensure_os` 且全仓没有裸 `$PKG_MGR`。
@@ -609,6 +658,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 菜单流程（`tests/test-menu-flow-offline.sh`，28 项断言）：空清单默认动作 = `f`、已有选择默认 = `d`；`f` 恢复 `DEFAULT_COMPONENTS` 且不碰站点 / 证书、数据库类型变化时清掉旧版本；`u` 快照恢复组件 / 自动标注 / 选项键值，不误删无关项且只能撤一步；快速部署三种输入（不留域名 / 建站不开 HTTPS / 开 HTTPS 并填邮箱 + 国内镜像）；`configure_site` 根目录采用派生默认值时不写入 `OPT[web_root]`。
 - 预演边界（`tests/test-dry-run-offline.sh`，13 项断言）：`safe_install` 不建目录、`nginx_install` 不报「源码包损坏」也不建安装前缀、`php_install` 不配置仓库、`vhost_add` 不要求 Nginx 二进制也不建站点目录、`mirror_setup_os_repos` 不改写系统源。
 - 编译失败反馈与链接探测（`tests/test-nginx-configure-fail-offline.sh`，19 项断言）：configure 失败回显真实报错、`objs/autoconf.err`（含 `ld: cannot find -lpcre2-8`）、常见原因与「真实输出」标题，不再只说「详见日志」；完整输出仍进日志；make 失败同样回显；链接探测在库链接失败时判为不可用并保留编译器报错，无编译器时返回「退回看头文件」。
+- 安装完成汇总（`tests/test-install-report-offline.sh`，47 项断言）：组件版本与真实二进制一致、程序 / 主配置 / PHP pool / 数据库调优配置与监听地址、站点地址与 Nginx 配置、HTTPS 证书与私钥、自动续期、root 账号与凭据路径、日志与备份清单、常用命令与下一步；汇总不写日志（密码无泄漏路径）、只走 stderr；密码未生效时不展示不可用密码并给重跑命令；数据库未安装时不出现 root 账号与 `db-passwd`；沿用本机已有组件不冒充本次安装；未建站点给创建命令；`do_install` 成功走汇总、dry-run 仍走原摘要。
 - 真实编译成功路径：Debian 13 arm64 容器内用新包装跑通 Nginx 1.28.3 `configure → make -j2 → make install`，产物 `nginx -v` 正常。
 - deb822 仓库识别：在 Debian 13 容器内运行 `bash webstack.sh preflight`，`repo_count=2`（系统默认 `*.sources` 被正确统计，不再误报「未检测到启用的软件仓库」）。
-- 2026-11-10 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通全部 13 个离线测试脚本、共 399 项断言；`--dry-run install --all --domain example.com --email … --https` 全流程 RC=0，快速部署与自定义安装的脚本化输入均走到阶段 3 并正常确认。
+- 2026-11-10 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通全部 14 个离线测试脚本、共 470 项断言；`--dry-run install --all --domain example.com --email … --https` 全流程 RC=0，快速部署与自定义安装的脚本化输入均走到阶段 3 并正常确认。
