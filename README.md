@@ -13,8 +13,8 @@
 - **缓存与扩展**：opcache / apcu / redis / memcached，以及 11 项常用 PHP 扩展
 - **站点**：独立 PHP-FPM pool、fastcgi 片段、纯静态站点、HTTP→HTTPS 跳转、独立日志
 - **HTTPS**：acme.sh 签发（webroot / standalone / DNS-01 泛域名）、部署、每日自动续期、续期失败告警（企微/钉钉/飞书/Slack webhook 或邮件）
-- **分阶段启动**：阶段 0 自动体检（发行版 / 架构 / 用户与权限 / 磁盘 / 端口 / 已有软件 …）→ 阶段 1 安装路径与全局配置 → 阶段 2 可选组件清单 → 阶段 3 清单复核确认；**校验不过就终止，不进入配置或组件选择**，完整说明见 [`docs/startup-flow.md`](docs/startup-flow.md)
-- **交互向导**：组件清单统一展示，按序号选择 / 修改 / 移除，选完统一生成清单、确认后才安装；**确认前零变更**，任意阶段输入 `q` 或按 `Ctrl-C` 均可取消
+- **分阶段启动**：首屏选择「快速部署 / 自定义安装」→ 阶段 0 自动体检（发行版 / 架构 / 用户与权限 / 磁盘 / 端口 / 已有软件 …）→ 阶段 1 安装路径与全局配置（仅自定义）→ 阶段 2 可选组件清单 → 阶段 3 清单复核确认；**校验不过就终止，不进入配置或组件选择**，完整说明见 [`docs/startup-flow.md`](docs/startup-flow.md)
+- **交互向导，两种入口**：首屏可选「1 快速部署（推荐）」——跳过 21 项路径确认，只问网络环境与（可留空的）域名，直接按 `versions.conf` 的默认组合生成清单；或「2 自定义安装」——逐项确认路径后再按需挑选组件。阶段 2 支持 `f` 套用推荐预设、`u` 撤销上一步（整体恢复到那次修改之前）；**确认前零变更**，任意阶段输入 `q` 或按 `Ctrl-C` 均可取消
 - **数据库互斥灰显**：清单里选定 MariaDB 或 MySQL 后，另一种立即变灰且输入被拒绝（输入 `7` 解锁），命令行同时给两种会直接报错
 - **只读体检动作**：`bash webstack.sh preflight` 无需 root，打印阶段 0 报告且不产生任何变更
 - **网络环境前置**：阶段 1 最后一项选「国内 / 国际」，决定全部下载与仓库来源；默认关闭镜像，逐 URL 探活择优，失败自动回落官方上游
@@ -24,7 +24,7 @@
 - **可卸载**：`uninstall` 按组件 / 站点 / 证书分项卸载，只删带托管标记的内容，站点目录与数据库数据默认保留；系统目录有路径护栏，删前打包，支持 `--dry-run` 预演
 - **依赖分级治理**：必需 / 仅编译 Nginx 需要 / 可选三档，装不上时可选项只告警不中止；包名按发行版多候选回落（`pkgconfig → pkgconf-pkg-config`、`pcre2-devel → pcre-devel`），先整批再逐个降级；失败时把 **dnf/apt 的真实报错**回显到终端并给出下一步，而不是只丢一句「退出码 1」
 - **进度可见**：安装/卸载按「阶段数 + 进度条 + 百分比」推进，`dnf install` / 源码编译这类长命令每 5 秒原地刷新「运行中 1m20s（命令）」心跳，结束打印总用时；重定向到文件时自动退化为普通行，`--no-progress` 可关闭
-- **可观测**：全量日志、`status` 只读视图、`--dry-run` 预演、`--debug`
+- **可观测**：全量日志、`status` 只读视图、`--dry-run` 真正零写入的预演（不改系统源、不建目录、不触发下载 / 编译 / 签发）、`--debug`
 
 ## 版本基线
 
@@ -61,6 +61,9 @@ cd /opt/webstack
 bash -n webstack.sh && for f in lib/*.sh tools/*.sh; do bash -n "$f"; done
 bash tests/test-deps-offline.sh        # 16 项断言，不需要 root、不联网
 bash tests/test-db-repo-offline.sh     # 23 项断言，MySQL 仓库选择 / 自愈 / 模板渲染
+bash tests/test-menu-flow-offline.sh   # 28 项断言，快速部署 / 推荐预设 / 快照撤销
+bash tests/test-dry-run-offline.sh     # 13 项断言，预演不建目录、不改源、不误报
+bash tests/test-nginx-configure-fail-offline.sh  # 19 项断言，编译失败回显真实报错 + 链接探测
 
 # 2) 只读环境体检（无需 root；打印阶段 0 报告，零变更）
 bash webstack.sh preflight
@@ -84,13 +87,18 @@ sed -i 's/\r$//' webstack.sh lib/*.sh tools/*.sh tests/*.sh
 
 仓库内的 `.gitattributes` 已强制 `*.sh` 使用 LF，正常 `git clone` 不会遇到此问题。
 
+### 预演（`--dry-run`）的边界
+
+`--dry-run` 只打印「将会做什么」：不下载源码包、不建安装前缀 / 站点目录、不改系统软件源、不编译、不重启服务、不访问 CA。2026-11-10 修复了预演仍会创建备份目录、切换镜像源、把尚未下载的源码包误报成「源码包损坏」等问题；现在可以先用它完整走一遍向导与安装清单。
+
 ## 常用命令
 
 完整说明见 `sudo bash webstack.sh --help` 或 `--list-versions`。
 
 ```bash
 # 分阶段交互向导（第一次使用推荐，需 sudo）
-# 阶段 0 环境体检（自动）→ 阶段 1 路径/配置 → 阶段 2 组件清单（数据库二选一灰显）
+# 首屏：1 快速部署（只问网络/域名，默认组合）/ 2 自定义安装（逐项路径 + 组件）
+# 阶段 0 环境体检（自动）→ 阶段 1 路径/配置（仅自定义）→ 阶段 2 组件清单
 # → 阶段 3 统一清单确认；确认后才开始安装，确认前零变更，q / Ctrl-C 随时取消
 sudo bash webstack.sh
 
@@ -155,18 +163,25 @@ sudo bash webstack.sh uninstall --with all --purge-sites --purge-data   # 连数
 
 ## 交互式向导（不带参数运行）
 
-`sudo bash webstack.sh` 按固定顺序执行四个阶段；**阶段 0 不过就不进入后面的配置或组件选择**，阶段 3 确认之前不安装组件、不修改配置、甚至不创建运行时目录：
+`sudo bash webstack.sh` 第一屏先选部署方式，再按固定阶段执行；**阶段 0 不过就不进入后面的配置或组件选择**，阶段 3 确认之前不安装组件、不修改配置、甚至不创建运行时目录：
+
+| 首屏 | 内容 |
+|---|---|
+| `1` 快速部署（推荐） | 跳过阶段 1 的 21 项逐项确认，路径 / 版本 / 扩展全部采用 `versions.conf` 默认值；只问「国内 / 国际」网络环境，再问可留空的站点域名（留空 = 只装组件不建站），以及是否同时启用 HTTPS。一路回车即可走到阶段 3 |
+| `2` 自定义安装 | 逐项确认 21 项路径 / 运行身份 / 关键参数，再进入阶段 2 按需挑选组件 |
 
 | 阶段 | 内容 | 确认 / 取消方式 |
 |---|---|---|
-| 0 | 环境体检：自动采集并核对发行版、架构、当前用户身份与权限、内核、包管理器、init、目录写权限、磁盘、内存、80/443 端口、已有软件、系统时钟、必需命令 | 无需逐项确认；无提醒时「回车继续 / `q` 取消」，有提醒时 `[y/N]` 显式确认；硬性不满足自动终止（退出码 3） |
-| 1 | 安装路径与全局配置：21 项路径 / 运行身份 / 关键参数，最后选「国内 / 国际」 | `1` 全部采用默认 / `2` 逐项确认；逐项模式回车=默认、输入新值=修改、`-`=置空、`b`=返回、`a`=采用剩余默认、`q`=取消 |
-| 2 | 可选组件清单：Nginx、PHP-FPM、MariaDB/MySQL、站点、HTTPS 一次性展示，按序号进入子对话框选择或修改；选完数据库的**类型 + 版本后紧接着问 root 密码策略**（自动生成 / 手动指定 / 沿用 `versions.conf`） | `1`–`6` 配置、`7` 解锁数据库、`u` 撤销、`c` 清空、`d` 完成、`q` 取消 |
-| 3 | 安装清单复核：统一汇总并确认 | `y` 确认 / `e` 返回阶段 2 修改 / `n`·`q` 零变更取消 |
+| 0 | 环境体检：自动采集并核对发行版、架构、当前用户身份与权限、内核、包管理器、init、目录写权限、磁盘、内存、80/443 端口、已有软件、系统时钟、必需命令 | 无需逐项确认；无提醒时「回车继续 / `q` 取消」，有提醒时 `[Y/n]`（回车默认继续，输入 `n` 才取消）；硬性不满足自动终止（退出码 3） |
+| 1 | 仅自定义安装进入：安装路径与全局配置 21 项，最后选「国内 / 国际」 | `1` 全部采用默认 / `2` 逐项确认；逐项模式回车=默认、输入新值=修改、`-`=置空、`b`=返回、`a`=采用剩余默认、`q`=取消 |
+| 2 | 可选组件清单：Nginx、PHP-FPM、MariaDB/MySQL、站点、HTTPS 一次性展示，按序号进入子对话框选择或修改；选完数据库的**类型 + 版本后紧接着问 root 密码策略**（自动生成 / 手动指定 / 沿用 `versions.conf`） | `1`–`6` 配置、`f` 套用推荐预设、`7` 解锁数据库、`u` 撤销上一步、`c` 清空、`d` 完成、`q` 取消 |
+| 3 | 安装清单复核：快速部署与自定义安装都要在这里确认 | `y` 确认 / `e` 返回阶段 2 修改 / `n`·`q` 零变更取消 |
+
+阶段 2 的默认动作随状态变化：**什么都没选时回车 = `f`（套用推荐预设），已有选择时回车 = `d`（完成）**，避免空清单直接进安装。`u` 不是「删掉上一次选的组件」，而是把组件、自动补齐标注和相关选项整体**恢复到那次修改之前**（快照式撤销，连续按也只能撤回一步）；要清空请用 `c`。快速部署生成清单后若想换组件，可在阶段 3 输入 `e` 回到阶段 2 调整；但路径仍是默认值，要改路径请重新运行并选自定义安装。
 
 灰显在交互终端用 ANSI 灰色显示，非终端环境降级为 `[灰显·不可选]` 纯文本标记；它不只是显示效果 —— 输入被锁定的序号会被明确拒绝并提示先输入 `7` 清除数据库选择。阶段 3 清单里也会把未选的那种数据库画成灰色。
 
-依赖会在按 `d` 完成时统一重算并自动补齐，清单里用 `→ 自动补齐` 标注：站点 / HTTPS 需要 Nginx、PHP 站点需要 PHP-FPM、启用 HTTPS 隐含创建站点。非交互 `-y` 采用默认组合 `nginx,php,mariadb`，不建站、不开证书、镜像档位默认 `off`。
+依赖会在按 `d`（或快速部署收尾）时统一重算并自动补齐，清单里用 `→ 自动补齐` 标注：站点 / HTTPS 需要 Nginx、PHP 站点需要 PHP-FPM、启用 HTTPS 隐含创建站点。非交互 `-y` 采用默认组合 `nginx,php,mariadb`，不建站、不开证书、镜像档位默认 `off`。
 
 > 各阶段的**检测项、默认值、确认方式、异常处理与精确提示文案**见 [`docs/startup-flow.md`](docs/startup-flow.md)。
 
@@ -245,6 +260,9 @@ tests/
   test-db-root-password-offline.sh  root 密码：SQL 转义 / 策略优先级 / 三条改密策略 / 兜底护栏 / 回读验证 / 密码不进日志（60 项断言）
   test-db-password-policy-offline.sh  密码 vs 实例策略：逐条判定 / 生成器四类齐备 / 对齐三策略 / ERROR 1819 定向提示（34 项断言）
   test-https-fail-offline.sh 证书失败不得生成 443 配置 + die 不被 $( ) 吞掉 + 进度条不超预算（23 项断言）
+  test-menu-flow-offline.sh  首屏快速部署 / 推荐预设 / 快照式撤销 / 站点根目录默认值（28 项断言）
+  test-dry-run-offline.sh    --dry-run 不建目录、不改系统源、不误报源码包损坏（13 项断言）
+  test-nginx-configure-fail-offline.sh  configure / make 失败时回显真实报错、autoconf.err 与常见原因；链接探测（19 项断言）
 templates/                  14 个配置模板：nginx 主配置、systemd unit、日志轮转、HTTP/HTTPS vhost、
                             SSL 参数、ACME 片段、FPM pool、PHP ini、DB 调优、续期 service
 ```
@@ -283,6 +301,8 @@ sudo bash webstack.sh --config /path/to/versions.local.conf install --all
 
 清单确认后，脚本才会安装编译依赖。依赖分三档：**必需**（`curl tar gzip make gcc` + C 库头文件）、**仅编译 Nginx 需要**（`pcre2-devel zlib-devel openssl-devel` / `libpcre2-dev zlib1g-dev libssl-dev`）、**可选**（`socat cronie gnupg2 wget pkgconf-pkg-config openssl`）。可选项装不上只告警，不会中止。
 
+编译类依赖不再只看「头文件在不在」：装完会用 `cc` **真编译链接**一个小程序（`-lpcre2-8` / `-lz` / `-lssl -lcrypto`），和 `./configure` 的判定口径一致。dev 包不完整、装错架构、`.so` 缺失都会在这里提前拦住并给出 `--reinstall` 命令，而不是等到编译阶段才失败。
+
 装不上时终端会直接给出 dnf/apt 的原始报错末 12 行 + 按发行版定制的处理建议。常见情形：
 
 | 现象 | 原因 | 处理 |
@@ -290,8 +310,9 @@ sudo bash webstack.sh --config /path/to/versions.local.conf install --all
 | `No match for argument: pkgconfig` / `Unable to find a match: pkgconfig` | RHEL 系 `pkgconfig` 是 `pkgconf-pkg-config` 的*虚拟提供*，不是真实包名 | 新版已自动按 `--whatprovides` 识别并提供 `pkgconf-pkg-config` 候选；老版手工 `sudo dnf install -y pkgconf-pkg-config` |
 | `Unable to find a match: <任意包>` | 仓库未启用 / 未注册 / 元数据为空 | `sudo dnf repolist --all`；RHEL 订阅版 `sudo subscription-manager register --auto-attach`；`apt` 系 `sudo apt-get update` |
 | 开了国内镜像后所有仓库都 404 | 系统源被改到了与发行版不匹配的镜像 | 加 `--no-mirror` 重跑（脚本本身失败会自动还原 `*.webstack-orig`） |
-| `缺少编译头文件（zlib openssl pcre）` | 只装了运行时包，没装 `-devel` | `sudo dnf install -y zlib-devel openssl-devel pcre2-devel`（Debian：`zlib1g-dev libssl-dev libpcre2-dev`） |
+| `Nginx 编译依赖不可用（pcre2 zlib openssl）` | 依赖包可能已装，但头文件缺失 / `.so` 链接不到（dev 包不完整、装错架构） | 新版用真实编译链接探测，失败时回显编译器输出并中止在 `./configure` 之前；按提示执行 `sudo apt-get install --reinstall -y libpcre2-dev zlib1g-dev libssl-dev`（RHEL：`dnf reinstall -y pcre2-devel zlib-devel openssl-devel`） |
 | 阶段 0 报 `未检测到启用的软件仓库` | 体检阶段就发现装不了包 | 先修好仓库再跑向导，避免填完整套菜单才失败 |
+| 阶段 0 在 Debian 12+ / Ubuntu 24.04+ 误报 `未检测到启用的软件仓库` | 这些版本默认使用 deb822 格式的 `/etc/apt/sources.list.d/*.sources`，里面只有 `Types:` / `URIs:` 字段，没有传统的 `deb http://...` 行；旧版只统计后者 | 新版同时解析 deb822 配置（跳过 `Enabled: no`）；可运行 `bash webstack.sh preflight` 复检 |
 | `仓库中找不到 mysql 8.4 的服务端包` | 仓库文件指向了没有该版本 repodata 的镜像目录（或文件是旧的脚本托管文件、指向别的版本） | 新版会先探该版本 `repomd.xml`，探不到自动回落官方源，并打印「已启用仓库 / 可见包」诊断；旧版请删掉 `/etc/yum.repos.d/webstack-mysql.repo` 后重跑 |
 | `检测到用户自定义配置，未覆盖：…/nginx.conf` | 该文件没有托管标记 | 若是 `make install` 出的出厂配置（与 `nginx.conf.default` 内容一致），新版会直接替换；若是你自己改过的，脚本只在旁边留 `.webstack.dist` |
 | `Failed to enable unit: Unit file mariadb.service does not exist` | 装的是 MySQL（单元名 `mysqld`），但探测走了硬编码兜底 `mariadb`。根因是 `systemctl list-unit-files \| grep -q` 在 `set -o pipefail` 下必然失败：grep 一命中就退出，systemctl 收到 SIGPIPE（141），管道整体被判为「没匹配」 | 新版按安装类型排候选（mysql → `mysqld`/`mysql`/`mariadb`）并直接检查单元文件是否存在，不再解析命令输出；找不到时会打印候选名单与本机实际存在的相关单元。旧版可手工 `sudo systemctl enable --now mysqld` 后重跑 |
@@ -299,6 +320,7 @@ sudo bash webstack.sh --config /path/to/versions.local.conf install --all
 | `ERROR 1819 (HY000): Your password does not satisfy the current policy requirements`（终端只显示「root 密码未能自动设置」） | MySQL 8.4 默认启用 `validate_password`（MEDIUM：≥8 位且含大小写+数字+特殊字符）。老版本自动生成的密码是纯字母数字、手动输入的常是纯数字，两者都被这个策略拒掉；脚本还把三条改密策略拿同一个不合格密码重试，于是全失败，错误原因被「未能设置」盖住 | 新版改了三点：① 生成器产出 24 位四类字符齐备的密码；② 改密前先读实例的 `validate_password` 策略逐条判定，不达标就换成合规密码（凭据里已有能登录的密码则沿用它，不轮换）；③ 手动/配置的密码在**动系统之前**就按默认策略拦下，并说明缺哪一类。已经装完的机器：重跑 `install`（会自动重试改密）或用 `--db-root-password-auto` 让它生成合规密码 |
 | `无法自动设置 root 密码` 但服务其实正常 | ① 老版在装完包、**服务还没启动**时就去 `ALTER USER`；② MySQL 8.4 首次初始化给的是**临时密码**，只写在错误日志里，路径随发行版而变（`/var/log/mysqld.log`、`/var/log/mysql/error.log`、datadir 下 `*.err`）；③ 只试 socket 一种认证方式，MySQL 上必然不通；④ 改完不看结果 | 新版顺序是「配置 → 启动 → 等就绪（最多 120s）→ 三条策略依次改密（socket 免密 → 首次临时密码 → 免密重启兜底）→ **用新密码回读登录验证**」，凭据文件里的 `DB_ROOT_PASSWORD_STATUS` 如实记录结果。仍失败时终端给出三行可复制的手工命令，重跑 `install` 会自动重试（不会重装组件） |
 | `Job for nginx.service failed because the control process exited with error code` | 常见三种：① 阶段 1 的「Nginx 主配置文件」填成了目录（如 `/usr/local/nginx`），主配置写到了错误位置；② 主配置目录里没有 `mime.types`；③ 80/443 被别的进程占着 | 新版**先 `nginx -t` 再启动**，失败时直接打印 `nginx -t` 的真实报错行、端口占用者 PID/进程名、`journalctl -u nginx` 与 `error.log` 尾部，然后回滚本次写入；阶段 1 现在也会拒绝「文件项填目录」与非 `.conf` 路径，并对 `/usr/localcal` 这类手误提示确认 |
+| `[FAIL] Nginx ./configure 失败`（终端看不到原因） | 旧版只打印「详见日志」，编译器的真实报错全在日志里；常见原因是 `cc` 不可用、开发库缺库文件（头文件在但 `.so` 不在 / dev 包不完整）、或源码缓存目录挂载了 `noexec` | 新版失败时直接回显日志末尾 20 行 + **`objs/autoconf.err` 里探测程序的编译/链接报错**（例如 `ld: cannot find -lpcre2-8`）+ 四类常见原因；完整日志仍在 `/var/log/webstack/`。也可执行 `sudo tail -n 60 /var/log/webstack/webstack-*.log` |
 
 | `nginx: [emerg] invalid number of arguments in "ssl_certificate"` | 证书没签下来，但主流程没停：`primary=$(https_issue ...)` 的命令替换开了子 shell，`die` 里的 `exit` 只退出子 shell，主流程拿着空字符串继续渲染，443 配置里就出现 `ssl_certificate ;`。空路径还会把 80→443 跳转一起写进去，等于顺手把还能用的 HTTP 站点打挂 | 新版把结果改成全局变量（`HTTPS_PRIMARY` / `HTTPS_CERT`），`die` 能真正终止；渲染前再查一遍证书非空且文件存在。签发失败时**一行配置都不写**，原 HTTP 站点原样可用。重跑只补证书这一步 |
 阶段 0 的只读体检也会报告「软件仓库」这一项，属于**提前告知**：那时不会装任何东西。
@@ -324,7 +346,7 @@ sudo systemctl daemon-reload
 
 | 级别 | 项 |
 |---|---|
-| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-10 又在开发机用 bash 5.3 跑通**全量 `bash -n`**（主入口 + 全部 12 个 lib/tools 脚本）、`--help` / `--list-versions` / `preflight` 实跑，并用离线驱动模拟了 9 组启动流程（阶段 0 阻断与通过、阶段 1 改路径、阶段 2 数据库灰显拒绝 / `7` 解锁 / `u` 撤销 / `c` 清空、阶段 3 返回修改与确认、各阶段 `q`/`n` 取消、`-y` 非交互）与 6 组依赖安装场景（虚拟包名识别、候选包名回落、必需依赖失败中止、可选依赖失败不中止）。**但完整安装流程（编译 Nginx / 装包 / 签发证书）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
+| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-10 又在开发机用 bash 5.3 跑通**全量 `bash -n`**（主入口 + 全部 12 个 lib/tools 脚本）、`--help` / `--list-versions` / `preflight` 实跑；随后在 Debian 13 / bash 5.2 容器（`--network none`）中跑通全部 13 个离线测试脚本（共 353 项断言），并实际走通「快速部署 / 自定义安装 / `--dry-run install --all`」三条向导路径。**但完整安装流程（编译 Nginx / 装包 / 签发证书）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
 | **Mid** | sury / ondrej / remi / repo.mysql.com 的 URL 与包名随发行版变化；脚本逐包探测，缺包告警跳过。MySQL 9.7 仓库在部分发行版尚未提供，建议用 8.4。 |
 | **Mid** | acme.sh tarball 默认拉 GitHub，国内不通时开 `--mirror cn`（Gitee 镜像）或设置 `ACME_TARBALL_URL`；首次签发前确认 DNS 已指向本机、80 端口未被占用。 |
 | **Low** | `--force` 会覆盖无托管标记的用户配置（仍先备份）；`http2 on;` 要求 Nginx ≥ 1.25.1，清单内版本均满足。 |
