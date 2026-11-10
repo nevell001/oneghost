@@ -177,6 +177,28 @@ has_item wipedir && ok '--purge-data：数据目录进入「不可恢复」清�
 printf '%s\n' "${UN_KEEP[@]-}" | grep -q 'webstack_db_credentials\|cred' \
     && ok 'root 密码凭据登记为「保留」' || bad '凭据文件未登记保留'
 
+printf '\n== 2.1) 命令行兼容：--all / --purge-all ==\n'
+
+# 历史用法 `uninstall --all` 只设置 OPT[all]；不读取它就会退回交互向导，
+# 线上表现为「有时候能卸载有时候不能」。
+UN_SCOPES=(); OPT=([all]=1)
+un_init_from_cli
+list_contains "${UN_SCOPES[*]-}" all && ok 'uninstall --all 等价于 --with all' \
+    || bad "uninstall --all 未生效（范围：${UN_SCOPES[*]-空}）"
+
+UN_SCOPES=(); UN_PURGE_ALL=0; UN_PURGE_SITES=0; UN_PURGE_DATA=0
+UN_PURGE_ACME=0; UN_PURGE_BACKUP=0
+OPT=([purge_all]=1)
+un_init_from_cli
+if [[ $UN_PURGE_ALL == 1 && $UN_PURGE_SITES == 1 && $UN_PURGE_DATA == 1 \
+      && $UN_PURGE_ACME == 1 && $UN_PURGE_BACKUP == 1 ]]; then
+    ok '--purge-all 打开全部范围与删除开关'
+else
+    bad "--purge-all 开关不全（all=$UN_PURGE_ALL sites=$UN_PURGE_SITES data=$UN_PURGE_DATA acme=$UN_PURGE_ACME backup=$UN_PURGE_BACKUP）"
+fi
+list_contains "${UN_SCOPES[*]-}" all && ok '--purge-all 范围覆盖 all' || bad '--purge-all 范围不是 all'
+UN_PURGE_ALL=0; UN_PURGE_SITES=0; UN_PURGE_DATA=0; UN_PURGE_ACME=0; UN_PURGE_BACKUP=0
+
 printf '\n== 3) 全流程 dry-run：从 do_uninstall 走到汇总 ==\n'
 
 DRY_RUN=1

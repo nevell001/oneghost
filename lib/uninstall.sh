@@ -23,6 +23,7 @@ UN_PURGE_DATA=0
 UN_KEEP_PKGS=0
 UN_PURGE_ACME=0
 UN_PURGE_BACKUP=0
+UN_PURGE_ALL=0
 UN_SYSD_RELOAD=0
 UN_NGINX_GOING=0
 UN_SITE_DONE=0
@@ -30,6 +31,11 @@ UN_GUARD_MSG=''
 # 单元目录与 cron 目录可覆盖：离线测试指向临时目录，生产保持系统默认
 UN_UNIT_DIR=${UN_UNIT_DIR:-/etc/systemd/system}
 UN_CRON_DIR=${UN_CRON_DIR:-/etc/cron.d}
+# 系统源 / 公钥路径同理：卸载要能还原或删除这些文件
+UN_APT_SOURCES=${UN_APT_SOURCES:-/etc/apt/sources.list}
+UN_APT_SOURCES_D=${UN_APT_SOURCES_D:-/etc/apt/sources.list.d}
+UN_YUM_REPOS_D=${UN_YUM_REPOS_D:-/etc/yum.repos.d}
+UN_PHP_KEYRING=${UN_PHP_KEYRING:-/usr/share/keyrings/debsuryorg-archive-keyring.gpg}
 
 # ---------------------------------------------------------------------------
 # 安全护栏：卸载最容易出的事故是「路径变量被改坏 → 对 / 或 /usr/local 递归删除」
@@ -117,6 +123,31 @@ un_cert_fds() {
         printf '%s ' "${f##*/cert-}"
     done
 }
+un_state_keys() {
+    local f
+    for f in "$STATE_DIR"/state/"$1"*; do
+        [[ -f $f ]] && printf '%s ' "${f##*/}"
+    done
+}
+# 文件是否由系统包管理器拥有：发行版自带的 nginx 二进制不能当成脚本产物删掉
+un_pkg_owns_file() {
+    local p=$1
+    ensure_os
+    case ${PKG_MGR:-} in
+        apt)     dpkg -S "$p" >/dev/null 2>&1 ;;
+        dnf|yum) rpm -qf "$p" >/dev/null 2>&1 ;;
+        *)       return 1 ;;
+    esac
+}
+
+# 镜像加速改写过的系统源原始副本；--purge-all 先还原再删除它们
+un_mirror_orig_files() {
+    local orig
+    for orig in "$UN_APT_SOURCES.webstack-orig" "$UN_APT_SOURCES_D"/*.webstack-orig \
+                "$UN_YUM_REPOS_D"/*.webstack-orig; do
+        [[ -f $orig ]] && printf '%s\n' "$orig"
+    done
+}
 
 # ---------------------------------------------------------------------------
 # 计划：每个 scope 把「要删 / 要留」登记进数组
@@ -150,6 +181,20 @@ un_plan_nginx() {
     if [[ -d $NGINX_PREFIX ]] && [[ -e $NGINX_PREFIX/sbin/nginx || -d $NGINX_PREFIX/conf ]]; then
         un_add dir "$scope" "$NGINX_PREFIX" "源码编译安装目录（$(un_size "$NGINX_PREFIX")，删除前打包）"
     fi
+    for f in $(un_state_keys 'nginx-'); do
+        [[ $f =~ ^nginx-[0-9]+(\.[0-9]+)*$ ]] || continue
+        UN_STATES+=("$f")
+    done
+    # --sbin-path 把二进制装在 $NGINX_BIN（默认 /usr/sbin/nginx），并不在 prefix 下；
+    # 只删 prefix 会留下二进制和状态记录，status 永远显示「Nginx 已安装」。
+    # 老版本安装没有 prefix/状态记录时，用「文件不被任何软件包拥有」兜底识别。
+    if [[ -e $NGINX_BIN || -L $NGINX_BIN ]]; then
+        if pkg_installed nginx || un_pkg_owns_file "$NGINX_BIN"; then
+            un_keep "$NGINX_BIN（由 nginx 软件包提供，保留）"
+        else
+            un_add file "$scope" "$NGINX_BIN" 'Nginx 二进制（源码编译产物）'
+        fi
+    fi
     if pkg_installed nginx; then
         un_keep '本机装有 nginx 软件包（不是本脚本装的），未自动卸载；需要时 dnf remove nginx / apt remove nginx'
     fi
@@ -159,7 +204,18 @@ un_plan_nginx() {
 }
 
 un_plan_php() {
-    local scope=php ver pkgs p
+    local scope=php ver pkgs p f
+    # PHP 的 apt 源属于 php scope（以前错放在 db scope，只卸 PHP 时源文件会残留）
+    f="$UN_APT_SOURCES_D/webstack-php.list"
+    [[ -f $f ]] && is_managed "$f" && un_add file "$scope" "$f" 'PHP 软件仓库定义（脚本托管）'
+    # 公钥只在确认由本脚本导入时删：php_repo_setup 会登记状态，老版本没记录的保留
+    f=$UN_PHP_KEYRING
+    if [[ -f $f ]] && state_has php-sury-keyring; then
+        un_add file "$scope" "$f" 'sury 软件源公钥（本脚本导入）'
+    elif [[ -f $f ]]; then
+        un_keep "$f（sury 公钥，没有本脚本导入记录）：保留，避免破坏你自建的 sury 源"
+    fi
+    UN_STATES+=('php-sury-keyring')
     local vers; vers=$(un_php_versions)
     if [[ -z $vers ]]; then
         un_keep 'PHP-FPM：未检测到安装，跳过'
@@ -192,7 +248,8 @@ un_plan_php() {
                     esac
                     un_keep "PHP ${ver}：没有安装记录，只卸载核心包；扩展包（php*-gd 等）请手工核对"
                 fi
-                un_add pkg "$scope" "$pkgs" "PHP ${ver} 软件包"
+                # 只 stop/remove 会留下 /etc/php/<ver>，status 于是永远显示「PHP-FPM 已安装」
+                un_add purge "$scope" "$pkgs" "PHP ${ver} 软件包（含配置）"
             fi
         else
             un_keep 'PHP 软件包（--keep-packages：只停服务、删托管配置，不动包）'
@@ -213,8 +270,16 @@ un_db_datadir() {
     done
     return 1
 }
+# Debian 上的 MySQL 既可叫 mysql-server 也可叫 mysql-community-server（Oracle 源），
+# 只猜一个名字会在「包未安装，跳过」和实际残留之间反复横跳。
+un_db_pkg_candidates() {
+    case ${OS_FAMILY:-debian} in
+        debian) printf '%s' 'mariadb-server mysql-server mysql-community-server default-mysql-server' ;;
+        *)      printf '%s' 'mariadb-server mysql-server mysql-community-server' ;;
+    esac
+}
 un_plan_db() {
-    local scope=db type='' ver='' f pkg datadir
+    local scope=db type='' ver='' f pkg datadir unit c
     if ! db_installed; then
         un_keep '数据库：未检测到服务端，跳过'
         return 0
@@ -228,29 +293,41 @@ un_plan_db() {
         break
     done
     [[ -z $type ]] && type=$(pkg_installed mariadb-server && printf mariadb || printf mysql)
-    un_add unit "$scope" "$(db_detect_unit)" '停止并禁用数据库服务'
+    unit=$(state_get "db-${type}-unit")
+    [[ -n $unit ]] || unit=$(db_detect_unit 2>/dev/null || printf '')
+    if [[ -n $unit ]]; then
+        un_add unit "$scope" "$unit" '停止并禁用数据库服务'
+    else
+        log_warn '数据库：找不到服务单元（可能已停用或只能手工停止）'
+    fi
 
-    # 仓库文件：只删脚本托管的那份
-    for f in /etc/apt/sources.list.d/webstack-php.list /etc/apt/sources.list.d/mariadb.list \
-             /etc/yum.repos.d/webstack-mysql.repo; do
+    # 仓库文件：webstack-php.list 属于 PHP scope，这里只处理数据库自己的源
+    for f in "$UN_APT_SOURCES_D/mariadb.list" "$UN_YUM_REPOS_D/webstack-mysql.repo"; do
         [[ -f $f ]] && is_managed "$f" && un_add file "$scope" "$f" '脚本托管的软件仓库定义'
     done
 
     if [[ $UN_KEEP_PKGS -eq 0 ]]; then
         pkg=$(state_get "db-${type}-${ver}-pkg")
         if [[ -z $pkg ]]; then
-            case $type in
-                mariadb) pkg='mariadb-server' ;;
-                *)       pkg='mysql-community-server' ;;
-            esac
-            un_keep "数据库：没有安装记录，只尝试卸载 $pkg"
+            for c in $(un_db_pkg_candidates); do
+                pkg_installed "$c" && pkg="$pkg${pkg:+ }$c"
+            done
+            if [[ -z $pkg ]]; then
+                case $type in
+                    mariadb) pkg='mariadb-server' ;;
+                    *)       pkg='mysql-community-server' ;;
+                esac
+                log_info "数据库：没有安装记录，也未探测到已安装的服务端包（仍尝试 $pkg）"
+            else
+                log_info "数据库：没有安装记录，按已安装包探测到：$pkg"
+            fi
         fi
         un_add pkg "$scope" "$pkg" "${type} 服务端软件包"
     else
         un_keep '数据库软件包（--keep-packages：只停服务、删托管配置，不动包）'
     fi
     if [[ -n ${ver:-} ]]; then UN_STATES+=("db-${type}-${ver}"); fi
-    UN_STATES+=('db-root-password')
+    UN_STATES+=("db-${type}-unit" 'db-root-password')
 
     datadir=$(un_db_datadir || printf '')
     if [[ -n ${datadir:-} && -d $datadir ]]; then
@@ -260,7 +337,7 @@ un_plan_db() {
             un_keep "$datadir（数据库数据，$(un_size "$datadir")）：默认保留。确认不再需要时加 --purge-data"
         fi
     fi
-    if [[ -f $(db_cred_file) ]]; then
+    if [[ -f $(db_cred_file) ]] && (( UN_PURGE_ALL == 0 )); then
         un_keep "$(db_cred_file)（root 密码备份）：默认保留，卸载数据库后建议手工删除"
     fi
 }
@@ -358,7 +435,17 @@ un_plan_storage() {
     elif [[ -d $ACME_HOME ]]; then
         un_keep "$ACME_HOME（acme.sh）：保留，其他站点可能还在用"
     fi
-    [[ -d $SRC_CACHE_DIR ]] && un_keep "$SRC_CACHE_DIR（源码缓存）：保留，重装时可复用"
+    if (( UN_PURGE_ALL )); then
+        [[ -d $SRC_CACHE_DIR ]] && un_add wipedir "$scope" "$SRC_CACHE_DIR" '源码下载缓存'
+        [[ -d $STATE_DIR ]] && un_add wipedir "$scope" "$STATE_DIR" '脚本状态目录'
+        [[ -f $(db_cred_file) ]] && un_add file "$scope" "$(db_cred_file)" '数据库 root 密码备份（凭据）'
+        local orig
+        while IFS= read -r orig; do
+            [[ -n $orig ]] && un_add file "$scope" "$orig" '系统软件源原始副本（先恢复再删除）'
+        done < <(un_mirror_orig_files)
+    elif [[ -d $SRC_CACHE_DIR ]]; then
+        un_keep "$SRC_CACHE_DIR（源码缓存）：保留，重装时可复用"
+    fi
 }
 
 # ---------------------------------------------------------------------------
@@ -455,11 +542,11 @@ un_render_plan() {
             esac
         done
     fi
-    if (( $(un_count_kind pkg) > 0 )); then
+    if (( $(un_count_kind pkg) + $(un_count_kind purge) > 0 )); then
         printf '\n  将卸载的软件包：\n' >&2
         for it in "${UN_ITEMS[@]-}"; do
             IFS='|' read -r kind scope path desc <<< "$it"
-            [[ $kind == pkg ]] && printf '    - %s\n             %s\n' "$path" "$desc" >&2
+            [[ $kind == pkg || $kind == purge ]] && printf '    - %s\n             %s\n' "$path" "$desc" >&2
         done
     fi
     if ((${#UN_ACME[@]})); then
@@ -567,7 +654,7 @@ un_stop_unit() {
 }
 
 un_pkg_remove() {
-    local list=$1 desc=$2 pkgs=() avail=() p rc=0
+    local list=$1 desc=$2 verb=${3:-remove} pkgs=() avail=() p rc=0
     local IFS=$' \t\n'
     for p in $list; do
         [[ -z $p ]] && continue
@@ -585,7 +672,10 @@ un_pkg_remove() {
     log_info "卸载软件包：${avail[*]}（$desc）"
     case ${PKG_MGR:-} in
         dnf|yum) _ws_run_capture "${PKG_MGR:-}" remove -y "${avail[@]}" || rc=$? ;;
-        apt)     _ws_run_capture env DEBIAN_FRONTEND=noninteractive apt-get remove -y "${avail[@]}" || rc=$? ;;
+        apt)
+            [[ $verb == purge ]] || verb=remove
+            _ws_run_capture env DEBIAN_FRONTEND=noninteractive apt-get "$verb" -y "${avail[@]}" || rc=$?
+            ;;
         *)       log_warn "未知包管理器（${PKG_MGR:-空}），请手工卸载：${avail[*]}"; return 1 ;;
     esac
     if (( rc != 0 )); then
@@ -605,19 +695,33 @@ _un_kind_label() {
         dir)     printf '打包后删除目录' ;;
         wipedir) printf '直接删除数据目录' ;;
         pkg)     printf '卸载软件包' ;;
+        purge)   printf '卸载软件包并清除配置' ;;
         *)       printf '%s' "$1" ;;
     esac
 }
 
 un_execute() {
     local it kind scope path desc i
-    local -a order=(unit file dir wipedir pkg)
+    # wipedir 放最后：日志/备份/状态目录要留到卸载结束，删早了后续输出没地方落
+    local -a order=(unit file dir pkg purge wipedir)
     local step
 
     # 卸载也可能是几十个文件 / 目录，逐个删完没反馈同样会被当成卡死
     local total=$(( ${#UN_ITEMS[@]} + 2 ))     # 每个条目 1 格 + 状态清理 + 收尾
     ((${#UN_ACME[@]})) && total=$((total + 1))
+    (( UN_PURGE_ALL )) && total=$((total + 1))
     progress_init "$total"
+
+    # 先把镜像加速改写的系统源还原：--purge-all 随后会把 *.webstack-orig 一起删掉，
+    # 顺序反了就没有可还原的原件了
+    if (( UN_PURGE_ALL )); then
+        progress_step '恢复被镜像加速改写的系统软件源'
+        if [[ $DRY_RUN -eq 1 ]]; then
+            log_info '[dry-run] 将还原 *.webstack-orig 并刷新包索引'
+        else
+            mirror_restore_all || log_warn '系统软件源恢复失败，请手工按 *.webstack-orig 还原'
+        fi
+    fi
 
     # 证书续期表先摘掉，否则删除证书后 acme.sh 仍会每天尝试续期并报错
     if ((${#UN_ACME[@]})); then
@@ -645,7 +749,8 @@ un_execute() {
                 file)    un_rm_file "$path" "$desc" ;;
                 dir)     un_rm_dir "$path" "$desc" 1 ;;
                 wipedir) un_rm_dir "$path" "$desc" 0 ;;
-                pkg)     un_pkg_remove "$path" "$desc" ;;
+                pkg)     un_pkg_remove "$path" "$desc" remove ;;
+                purge)   un_pkg_remove "$path" "$desc" purge ;;
             esac
         done
     done
@@ -711,6 +816,14 @@ un_detect_line() {
     printf '  %-10s %s\n' "$label" "$value" >&2
 }
 
+# systemctl is-active 在「未运行」时先打印 inactive 再以非 0 退出，
+# `$(... || printf '?')` 会拼成 "inactive\n?"——必须取输出，不能拿退出码兜底。
+un_unit_state() {
+    local s
+    s=$(systemctl is-active "$1" 2>/dev/null)
+    printf '%s' "${s:-unknown}"
+}
+
 un_inventory() {
     local ver out='' unit
     un_phase 1 '清点本机由脚本安装 / 托管的内容（只读）'
@@ -720,7 +833,7 @@ un_inventory() {
         ver=$(nginx_version_installed || printf '?')
         out="Nginx ${ver}  → $NGINX_BIN"
         [[ -d $NGINX_PREFIX && -x $NGINX_PREFIX/sbin/nginx ]] && out="$out（源码目录 $NGINX_PREFIX）"
-        has_systemd && out="$out  [$(systemctl is-active nginx 2>/dev/null || printf 'inactive')]"
+        has_systemd && out="$out  [$(un_unit_state nginx)]"
     else
         out='未安装'
     fi
@@ -731,7 +844,7 @@ un_inventory() {
     if db_server_present; then
         unit=$(db_detect_unit 2>/dev/null) || unit=''
         if [[ -n $unit ]]; then
-            un_detect_line '数据库' "$unit 运行中=$(systemctl is-active "$unit" 2>/dev/null || printf '?')"
+            un_detect_line '数据库' "$unit 运行中=$(un_unit_state "$unit")"
         else
             un_detect_line '数据库' '已安装服务端（未找到服务单元）'
         fi
@@ -828,6 +941,7 @@ un_wizard_extras() {
 
 un_confirm_text() {
     local danger=''
+    (( UN_PURGE_ALL ))   && printf '本次将彻底清除本脚本安装的全部内容（组件、站点、证书、数据库数据、脚本日志/备份/状态、源码缓存）。'
     (( UN_PURGE_SITES )) && danger="$danger 站点目录"
     (( UN_PURGE_DATA ))  && danger="$danger 数据库数据"
     (( UN_PURGE_BACKUP ))&& danger="$danger 日志与备份"
@@ -843,6 +957,14 @@ un_confirm_text() {
 un_init_from_cli() {
     local raw token
     raw=$(opt components)
+    # 历史用法 `uninstall --all`（不是 --with all）也必须成立：只认 --with 的话
+    # OPT[all] 被静默忽略，卸载会退回交互向导，表现为「有时能卸有时不能」。
+    flag all && raw="${raw:+$raw,}all"
+    if flag purge_all; then
+        [[ -n $raw && $raw != all ]] && die '--purge-all 已包含全部范围，不要再指定 --with'
+        [[ -n $(opt domain) ]] && die '--purge-all 会清除所有站点，不能与 --domain 同用'
+        flag keep_packages && die '--purge-all 会卸载软件包，不能与 --keep-packages 同用'
+    fi
     if [[ -n $raw ]]; then
         local IFS=', '
         for token in $raw; do
@@ -879,6 +1001,16 @@ un_init_from_cli() {
     flag keep_packages && UN_KEEP_PKGS=1
     flag purge_acme    && UN_PURGE_ACME=1
     flag purge_backup  && UN_PURGE_BACKUP=1
+    # 一键清空：全部范围 + 全部 purge 开关（源码缓存与状态目录在 un_plan_storage 里处理）
+    if flag purge_all; then
+        UN_PURGE_ALL=1
+        UN_SCOPES=(all)
+        UN_PURGE_SITES=1
+        UN_PURGE_DATA=1
+        UN_PURGE_ACME=1
+        UN_PURGE_BACKUP=1
+        log_warn '--purge-all：将清除本脚本安装的全部组件、站点、证书、数据与脚本状态（不可恢复）'
+    fi
     return 0
 }
 

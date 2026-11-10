@@ -43,6 +43,7 @@ PKG_MGR=''
 pkg_installed()  { return 1; }
 db_installed()   { return 1; }
 db_detect_unit() { printf 'mariadb'; }
+db_cred_file()   { printf '%s' "$TMP/cred"; }
 php_fpm_unit()   { printf 'php%s-fpm' "$1"; }
 vhost_conf_path() { printf '%s/%s.conf' "$NGINX_VHOST_DIR" "$1"; }
 vhost_file_domain() { printf '%s' "${1//\*/wildcard}"; }
@@ -71,10 +72,15 @@ STATE_DIR="$TMP/state"
 LOG_DIR="$TMP/var/log/webstack"
 BACKUP_ROOT="$TMP/var/backups/webstack"
 SRC_CACHE_DIR="$TMP/cache/src"
+UN_APT_SOURCES="$TMP/etc/apt/sources.list"
+UN_APT_SOURCES_D="$TMP/etc/apt/sources.list.d"
+UN_YUM_REPOS_D="$TMP/etc/yum.repos.d"
+UN_PHP_KEYRING="$TMP/usr/share/keyrings/sury.gpg"
 OS_FAMILY=debian
 
 mkdir -p "$UN_UNIT_DIR" "$UN_CRON_DIR" "$(dirname "$NGINX_CONF")" "$NGINX_VHOST_DIR" \
-         "$NGINX_SNIPPET_DIR" "$STATE_DIR/state" "$WEB_ROOT_BASE" "$SSL_DIR"
+         "$NGINX_SNIPPET_DIR" "$STATE_DIR/state" "$WEB_ROOT_BASE" "$SSL_DIR" \
+         "$UN_APT_SOURCES_D" "$UN_YUM_REPOS_D" "$(dirname "$UN_PHP_KEYRING")"
 
 write_managed() { printf '# Managed by webstack.sh — DO NOT EDIT\n%s\n' "${2:-body}" > "$1"; }
 write_plain()   { printf '%s\n' "${2:-user content}" > "$1"; }
@@ -208,6 +214,73 @@ out=$(un_render_plan 2>&1)
 [[ $out == *'将保留'* ]] && ok '有保留项时打印「将保留」区块' || bad '有保留项却没打印「将保留」'
 [[ $out == *'keep.com'* ]] && ok '保留区块里点名具体路径' || bad '保留区块没列出路径'
 DRY_RUN=0
+
+echo '== 10) Nginx：--sbin-path 落在 prefix 外的二进制也要删 =='
+NGINX_CONF="$TMP/etc/nginx/nginx.conf"
+write_managed "$NGINX_CONF"
+BIN_OUTSIDE="$TMP/usr/sbin/nginx"
+mkdir -p "$(dirname "$BIN_OUTSIDE")" && : > "$BIN_OUTSIDE"
+NGINX_BIN="$BIN_OUTSIDE"
+printf '1.30.6\n' > "$STATE_DIR/state/nginx-1.30.6"
+reset_plan
+un_plan_nginx
+has_item "$BIN_OUTSIDE" && ok 'prefix 外的源码二进制进入删除清单' || bad '源码二进制残留在清单外'
+[[ $(item_kind "$BIN_OUTSIDE") == file ]] && ok '二进制按「文件」处理' || bad '二进制类型不对'
+[[ " ${UN_STATES[*]-} " == *' nginx-1.30.6 '* ]] && ok '清理 nginx 版本状态记录' || bad 'nginx 状态记录没清'
+
+# 发行版包提供的同一个路径不能删
+pkg_installed() { [[ $1 == nginx ]]; }
+reset_plan
+un_plan_nginx
+has_item "$BIN_OUTSIDE" && bad '发行版 nginx 的二进制被误删' || ok '软件包提供的二进制不删'
+kept '由 nginx 软件包提供' && ok '并登记为保留' || bad '缺少保留说明'
+pkg_installed() { return 1; }
+
+echo '== 11) PHP：purge 清配置；托管源/公钥归 php scope =='
+un_php_versions() { printf '8.4'; }
+php_conf_dir() { printf '%s/etc/php/%s/fpm/conf.d' "$TMP" "$1"; }
+php_pool_dir() { printf '%s/etc/php/%s/fpm/pool.d' "$TMP" "$1"; }
+mkdir -p "$(php_conf_dir 8.4)" "$(php_pool_dir 8.4)"
+write_managed "$UN_APT_SOURCES_D/webstack-php.list"
+UN_KEEP_PKGS=0
+reset_plan
+un_plan_php
+[[ $(item_kind "$UN_APT_SOURCES_D/webstack-php.list") == file ]] \
+    && ok '托管 PHP 源文件进入删除清单' || bad 'PHP 源文件没进清单'
+[[ $(item_kind 'php8.4-cli php8.4-fpm php8.4-common php8.4-mysql') == purge ]] \
+    && ok 'PHP 包按 purge 处理（连 /etc/php 一起清）' || bad 'PHP 包没有走 purge'
+kept '没有安装记录' && ok '无安装记录时提示扩展需人工核对' || bad '缺少扩展核对提示'
+: > "$UN_PHP_KEYRING"
+printf '8.4\n' > "$STATE_DIR/state/php-sury-keyring"
+reset_plan
+un_plan_php
+has_item "$UN_PHP_KEYRING" && ok '本脚本导入的 sury 公钥进删除清单' || bad 'sury 公钥没进清单'
+rm -f "$UN_PHP_KEYRING" "$STATE_DIR/state/php-sury-keyring"
+
+echo '== 12) --purge-all：凭据 / 镜像源副本 / 状态 / 源码缓存一起清 =='
+UN_PURGE_ALL=1; UN_PURGE_BACKUP=1; UN_PURGE_ACME=1
+: > "$TMP/cred"
+: > "$UN_APT_SOURCES_D/nginx.webstack-orig"
+mkdir -p "$SRC_CACHE_DIR"
+reset_plan
+un_plan_storage
+has_item "$TMP/cred" && ok '数据库凭据文件进入删除清单' || bad '凭据文件没进清单'
+has_item "$UN_APT_SOURCES_D/nginx.webstack-orig" && ok '系统源原始副本进入删除清单' || bad 'webstack-orig 没进清单'
+has_item "$STATE_DIR" && ok '脚本状态目录进入删除清单' || bad '状态目录没进清单'
+has_item "$SRC_CACHE_DIR" && ok '源码缓存进入删除清单' || bad '源码缓存没进清单'
+UN_PURGE_ALL=0; UN_PURGE_BACKUP=0; UN_PURGE_ACME=0
+
+echo '== 13) 数据库：没有安装记录时按已安装包探测 =='
+db_installed()   { return 0; }
+db_detect_unit() { printf 'mysqld'; }
+pkg_installed()  { [[ $1 == mysql-server ]]; }
+UN_KEEP_PKGS=0
+reset_plan
+un_plan_db
+[[ $(item_kind mysql-server) == pkg ]] && ok '探测到实际安装的 mysql-server' \
+    || bad "清单里没有 mysql-server：$(printf '%s ' "${UN_ITEMS[@]-}")"
+has_item mysql-community-server && bad '仍按猜测的包名登记' || ok '不再盲猜 mysql-community-server'
+pkg_installed()  { return 1; }
 
 echo
 printf '结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"

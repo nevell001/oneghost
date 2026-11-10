@@ -107,6 +107,8 @@ php_repo_setup() {
                     fi
                     gpg --dearmor -o "$keyring" "$tmp" >>"$WS_LOG" 2>&1 \
                         || { rm -f "$tmp" "$keyring"; die 'sury 公钥 dearmor 失败（检查 gnupg）'; }
+                    # 登记来源：卸载只删本脚本导入的公钥，不碰用户自己装的
+                    state_set php-sury-keyring "$keyring"
                     rm -f "$tmp"
                 fi
                 src=/etc/apt/sources.list.d/webstack-php.list
