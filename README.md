@@ -20,6 +20,7 @@
 - **网络环境前置**：阶段 1 最后一项选「国内 / 国际」，决定全部下载与仓库来源；默认关闭镜像，逐 URL 探活择优，失败自动回落官方上游
 - **选项关系校验**：互斥（MariaDB / MySQL）、依赖（站点与 HTTPS 需要 Nginx、泛域名需要 DNS-01）在动系统之前就拦下，向导自动补齐依赖组件并在清单里标注
 - **不覆盖用户配置**：托管标记 + 时间戳备份 + `nginx -t` / `php-fpm -t` 校验通过才 reload + 按阶段回滚
+- **可卸载**：`uninstall` 按组件 / 站点 / 证书分项卸载，只删带托管标记的内容，站点目录与数据库数据默认保留；系统目录有路径护栏，删前打包，支持 `--dry-run` 预演
 - **依赖分级治理**：必需 / 仅编译 Nginx 需要 / 可选三档，装不上时可选项只告警不中止；包名按发行版多候选回落（`pkgconfig → pkgconf-pkg-config`、`pcre2-devel → pcre-devel`），先整批再逐个降级；失败时把 **dnf/apt 的真实报错**回显到终端并给出下一步，而不是只丢一句「退出码 1」
 - **可观测**：全量日志、`status` 只读视图、`--dry-run` 预演、`--debug`
 
@@ -116,6 +117,38 @@ sudo bash webstack.sh https --domain example.com --issue-mode dns \
 sudo bash webstack.sh renew --domain example.com
 sudo bash webstack.sh status
 sudo bash webstack.sh backup
+
+# 卸载（先预演，再动手）
+sudo bash webstack.sh uninstall --with all --dry-run
+sudo bash webstack.sh uninstall --with site --domain old.example.com
+```
+
+## 卸载
+
+`sudo bash webstack.sh uninstall` 不带参数时进入卸载向导（清点 → 选范围 → 复核），也可以用 `--with` 直接指定。**默认只删脚本托管的东西，数据一律不动**：
+
+| 范围 | 会做什么 | 默认保留 |
+|---|---|---|
+| `nginx` | 停并禁用服务、删托管主配置 / systemd 单元 / 轮转规则 / acme 片段、删源码编译目录（先打包） | 无托管标记的配置、发行版的 nginx 包、`/var/log/nginx` |
+| `php` | 停 FPM、删托管 ini 与站点 pool、按安装记录卸载软件包 | 发行版自带 `www.conf`、未记录来源的扩展包 |
+| `db`（含 `mysql`/`mariadb`） | 停服务、删脚本写的仓库文件、卸载服务端包 | **数据目录**（要 `--purge-data`）、`/root/.webstack_db_credentials` |
+| `site` / `--domain` | 删 vhost 与站点独立 pool；连带该站点的证书 | **站点根目录**（要 `--purge-sites`） |
+| `https` | 删证书目录、从 acme.sh 续期表摘除域名；证书全清后移除续期定时器 | acme.sh 本体（要 `--purge-acme`） |
+| `webstack` | 脚本自身的状态记录 | 日志与备份（要 `--purge-backup`） |
+
+安全约束（都有离线测试锁定）：
+
+- 只删首行含 `Managed by webstack.sh` 的配置；没有标记的文件当成你的资产，清单里点名「将保留」；
+- 路径护栏：`/`、`/usr/local`、`/etc/nginx`、`/var/lib` 等目录、含 `..`、相对路径、含空白的路径一律拒绝递归删除；站点根目录等于 `WEB_ROOT_BASE` 或 ACME 目录时拒绝删除；
+- 删配置与编译目录前先打包到 `$BACKUP_ROOT/uninstall-*.tar.gz`，清单里显示体积；
+- 含数据删除时即使加了 `-y` 也要再输入 `yes`（要跳过需同时给 `--force`）；
+- 卸载会清掉对应状态文件，之后重新 `install` 不会误判「已安装」而跳过。
+
+```bash
+sudo bash webstack.sh uninstall --with all --dry-run      # 零风险预演，只看清单
+sudo bash webstack.sh uninstall --with nginx,php,db       # 拆组件，留数据和站点目录
+sudo bash webstack.sh uninstall --with all                # 全拆（数据仍保留）
+sudo bash webstack.sh uninstall --with all --purge-sites --purge-data   # 连数据清空
 ```
 
 ## 交互式向导（不带参数运行）
@@ -194,6 +227,7 @@ lib/
   nginx.sh php.sh db.sh     三个组件的安装与调优
   vhost.sh                  虚拟主机 + 独立 PHP-FPM pool
   https.sh                  证书签发/部署/SSL vhost/续期定时任务
+  uninstall.sh              卸载：路径护栏、托管判定、计划生成、打包备份、按序执行
   notify.sh                 告警推送（12 小时节流）
 tools/
   renew-all.sh              每日续期任务（flock 防并发 + 双层失败判定）
@@ -202,6 +236,7 @@ tests/
   test-db-repo-offline.sh   MySQL 仓库选择/自愈 + nginx 出厂配置 + 模板渲染（23 项断言）
   test-cfg-validate-offline.sh 阶段 1 路径校验：目录填进文件项 / 非 .conf / 交叉冲突 / 手误路径（20 项断言）
   test-nginx-start-order-offline.sh  安装期顺序契约：nginx -t 失败不启动、端口被占不启动、失败必回滚（17 项断言）
+  test-uninstall-plan-offline.sh     卸载护栏：系统目录拒删、无标记不删、数据默认保留、清单去重（37 项断言）
 templates/                  14 个配置模板：nginx 主配置、systemd unit、日志轮转、HTTP/HTTPS vhost、
                             SSL 参数、ACME 片段、FPM pool、PHP ini、DB 调优、续期 service
 ```

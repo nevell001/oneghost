@@ -196,6 +196,8 @@ php_install() {
         for x in "${pkgs[@]}"; do list_contains "${uniq[*]-}" "$x" || uniq+=("$x"); done
         log_info "将安装 ${#uniq[@]} 个 PHP 包：${uniq[*]}"
         pkg_install "${uniq[@]}"
+        # 记下到底装了哪些包：卸载时按这份清单精确反装，不靠猜包名规则
+        state_set "php-${ver}-pkgs" "${uniq[*]}"
         php_fpm_present "$ver" || die "安装后仍未找到 PHP ${ver} FPM 配置目录，请检查 $WS_LOG"
         state_set "$key" "$ver"
     fi

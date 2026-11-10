@@ -867,6 +867,7 @@ interactive_menu() {
     printf '\n===== webstack 交互式安装向导 =====\n' >&2
     menu_note '流程：阶段 0 环境体检（已完成）→ 阶段 1 配置确认 → 阶段 2 组件清单 → 阶段 3 清单复核。'
     menu_note '任意提示处输入 q 或按 Ctrl-C 均可取消；确认清单之前零变更。'
+    menu_note '要卸载已装组件请用独立入口：sudo bash webstack.sh uninstall（默认不删任何数据）'
     choose_global_config          # 阶段 1
     component_catalog             # 阶段 2
     if [[ -z $(opt components) ]]; then

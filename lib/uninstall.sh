@@ -1,0 +1,926 @@
+#!/usr/bin/env bash
+# 卸载：停服务 → 打包备份 → 删除脚本托管的内容 → 卸载软件包
+# ---------------------------------------------------------------------------
+# 卸载是唯一会「删东西」的动作，原则与安装相反——宁少删，不多删：
+#   1) 只删首行带 MANAGED_MARKER 的配置，或状态目录登记过、路径可推导的资源；
+#      没有托管标记的文件一律当成用户资产保留，只在清单里点名；
+#   2) 数据默认全部保留：站点根目录要 --purge-sites、数据库 datadir 要 --purge-data；
+#   3) 日志与备份默认保留（结尾打印路径），--purge-backup 才删；
+#   4) 删配置 / 编译产物前先打包进本次备份目录，并在结尾打印还原命令；
+#   5) 全程可 --dry-run 预演，破坏性操作要求输入 yes。
+# ---------------------------------------------------------------------------
+
+UN_ITEMS=()      # kind|scope|path|desc
+UN_KEEP=()       # 保留项（含原因）
+UN_ACME=()       # 需要从 acme.sh 续期表移除的域名
+UN_CERT_FDS=()   # 本次计划删除证书的站点文件标识
+UN_STATES=()     # 需要清掉的状态键
+UN_FAILED=()     # 执行失败的步骤
+UN_SEEN='|'
+UN_SCOPES=()
+UN_PURGE_SITES=0
+UN_PURGE_DATA=0
+UN_KEEP_PKGS=0
+UN_PURGE_ACME=0
+UN_PURGE_BACKUP=0
+UN_SYSD_RELOAD=0
+UN_NGINX_GOING=0
+UN_SITE_DONE=0
+UN_GUARD_MSG=''
+# 单元目录与 cron 目录可覆盖：离线测试指向临时目录，生产保持系统默认
+UN_UNIT_DIR=${UN_UNIT_DIR:-/etc/systemd/system}
+UN_CRON_DIR=${UN_CRON_DIR:-/etc/cron.d}
+
+# ---------------------------------------------------------------------------
+# 安全护栏：卸载最容易出的事故是「路径变量被改坏 → 对 / 或 /usr/local 递归删除」
+# ---------------------------------------------------------------------------
+UN_FORBIDDEN=(
+    / /bin /boot /dev /etc /home /lib /lib64 /opt /proc /root /run /sbin /srv
+    /sys /tmp /usr /var /data
+    /usr/bin /usr/sbin /usr/lib /usr/lib64 /usr/local /usr/local/bin
+    /usr/local/sbin /usr/local/lib /usr/share /etc/nginx /etc/php /etc/mysql
+    /etc/systemd /etc/logrotate.d /var/lib /var/log /var/cache /var/backups
+)
+un_path_guard() {
+    local p=${1:-} kind=${2:-file} f segs
+    UN_GUARD_MSG=''
+    [[ -n $p && $p == /* ]] || { UN_GUARD_MSG='必须是绝对路径'; return 1; }
+    case $p in
+        *'/../'*|*/..|*'/./'*|*/.|*//*) UN_GUARD_MSG='路径里不能出现 . / .. / 连续斜杠'; return 1 ;;
+        *[[:space:]]*) UN_GUARD_MSG='路径里不能有空白字符'; return 1 ;;
+    esac
+    for f in "${UN_FORBIDDEN[@]}"; do
+        [[ $p == "$f" ]] && { UN_GUARD_MSG="$p 是系统或公共目录，拒绝删除"; return 1; }
+    done
+    segs=$(printf '%s' "${p#/}" | awk -F/ '{print NF}')
+    if [[ $kind != file ]] && (( segs < 2 )); then
+        UN_GUARD_MSG="$p 目录层级过浅（${segs} 级），拒绝递归删除"; return 1
+    fi
+    (( segs >= 2 )) || { UN_GUARD_MSG="路径层级过浅：$p"; return 1; }
+    return 0
+}
+
+un_size() { du -sh -- "$1" 2>/dev/null | awk '{print $1}' || printf '?'; }
+
+un_phase() { printf '\n===== 卸载阶段 %s / 共 3 步：%s =====\n' "$1" "$2" >&2; }
+un_note()  { printf '  %s\n' "$*" >&2; }
+un_section() {
+    printf '\n  --- %s ---\n' "$*" >&2
+    return 0
+}
+
+# 登记一项待删内容；path 不重复（同一文件可能被多个 scope 命中，例如主配置在安装前缀里）
+un_add() {
+    local kind=$1 scope=$2 path=$3 desc=$4
+    [[ -n ${path:-} ]] || return 0
+    [[ $UN_SEEN == *"|$path|"* ]] && return 0
+    UN_SEEN="$UN_SEEN$path|"
+    UN_ITEMS+=("$kind|$scope|$path|$desc")
+}
+un_keep() { UN_KEEP+=("$*"); }
+
+is_managed() { [[ -f ${1:-} ]] && grep -qF "$MANAGED_MARKER" "$1" 2>/dev/null; }
+
+# ---------------------------------------------------------------------------
+# 清点：探测本机由本脚本安装/托管的东西（只读）
+# ---------------------------------------------------------------------------
+un_nginx_versions() {
+    local d f
+    for f in "$STATE_DIR"/state/nginx-*; do
+        [[ -f $f ]] && printf '%s ' "${f##*/nginx-}"
+    done
+}
+un_php_versions() {
+    local d out='' v
+    for d in /etc/php/*/fpm; do
+        [[ -d $d ]] && out="$out $(basename "$(dirname "$d")")"
+    done
+    # RHEL 系（remi）只有一个 /etc/php-fpm.conf，版本只能从二进制问
+    if [[ -z $out && -f /etc/php-fpm.conf ]]; then
+        v=$(php -v 2>/dev/null | head -n1 | grep -oE '^PHP [0-9]+\.[0-9]+' | awk '{print $2}')
+        out="${v:-unknown}"
+    fi
+    printf '%s' "${out# }"
+}
+un_site_fds() {
+    local f
+    for f in "$STATE_DIR"/state/vhost-*-root; do
+        [[ -f $f ]] || continue
+        f=${f##*/vhost-}
+        printf '%s ' "${f%-root}"
+    done
+}
+un_cert_fds() {
+    local f
+    for f in "$STATE_DIR"/state/cert-*; do
+        [[ -f $f ]] || continue
+        printf '%s ' "${f##*/cert-}"
+    done
+}
+
+# ---------------------------------------------------------------------------
+# 计划：每个 scope 把「要删 / 要留」登记进数组
+# ---------------------------------------------------------------------------
+un_plan_nginx() {
+    local scope=nginx unit="$UN_UNIT_DIR/nginx.service" f
+    UN_NGINX_GOING=1
+
+    if [[ -f $unit ]]; then
+        if is_managed "$unit"; then
+            un_add unit "$scope" nginx '停止并禁用 nginx，删除脚本托管的 systemd 单元'
+        else
+            un_keep "$unit（无托管标记：你自己写的 unit，保留；如仍指向 $NGINX_BIN，卸载后它起不来）"
+        fi
+    fi
+    if [[ -f /etc/logrotate.d/webstack-nginx ]]; then
+        un_add file "$scope" /etc/logrotate.d/webstack-nginx '日志轮转规则（脚本托管）'
+    fi
+    if [[ -f $NGINX_CONF ]]; then
+        if is_managed "$NGINX_CONF"; then
+            un_add file "$scope" "$NGINX_CONF" 'Nginx 主配置（脚本托管）'
+        else
+            un_keep "$NGINX_CONF（无托管标记：你改过的配置，保留）"
+        fi
+    fi
+    f="$NGINX_SNIPPET_DIR/acme-challenge.conf"
+    is_managed "$f" && un_add file "$scope" "$f" 'HTTP-01 验证片段（脚本托管）'
+
+    # 源码编译产物：认「prefix 下有 sbin/nginx 或 conf/」这种本脚本的安装布局，
+    # 避免把发行版装在 /usr/sbin/nginx 的实例误判成我们的。
+    if [[ -d $NGINX_PREFIX ]] && [[ -e $NGINX_PREFIX/sbin/nginx || -d $NGINX_PREFIX/conf ]]; then
+        un_add dir "$scope" "$NGINX_PREFIX" "源码编译安装目录（$(un_size "$NGINX_PREFIX")，删除前打包）"
+    fi
+    if pkg_installed nginx; then
+        un_keep '本机装有 nginx 软件包（不是本脚本装的），未自动卸载；需要时 dnf remove nginx / apt remove nginx'
+    fi
+    if [[ -d $NGINX_LOG_DIR ]]; then
+        un_keep "$NGINX_LOG_DIR（Nginx 访问/错误日志，保留；不需要可手工 rm -rf）"
+    fi
+}
+
+un_plan_php() {
+    local scope=php ver pkgs p
+    local vers; vers=$(un_php_versions)
+    if [[ -z $vers ]]; then
+        un_keep 'PHP-FPM：未检测到安装，跳过'
+        return 0
+    fi
+    for ver in $vers; do
+        [[ $ver == '?' || -z $ver ]] && continue
+        un_add unit "$scope" "$(php_fpm_unit "$ver")" "停止并禁用 PHP ${ver} FPM"
+        # 托管 ini 与站点 pool
+        local cdir pdir f
+        cdir=$(php_conf_dir "$ver")
+        pdir=$(php_pool_dir "$ver")
+        for f in "$cdir/99-webstack.ini" "$cdir/10-webstack-opcache.ini"; do
+            is_managed "$f" && un_add file "$scope" "$f" "PHP ${ver} 托管 ini"
+        done
+        for f in "$pdir"/*.conf; do
+            [[ -f $f ]] || continue
+            is_managed "$f" && un_add file "$scope" "$f" "站点 PHP-FPM pool（$(basename "$f")）"
+        done
+        if [[ $UN_KEEP_PKGS -eq 0 ]]; then
+            pkgs=$(state_get "php-${ver}-pkgs")
+            if [[ -z $pkgs && $ver == unknown ]]; then
+                un_keep 'PHP 版本无法识别（找不到 php 二进制且无安装记录）：只停服务、删托管配置，软件包请手工核对'
+            else
+                if [[ -z $pkgs ]]; then
+                    # 没有安装记录时只动核心包，不猜扩展
+                    case ${OS_FAMILY:-debian} in
+                        debian) pkgs="php${ver}-cli php${ver}-fpm php${ver}-common php${ver}-mysql" ;;
+                        *)      pkgs='php-cli php-fpm php-common php-mysqlnd' ;;
+                    esac
+                    un_keep "PHP ${ver}：没有安装记录，只卸载核心包；扩展包（php*-gd 等）请手工核对"
+                fi
+                un_add pkg "$scope" "$pkgs" "PHP ${ver} 软件包"
+            fi
+        else
+            un_keep 'PHP 软件包（--keep-packages：只停服务、删托管配置，不动包）'
+        fi
+        UN_STATES+=("php-${ver}" "php-${ver}-pkgs")
+    done
+}
+
+un_db_datadir() {
+    local d cand
+    for cand in /etc/my.cnf /etc/mysql/my.cnf; do
+        [[ -f $cand ]] || continue
+        d=$(awk -F= '/^[[:space:]]*datadir[[:space:]]*=/{gsub(/[[:space:]]/,"",$2); print $2; exit}' "$cand")
+        [[ -n ${d:-} ]] && { printf '%s' "$d"; return 0; }
+    done
+    for cand in /var/lib/mysql /var/lib/mariadb; do
+        [[ -d $cand ]] && { printf '%s' "$cand"; return 0; }
+    done
+    return 1
+}
+un_plan_db() {
+    local scope=db type='' ver='' f pkg datadir
+    if ! db_installed; then
+        un_keep '数据库：未检测到服务端，跳过'
+        return 0
+    fi
+    # 状态文件形如 db-mysql-8.4 / db-mysql-8.4-pkg，只认前者，别把包名记录当版本
+    for f in "$STATE_DIR"/state/db-mysql-* "$STATE_DIR"/state/db-mariadb-*; do
+        [[ -f $f ]] || continue
+        f=${f##*/db-}
+        [[ $f =~ ^(mysql|mariadb)-([0-9]+\.[0-9]+)$ ]] || continue
+        type=${BASH_REMATCH[1]}; ver=${BASH_REMATCH[2]}
+        break
+    done
+    [[ -z $type ]] && type=$(pkg_installed mariadb-server && printf mariadb || printf mysql)
+    un_add unit "$scope" "$(db_detect_unit)" '停止并禁用数据库服务'
+
+    # 仓库文件：只删脚本托管的那份
+    for f in /etc/apt/sources.list.d/webstack-php.list /etc/apt/sources.list.d/mariadb.list \
+             /etc/yum.repos.d/webstack-mysql.repo; do
+        [[ -f $f ]] && is_managed "$f" && un_add file "$scope" "$f" '脚本托管的软件仓库定义'
+    done
+
+    if [[ $UN_KEEP_PKGS -eq 0 ]]; then
+        pkg=$(state_get "db-${type}-${ver}-pkg")
+        if [[ -z $pkg ]]; then
+            case $type in
+                mariadb) pkg='mariadb-server' ;;
+                *)       pkg='mysql-community-server' ;;
+            esac
+            un_keep "数据库：没有安装记录，只尝试卸载 $pkg"
+        fi
+        un_add pkg "$scope" "$pkg" "${type} 服务端软件包"
+    else
+        un_keep '数据库软件包（--keep-packages：只停服务、删托管配置，不动包）'
+    fi
+    if [[ -n ${ver:-} ]]; then UN_STATES+=("db-${type}-${ver}"); fi
+    UN_STATES+=('db-root-password')
+
+    datadir=$(un_db_datadir || printf '')
+    if [[ -n ${datadir:-} && -d $datadir ]]; then
+        if (( UN_PURGE_DATA )); then
+            un_add wipedir "$scope" "$datadir" "数据库数据目录（$(un_size "$datadir")，不可恢复）"
+        else
+            un_keep "$datadir（数据库数据，$(un_size "$datadir")）：默认保留。确认不再需要时加 --purge-data"
+        fi
+    fi
+    if [[ -f /root/.webstack_db_credentials ]]; then
+        un_keep '/root/.webstack_db_credentials（root 密码备份）：默认保留，卸载数据库后建议手工删除'
+    fi
+}
+
+un_plan_site() {
+    local fd=$1 conf root frag f pdir scope=site
+    conf=$(vhost_conf_path "$fd")
+    [[ -f $conf ]] || return 1
+    UN_SITE_DONE=1
+
+    if is_managed "$conf"; then
+        un_add file "$scope" "$conf" '站点 vhost 配置（脚本托管）'
+    else
+        un_keep "$conf（无托管标记：你改过的站点配置，保留）"
+    fi
+    frag=$(state_get "vhost-${fd}-php")
+    if [[ -n $frag && -f $frag ]] && is_managed "$frag"; then
+        un_add file "$scope" "$frag" 'PHP location 片段（脚本托管）'
+    fi
+    for pdir in /etc/php/*/fpm/pool.d /etc/php-fpm.d; do
+        f="$pdir/${fd}.conf"
+        [[ -f $f ]] && is_managed "$f" && un_add file "$scope" "$f" '站点独立 PHP-FPM pool'
+    done
+
+    root=$(state_get "vhost-${fd}-root")
+    [[ -z $root ]] && root="$WEB_ROOT_BASE/$fd"
+    # 站点根目录必须是「基址下面的具体站点」，不能等于基址本身或 ACME 验证目录：
+    # 状态文件被改坏 / 域名解析异常时，这两个值会让 --purge-sites 一次删掉全部站点。
+    if [[ $root == "$WEB_ROOT_BASE" || $root == "${WEB_ROOT_BASE%/}/" || $root == "$ACME_WEBROOT" ]]; then
+        un_keep "站点 ${fd} 的根目录记录异常（$root）：拒绝删除，请手工核对"
+    elif [[ -d $root ]]; then
+        if (( UN_PURGE_SITES )); then
+            un_add wipedir "$scope" "$root" "站点根目录（$(un_size "$root")，含站点程序与上传文件，不可恢复）"
+        else
+            un_keep "$root（站点目录，$(un_size "$root")）：默认保留。确认不再需要时加 --purge-sites"
+        fi
+    fi
+    # 有站点即有其证书，必须一起清，否则 vhost 里引用的证书文件消失会导致 nginx -t 失败
+    un_plan_https "$fd"
+    return 0
+}
+
+un_plan_https() {
+    local fd=$1 dir domain
+    dir="$SSL_DIR/$fd"
+    domain=$(state_get "cert-${fd}")
+    [[ -n $domain || -d $dir ]] || return 0
+    if [[ -d $dir ]]; then
+        un_add dir https "$dir" '已部署证书与私钥（删除前打包）'
+    fi
+    if [[ -n $domain ]]; then
+        UN_ACME+=("$domain")
+        UN_CERT_FDS+=("$fd")
+    fi
+    UN_STATES+=("cert-${fd}-primary" "cert-${fd}-expiry" "cert-${fd}-mode" "cert-${fd}" \
+                "cert-${fd}-cert" "cert-${fd}-key" "cert-${fd}-domain")
+    return 0
+}
+
+# 没有任何证书剩下之后，续期定时器就成了空转，一并清掉。
+# 判据：状态目录里登记的证书，减去本次计划要删的那些，如果还有剩余就保留。
+un_plan_renew_schedule() {
+    local f fd left=0
+    for f in "$STATE_DIR"/state/cert-*; do
+        [[ -f $f ]] || continue
+        fd=${f##*/cert-}; fd=${fd%-primary}; fd=${fd%-expiry}; fd=${fd%-mode}
+        fd=${fd%-cert}; fd=${fd%-key}; fd=${fd%-domain}
+        list_contains "${UN_CERT_FDS[*]-}" "$fd" && continue
+        left=1
+        break
+    done
+    if (( left == 1 )); then
+        un_keep '证书自动续期定时器：仍有其他证书需要续期，保留'
+        return 0
+    fi
+    if [[ -f $UN_UNIT_DIR/webstack-renew.timer || -f $UN_UNIT_DIR/webstack-renew.service \
+       || -f $UN_CRON_DIR/webstack-renew ]]; then
+        un_add unit https webstack-renew '停止并删除证书自动续期定时器（已无证书需要续期）'
+        UN_STATES+=('renew-last-run')
+    fi
+    return 0
+}
+
+un_plan_storage() {
+    local scope=webstack
+    if (( UN_PURGE_BACKUP )); then
+        [[ -d $LOG_DIR ]] && un_add wipedir "$scope" "$LOG_DIR" '脚本日志目录'
+        [[ -d $BACKUP_ROOT ]] && un_add wipedir "$scope" "$BACKUP_ROOT" '配置备份目录（含本次卸载前的备份）'
+    else
+        [[ -d $LOG_DIR ]] && un_keep "$LOG_DIR（脚本日志）：保留，排查问题用"
+        [[ -d $BACKUP_ROOT ]] && un_keep "$BACKUP_ROOT（配置备份，含本次卸载前的备份）：保留"
+    fi
+    if (( UN_PURGE_ACME )) && [[ -d $ACME_HOME ]]; then
+        un_add dir "$scope" "$ACME_HOME" 'acme.sh 与全部账目/renewal 配置（删除前打包）'
+    elif [[ -d $ACME_HOME ]]; then
+        un_keep "$ACME_HOME（acme.sh）：保留，其他站点可能还在用"
+    fi
+    [[ -d $SRC_CACHE_DIR ]] && un_keep "$SRC_CACHE_DIR（源码缓存）：保留，重装时可复用"
+}
+
+# ---------------------------------------------------------------------------
+# 计划入口：把 scope 列表展开成具体条目
+# ---------------------------------------------------------------------------
+un_plan_build() {
+    local fd domains
+    UN_ITEMS=(); UN_KEEP=(); UN_ACME=(); UN_STATES=(); UN_CERT_FDS=(); UN_SEEN='|'
+
+    if list_contains "${UN_SCOPES[*]-}" all; then
+        UN_SCOPES=(nginx php db site https webstack)
+    fi
+    # 只给了 --domain 没给 --with：按「卸这个站点」处理
+    if ((${#UN_SCOPES[@]} == 0)) && [[ -n $(opt domain) ]]; then
+        UN_SCOPES=(site)
+    fi
+
+    list_contains "${UN_SCOPES[*]-}" nginx && un_plan_nginx
+    list_contains "${UN_SCOPES[*]-}" php   && un_plan_php
+    list_contains "${UN_SCOPES[*]-}" db    && un_plan_db
+
+    domains=$(opt domain)
+    if [[ -n $domains ]]; then
+        local IFS=','
+        for fd in $domains; do
+            fd=$(printf '%s' "$fd" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+            [[ -z $fd ]] && continue
+            un_plan_site "$(vhost_file_domain "$fd")" \
+                || log_warn "站点配置不存在，跳过：$fd（$NGINX_VHOST_DIR）"
+        done
+        IFS=$' \t\n'
+    elif list_contains "${UN_SCOPES[*]-}" site; then
+        for fd in $(un_site_fds); do un_plan_site "$fd" || true; done
+        # 兜底：状态目录里没有记录、但 vhost 目录里确实有托管配置的站点
+        # （老版本脚本或手工删过 state 的情况），也要能被卸掉。
+        local known; known=" $(un_site_fds) "
+        for fd in "$NGINX_VHOST_DIR"/*.conf; do
+            [[ -f $fd ]] || continue
+            fd=${fd##*/}; fd=${fd%.conf}
+            [[ $known == *" $fd "* ]] && continue
+            is_managed "$(vhost_conf_path "$fd")" || continue
+            un_plan_site "$fd" || true
+        done
+    elif list_contains "${UN_SCOPES[*]-}" https; then
+        for fd in $(un_cert_fds); do un_plan_https "$fd"; done
+    fi
+
+    list_contains "${UN_SCOPES[*]-}" https && un_plan_renew_schedule
+    list_contains "${UN_SCOPES[*]-}" webstack && un_plan_storage
+    return 0
+}
+
+un_count_kind() {
+    local want=$1 it n=0
+    for it in "${UN_ITEMS[@]-}"; do [[ ${it%%|*} == "$want" ]] && n=$((n + 1)); done
+    printf '%s' "$n"
+}
+
+un_extra_summary() {
+    local out=''
+    (( UN_PURGE_SITES )) && out="$out 删站点目录"
+    (( UN_PURGE_DATA ))  && out="$out 删数据库数据"
+    (( UN_KEEP_PKGS ))   && out="$out 保留软件包"
+    (( UN_PURGE_ACME ))  && out="$out 删 acme.sh"
+    (( UN_PURGE_BACKUP ))&& out="$out 删日志与备份"
+    printf '%s' "${out:-（无附加动作）}"
+}
+
+# ---------------------------------------------------------------------------
+# 清单展示
+# ---------------------------------------------------------------------------
+un_render_plan() {
+    local it kind scope path desc
+    printf '\n========== 卸载清单 ==========\n' >&2
+    printf '  范围      : %s\n' "${UN_SCOPES[*]-（未选择）}" >&2
+    printf '  附加      : %s\n' "$(un_extra_summary)" >&2
+    [[ $DRY_RUN -eq 1 ]] && printf '  模式      : dry-run（只打印，不执行任何删除）\n' >&2
+
+    if (( $(un_count_kind unit) > 0 )); then
+        printf '\n  将停止并禁用的服务：\n' >&2
+        for it in "${UN_ITEMS[@]-}"; do
+            IFS='|' read -r kind scope path desc <<< "$it"
+            [[ $kind == unit ]] && printf '    - %-20s %s\n' "$path" "$desc" >&2
+        done
+    fi
+    if (( $(un_count_kind file) + $(un_count_kind dir) + $(un_count_kind wipedir) > 0 )); then
+        printf '\n  将删除的文件与目录：\n' >&2
+        for it in "${UN_ITEMS[@]-}"; do
+            IFS='|' read -r kind scope path desc <<< "$it"
+            case $kind in
+                file)    printf '    - [配置] %s\n             %s\n' "$path" "$desc" >&2 ;;
+                dir)     printf '    - [目录] %s\n             %s\n' "$path" "$desc" >&2 ;;
+                wipedir) printf '    - [数据] %s\n             %s\n' "$path" "$desc" >&2 ;;
+            esac
+        done
+    fi
+    if (( $(un_count_kind pkg) > 0 )); then
+        printf '\n  将卸载的软件包：\n' >&2
+        for it in "${UN_ITEMS[@]-}"; do
+            IFS='|' read -r kind scope path desc <<< "$it"
+            [[ $kind == pkg ]] && printf '    - %s\n             %s\n' "$path" "$desc" >&2
+        done
+    fi
+    if ((${#UN_ACME[@]})); then
+        printf '\n  将从 acme.sh 续期表中移除：\n' >&2
+        printf '    - %s\n' "${UN_ACME[*]}" >&2
+    fi
+    if ((${#UN_KEEP[@]})); then
+        printf '\n  将保留（不会删除）：\n' >&2
+        local k
+        for k in "${UN_KEEP[@]}"; do printf '    * %s\n' "$k" >&2; done
+    fi
+    if ((${#UN_ITEMS[@]} == 0)); then
+        printf '\n  没有可删除的内容（未检测到脚本托管的东西，或用 --with 指定的范围不存在）。\n' >&2
+    fi
+    printf '==============================\n\n' >&2
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# 执行
+# ---------------------------------------------------------------------------
+un_archive() {
+    local p=$1 out base
+    base=$(printf '%s' "${p#/}" | tr '/' '_')
+    out="$WS_BACKUP_DIR/uninstall-${base}.tar.gz"
+    mkdir -p "$WS_BACKUP_DIR" 2>/dev/null || return 1
+    if tar czf "$out" -C "$(dirname "$p")" "$(basename "$p")" >>"${WS_LOG:-/dev/null}" 2>&1; then
+        printf '%s' "$out"
+        return 0
+    fi
+    return 1
+}
+
+un_rm_file() {
+    local p=$1 desc=$2 bak
+    if [[ $DRY_RUN -eq 1 ]]; then
+        log_info "[dry-run] 将删除文件：$p（$desc）"
+        return 0
+    fi
+    [[ -e $p || -L $p ]] || return 0
+    if bak=$(backup_path "$p" 2>/dev/null); then
+        log_debug "已备份：$p → $bak"
+    else
+        log_warn "备份失败，仍继续删除：$p"
+    fi
+    if rm -f -- "$p"; then
+        log_info "已删除：$p（$desc）"
+    else
+        log_error "删除失败：$p"
+        UN_FAILED+=("$p")
+    fi
+    return 0
+}
+
+un_rm_dir() {
+    local p=$1 desc=$2 archive=1 tar_out
+    [[ -e $p ]] || return 0
+    if ! un_path_guard "$p" dir; then
+        log_error "拒绝删除 $p：$UN_GUARD_MSG"
+        UN_FAILED+=("$p")
+        return 0
+    fi
+    if [[ $DRY_RUN -eq 1 ]]; then
+        log_info "[dry-run] 将删除目录：$p（$desc）"
+        return 0
+    fi
+    if (( archive )) && [[ -n ${WS_BACKUP_DIR:-} ]]; then
+        if tar_out=$(un_archive "$p"); then
+            log_info "已打包备份：$tar_out"
+        else
+            log_warn "打包备份失败，仍继续删除：$p（如需保留请立刻 Ctrl-C）"
+        fi
+    fi
+    if rm -rf -- "$p"; then
+        log_info "已删除：$p（$desc）"
+    else
+        log_error "删除失败：$p"
+        UN_FAILED+=("$p")
+    fi
+    return 0
+}
+
+un_stop_unit() {
+    local base=$1 f
+    log_step "停止并禁用服务：$base"
+    if [[ $DRY_RUN -eq 1 ]]; then log_info "[dry-run] 跳过 systemctl"; return 0; fi
+    if has_systemd; then
+        run_nofail systemctl stop "$base" || log_debug "stop $base 失败（可能本就未运行）"
+        run_nofail systemctl stop "$base.timer" || true
+        run_nofail systemctl disable "$base" || true
+        run_nofail systemctl disable "$base.timer" || true
+        UN_SYSD_RELOAD=1
+    else
+        run_nofail service "$base" stop || true
+    fi
+    for f in "$UN_UNIT_DIR/$base.service" "$UN_UNIT_DIR/$base.timer"; do
+        [[ -f $f ]] || continue
+        if is_managed "$f"; then
+            un_rm_file "$f" 'systemd 单元（脚本托管）'
+        else
+            un_keep "$f（无托管标记，保留）"
+        fi
+    done
+    return 0
+}
+
+un_pkg_remove() {
+    local list=$1 desc=$2 pkgs=() avail=() p rc=0
+    local IFS=$' \t\n'
+    for p in $list; do
+        [[ -z $p ]] && continue
+        pkgs+=("$p")
+        pkg_installed "$p" && avail+=("$p")
+    done
+    if ((${#avail[@]} == 0)); then
+        log_info "软件包未安装，跳过：$desc"
+        return 0
+    fi
+    if [[ $DRY_RUN -eq 1 ]]; then
+        log_info "[dry-run] 将卸载：${avail[*]}（$desc）"
+        return 0
+    fi
+    log_info "卸载软件包：${avail[*]}（$desc）"
+    case ${PKG_MGR:-} in
+        dnf|yum) _ws_run_capture "$PKG_MGR" remove -y "${avail[@]}" || rc=$? ;;
+        apt)     _ws_run_capture env DEBIAN_FRONTEND=noninteractive apt-get remove -y "${avail[@]}" || rc=$? ;;
+        *)       log_warn "未知包管理器（${PKG_MGR:-空}），请手工卸载：${avail[*]}"; return 1 ;;
+    esac
+    if (( rc != 0 )); then
+        log_error "卸载软件包失败（退出码 $rc）：${avail[*]}"
+        ws_show_cmd_tail
+        log_error "常见原因：有别的包依赖它（先处理依赖）、或包名已变（dnf list installed | grep -i ${avail[0]}）"
+        UN_FAILED+=("pkg:${avail[*]}")
+        return 1
+    fi
+    return 0
+}
+
+un_execute() {
+    local it kind scope path desc i
+    local -a order=(unit file dir wipedir pkg)
+    local step
+
+    # 证书续期表先摘掉，否则删除证书后 acme.sh 仍会每天尝试续期并报错
+    if ((${#UN_ACME[@]})); then
+        log_step '从 acme.sh 续期表中移除域名'
+        for path in "${UN_ACME[@]}"; do
+            [[ -x $ACME_HOME/acme.sh ]] || { log_warn "未找到 $ACME_HOME/acme.sh，跳过续期表清理"; break; }
+            if [[ $DRY_RUN -eq 1 ]]; then
+                log_info "[dry-run] acme.sh --remove -d $path"
+                continue
+            fi
+            run_nofail "$ACME_HOME/acme.sh" --remove -d "$path" || \
+                log_warn "acme.sh --remove -d $path 失败（可忽略：证书目录删掉后它也不会再续）"
+            log_info "已从续期表移除：$path"
+        done
+    fi
+
+    for step in "${order[@]}"; do
+        ((${#UN_ITEMS[@]})) || break
+        for it in "${UN_ITEMS[@]-}"; do
+            IFS='|' read -r kind scope path desc <<< "$it"
+            [[ $kind == "$step" ]] || continue
+            case $step in
+                unit)    un_stop_unit "$path" ;;
+                file)    un_rm_file "$path" "$desc" ;;
+                dir)     un_rm_dir "$path" "$desc" 1 ;;
+                wipedir) un_rm_dir "$path" "$desc" 0 ;;
+                pkg)     un_pkg_remove "$path" "$desc" ;;
+            esac
+        done
+    done
+
+    # 清掉状态记录：不清的话下次 install 会以为组件还在，跳过安装
+    if ((${#UN_STATES[@]})); then
+        for path in "${UN_STATES[@]}"; do
+            local f="$STATE_DIR/state/$(state_key "$path")"
+            [[ -f $f ]] || continue
+            if [[ $DRY_RUN -eq 1 ]]; then log_info "[dry-run] 将清理状态：$f"; continue; fi
+            rm -f -- "$f" && log_debug "已清理状态：$path"
+        done
+    fi
+
+    if (( UN_SYSD_RELOAD )) && [[ $DRY_RUN -eq 0 ]] && has_systemd; then
+        run_nofail systemctl daemon-reload || true
+        log_info '已重新加载 systemd 单元'
+    fi
+
+    # 站点被删但 nginx 还在：必须 reload，否则内存里仍按旧配置把请求打到已删除的目录
+    if (( UN_SITE_DONE )) && (( UN_NGINX_GOING == 0 )) && [[ $DRY_RUN -eq 0 ]] \
+       && [[ -x $NGINX_BIN ]] && has_systemd && systemctl is-active --quiet nginx 2>/dev/null; then
+        if nginx_test; then
+            nginx_reload && log_info 'Nginx 已按新配置 reload'
+        else
+            log_error 'nginx -t 未通过（很可能还有别的站点引用了已删除的资源）'
+            nginx_test_report
+        fi
+    fi
+    return 0
+}
+
+un_summary() {
+    local n i
+    n=0
+    printf '\n===== 卸载结果 =====\n' >&2
+    printf '  已处理条目：%d\n' "$((${#UN_ITEMS[@]}))" >&2
+    printf '  日志      ：%s\n' "${WS_LOG:-未初始化}" >&2
+    if (( UN_PURGE_BACKUP == 0 )) && (( DRY_RUN == 0 )); then
+        printf '  备份      ：%s（本次删除前的配置备份已在此）\n' "${WS_BACKUP_DIR:-}" >&2
+    fi
+    if ((${#UN_FAILED[@]})); then
+        printf '\n  [WARN] 以下步骤未成功，请手工处理：\n' >&2
+        for i in "${UN_FAILED[@]}"; do printf '    - %s\n' "$i" >&2; done
+        n=1
+    fi
+    if ((${#UN_ACME[@]})) && (( UN_PURGE_ACME == 0 )) && [[ -d ${ACME_HOME:-} ]]; then
+        printf '\n  acme.sh 仍在 %s；如不再需要任何证书：sudo %s/acme.sh --uninstall\n' \
+            "$ACME_HOME" "$ACME_HOME" >&2
+    fi
+    printf '====================\n' >&2
+    return $n
+}
+
+# ---------------------------------------------------------------------------
+# 交互式卸载向导（阶段 U1 清点 → U2 选范围 → U3 复核）
+# ---------------------------------------------------------------------------
+un_detect_line() {
+    local label=$1 value=$2
+    printf '  %-10s %s\n' "$label" "$value" >&2
+}
+
+un_inventory() {
+    local ver out=''
+    un_phase 1 '清点本机由脚本安装 / 托管的内容（只读）'
+    un_note '本阶段只读：不停止服务、不删除文件、不修改任何配置。'
+
+    if [[ -x $NGINX_BIN ]]; then
+        ver=$(nginx_version_installed || printf '?')
+        out="Nginx ${ver}  → $NGINX_BIN"
+        [[ -d $NGINX_PREFIX && -x $NGINX_PREFIX/sbin/nginx ]] && out="$out（源码目录 $NGINX_PREFIX）"
+        has_systemd && out="$out  [$(systemctl is-active nginx 2>/dev/null || printf 'inactive')]"
+    else
+        out='未安装'
+    fi
+    un_detect_line 'Nginx' "$out"
+
+    out=$(un_php_versions)
+    un_detect_line 'PHP' "${out:-未安装}"
+    if db_installed; then
+        un_detect_line '数据库' "$(db_detect_unit) 运行中=$(systemctl is-active "$(db_detect_unit)" 2>/dev/null || printf '?')"
+    else
+        un_detect_line '数据库' '未安装'
+    fi
+    local sites='' fd
+    for fd in $(un_site_fds); do sites="$sites ${fd}"; done
+    un_detect_line '站点' "${sites:-（无）}"
+    local certs=''
+    for fd in $(un_cert_fds); do certs="$certs ${fd}"; done
+    un_detect_line '证书' "${certs:-（无）}"
+    un_detect_line '存储' "日志 ${LOG_DIR:-?}  备份 ${BACKUP_ROOT:-?}"
+    return 0
+}
+
+un_toggle_scope() {
+    local s=$1 out=() x found=0
+    for x in "${UN_SCOPES[@]-}"; do
+        [[ -z $x ]] && continue
+        if [[ $x == "$s" ]]; then found=1; else out+=("$x"); fi
+    done
+    if (( found )); then
+        UN_SCOPES=("${out[@]-}")
+        log_info "已取消：$s"
+    else
+        UN_SCOPES+=("$s")
+        log_info "已选中：$s"
+    fi
+    # 空数组在 set -u 下会塌成 ['']
+    if ((${#UN_SCOPES[@]} == 1)) && [[ -z ${UN_SCOPES[0]:-} ]]; then UN_SCOPES=(); fi
+}
+
+un_scope_state() {
+    local s=$1
+    list_contains "${UN_SCOPES[*]-}" "$s" && printf active || printf normal
+}
+
+un_wizard_scopes() {
+    local ans key
+    un_phase 2 '选择要卸载的内容'
+    un_note '再按一次同样的数字可以取消该项。数据（站点目录 / 数据库）默认不动，见 p。'
+    while :; do
+        printf '\n' >&2
+        menu_item 1 'Nginx（服务 + 托管配置 + 编译产物）' "$(un_scope_state nginx)"
+        menu_item 2 'PHP-FPM（服务 + 托管 ini / pool + 软件包）' "$(un_scope_state php)"
+        menu_item 3 '数据库（服务 + 仓库文件 + 软件包；数据默认保留）' "$(un_scope_state db)"
+        menu_item 4 '全部站点（vhost + pool + 对应证书）' "$(un_scope_state site)"
+        menu_item 5 '仅证书与自动续期' "$(un_scope_state https)"
+        menu_item p "附加选项：$(un_extra_summary)"
+        menu_note 'd) 完成选择，生成卸载清单'
+        menu_note 'q) 取消并退出（零变更）'
+        ans=$(menu_pick '输入序号选择 / p 附加选项 / d 完成' d '1 2 3 4 5 p d q')
+        case $ans in
+            1) un_toggle_scope nginx ;;
+            2) un_toggle_scope php ;;
+            3) un_toggle_scope db ;;
+            4) un_toggle_scope site ;;
+            5) un_toggle_scope https ;;
+            p) un_wizard_extras ;;
+            d)
+                if ((${#UN_SCOPES[@]} == 0)); then
+                    log_warn '还没有选中任何内容：请先输入 1-5 选择，或输入 q 取消'
+                    continue
+                fi
+                return 0 ;;
+            q) ws_cancel ;;
+        esac
+    done
+}
+
+un_wizard_extras() {
+    local ans
+    menu_sub '附加选项（默认全部为「不删数据、不动包」）'
+    menu_item 1 "删除站点根目录？当前：$([[ $UN_PURGE_SITES == 1 ]] && printf '是' || printf '否')"
+    menu_item 2 "删除数据库数据目录？当前：$([[ $UN_PURGE_DATA == 1 ]] && printf '是' || printf '否')"
+    menu_item 3 "保留软件包（只停服务删配置）？当前：$([[ $UN_KEEP_PKGS == 1 ]] && printf '是' || printf '否')"
+    menu_item 4 "删除日志与备份目录？当前：$([[ $UN_PURGE_BACKUP == 1 ]] && printf '是' || printf '否')"
+    menu_item 5 "删除 acme.sh 本体？当前：$([[ $UN_PURGE_ACME == 1 ]] && printf '是' || printf '否')"
+    menu_note 'b) 返回上一层'
+    ans=$(menu_pick '选择要切换的项 / b 返回' b '1 2 3 4 5 b')
+    case $ans in
+        1) UN_PURGE_SITES=$((1 - UN_PURGE_SITES)) ;;
+        2) UN_PURGE_DATA=$((1 - UN_PURGE_DATA)) ;;
+        3) UN_KEEP_PKGS=$((1 - UN_KEEP_PKGS)) ;;
+        4) UN_PURGE_BACKUP=$((1 - UN_PURGE_BACKUP)) ;;
+        5) UN_PURGE_ACME=$((1 - UN_PURGE_ACME)) ;;
+        b) return 0 ;;
+    esac
+    [[ $UN_PURGE_DATA == 1 && $UN_KEEP_PKGS == 1 ]] && \
+        log_warn '已选「删数据库数据」但又「保留软件包」：数据删除后包还在，重装即可重新初始化'
+    return 0
+}
+
+un_confirm_text() {
+    local danger=''
+    (( UN_PURGE_SITES )) && danger="$danger 站点目录"
+    (( UN_PURGE_DATA ))  && danger="$danger 数据库数据"
+    (( UN_PURGE_BACKUP ))&& danger="$danger 日志与备份"
+    if [[ -n $danger ]]; then
+        printf '本次包含不可恢复的删除（%s）。' "${danger# }"
+    fi
+    printf '确认执行卸载？输入 yes 继续，其他任意键取消'
+}
+
+# ---------------------------------------------------------------------------
+# 命令行入口
+# ---------------------------------------------------------------------------
+un_init_from_cli() {
+    local raw token
+    raw=$(opt components)
+    if [[ -n $raw ]]; then
+        local IFS=', '
+        for token in $raw; do
+            token=$(printf '%s' "$token" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+            case $token in
+                ''|none) ;;
+                nginx|php|mysql|mariadb) UN_SCOPES+=("$token") ;;
+                db)     UN_SCOPES+=(db) ;;
+                site|vhost|sites) UN_SCOPES+=(site) ;;
+                https|cert|certs) UN_SCOPES+=(https) ;;
+                all)    UN_SCOPES+=(all) ;;
+                stack|webstack) UN_SCOPES+=(webstack) ;;
+                *) die "未知卸载范围：$token（可用：nginx php mysql mariadb site https all webstack）" ;;
+            esac
+        done
+        IFS=$' \t\n'
+    fi
+    # mysql / mariadb 都归到数据库这一个 scope
+    if list_contains "${UN_SCOPES[*]-}" mysql || list_contains "${UN_SCOPES[*]-}" mariadb; then
+        UN_SCOPES+=(db)
+    fi
+    # 去掉重复与「mysql/mariadb 已并入 db」的冗余项，清单里只显示 db
+    local clean=() x
+    for x in "${UN_SCOPES[@]-}"; do
+        [[ -z $x ]] && continue
+        [[ $x == mysql || $x == mariadb ]] && continue
+        list_contains "${clean[*]-}" "$x" && continue
+        clean+=("$x")
+    done
+    UN_SCOPES=("${clean[@]-}")
+    if ((${#UN_SCOPES[@]} == 1)) && [[ -z ${UN_SCOPES[0]:-} ]]; then UN_SCOPES=(); fi
+    flag purge_sites   && UN_PURGE_SITES=1
+    flag purge_data    && UN_PURGE_DATA=1
+    flag keep_packages && UN_KEEP_PKGS=1
+    flag purge_acme    && UN_PURGE_ACME=1
+    flag purge_backup  && UN_PURGE_BACKUP=1
+    return 0
+}
+
+un_validate() {
+    local s
+    for s in "${UN_SCOPES[@]-}"; do
+        [[ $s == db ]] || continue
+        (( UN_PURGE_DATA )) && ! db_installed && \
+            log_warn '指定了 --purge-data，但本机没检测到数据库实例'
+    done
+    if (( UN_PURGE_DATA )) && ! list_contains "${UN_SCOPES[*]-}" db \
+       && ! list_contains "${UN_SCOPES[*]-}" all; then
+        die '--purge-data 必须配合数据库范围：--with db（或 --with all）'
+    fi
+    if (( UN_PURGE_SITES )) && ! list_contains "${UN_SCOPES[*]-}" site \
+       && ! list_contains "${UN_SCOPES[*]-}" all; then
+        die '--purge-sites 必须配合站点范围：--with site（或 --with all）'
+    fi
+    return 0
+}
+
+un_ask_confirm() {
+    local ans
+    # dry-run 只读，不需要确认
+    [[ $DRY_RUN -eq 1 ]] && return 0
+    if (( ASSUME_YES )) && (( UN_PURGE_SITES == 0 && UN_PURGE_DATA == 0 && UN_PURGE_BACKUP == 0 )); then
+        return 0
+    fi
+    if (( FORCE )) && (( ASSUME_YES )); then
+        log_warn '--force --yes：跳过卸载确认（不可恢复的删除将直接执行）'
+        return 0
+    fi
+    if (( ASSUME_YES )); then
+        log_warn '-y 不足以跳过包含数据删除的卸载确认：请追加 --force，或去掉 -y 手工确认'
+    fi
+    read -r -p "$(un_confirm_text) " ans || true
+    case ${ans,,} in
+        yes|y) return 0 ;;
+        *) log_info '已取消卸载，未做任何删除'; ws_cancel ;;
+    esac
+}
+
+do_uninstall() {
+    un_init_from_cli
+    if ((${#UN_SCOPES[@]} == 0)); then
+        un_inventory
+        if (( ASSUME_YES )); then
+            die 'uninstall 需要指定范围：--with nginx,php,mysql,site,https,all（或加 --domain 只卸某个站点）'
+        fi
+        un_wizard_scopes
+    fi
+    un_validate
+    un_plan_build
+
+    if ((${#UN_ITEMS[@]} == 0)); then
+        un_render_plan
+        log_info '没有需要删除的内容，未做任何变更'
+        return 0
+    fi
+
+    un_phase 3 '卸载清单复核'
+    un_note '标注「[数据]」的项删了不可恢复；[配置] 与 [目录] 会先备份到备份目录。'
+    un_render_plan
+    un_ask_confirm
+
+    log_step '开始卸载'
+    un_execute
+    un_summary
+    return 0
+}

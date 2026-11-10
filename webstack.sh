@@ -11,6 +11,8 @@
 #   sudo bash webstack.sh vhost --domain example.com --php-version 8.4
 #   sudo bash webstack.sh https --domain example.com --email a@b.com
 #   sudo bash webstack.sh renew --domain example.com ; sudo bash webstack.sh status
+#   sudo bash webstack.sh uninstall --with all --dry-run     # 卸载预演（零变更）
+#   sudo bash webstack.sh uninstall --with nginx,php         # 只拆组件，数据与站点目录保留
 # ---------------------------------------------------------------------------
 # 安全约定（重复执行时）：
 #   * 已安装且版本匹配的组件跳过安装；用户配置一律不覆盖，只备份 + 留 .dist 参考；
@@ -73,6 +75,7 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + 站�
   vhost           仅创建/更新站点与虚拟主机（不安装软件）
   https           仅给已有站点启用 HTTPS、申请并部署证书、装自动续期
   renew           手动续期证书（不传 --domain 则续期全部）
+  uninstall       卸载：不带参数进入卸载向导；带 --with 直接指定范围（默认不删任何数据）
   status          查看组件版本、服务状态、站点与证书到期日（只读）
   backup          仅备份现有配置，不做任何变更
   check           仅做系统前提 / 权限 / 依赖检测
@@ -146,6 +149,24 @@ HTTPS 选项:
   --force-renew       忽略到期判断，强制续签
   --https             在 install 流程末尾顺带启用 HTTPS
 
+卸载选项（只能删「脚本托管」的东西；数据默认一律保留）:
+  uninstall --with nginx,php,db,site,https,all,webstack
+                     要卸载的范围。db 自动识别 MariaDB / MySQL；all = 全选；
+                     webstack = 脚本自身的日志/备份/状态目录（一般放最后）
+  --domain NAME      只卸这个站点（可逗号分隔多个）；站点对应的证书会一并移除，
+                     否则 vhost 里引用的证书文件消失会导致 nginx -t 失败
+  --purge-sites      连站点根目录一起删（含站点程序与上传文件，不可恢复）
+  --purge-data       连数据库数据目录一起删（datadir，不可恢复）
+  --keep-packages    只停服务、删托管配置，不卸载软件包
+  --purge-acme       连 acme.sh 本体与全部账户/续期配置一起删
+  --purge-backup     连脚本日志目录与备份目录一起删（备份里有本次卸载前的配置）
+  安全约定：
+    * 只删首行含 "Managed by webstack.sh" 的配置；没有标记的文件视为你的资产，保留并在清单里点名；
+    * 站点目录 / 数据库数据 / 日志 / 备份 / 源码缓存 默认全部保留，需上面的开关显式要求；
+    * 删配置与编译产物前先打包到备份目录，清单里会显示体积与还原路径；
+    * 含数据删除时即使加了 -y 也要再输入 yes（要跳过需同时给 --force）；
+    * 先 --dry-run 看清单是零风险的：sudo bash webstack.sh uninstall --with all --dry-run
+
 选项逻辑关系（冲突会在动系统之前报错，依赖会在向导里自动补齐并在清单里标注）:
   互斥  mariadb 与 mysql 只能二选一（共用 3306 端口与数据目录；向导里选一个，另一个灰显）
   互斥  --no-php 与 --php-pool yes 不能同时给
@@ -180,6 +201,18 @@ HTTPS 选项:
   # 探测镜像可达性（只读） / 恢复被替换过的系统源
   sudo bash webstack.sh mirror --mirror-check
   sudo bash webstack.sh mirror --mirror-restore
+
+  # 卸载：先预演（只打印清单，不删任何东西）
+  sudo bash webstack.sh uninstall --with all --dry-run
+
+  # 只卸某个站点（含其证书、独立 pool），站点目录保留
+  sudo bash webstack.sh uninstall --with site --domain old.example.com
+
+  # 整个 LNMP 拆掉，但保留数据库数据与站点目录（可原地重装）
+  sudo bash webstack.sh uninstall --with nginx,php,db
+
+  # 连数据一起清空（要求现场输入 yes）
+  sudo bash webstack.sh uninstall --with all --purge-sites --purge-data
 EOF
 }
 
@@ -213,7 +246,7 @@ while (($#)); do
         --mirror-os-repos)  OPT[mirror_os_repos]=${2:-yes}; shift 2 ;;
         --mirror-check)     OPT[mirror_check]=1; shift ;;
         --mirror-restore)   OPT[mirror_restore]=1; shift ;;
-        install|vhost|https|renew|status|backup|check|mirror|menu|preflight)
+        install|vhost|https|renew|status|backup|check|mirror|menu|preflight|uninstall)
                           ACTION=$1; shift ;;
         --with|--components) OPT[components]=${2:-}; shift 2 ;;
         --nginx-version)  OPT[nginx_version]=${2:-}; shift 2 ;;
@@ -235,6 +268,11 @@ while (($#)); do
         --https)          OPT[https]=1; shift ;;
         --no-php)         OPT[no_php]=1; shift ;;
         --all)            OPT[all]=1; shift ;;
+        --purge-sites)    OPT[purge_sites]=1; shift ;;
+        --purge-data)     OPT[purge_data]=1; shift ;;
+        --keep-packages)  OPT[keep_packages]=1; shift ;;
+        --purge-acme)     OPT[purge_acme]=1; shift ;;
+        --purge-backup)   OPT[purge_backup]=1; shift ;;
         --*)              printf '未知选项：%s\n' "$1" >&2; usage; exit 2 ;;
         *)                printf '未知参数：%s\n' "$1" >&2; usage; exit 2 ;;
     esac
@@ -382,7 +420,7 @@ fi
 [[ -n $(opt mirror_os_repos) ]] && MIRROR_OS_REPOS=$(opt mirror_os_repos)
 
 # 加载功能模块（顶层仅定义函数，无副作用）
-for m in notify nginx php db vhost https; do
+for m in notify nginx php db vhost https uninstall; do
     [[ -f "$WS_LIB_DIR/$m.sh" ]] || die "缺少模块：$WS_LIB_DIR/$m.sh"
     # shellcheck disable=SC1091
     . "$WS_LIB_DIR/$m.sh" || die "加载模块失败：$m.sh"
@@ -789,6 +827,8 @@ case $ACTION in
     menu)
         interactive_menu
         do_install ;;
+    uninstall)
+        do_uninstall ;;
     install)
         do_install ;;
     *)

@@ -368,6 +368,8 @@ db_install() {
 
     db_installed || die "${type} 安装后仍找不到客户端，请检查 $WS_LOG"
     state_set "db-${type}-${ver}" "$ver"
+    # 记录实际装上的服务端包名：卸载时按记录反装，兼容各发行版不同的包名
+    state_set "db-${type}-${ver}-pkg" "$pkg"
 
     db_configure "$type"
     db_secure_new "$type"
