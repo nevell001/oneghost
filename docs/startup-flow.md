@@ -332,14 +332,15 @@ y 确认安装 / e 返回阶段 2 修改 / n 或 q 取消 [n]
 
 | 级别 | 显示 | 说明 |
 |---|---|---|
-| 阶段级 | `[3/7] ██████████░░░░░░░░░░░░  43%  组件：MySQL 8.4（仓库安装 + 初始化）（上一步 1m12s）` | 总格数在确认清单后算好：依赖准备 1 格 + 每个组件 1 格 + 站点 / 证书各 1 格；括号里是上一步耗时，慢在下载还是慢在编译一眼可见 |
+| 阶段级 | `[3/7] ██████░░░░░░░░░░░░░░  32%  组件：MySQL 8.4（仓库安装 + 初始化）（上一步 1m12s）` | 总格数在确认清单后算好：依赖准备 1 格 + 每个组件 1 格 + 站点 / 证书各 1 格。**百分比只算已完成的阶段**，进入第 N 步不会直接跳到 N/N；阶段内再由下面的真实工作量继续推；运行中封顶 99%，收尾才显示 100%。括号里是上一步耗时，慢在下载还是慢在编译一眼可见 |
 | 下载心跳 | `  ⋯ 下载 Nginx  ██████████░░░░░░  52%  1.2MB/2.3MB  310KB/s  · 4s` | 直接数 `.part` 文件的真实字节；总大小取远端 `Content-Length`，取不到时退化为「已下载 1.2MB」 |
-| 装包心跳 | `  ⋯ 安装 3 个依赖包  ██████░░░░░░░░░░░░  2/3 个包  · 1m08s`（apt 另加 `已下载 48MB`） | 每秒用 `dpkg-query` / `rpm -q` 数已装数量；apt 同时看 `archives/partial` 增量，能区分「在下包」与「在跑 postinst」 |
-| 编译 / 签发心跳 | `  ⋯ Nginx make -j8  2m41s  最后输出：objs/ngx_modules.o` | 显示命令日志末行（截断 72 字符），能看出卡在 configure、make 还是 acme.sh 的哪一步验证 |
+| 装包心跳 | `  ⋯ 安装 4 个包  ███████░░░░░░░░░░░░░  66%  2/4 个包 · 下载 2/4  · 1m08s` | 装包清单取自 `apt-get -s install` 的 `Inst` 行（真实待装总数，不含推荐包），下载总数取 `--print-uris` 的 URI 行数、已完成数取输出里的 `Get:` 行数；每秒用 `dpkg-query` / `rpm -q` 数已装数量。apt 按「下载 60% + 安装 40%」加权，能区分「在下包」与「在跑 postinst」 |
+| 编译 / 签发心跳 | `  ⋯ Nginx make -j8  ██████████████░░░░░░  78%  24/31 个目标  · 2m41s  最后输出：objs/ngx_modules.o` | 编译按 `src/**/*.c` 总数与 `objs/**/*.o` 完成数推进；同时显示命令日志末行（截断 72 字符），能看出卡在 configure、make 还是 acme.sh 的哪一步验证 |
 | 普通心跳 | `  ⋯ 运行中 1m20s（dnf install -y mysql-community-server）` | 没有专门进度来源的命令，至少证明进程还活着 |
 | 收尾 | `[done] ██████████████████████  100%  7 个阶段全部完成，总用时 6m42s` | 明确「不是卡住，是自己跑完了」，并给出总耗时 |
 
 心跳每秒刷新一次（命令结束立即清除该行并清空进度来源，避免下一条命令显示上一条的旧数据）。
+外层条在当前阶段内按真实工作量插值：`已完成阶段基准 + 本阶段跨度 × 阶段内完成度`，例如 4 个阶段里第 3 步下载到一半 → `50% + 25% × 50% ≈ 62%`，而不是一进入第 3 步就报 75%。
 
 约束：
 
@@ -390,6 +391,21 @@ y 确认安装 / e 返回阶段 2 修改 / n 或 q 取消 [n]
 - 源码缓存目录挂载了 `noexec`，configure 的测试程序无法执行。
 
 同时 `configure` 显式使用 `cc`，没有 `cc` 别名时回落到 `gcc`，避免仅因编译器入口名不同而白跑一轮。
+
+## 执行期：装数据库前先停旧进程
+
+`dpkg` 解包 MariaDB / MySQL 时，`preinst` 会尝试停掉已有实例；如果旧实例是手工启动的、
+或者服务单元名对不上（`Failed to stop mysql.service: Unit mysql.service not loaded`），
+`preinst` 直接以 `exitcode 5` 失败，整个安装中止 —— 2026-11-10 线上复现的正是这一幕。
+
+因此服务端包装包之前固定先做一次「停库」：
+
+1. 用 `ps -eo pid=,comm=` 找 `mysqld` / `mariadbd` / `mysqld_safe` / `mariadbd-safe`；没有就直接继续。
+2. 有 systemd 时对存在的 `mariadb` / `mysql` 单元 `systemctl stop`，否则 `service … stop`；最多等 10 秒。
+3. 服务停了但进程还在，再用 `mysqladmin --protocol=socket shutdown` 优雅关闭，最多等 15 秒。
+4. 仍然停不掉就点名 PID，给出手工命令（`systemctl stop` / `mysqladmin shutdown` / `kill`）并中止，
+   打印「未做任何安装变更」；**不会** `kill -9`，也不会带着运行中的实例硬解包。
+5. 成功停止只动进程，不碰数据目录；后续安装照常进行。
 
 ## 执行期：root 密码怎么设（三条策略 + 强制回读验证）
 
@@ -580,11 +596,11 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - `bash webstack.sh preflight` 在 Windows 开发机上按预期阻断（缺 `/etc/os-release` 与包管理器），退出码 3，输出原因/影响/建议。
 - 离线驱动模拟合规 Debian 12 / x86_64 主机，覆盖：阶段 0 阻断（i686 → 不进入阶段 1）、完整全套选择、数据库灰显拒绝 + `7` 解锁改选、`u` 撤销 / `c` 清空、阶段 1 逐项改路径、`q`/`n` 取消（各阶段均零安装）、阶段 3 `e` 返回修改后重新出清单、`-y` 非交互默认组合。
 - 依赖层用桩程序模拟 RHEL（`dnf` + `rpm`）验证（`tests/test-deps-offline.sh`，22 项断言）：`pkgconfig` 经 `--whatprovides` 判为已装、`pcre2-devel` 缺失自动回落 `pcre-devel`、必需依赖失败带真实输出中止（exit 1）、可选依赖失败仅 WARN（exit 0）、`pkg_install` 严格失败回显报错；逗号分隔的组件清单（向导写入的 `OPT[components]` 与 `--with nginx,php`）同样会触发编译档，装齐 `pcre-devel` / `zlib-devel` / `ssl-devel`。
-- MySQL/MariaDB 仓库层（`tests/test-db-repo-offline.sh`，31 项断言）：镜像有目录但缺该版本 repodata → 回落官方；脚本托管文件指向旧版本 → 备份重写；用户自建 repo → 不覆盖且 `DB_REPO_SOURCE` 标记为用户自建；MariaDB 新版 `dlm.mariadb.com/repo/mariadb-server/<ver>/repo/<dist>` 与两种旧写法都改写成 `<mirror>/<ver>/<dist>` 且带托管标记；官方仓库不支持当前发行版时点名版本并列出本系统可用版本与 apt 候选；出厂 `nginx.conf`（与 `.default` 一致）→ 走替换分支；vhost 模板按自定义片段目录渲染且无残留占位符。
+- MySQL/MariaDB 仓库层（`tests/test-db-repo-offline.sh`，32 项断言）：镜像有目录但缺该版本 repodata → 回落官方；脚本托管文件指向旧版本 → 备份重写；用户自建 repo → 不覆盖且 `DB_REPO_SOURCE` 标记为用户自建；MariaDB 新版 `dlm.mariadb.com/repo/mariadb-server/<ver>/repo/<dist>` 与两种旧写法都改写成 `<mirror>/<ver>/<dist>` 且带托管标记；官方仓库不支持当前发行版时点名版本并列出本系统可用版本与 apt 候选；出厂 `nginx.conf`（与 `.default` 一致）→ 走替换分支；vhost 模板按自定义片段目录渲染且无残留占位符。
 - 阶段 1 路径校验（`tests/test-cfg-validate-offline.sh`，20 项断言）：目录填进「文件」项被拒、非 `.conf` 被拒、主配置放在安装前缀根下 / 与站点目录同目录被判冲突、两个配置项同值被判冲突、`/usr/localcal` 这类手误被识别为可疑、`conf`/`conf.d` 不误报。
 - 安装期顺序契约（`tests/test-nginx-start-order-offline.sh`，17 项断言）：`nginx -t` 失败 → 不起服务 + 回滚 + 打印真实报错；端口被外部进程占用 → 不起服务 + 回滚；端口被本脚本 nginx 占用（重启场景）→ 正常启动；启动失败 → 打印诊断 + 回滚。
 - 卸载层（`tests/test-uninstall-plan-offline.sh`，37 项断言）：`/`、`/usr/local`、`/etc/nginx`、`/var/lib`、含 `..`、相对路径、带空格路径全部拒绝；托管配置删 / 无标记配置留；站点目录默认保留、`--purge-sites` 才删、记录异常（等于基址）拒绝删；证书目录 + acme 续期表同步摘除；仍有其他证书时保留续期定时器、全清后移除；同一路径被多 scope 命中只登记一次。
-- 数据库单元层（`tests/test-db-unit-offline.sh`，50 项断言）：`text_has` 在长文本里不被 SIGPIPE 误判；单元探测按安装类型排候选（mysql → `mysqld`/`mysql`/`mariadb`）、只有 mariadb 时才回落 mariadb、什么都没有时不再硬编码成 mariadb；`systemctl` 输出里能定位 `mysqld.service`；凭据读取；重入时已有密码能登录则保持不变、失效时才重新生成并记 STATUS；`enable → 等就绪（60s）→ 设密码` 的顺序；单元缺失时点名候选并中止、不去 enable 猜出来的单元；进度条格数 / 百分比 / 时长格式化 / 无总格数时退化 / 上一步耗时 / 下载进度（百分比 + 字节 + 速度、无总大小时只报已下载）/ 装包进度按已装数量推进 / 编译日志末行 / 命令结束后清空实时进度来源。
+- 数据库单元层（`tests/test-db-unit-offline.sh`，66 项断言）：`text_has` 在长文本里不被 SIGPIPE 误判；单元探测按安装类型排候选（mysql → `mysqld`/`mysql`/`mariadb`）、只有 mariadb 时才回落 mariadb、什么都没有时不再硬编码成 mariadb；`systemctl` 输出里能定位 `mysqld.service`；凭据读取；重入时已有密码能登录则保持不变、失效时才重新生成并记 STATUS；`enable → 等就绪（60s）→ 设密码` 的顺序；单元缺失时点名候选并中止、不去 enable 猜出来的单元；进度条格数 / 百分比 / 时长格式化 / 无总格数时退化 / 上一步耗时 / 下载进度（百分比 + 字节 + 速度、无总大小时只报已下载）/ 装包进度按已装数量推进 / apt 真实待装清单与待下包数 / 外层条按下载字节与编译目标数插值且封顶 99% / 编译日志末行 / 命令结束后清空实时进度来源；安装前识别并停止残留 `mysqld` / `mariadbd`，停不掉时点名 PID 中止且不改系统。
 - root 密码层（`tests/test-db-root-password-offline.sh`，60 项断言）：SQL 转义（单引号 / 反斜杠 / 混合）、随机密码长度与字符集、手动密码门槛（空 / 7 位 / 含换行）、auto/manual/config 三种策略落法、清单只显示位数不回显明文、密码来源三层优先、三条改密策略各自生效、兜底只对新装实例开放且临时配置必删、全失败返回 1 不 die、计划阶段拦下空值/过短、收尾结论两种状态、密码不写进日志、dry-run 不落盘。
 - 密码策略层（`tests/test-db-password-policy-offline.sh`，34 项断言）：按 `policy/length/mixed/number/special` 逐条判定并给出具体理由（纯数字点出缺小写/大写/特殊字符，长度不够点出位数）；生成器连抽 100 次全部满足 STRONG/length=12 且不含需转义字符；读策略的三种通道（socket / 临时密码 / 无组件视为放行）；对齐三分支（合规不动 / 凭据里能登录就沿用 / 都没有才换新的）；端到端复现线上那一幕（8 位纯数字 + MEDIUM 策略）最终改密成功且凭据记录 NOTE；合规密码不被替换；重跑不轮换；失败时文案点名 ERROR 1819；门槛默认拒绝弱密码、`--allow-weak-db-password` 才放行。
 - 证书失败路径（`tests/test-https-fail-offline.sh`，23 项断言）：签发成功经 `HTTPS_PRIMARY` 返回、www 解析不到时剔除 www、签发/部署失败退出码为 1（`die` 不再被 `$( )` 吞掉）、主域名为空提前拦截、证书为空或文件不存在时拒绝渲染且不落盘、源码层不含 `$(https_issue ...)`、全链路上 CA 失败时原 HTTP vhost 字节级不变且不生成任何 443 配置、进度条超预算不撑大总数。
@@ -595,4 +611,4 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 编译失败反馈与链接探测（`tests/test-nginx-configure-fail-offline.sh`，19 项断言）：configure 失败回显真实报错、`objs/autoconf.err`（含 `ld: cannot find -lpcre2-8`）、常见原因与「真实输出」标题，不再只说「详见日志」；完整输出仍进日志；make 失败同样回显；链接探测在库链接失败时判为不可用并保留编译器报错，无编译器时返回「退回看头文件」。
 - 真实编译成功路径：Debian 13 arm64 容器内用新包装跑通 Nginx 1.28.3 `configure → make -j2 → make install`，产物 `nginx -v` 正常。
 - deb822 仓库识别：在 Debian 13 容器内运行 `bash webstack.sh preflight`，`repo_count=2`（系统默认 `*.sources` 被正确统计，不再误报「未检测到启用的软件仓库」）。
-- 2026-11-10 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通全部 13 个离线测试脚本、共 382 项断言；`--dry-run install --all --domain example.com --email … --https` 全流程 RC=0，快速部署与自定义安装的脚本化输入均走到阶段 3 并正常确认。
+- 2026-11-10 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通全部 13 个离线测试脚本、共 399 项断言；`--dry-run install --all --domain example.com --email … --https` 全流程 RC=0，快速部署与自定义安装的脚本化输入均走到阶段 3 并正常确认。

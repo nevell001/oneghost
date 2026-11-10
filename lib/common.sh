@@ -172,7 +172,9 @@ text_has_i() {
 # 编译 Nginx、装 MySQL、签证书这些步骤动辄几分钟，中间一行输出都没有，用户会
 # 以为脚本卡死。这里给两级反馈：
 #   1) progress_step "标题" —— [3/7] ███████░░░░░ 43% 标题
-#   2) run 包装的命令超过 5 秒 —— 原地刷新「运行中 1m20s（dnf install …）」
+#      百分比 = 已经真正完成的阶段，进入最后一步也不会先显示 100%。
+#   2) 命令运行期间 —— 同一行原地刷新真实进度（下载字节 / 装包数量 / 编译目标），
+#      进度条按阶段内实际完成度推进，而不是按阶段序号一格一格跳。
 # 只在 stderr 是终端时显示进度条与心跳；重定向到文件时只写日志，不污染输出。
 WS_TASK_TOTAL=0
 WS_TASK_IDX=0
@@ -182,17 +184,27 @@ WS_PROGRESS_BAR=0
 WS_TICKER_ON=0
 WS_TICKER_PID=''
 WS_TICK_SHOWN=0
+# 当前阶段在整个进度条里的区间：进入时从 base 开始，真正做完才到 base+span
+WS_STAGE_LABEL=''
+WS_STAGE_BASE=0
+WS_STAGE_SPAN=0
 # 心跳里可以显示的真实进度来源（由调用方在命令前设置）：
 #   file —— 正在写入的下载文件（配合 WS_LIVE_TOTAL 显示百分比 / 速度）
-#   pkgs —— 正在安装的包清单（按已装数量推进，apt 另显示已下载字节）
-#   tail —— 命令日志末尾一行（configure / make 这类持续输出的命令）
+#   pkgs —— 正在安装的包清单（apt 另给出待下包数 WS_LIVE_DL_TOTAL）
+#   make —— 编译产物 .o / 源文件 .c 的真实比例
+#   tail —— 命令日志末尾一行（configure / 这类持续输出的命令）
 #   ''   —— 只有「运行中 Xs」
 WS_LIVE_KIND=''
 WS_LIVE_FILE=''
 WS_LIVE_TOTAL=0
 WS_LIVE_PKGS=()
+WS_LIVE_DL_TOTAL=0
 WS_LIVE_TAIL_FILE=''
 WS_LIVE_LABEL=''
+# 无总量可算的阶段（configure / 编译安装）用显式阶段值推进，0-99
+WS_LIVE_SUB=0
+WS_LIVE_MAKE_SRC=''
+WS_LIVE_MAKE_OBJ=''
 
 progress_supported() {
     (( ${WS_NO_PROGRESS:-0} == 1 )) && return 1
@@ -235,6 +247,10 @@ progress_init() {
     WS_TASK_IDX=0
     WS_TASK_START=$SECONDS
     WS_TASK_LAST=$SECONDS
+    WS_STAGE_LABEL=''
+    WS_STAGE_BASE=0
+    WS_STAGE_SPAN=0
+    WS_LIVE_SUB=0
     if progress_supported; then
         WS_PROGRESS_BAR=1; WS_TICKER_ON=1
     else
@@ -251,21 +267,30 @@ progress_step() {
         prev="（上一步 $(ws_human_time $(( now - WS_TASK_LAST )))）"
     fi
     WS_TASK_LAST=$now
+    # 进入这一步时，只有前面的阶段真正完成了；这里显示的是「已完成工作量」。
+    # 曾经按 WS_TASK_IDX 算，进入第 4 个组件就直接 100%，组件还没装就宣告完成。
+    WS_STAGE_BASE=$(( WS_TASK_IDX * 100 / WS_TASK_TOTAL ))
     WS_TASK_IDX=$(( WS_TASK_IDX + 1 ))
     # 步骤数超预算说明调用方算漏了（曾经把站点/证书各算两次，进度条一路 [7/7] [8/8] 往上爬）。
-    # 这里钉死总数、封顶 100%，只在日志里留痕，终端不给用户看这种内部错乱。
+    # 这里钉死总数，只在日志里留痕，终端不给用户看这种内部错乱。
     if (( WS_TASK_IDX > WS_TASK_TOTAL )); then
         [[ -n ${WS_LOG:-} ]] && printf '[%s] [WARN ] 步骤数超出预估总数（%d > %d）：%s\n' \
             "$(date '+%Y-%m-%d %H:%M:%S')" "$WS_TASK_IDX" "$WS_TASK_TOTAL" "$label" >> "$WS_LOG" 2>/dev/null
         WS_TASK_IDX=$WS_TASK_TOTAL
     fi
-    pct=$(( WS_TASK_IDX * 100 / WS_TASK_TOTAL ))
+    WS_STAGE_SPAN=$(( WS_TASK_IDX * 100 / WS_TASK_TOTAL - WS_STAGE_BASE ))
+    (( WS_STAGE_SPAN < 0 )) && WS_STAGE_SPAN=0
+    WS_STAGE_LABEL=$label
+    WS_LIVE_SUB=0
+    # 阶段没做完最多给到 99%，100% 只留给 progress_finish
+    pct=$WS_STAGE_BASE
+    (( pct > 99 )) && pct=99
     [[ -n ${WS_LOG:-} ]] && printf '[%s] [STEP ] (%d/%d %d%%) %s\n' \
         "$(date '+%Y-%m-%d %H:%M:%S')" "$WS_TASK_IDX" "$WS_TASK_TOTAL" "$pct" "$label" >> "$WS_LOG" 2>/dev/null
     [[ ${WS_QUIET:-0} -eq 1 ]] && return 0
     if (( WS_PROGRESS_BAR )); then
         printf '\033[34m[%d/%d]\033[0m %s \033[36m%3d%%\033[0m  %s\033[90m%s\033[0m\n' \
-            "$WS_TASK_IDX" "$WS_TASK_TOTAL" "$(_ws_bar "$WS_TASK_IDX" "$WS_TASK_TOTAL")" \
+            "$WS_TASK_IDX" "$WS_TASK_TOTAL" "$(_ws_bar "$pct" 100)" \
             "$pct" "$label" "$prev" >&2
     else
         printf '[%d/%d %3d%%] %s%s\n' "$WS_TASK_IDX" "$WS_TASK_TOTAL" "$pct" "$label" "$prev" >&2
@@ -305,19 +330,69 @@ _ws_live_pkgs() {
     WS_LIVE_TOTAL=${#WS_LIVE_PKGS[@]}
 }
 
+# apt 的真实工作量：解完依赖后到底要装哪些包、其中多少需要下载。
+# 这两次模拟只读索引、不安装；且只在终端显示进度时跑，非终端保持原路径，
+# 不给 CI / 脚本化调用增加额外耗时。
+_ws_apt_prepare() {
+    local out uris
+    if [[ ${PKG_MGR:-} != apt ]] || ! progress_supported; then
+        _ws_live_pkgs "$@"
+        WS_LIVE_DL_TOTAL=0
+        return 0
+    fi
+    out=$(apt-get -s -y --no-install-recommends install "$@" 2>/dev/null) || out=''
+    WS_LIVE_PKGS=()
+    while read -r tag name _; do
+        [[ $tag == Inst && -n ${name:-} ]] || continue
+        WS_LIVE_PKGS+=("${name%%:*}")
+    done <<< "$out"
+    if (( ${#WS_LIVE_PKGS[@]} == 0 )); then
+        # 模拟失败（索引缺失等）时退回逐包探测，至少还能显示安装阶段
+        _ws_live_pkgs "$@"
+        WS_LIVE_DL_TOTAL=0
+        return 0
+    fi
+    WS_LIVE_TOTAL=${#WS_LIVE_PKGS[@]}
+    uris=$(apt-get --print-uris -y --no-install-recommends install "$@" 2>/dev/null) || uris=''
+    WS_LIVE_DL_TOTAL=$(grep -c "^'" <<< "$uris" 2>/dev/null || true)
+    [[ ${WS_LIVE_DL_TOTAL:-} =~ ^[0-9]+$ ]] || WS_LIVE_DL_TOTAL=0
+    return 0
+}
+
 # 清掉本次命令的实时进度来源，避免下一次心跳显示上一次的旧数据
 _ws_live_reset() {
     WS_LIVE_KIND=''
     WS_LIVE_FILE=''
     WS_LIVE_TOTAL=0
     WS_LIVE_PKGS=()
+    WS_LIVE_DL_TOTAL=0
     WS_LIVE_TAIL_FILE=''
     WS_LIVE_LABEL=''
+    WS_LIVE_SUB=0
+    WS_LIVE_MAKE_SRC=''
+    WS_LIVE_MAKE_OBJ=''
 }
 
-# 心跳正文：把「真实在做什么」画成一行。dur=已用秒数，spd=本秒新增字节
+# 已装上的包数：apt 用一次 dpkg-query 批量问，避免几十个包每秒 fork 几十次
+_ws_pkgs_done() {
+    local n=0 p
+    if [[ ${PKG_MGR:-} == apt && ${#WS_LIVE_PKGS[@]} -gt 0 ]]; then
+        n=$(dpkg-query -W -f='${Status}\n' "${WS_LIVE_PKGS[@]}" 2>/dev/null \
+            | grep -c 'install ok installed' || true)
+        if [[ ${n:-} =~ ^[0-9]+$ ]]; then printf '%s' "$n"; return 0; fi
+    fi
+    for p in "${WS_LIVE_PKGS[@]-}"; do
+        [[ -n $p ]] || continue
+        _ws_pkg_installed_quiet "$p" && n=$(( n + 1 ))
+    done
+    printf '%s' "$n"
+}
+
+# 心跳正文：把「真实在做什么」画成一行，同时推进外层进度条。
+# sub = 当前阶段内的真实完成度（0-99），由下载字节 / 包数 / 编译目标数换算。
 _ws_live_render() {
-    local dur=$1 spd=${2:-0} label=${3:-} body='' bytes=0 total=0 pct=0 done=0 p cache last=''
+    local dur=$1 spd=${2:-0} label=${3:-} body='' bytes=0 total=0 pct=0 done=0 last=''
+    local sub=0 overall=0 dl=0 dlt=0 dlf=100 instf=0 srcs=0 objs=0
     case ${WS_LIVE_KIND:-} in
         file)
             if [[ -n ${WS_LIVE_FILE:-} && -f ${WS_LIVE_FILE:-} ]]; then
@@ -328,7 +403,8 @@ _ws_live_render() {
             [[ ${total:-} =~ ^[0-9]+$ ]] || total=0
             if (( total > 0 )); then
                 pct=$(( bytes * 100 / total )); (( pct > 100 )) && pct=100
-                body="$(_ws_bar "$bytes" "$total" 18)  ${pct}%  $(ws_human_bytes "$bytes")/$(ws_human_bytes "$total")"
+                sub=$pct; (( sub > 99 )) && sub=99
+                body="$(_ws_bar "$bytes" "$total" 12)  ${pct}%  $(ws_human_bytes "$bytes")/$(ws_human_bytes "$total")"
             else
                 body="已下载 $(ws_human_bytes "$bytes")"
             fi
@@ -338,24 +414,59 @@ _ws_live_render() {
         pkgs)
             total=${WS_LIVE_TOTAL:-0}
             [[ ${total:-} =~ ^[0-9]+$ ]] || total=0
-            for p in "${WS_LIVE_PKGS[@]-}"; do
-                [[ -n $p ]] || continue
-                _ws_pkg_installed_quiet "$p" && done=$(( done + 1 ))
-            done
-            if (( total > 0 )); then
-                body="$(_ws_bar "$done" "$total" 18)  ${done}/${total} 个包"
-            else
-                body="无需新装（已是最新）"
+            done=$(_ws_pkgs_done)
+            [[ ${done:-} =~ ^[0-9]+$ ]] || done=0
+            dlt=${WS_LIVE_DL_TOTAL:-0}
+            [[ ${dlt:-} =~ ^[0-9]+$ ]] || dlt=0
+            # apt 每下完一个包会打印一行 Get:，行数就是真实下载进度
+            if [[ $dlt -gt 0 && -s ${WS_LIVE_TAIL_FILE:-} ]]; then
+                dl=$(grep -c '^Get:' "$WS_LIVE_TAIL_FILE" 2>/dev/null || true)
+                [[ ${dl:-} =~ ^[0-9]+$ ]] || dl=0
             fi
-            # apt 的下载进度：partial 目录在涨说明在下包，不动说明在解包 / 跑 postinst
-            if [[ ${PKG_MGR:-} == apt ]]; then
-                cache=$(du -sb /var/cache/apt/archives/partial 2>/dev/null | awk '{print $1}')
-                [[ ${cache:-} =~ ^[0-9]+$ ]] && (( cache > 0 )) && \
-                    body="$body · 已下载 $(ws_human_bytes "$cache")"
+            if (( total > 0 )); then
+                instf=$(( done * 100 / total )); (( instf > 100 )) && instf=100
+                if (( dlt > 0 )); then
+                    dlf=$(( dl * 100 / dlt )); (( dlf > 100 )) && dlf=100
+                fi
+                # 下载占 60%、解包安装占 40%，两个比例都来自 apt 的真实状态
+                sub=$(( (60 * dlf + 40 * instf) / 100 ))
+                (( sub > 99 )) && sub=99
+                body="$(_ws_bar "$done" "$total" 12)  ${done}/${total} 个包"
+                (( dlt > 0 )) && body="$body · 下载 ${dl}/${dlt}"
+            else
+                sub=90
+                body="无需新装（已是最新）"
             fi
             body="${WS_LIVE_LABEL:-安装软件包}  $body  · $(ws_human_time "$dur")"
             ;;
+        make)
+            # 编译进度用真实文件数：源文件 .c 是总量，已生成的 .o 是完成量
+            if [[ -n ${WS_LIVE_MAKE_SRC:-} ]]; then
+                srcs=$(find "$WS_LIVE_MAKE_SRC" -type f -name '*.c' 2>/dev/null | wc -l | tr -d ' ')
+            fi
+            if [[ -n ${WS_LIVE_MAKE_OBJ:-} ]]; then
+                objs=$(find "$WS_LIVE_MAKE_OBJ" -type f -name '*.o' 2>/dev/null | wc -l | tr -d ' ')
+            fi
+            [[ ${srcs:-} =~ ^[0-9]+$ ]] || srcs=0
+            [[ ${objs:-} =~ ^[0-9]+$ ]] || objs=0
+            if (( srcs > 0 )); then
+                sub=$(( 40 + objs * 55 / srcs )); (( sub > 95 )) && sub=95
+                body="$(_ws_bar "$objs" "$srcs" 12)  ${objs}/${srcs} 个目标"
+            else
+                sub=40
+                body='编译中'
+            fi
+            if [[ -s ${WS_LIVE_TAIL_FILE:-} ]]; then
+                last=$(tail -n 1 "$WS_LIVE_TAIL_FILE" 2>/dev/null | tr -d '\r')
+                last=${last:0:60}
+                [[ -n $last ]] && body="$body  最后输出：$last"
+            fi
+            body="${WS_LIVE_LABEL:-$label}  $body  · $(ws_human_time "$dur")"
+            ;;
         tail)
+            sub=${WS_LIVE_SUB:-0}
+            [[ ${sub:-} =~ ^[0-9]+$ ]] || sub=0
+            (( sub > 99 )) && sub=99
             if [[ -n ${WS_LIVE_TAIL_FILE:-} && -s ${WS_LIVE_TAIL_FILE:-} ]]; then
                 last=$(tail -n 1 "$WS_LIVE_TAIL_FILE" 2>/dev/null | tr -d '\r')
                 last=${last:0:72}
@@ -370,7 +481,15 @@ _ws_live_render() {
             body="运行中 $(ws_human_time "$dur")（${WS_LIVE_LABEL:-$label}）"
             ;;
     esac
-    printf '\r\033[K  \033[36m⋯\033[0m %s' "$body" >&2
+    # 有总阶段数时，把阶段内真实完成度折算进外层进度条；否则保持单行心跳
+    if (( WS_TASK_TOTAL > 0 && WS_STAGE_SPAN > 0 )); then
+        overall=$(( WS_STAGE_BASE + WS_STAGE_SPAN * sub / 100 ))
+        (( overall > 99 )) && overall=99
+        printf '\r\033[K\033[36m[%d/%d]\033[0m %s \033[36m%3d%%\033[0m  %s' \
+            "$WS_TASK_IDX" "$WS_TASK_TOTAL" "$(_ws_bar "$overall" 100 14)" "$overall" "$body" >&2
+    else
+        printf '\r\033[K  \033[36m⋯\033[0m %s' "$body" >&2
+    fi
 }
 
 _ws_ticker_start() {
@@ -453,7 +572,9 @@ _ws_run_capture() {
     # 调用方用 `WS_CMD_LABEL=… _ws_run_capture` 传入，函数返回后该变量仍会留在当前 shell；
     # 不清掉的话，后面没带标签的命令会顶着上一条命令的名字刷心跳。
     WS_CMD_LABEL=''
-    [[ ${WS_LIVE_KIND:-} == tail ]] && WS_LIVE_TAIL_FILE=$tmp
+    # 命令输出落到临时文件：tail 直接显示末行，pkgs 靠 Get: 行数算下载进度，
+    # make 靠末行看正在编译哪个文件——都指向同一份捕获结果。
+    WS_LIVE_TAIL_FILE=$tmp
     _ws_ticker_start "$label" || true
     "$@" >"$tmp" 2>&1
     rc=$?
@@ -590,10 +711,12 @@ pkg_install() {
     ((${#pkgs[@]} == 0)) && return 0
     [[ $DRY_RUN -eq 1 ]] && { log_info "[dry-run] 将安装: ${pkgs[*]}"; return 0; }
     [[ ${PKG_MGR:-} == apt ]] && apt_update_once
-    local rc=0
+    local rc=0 n
     WS_LIVE_KIND=pkgs
-    _ws_live_pkgs "${pkgs[@]}"
-    WS_LIVE_LABEL="安装 ${#pkgs[@]} 个包"
+    _ws_apt_prepare "${pkgs[@]}"
+    n=${WS_LIVE_TOTAL:-0}
+    (( n > 0 )) || n=${#pkgs[@]}
+    WS_LIVE_LABEL="安装 $n 个包"
     _ws_run_capture pkg_install_raw "${pkgs[@]}" || rc=$?
     (( rc == 0 )) && return 0
     log_error "软件包安装失败（退出码 $rc）：${pkgs[*]}"
@@ -737,7 +860,7 @@ pkg_install_one() {
     for cand in $(pkg_candidates "$logical"); do
         rc=0
         WS_LIVE_KIND=pkgs
-        _ws_live_pkgs "$cand"
+        _ws_apt_prepare "$cand"
         WS_LIVE_LABEL="安装 $cand"
         _ws_run_capture pkg_install_raw "$cand" || rc=$?
         if (( rc == 0 )); then
@@ -812,7 +935,7 @@ _deps_fail_exit() {
 ensure_base_deps() {
     local comps=${1:-} need_build=0 name kind miss_line=''
     local miss_req=() miss_build=() miss_opt=() bad_req=() bad_build=() bad_opt=()
-    local batch=() cand fail_tail='' batch_tail=''
+    local batch=() cand fail_tail='' batch_tail='' n=0
 
     if [[ -z $comps ]] && declare -F opt >/dev/null 2>&1; then comps=$(opt components); fi
     # 组件清单是多处来源：向导写逗号（nginx,php）、--with 可能写逗号、
@@ -856,8 +979,10 @@ ensure_base_deps() {
                 [[ ${PKG_MGR:-} == apt ]] && apt_update_once
                 log_info "整批尝试（一次事务）：${batch[*]}"
                 WS_LIVE_KIND=pkgs
-                _ws_live_pkgs "${batch[@]}"
-                WS_LIVE_LABEL="安装 ${#batch[@]} 个依赖包"
+                _ws_apt_prepare "${batch[@]}"
+                n=${WS_LIVE_TOTAL:-0}
+                (( n > 0 )) || n=${#batch[@]}
+                WS_LIVE_LABEL="安装 $n 个依赖包"
                 if ! _ws_run_capture pkg_install_raw "${batch[@]}"; then
                     batch_tail=${WS_CMD_TAIL:-}
                     log_warn '整批安装未成功，改为逐个安装并按等级判定'

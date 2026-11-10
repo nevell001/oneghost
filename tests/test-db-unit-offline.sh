@@ -214,10 +214,21 @@ eq '时长格式化：分秒' "$(ws_human_time 95)"   '1m35s'
 eq '时长格式化：时分' "$(ws_human_time 3725)" '1h02m05s'
 
 # 非终端下：不回退到 log_step（有总格数就按格走）
+# 百分比 = 已经做完的阶段：进入第 2 步时只完成 1 步，应显示 25% 而不是 50%
 out=$( { progress_init 4; progress_step '阶段一'; progress_step '阶段二'; } 2>&1 )
 case $out in
-    *'[2/4'*'50%'*'阶段二'*) ok '阶段计数与百分比正确' ;;
+    *'[2/4'*'25%'*'阶段二'*) ok '百分比只算已完成的阶段' ;;
     *) bad "进度输出不符：$out" ;;
+esac
+# 最后一个组件刚进入时只完成 3/4，不能先报 100% 再失败
+out=$( { progress_init 4; progress_step a; progress_step b; progress_step c; progress_step 'MariaDB'; } 2>&1 )
+case $out in
+    *'[4/4'*'75%'*'MariaDB'*) ok '最后一个阶段开始时不提前显示 100%' ;;
+    *) bad "最后阶段百分比错误：$out" ;;
+esac
+case $out in
+    *'100%'*) bad '阶段未完成就出现了 100%' ;;
+    *) ok '阶段未完成不出现 100%' ;;
 esac
 out=$( { progress_init 2; progress_step a; progress_step b; progress_finish; } 2>&1 )
 case $out in
@@ -287,6 +298,76 @@ case $out in
     *'无需新装（已是最新）'*) ok '全部已装时不显示误导性的 0/0' ;;
     *) bad "全部已装时输出不符：$out" ;;
 esac
+
+# 外层进度条：阶段 4/4 从 75% 起步，按下载字节推进（100/200 → 87%）
+out=$( { WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
+         WS_LIVE_KIND=file WS_LIVE_FILE=$part WS_LIVE_TOTAL=200 WS_LIVE_LABEL='下载 Nginx'
+         _ws_live_render 5 50; } 2>&1 )
+case $out in
+    *'[4/4'*'87%'*'下载 Nginx'*'50%'*'100B/200B'*) ok '外层进度条按下载字节推进' ;;
+    *) bad "外层进度不符：$out" ;;
+esac
+out=$( { WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
+         WS_LIVE_KIND=file WS_LIVE_FILE=$part WS_LIVE_TOTAL=100 WS_LIVE_LABEL='下载 Nginx'
+         _ws_live_render 5 0; } 2>&1 )
+case $out in
+    *'99%'*) ok '阶段结束前进度封顶 99%' ;;
+    *'100%'*) bad "阶段未结束就显示 100%：$out" ;;
+    *) bad "缺少封顶百分比：$out" ;;
+esac
+
+# apt 下载进度：Get: 行数 / 待下包数，和解包安装数一起折算
+printf 'Get:1 http://m/a.deb nginx 1 MB\nGet:2 http://m/b.deb php 1 MB\n' >"$TMP/apt.log"
+out=$( { WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
+         WS_LIVE_KIND=pkgs WS_LIVE_TOTAL=2 WS_LIVE_PKGS=(nginx php) WS_LIVE_DL_TOTAL=4
+         WS_LIVE_TAIL_FILE=$TMP/apt.log WS_LIVE_LABEL='安装 2 个包'
+         _ws_live_render 12 0; } 2>&1 )
+case $out in
+    *'[4/4'*'87%'*'1/2 个包'*'下载 2/4'*'12s'*) ok '装包进度含真实下载包数' ;;
+    *) bad "装包进度不符：$out" ;;
+esac
+
+# 编译进度：src 下 4 个 .c，objs 下 2 个 .o → 67%，外层 91%
+mkdir -p "$TMP/build/src" "$TMP/build/objs"
+: >"$TMP/build/src/a.c"; : >"$TMP/build/src/b.c"
+: >"$TMP/build/src/c.c"; : >"$TMP/build/src/d.c"
+: >"$TMP/build/objs/a.o"; : >"$TMP/build/objs/b.o"
+printf 'CC src/a.c\n' >"$TMP/build/make.log"
+out=$( { WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
+         WS_LIVE_KIND=make WS_LIVE_MAKE_SRC=$TMP/build/src WS_LIVE_MAKE_OBJ=$TMP/build/objs
+         WS_LIVE_TAIL_FILE=$TMP/build/make.log WS_LIVE_LABEL='Nginx make'
+         _ws_live_render 60 0; } 2>&1 )
+case $out in
+    *'[4/4'*'91%'*'2/4 个目标'*'最后输出：CC src/a.c'*) ok '编译进度按 .o / .c 推进' ;;
+    *) bad "编译进度不符：$out" ;;
+esac
+
+# apt 逐包准备：Inst 清单（含依赖、去架构后缀）+ 待下载包数
+apt-get() {
+    case " $* " in
+        *' -s '*) printf 'Inst nginx:arm64 (1.24 repo [arm64])\nInst php [8.4] (repo [arm64])\nRemv gone [1.0]\n' ;;
+        *' --print-uris '*) printf "'http://m/a.deb' a.deb 100 SHA256:aa\n'http://m/b.deb' b.deb 200 SHA256:bb\n" ;;
+        *) return 0 ;;
+    esac
+}
+progress_supported() { return 0; }
+PKG_MGR=apt
+_ws_apt_prepare nginx
+if [[ $WS_LIVE_TOTAL -eq 2 && ${WS_LIVE_PKGS[0]} == nginx && ${WS_LIVE_PKGS[1]} == php \
+      && $WS_LIVE_DL_TOTAL -eq 2 ]]; then
+    ok 'apt 模拟得到真实待装清单与待下包数'
+else
+    bad "apt 计划不符：total=$WS_LIVE_TOTAL dl=$WS_LIVE_DL_TOTAL pkgs=${WS_LIVE_PKGS[*]-}"
+fi
+apt-get() { return 1; }
+_ws_apt_prepare nginx php
+if [[ $WS_LIVE_TOTAL -eq 1 && ${WS_LIVE_PKGS[0]} == php && $WS_LIVE_DL_TOTAL -eq 0 ]]; then
+    ok 'apt 模拟失败时退回逐包探测'
+else
+    bad "apt 回退不符：total=$WS_LIVE_TOTAL dl=$WS_LIVE_DL_TOTAL"
+fi
+unset -f apt-get progress_supported
+PKG_MGR=dnf
 unset -f _ws_pkg_installed_quiet
 
 # tail：编译类长命令显示日志末行，能看出卡在 configure 还是 make
@@ -313,14 +394,50 @@ _ws_run_capture true >/dev/null 2>&1
 
 WS_LIVE_KIND=file WS_LIVE_FILE=$part WS_LIVE_TOTAL=200
 WS_LIVE_PKGS=(nginx) WS_LIVE_TAIL_FILE=$taillog WS_LIVE_LABEL=demo
+WS_LIVE_DL_TOTAL=3 WS_LIVE_SUB=42 WS_LIVE_MAKE_SRC=$TMP/build/src WS_LIVE_MAKE_OBJ=$TMP/build/objs
 _ws_live_reset
 if [[ -z $WS_LIVE_KIND && -z $WS_LIVE_FILE && $WS_LIVE_TOTAL -eq 0 \
-      && ${#WS_LIVE_PKGS[@]} -eq 0 && -z $WS_LIVE_TAIL_FILE && -z $WS_LIVE_LABEL ]]; then
+      && ${#WS_LIVE_PKGS[@]} -eq 0 && -z $WS_LIVE_TAIL_FILE && -z $WS_LIVE_LABEL \
+      && $WS_LIVE_DL_TOTAL -eq 0 && $WS_LIVE_SUB -eq 0 \
+      && -z $WS_LIVE_MAKE_SRC && -z $WS_LIVE_MAKE_OBJ ]]; then
     ok '命令结束后清空实时进度来源'
 else
     bad '实时进度来源未清空，下一条命令会显示上一条的数据'
 fi
 WS_QUIET=$OLD
+
+echo '== 9) 安装前停止残留数据库进程 =='
+out=$( { sleep() { :; }; ps() { printf '  123 mariadbd\n  456 bash\n  789 mysqld_safe\n'; }
+         db_server_pids; } 2>&1 )
+eq '识别 mysqld / mariadbd / mysqld_safe' "$out" '123 789'
+
+out=$( { sleep() { :; }; ps() { printf '  456 bash\n'; }
+         db_stop_running_before_install && printf 'rc-ok\n'; } 2>&1 )
+case $out in
+    *'rc-ok'*) ok '没有数据库进程时直接放行' ;;
+    *) bad "无进程时不应中止：$out" ;;
+esac
+
+: >"$LOG"; rm -f "$TMP/stopped"
+out=$( ( sleep() { :; }; has_systemd() { return 1; }
+         service() { : >"$TMP/stopped"; }
+         ps() { [[ -f $TMP/stopped ]] || printf '  123 mariadbd\n'; }
+         db_stop_running_before_install && printf 'rc-ok\n' ) 2>&1 )
+case $out in
+    *'rc-ok'*) ok '服务停止后继续安装' ;;
+    *) bad "停止服务后不应中止：$out" ;;
+esac
+has '停止残留进程时说明原因' 'apt 解包前必须先停掉它'
+has '停止成功后继续安装' '已停止旧数据库进程'
+
+: >"$LOG"
+out=$( ( sleep() { :; }; has_systemd() { return 1; }; service() { :; }
+         mysqladmin() { :; }
+         ps() { printf '  123 mariadbd\n'; }
+         db_stop_running_before_install; printf 'rc-ok\n' ) 2>&1 )
+if [[ $out != *'rc-ok'* ]]; then ok '无法停止进程时中止安装'; else bad "进程停不掉却继续了：$out"; fi
+has '无法停止时给出 mysqladmin 命令' 'sudo mysqladmin shutdown'
+has '无法停止时明确未做安装变更' '未做任何安装变更'
 
 echo
 printf ' 结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"

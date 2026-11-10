@@ -142,7 +142,9 @@ nginx_compile() {
     fi
 
     rc=0
-    WS_CMD_LABEL="Nginx make -j${jobs} && make install" WS_CMD_TAIL_LINES=20 WS_LIVE_KIND=tail \
+    # 编译进度按真实文件数推进：src 下的 .c 是总量，objs 下已生成的 .o 是完成量
+    WS_CMD_LABEL="Nginx make -j${jobs} && make install" WS_CMD_TAIL_LINES=20 \
+    WS_LIVE_KIND=make WS_LIVE_MAKE_SRC="$src/src" WS_LIVE_MAKE_OBJ="$src/objs" \
         _ws_run_capture nginx_run_make "$src" "$jobs" || rc=$?
     if (( rc != 0 )); then
         log_error "Nginx 编译/安装失败（退出码 $rc）"
