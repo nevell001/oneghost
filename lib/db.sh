@@ -62,6 +62,8 @@ db_installed() {
 
 db_config_dir() {
     local d
+    # DB_CONFIG_DIR 仅用于离线测试注入；生产环境按下面的顺序探测
+    [[ -n ${DB_CONFIG_DIR:-} ]] && { printf '%s' "$DB_CONFIG_DIR"; return 0; }
     for d in /etc/mysql/mariadb.conf.d /etc/mysql/mysql.conf.d /etc/my.cnf.d /etc/mysql/conf.d; do
         [[ -d $d ]] && { printf '%s' "$d"; return 0; }
     done
@@ -331,10 +333,393 @@ db_configure() {
     log_info "数据库调优片段：$dir/99-webstack.cnf（buffer pool=${pool}）"
 }
 
+# ---------------------------------------------------------------------------
+# root 密码
+# ---------------------------------------------------------------------------
+# 这一节的设计要点都是实测踩出来的：
+#   1) 装完包立刻 ALTER USER 必然失败 —— 服务还没初始化完、临时密码还没生成；
+#   2) 可能调 die() 的函数一律不用 `$( )` 取值 —— 子 shell 里的 exit 只退出子 shell，
+#      调用方会拿到空字符串然后继续往下跑（曾在证书路径上炸出过空 ssl_certificate）；
+#   3) 临时密码只在首次初始化时写进错误日志，位置随发行版/配置而变；
+#   4) 密码含单引号或反斜杠时拼进 SQL 直接语法错误，必须转义；
+#   5) 改完必须回读验证（用新密码真的登一次），否则只是「看起来设上了」。
+db_cred_file() { printf '%s' "${DB_CRED_FILE:-/root/.webstack_db_credentials}"; }
+
+# 向导 / 命令行选定的密码策略落成实际变量。
+# mode=auto    → 清空 DB_ROOT_PASSWORD，走随机生成
+# mode=manual  → 用 OPT[db_root_password]
+# mode=config  → 保持 versions.conf 里的值（不覆盖）
+# 未选（空）     → 同上，保持配置文件的值
+db_password_apply_opt() {
+    local mode=${OPT[db_pw_mode]-} pass=${OPT[db_root_password]-}
+    case $mode in
+        auto)   DB_ROOT_PASSWORD='' ;;
+        manual) DB_ROOT_PASSWORD=$pass ;;
+        config) DB_ROOT_PASSWORD=${WS_DB_PASSWORD_CONF:-} ;;
+    esac
+    return 0
+}
+
+# 清单里显示的一行说明（不回显明文密码）
+db_password_label() {
+    local n
+    case ${OPT[db_pw_mode]-} in
+        auto)   printf '自动生成 22 位随机密码（写入 0600 凭据文件，安装结束显示一次）' ; return 0 ;;
+        manual)
+            n=${#DB_ROOT_PASSWORD}
+            printf '手动指定（%s 位；安装结束显示一次并写入 0600 凭据文件）' "$n"
+            return 0 ;;
+    esac
+    if [[ -n ${DB_ROOT_PASSWORD:-} ]]; then
+        printf '由配置文件指定（%s 位；安装结束显示一次并写入 0600 凭据文件）' "${#DB_ROOT_PASSWORD}"
+    else
+        printf '自动生成 22 位随机密码（配置未指定；写入 0600 凭据文件）'
+    fi
+}
+
+# --db-root-password -：交互式隐藏输入，避免密码落进 shell 历史与 ps。
+# 只在计划阶段问一次（返回阶段 2 再回来不重复问）。
+db_password_prompt_if_dash() {
+    [[ ${OPT[db_root_password]-} == '-' ]] || return 0
+    [[ ${WS_DB_PW_PROMPTED:-0} -eq 1 ]] && return 0
+    WS_DB_PW_PROMPTED=1
+    local p1 p2
+    p1=$(ask_secret '  数据库 root 密码（不回显）: ')
+    db_password_policy_check "$p1" || die '数据库 root 密码不符合要求（见上）'
+    p2=$(ask_secret '  再输入一次确认: ')
+    [[ $p1 == "$p2" ]] || die '两次输入的 root 密码不一致，请重跑并用 --db-root-password - 重输'
+    OPT[db_root_password]=$p1
+    OPT[db_pw_mode]=manual
+    log_info "数据库 root 密码：已交互式指定（${#p1} 位）"
+}
+
+# 计划阶段的密码校验：动手之前就把「空密码 / 太短 / 手动模式没给值」拦下来，
+# 而不是装完 MySQL 才发现密码不合法。
+db_password_plan_check() {
+    local mode=${OPT[db_pw_mode]-} p=''
+    case $mode in
+        auto)   return 0 ;;
+        manual) p=${OPT[db_root_password]-} ;;
+        *)      p=${WS_DB_PASSWORD_CONF:-} ;;
+    esac
+    if [[ -z $p ]]; then
+        [[ $mode == manual ]] && \
+            die '已选择手动指定 root 密码但值为空：请用 --db-root-password <密码>（或用 --db-root-password auto 改回自动生成）'
+        return 0
+    fi
+    db_password_policy_check "$p" || die '数据库 root 密码不符合要求（见上），请修改后重跑'
+    return 0
+}
+
+# 执行结束时的一行结论（ws_summary / status 共用）
+db_cred_brief() {
+    local cred status
+    cred=$(db_cred_file)
+    [[ -f $cred ]] || return 0
+    status=$(db_cred_status "$cred" 2>/dev/null || printf '')
+    log_info "数据库 root 凭据：$cred（600）"
+    if [[ $status == ok* ]]; then
+        log_info '数据库 root 密码：已设置，并已用新密码回读验证'
+    else
+        log_error '数据库 root 密码：未生效（安装日志末尾有手工修复步骤；设置 DB_ROOT_PASSWORD 后重跑 install 可重试）'
+    fi
+    return 0
+}
+
 db_cred_password() {
-    local f=${1:-/root/.webstack_db_credentials}
+    local f=${1:-$(db_cred_file)}
     [[ -f $f ]] || return 1
     sed -n 's/^DB_ROOT_PASSWORD=//p' "$f" 2>/dev/null | head -n1
+}
+
+# ok = 上一轮已设好且验证通过；空/其它 = 未完成，重跑 install 会再试一次
+db_cred_status() {
+    local f=${1:-$(db_cred_file)}
+    [[ -f $f ]] || { printf ''; return 1; }
+    sed -n 's/^DB_ROOT_PASSWORD_STATUS=//p' "$f" 2>/dev/null | head -n1
+}
+
+# SQL 字面量转义：反斜杠和单引号都要处理，否则密码带 ' 时 ALTER 语句语法错误，
+# 日志里只有一条 ERROR 1064，用户完全看不出是密码字符的问题。
+db_sql_escape() {
+    local s=${1-}
+    s=${s//\\/\\\\}
+    s=${s//\'/\'\'}
+    printf '%s' "$s"
+}
+
+db_random_password() {
+    local p=''
+    if command -v openssl >/dev/null 2>&1; then
+        p=$(openssl rand -base64 48 2>/dev/null | tr -dc 'A-Za-z0-9' | head -c 22)
+    fi
+    if [[ -z $p && -r /dev/urandom ]]; then
+        p=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c 22)
+    fi
+    printf '%s' "$p"
+}
+
+# 手动指定的密码过一遍门槛。只做必要拦截：空 / 含控制字符 / 太短。
+# 不限制大小写数字符号 —— 口令策略是用户的事，脚本只校验「能不能写进 SQL」。
+db_password_policy_check() {
+    local p=${1-}
+    if [[ -z $p ]]; then log_warn '数据库 root 密码不能为空'; return 1; fi
+    case $p in
+        *$'\n'*|*$'\t'*|*$'\r'*) log_warn '密码不能包含换行或制表符'; return 1 ;;
+    esac
+    if (( ${#p} < 8 )); then
+        log_warn "数据库 root 密码至少 8 位（当前 ${#p} 位）"
+        return 1
+    fi
+    if (( ${#p} > 128 )); then
+        log_warn "数据库 root 密码过长（${#p} 位，上限 128）"
+        return 1
+    fi
+    [[ $p == *" "* ]] && log_warn '密码含空格：可以使用，但命令行连接时容易出错，建议改掉'
+    return 0
+}
+
+# 目标密码三层优先：显式配置/向导 > 已落盘凭据（重入绝不轮换）> 强随机
+db_target_password() {
+    local cred=${1:-$(db_cred_file)} p=''
+    if [[ -n ${DB_ROOT_PASSWORD:-} ]]; then
+        printf '%s' "$DB_ROOT_PASSWORD"; return 0
+    fi
+    if [[ -f $cred ]]; then
+        p=$(db_cred_password "$cred" 2>/dev/null || printf '')
+        [[ -n $p ]] && { printf '%s' "$p"; return 0; }
+    fi
+    p=$(db_random_password)
+    [[ -n $p ]] || return 1
+    printf '%s' "$p"
+}
+
+db_client_or_warn() {
+    local c
+    c=$(db_client_bin)
+    [[ -n $c ]] || log_warn '未找到 mysql / mariadb 客户端，跳过 root 密码设置'
+    printf '%s' "$c"
+}
+
+# 用密码登录验证（回读验证的核心：不验证就等于没设）
+db_root_login_ok() {
+    local pass=${1-} client
+    client=$(db_client_bin)
+    [[ -n $client ]] || return 1
+    if [[ -z $pass ]]; then
+        "$client" --protocol=socket -uroot -e 'SELECT 1' >/dev/null 2>&1
+    else
+        "$client" -uroot -p"$pass" -e 'SELECT 1' >/dev/null 2>&1
+    fi
+}
+
+db_root_socket_ok() { db_root_login_ok ''; }
+
+# 认证方式：socket = 免密走本地 socket（MariaDB unix_socket / Debian auth_socket）
+#           其它值 = 当作现有密码登录
+db_apply_root_password() {
+    local pass=$1 auth=${2:-socket} client sql
+    client=$(db_client_bin)
+    [[ -n $client ]] || return 1
+    sql="ALTER USER 'root'@'localhost' IDENTIFIED BY '$(db_sql_escape "$pass")';"
+    if [[ $auth == socket ]]; then
+        printf '%s\n' "$sql" | "$client" --protocol=socket -uroot >>"$WS_LOG" 2>&1
+        return $?
+    fi
+    # MySQL 首次安装的临时密码是「过期」状态，必须带 --connect-expired-password；
+    # MariaDB 老客户端不认这个参数，所以去掉再试一次。
+    printf '%s\n' "$sql" | "$client" -uroot -p"$auth" --connect-expired-password >>"$WS_LOG" 2>&1 && return 0
+    printf '%s\n' "$sql" | "$client" -uroot -p"$auth" >>"$WS_LOG" 2>&1
+}
+
+db_write_credentials() {
+    local type=$1 pass=$2 status=$3 cred prev
+    cred=$(db_cred_file)
+    prev=''
+    [[ -f $cred ]] && prev=$(db_cred_password "$cred" 2>/dev/null || printf '')
+    # 只在内容将变化时备份，避免每次重跑都堆一份无意义副本
+    if [[ -f $cred && $prev != "$pass" ]]; then backup_path "$cred" >/dev/null 2>&1 || true; fi
+    umask 077
+    {
+        printf '# webstack 生成的数据库凭据（权限 600，请妥善保管）\n'
+        printf '# 生成时间：%s  实例：%s %s\n' "$(date -Iseconds)" "$type" "${DB_INSTALLED_VERSION:-}"
+        printf '# 连接：mysql -uroot -p"$(sed -n "s/^DB_ROOT_PASSWORD=//p" %s)" -h127.0.0.1\n' "$cred"
+        printf 'DB_ROOT_USER=root\n'
+        printf 'DB_ROOT_HOST=localhost\n'
+        printf 'DB_ROOT_PASSWORD=%s\n' "$pass"
+        if [[ $status == ok ]]; then
+            printf 'DB_ROOT_PASSWORD_STATUS=ok（已用新密码回读验证可登录）\n'
+        else
+            printf 'DB_ROOT_PASSWORD_STATUS=未生效（自动改密全部失败，见安装日志末尾的手工修复步骤）\n'
+        fi
+    } > "$cred"
+    chmod 600 "$cred" 2>/dev/null || log_warn "无法把 $cred 设为 600，请手工 chmod 600"
+    umask 022
+}
+
+# 把密码「当面」告诉用户一次：终端直接打印，不写日志文件（日志权限更宽）
+db_report_credentials() {
+    local cred=$1 pass=$2
+    printf '\n  ┌─ 数据库 root 账号已就绪 ───────────────────────────────\n' >&2
+    printf '  │ 账号    ： root@localhost（仅本地 socket / 127.0.0.1）\n' >&2
+    printf '  │ 密码    ： %s\n' "$pass" >&2
+    printf '  │ 凭据文件： %s（600）\n' "$cred" >&2
+    printf '  │ 连接    ： mysql -uroot -p"$(sed -n "s/^DB_ROOT_PASSWORD=//p" %s)"\n' "$cred" >&2
+    printf '  │ 提示    ： 密码只在这里显示一次，请自行转存到你的密码管理器\n' >&2
+    printf '  └────────────────────────────────────────────────────────\n\n' >&2
+}
+
+db_post_secure() {
+    local client pass=$1
+    client=$(db_client_bin)
+    # 只做最小必要清理，不调用交互式 mysql_secure_installation
+    "$client" -uroot -p"$pass" -e \
+        "DELETE FROM mysql.user WHERE User=''; DROP DATABASE IF EXISTS test; DELETE FROM mysql.db WHERE Db LIKE 'test%'; FLUSH PRIVILEGES;" \
+        >>"$WS_LOG" 2>&1 || log_warn '清理匿名用户 / test 库时出现告警（不影响 root 密码，详见日志）'
+}
+
+# skip-grant-tables 兜底：常规改密全失败时（临时密码已被消费、root 认证插件异常、
+# 之前装到一半留下的半初始化数据目录…）用一次「临时免密重启」把密码写进去。
+# 风险控制：只在本次刚由本脚本安装的新实例上使用，且无论成败都恢复配置并重启。
+db_restart_unit() {
+    local unit=$1
+    if has_systemd; then
+        run_nofail systemctl restart "$unit" || return 1
+    else
+        run_nofail service "$unit" restart || return 1
+    fi
+    db_wait_ready 60
+}
+
+db_reset_cleanup() {
+    local unit=$1 cnf=$2
+    [[ -f $cnf ]] && rm -f "$cnf" 2>/dev/null
+    if [[ -f $cnf ]]; then
+        log_error "无法删除临时配置 $cnf —— 数据库此刻处于「不校验密码」模式，绝对不能就这么留着！"
+        log_error "请立刻手工执行：rm -f $cnf && systemctl restart $unit"
+        die 'skip-grant-tables 临时配置清理失败，出于安全必须中止'
+    fi
+    db_restart_unit "$unit" || {
+        log_error "重启 $unit 失败，请手工 systemctl restart $unit 恢复"
+        return 1
+    }
+    return 0
+}
+
+db_reset_root_by_skip_grant() {
+    local type=$1 pass=$2 unit dir cnf tmp client rc=1
+    unit=$(db_detect_unit "$type")
+    dir=$(db_config_dir)
+    cnf="$dir/zz-webstack-root-reset.cnf"
+    client=$(db_client_bin)
+    [[ -n $client ]] || return 1
+    log_warn '改用 skip-grant-tables 临时重启来重置 root 密码（仅本次新装实例；期间不接受网络连接）'
+    tmp=$(mktemp)
+    cat > "$tmp" <<'EOF'
+# Managed by webstack.sh — 临时用于重置 root 密码，重置完成后自动删除
+[mysqld]
+skip-grant-tables
+skip-networking
+EOF
+    safe_install "$tmp" "$cnf" 0644
+    rm -f "$tmp"
+
+    if ! db_restart_unit "$unit"; then
+        log_error '写入临时免密配置后服务启动失败'
+        db_reset_cleanup "$unit" "$cnf" || true
+        return 1
+    fi
+    # 免密模式下也要先 FLUSH PRIVILEGES 才能改账号（MySQL 8 起的行为）
+    if printf "FLUSH PRIVILEGES;\nALTER USER 'root'@'localhost' IDENTIFIED BY '%s';\n" \
+        "$(db_sql_escape "$pass")" | "$client" --protocol=socket -uroot >>"$WS_LOG" 2>&1; then
+        rc=0
+    fi
+    db_reset_cleanup "$unit" "$cnf" || return 1
+    return $rc
+}
+
+# 主流程：确定密码 → 多策略改密 → 回读验证 → 写凭据 → 告知用户
+# 返回 0 = 已设置并验证；1 = 未完成（调用方负责提示，不在此处 die，
+# 因为密码失败不该把已装好的 Nginx/PHP 一起废掉）
+db_secure_new() {
+    local type=$1 cred pass client tmp_pass strategy=''
+
+    cred=$(db_cred_file)
+    client=$(db_client_or_warn)
+    [[ -n $client ]] || return 0
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        log_info '[dry-run] 将设置数据库 root 密码并写入凭据文件'
+        return 0
+    fi
+
+    pass=$(db_target_password "$cred") || die '无法生成随机数据库密码（openssl / /dev/urandom 均不可用）'
+    db_password_policy_check "$pass" || die "数据库 root 密码不符合要求：请修改 DB_ROOT_PASSWORD 后重跑"
+
+    # 显式指定了新密码：这是在「轮换」，不是幂等补齐，得说清楚后果
+    local prev_pass=''
+    prev_pass=$(db_cred_password "$cred" 2>/dev/null || printf '')
+    if [[ -n $prev_pass && $prev_pass != "$pass" ]]; then
+        log_warn '本次显式指定了新的 root 密码：生效后旧密码立即失效，请同步更新用到它的应用配置'
+    fi
+
+    log_step "设置 ${type} root 密码"
+
+    # 策略 0：目标密码已经能登录（重入最常见）—— 说明上一轮已完成，绝不再轮换
+    if db_root_login_ok "$pass"; then
+        log_info 'root 已可用当前密码登录，保持不变（重复执行不会换密码）'
+        db_write_credentials "$type" "$pass" ok
+        db_report_credentials "$cred" "$pass"
+        return 0
+    fi
+
+    # 策略 1：本地 socket 免密（MariaDB unix_socket / Debian/Ubuntu auth_socket）
+    if db_root_socket_ok; then
+        if db_apply_root_password "$pass" socket; then strategy='socket 免密（unix_socket / auth_socket）'; fi
+    else
+        log_debug 'root 不能免密走 socket 登录，跳过该策略'
+    fi
+
+    # 策略 2：MySQL 首次安装生成在错误日志里的临时密码
+    if ! db_root_login_ok "$pass"; then
+        tmp_pass=$(db_temp_password 2>/dev/null || printf '')
+        if [[ -n $tmp_pass ]]; then
+            log_info '检测到首次安装的临时密码，用它登录并改密'
+            if db_apply_root_password "$pass" "$tmp_pass"; then strategy='首次安装临时密码'; fi
+        else
+            log_debug '未在任何候选错误日志中找到 temporary password 行'
+        fi
+    fi
+
+    # 策略 3：兜底免密重启重置 —— 只对本脚本刚装的新实例开放，
+    # 别人的既有实例绝不这么干（那等于把线上库的密码改掉）
+    if ! db_root_login_ok "$pass"; then
+        if [[ ${DB_ALLOW_ROOT_RESET:-0} -eq 1 ]]; then
+            if db_reset_root_by_skip_grant "$type" "$pass"; then strategy='skip-grant-tables 兜底重置'; fi
+        else
+            log_warn '非本次新装的实例：跳过 skip-grant-tables 兜底，避免影响既有业务'
+        fi
+    fi
+
+    if db_root_login_ok "$pass"; then
+        log_info "root 密码已生效（方式：${strategy:-已有密码}），回读验证通过"
+        db_post_secure "$pass"
+        db_write_credentials "$type" "$pass" ok
+        db_report_credentials "$cred" "$pass"
+        return 0
+    fi
+
+    # 到这里说明所有策略都失败：如实记账，给出可复制的手工命令，不假装成功
+    db_write_credentials "$type" "$pass" failed
+    WS_DB_PASSWORD_PENDING=1
+    log_error '数据库 root 密码未能自动设置（已尝试 socket 免密 / 首次临时密码 / 免密重启重置）'
+    log_error "  目标密码已记录在 $cred（600），但数据库里**尚未**生效"
+    log_error '  手工修复（三步，复制即可）：'
+    log_error "    1) 取临时密码：grep -i 'temporary password' /var/log/mysqld.log /var/log/mysql/*.log 2>/dev/null | tail -n1"
+    log_error '    2) 用它登录：mysql -uroot -p --connect-expired-password'
+    log_error "    3) 改密    ：ALTER USER 'root'@'localhost' IDENTIFIED BY '$(db_sql_escape "$(sed -n 's/^DB_ROOT_PASSWORD=//p' "$cred" | head -n1)")';"
+    log_error '  也可以设置 DB_ROOT_PASSWORD 后重跑 install：本脚本只补密码，不会重装组件'
+    log_warn '站点创建与数据库使用不依赖这一步（新建站点不会用到 root 账号），但请尽快补齐'
+    return 1
 }
 
 # 等数据库真正能连上：装完包后首次启动要初始化数据目录，几秒到几十秒不等。
@@ -362,8 +747,8 @@ db_wait_ready() {
 # 还有把 log_error 配到 datadir 下 *.err 的。逐个探，探到为止。
 db_temp_password() {
     local f line
-    local -a cands=(/var/log/mysqld.log /var/log/mysql/error.log /var/log/mysql/mysqld.log
-                    /var/lib/mysql/*.err /var/lib/mysql/*.log)
+    local -a cands=(/var/log/mysqld.log /var/log/mysql/mysqld.log /var/log/mysql/error.log
+                    /var/log/mariadb/mariadb.log /var/lib/mysql/*.err /var/lib/mysql/*.log)
     for f in "${cands[@]}"; do
         [[ -f $f ]] || continue
         line=$(grep -i 'temporary password' "$f" 2>/dev/null | tail -n1)
@@ -374,83 +759,22 @@ db_temp_password() {
     return 1
 }
 
-db_secure_new() {
-    local type=$1 pass cred tmp_pass sql_rc=1
-    cred=/root/.webstack_db_credentials
-    local client
-    client=$(db_client_bin)
-    [[ -n $client ]] || { log_warn '未找到 mysql 客户端，跳过密码初始化'; return 0; }
-
-    # 重入保护：已有凭据且能登录 → 说明上一轮已经设好了，绝不重新生成
-    # （否则每次重跑都会把密码轮换掉，写进 my.cnf 的旧密码与运维记录全部失效）
-    if [[ -f $cred ]]; then
-        local old
-        old=$(db_cred_password "$cred" 2>/dev/null || printf '')
-        if [[ -n $old ]] && "$client" -uroot -p"$old" -e 'SELECT 1' >/dev/null 2>&1; then
-            log_info "root 密码已生效，保持不变（凭据文件 $cred）"
-            return 0
-        fi
-    fi
-
-    # 配置里显式给了 DB_ROOT_PASSWORD 就用它，否则生成随机密码
-    pass=${DB_ROOT_PASSWORD:-}
-    if [[ -z $pass ]]; then
-        pass=$(openssl rand -base64 30 2>/dev/null | tr -dc 'A-Za-z0-9!@#%^+=' | head -c 22)
-    fi
-    [[ -n $pass ]] || die '无法生成随机数据库密码（openssl rand 失败）'
-    if [[ -f $cred ]]; then
-        backup_path "$cred" >/dev/null
-    fi
-    umask 077
-    {
-        printf '# webstack 生成的数据库凭据（权限 600，请妥善保管）\n'
-        printf '# 生成时间：%s  实例：%s\n' "$(date -Iseconds)" "$type"
-        printf 'DB_ROOT_PASSWORD=%s\n' "$pass"
-    } > "$cred"
-    chmod 600 "$cred"
-    umask 022
-
-    # 1) MariaDB / 部分 MySQL 允许 root 走 unix_socket 免密
-    if "$client" --protocol=socket -uroot -e 'SELECT 1' >/dev/null 2>&1; then
-        printf "ALTER USER 'root'@'localhost' IDENTIFIED BY '%s';\n" "$pass" \
-            | "$client" --protocol=socket -uroot >>"$WS_LOG" 2>&1 && sql_rc=0
-    fi
-    # 2) MySQL 首次安装会生成临时密码（位置因发行版而异，见 db_temp_password）
-    if (( sql_rc != 0 )); then
-        tmp_pass=$(db_temp_password 2>/dev/null || printf '')
-        if [[ -n ${tmp_pass:-} ]]; then
-            log_info '检测到首次安装的临时密码，用它登录并改密'
-            printf "ALTER USER 'root'@'localhost' IDENTIFIED BY '%s';\n" "$pass" \
-                | "$client" -uroot -p"$tmp_pass" --connect-expired-password >>"$WS_LOG" 2>&1 && sql_rc=0
-        else
-            log_debug '未在任何候选错误日志中找到 temporary password 行'
-        fi
-    fi
-    if (( sql_rc == 0 )); then
-        # 只做最小必要清理，不调用交互式 mysql_secure_installation
-        "$client" --protocol=socket -uroot -p"$pass" \
-            -e "DELETE FROM mysql.user WHERE User=''; DROP DATABASE IF EXISTS test; DELETE FROM mysql.db WHERE Db LIKE 'test%'; FLUSH PRIVILEGES;" \
-            >>"$WS_LOG" 2>&1 || log_warn '清理匿名/test 库时出现告警，详见日志'
-        log_info "数据库 root 密码已设置，凭据文件：$cred（600）"
-    else
-        printf 'DB_ROOT_PASSWORD_STATUS=未自动生效（请手工执行 ALTER USER，或检查 unix_socket 认证）\n' >> "$cred"
-        log_warn "无法自动设置 root 密码（服务未就绪 / unix_socket 认证 / 临时密码已被前一次尝试消费）"
-        log_warn "密码已记录在 $cred，请手工核对后删除该文件的 STATUS 行"
-        log_warn "手工修复：grep -i 'temporary password' /var/log/mysqld.log 取临时密码登录，"
-        log_warn "        再执行 ALTER USER 'root'@'localhost' IDENTIFIED BY '<$cred 里的密码>';"
-        log_warn "        （密码本身是对的，只是没写进数据库；站点建库/建用户不依赖这一步）"
-    fi
-}
-
 db_install() {
     local type=$1 ver=$2 pkg unit
     progress_step "组件：${type} ${ver}（仓库安装 + 初始化）"
     [[ $type == none ]] && { log_info '按配置跳过数据库安装'; return 0; }
+    DB_INSTALLED_VERSION=$ver
+
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        log_info "[dry-run] 将安装 ${type} ${ver}、启动服务并设置 root 密码（凭据写入 $(db_cred_file) 600）"
+        return 0
+    fi
 
     # 已有实例但状态里没有「本脚本装过」的标记 → 别人装的，只保证服务在跑，
     # 绝不改配置、不重置密码（保护既有数据）。
     if db_installed && ! state_has "db-${type}-${ver}"; then
         log_warn '检测到已有数据库实例（非本脚本安装）：跳过安装与配置、不重置 root 密码（保护既有数据）'
+        log_warn "如需由本脚本接管密码：先备份数据，再用 --db-root-password 或 DB_ROOT_PASSWORD 显式指定"
         unit=$(db_detect_unit "$type")
         service_ctl enable-now "$unit"
         return 0
@@ -460,6 +784,7 @@ db_install() {
     # 重入时补齐「配置 + 启动 + 密码」，不重建数据目录、不覆盖已有密码。
     if db_installed; then
         log_info "检测到本脚本已安装 ${type} ${ver}：跳过装包，补齐配置 / 服务 / root 密码（重复执行安全）"
+        DB_ALLOW_ROOT_RESET=1
         db_configure "$type"
         db_start_and_secure "$type"
         return 0
@@ -485,6 +810,8 @@ db_install() {
     state_set "db-${type}-${ver}-pkg" "$pkg"
 
     db_configure "$type"
+    # 本次亲手装的全新实例才允许走 skip-grant-tables 兜底重置
+    DB_ALLOW_ROOT_RESET=1
     db_start_and_secure "$type"
 }
 
@@ -517,6 +844,8 @@ db_start_and_secure() {
         log_warn "若这是刚装完的新实例，初始化可能还没结束：稍等片刻重跑本命令即可补齐密码"
     fi
 
-    db_secure_new "$type"
+    # 密码步骤失败不 die：已经装好的 Nginx / PHP 不该被一个密码拖下水，
+    # 但必须把状态如实记账（WS_DB_PASSWORD_PENDING），汇总时显著提示。
+    db_secure_new "$type" || log_warn 'root 密码未完成设置：请按上方步骤补齐（重跑 install 也会自动重试）'
     log_info "${type} 已启动并设为开机自启（unit=$unit，仅监听 ${DB_BIND_ADDRESS:-127.0.0.1}）"
 }

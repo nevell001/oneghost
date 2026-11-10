@@ -19,6 +19,7 @@
 - **只读体检动作**：`bash webstack.sh preflight` 无需 root，打印阶段 0 报告且不产生任何变更
 - **网络环境前置**：阶段 1 最后一项选「国内 / 国际」，决定全部下载与仓库来源；默认关闭镜像，逐 URL 探活择优，失败自动回落官方上游
 - **选项关系校验**：互斥（MariaDB / MySQL）、依赖（站点与 HTTPS 需要 Nginx、泛域名需要 DNS-01）在动系统之前就拦下，向导自动补齐依赖组件并在清单里标注
+- **数据库 root 密码**：安装时就要设好 —— 向导里紧跟「选数据库类型/版本」问一次（自动生成 / 手动指定 / 沿用配置）；优先 socket 免密、再试首次临时密码、最后免密重启兜底，改完**用新密码真登录一次**才认；密码只在终端显示一次，落 `/root/.webstack_db_credentials`（600），不进日志
 - **不覆盖用户配置**：托管标记 + 时间戳备份 + `nginx -t` / `php-fpm -t` 校验通过才 reload + 按阶段回滚
 - **可卸载**：`uninstall` 按组件 / 站点 / 证书分项卸载，只删带托管标记的内容，站点目录与数据库数据默认保留；系统目录有路径护栏，删前打包，支持 `--dry-run` 预演
 - **依赖分级治理**：必需 / 仅编译 Nginx 需要 / 可选三档，装不上时可选项只告警不中止；包名按发行版多候选回落（`pkgconfig → pkgconf-pkg-config`、`pcre2-devel → pcre-devel`），先整批再逐个降级；失败时把 **dnf/apt 的真实报错**回显到终端并给出下一步，而不是只丢一句「退出码 1」
@@ -160,7 +161,7 @@ sudo bash webstack.sh uninstall --with all --purge-sites --purge-data   # 连数
 |---|---|---|
 | 0 | 环境体检：自动采集并核对发行版、架构、当前用户身份与权限、内核、包管理器、init、目录写权限、磁盘、内存、80/443 端口、已有软件、系统时钟、必需命令 | 无需逐项确认；无提醒时「回车继续 / `q` 取消」，有提醒时 `[y/N]` 显式确认；硬性不满足自动终止（退出码 3） |
 | 1 | 安装路径与全局配置：21 项路径 / 运行身份 / 关键参数，最后选「国内 / 国际」 | `1` 全部采用默认 / `2` 逐项确认；逐项模式回车=默认、输入新值=修改、`-`=置空、`b`=返回、`a`=采用剩余默认、`q`=取消 |
-| 2 | 可选组件清单：Nginx、PHP-FPM、MariaDB/MySQL、站点、HTTPS 一次性展示，按序号进入子对话框选择或修改 | `1`–`6` 配置、`7` 解锁数据库、`u` 撤销、`c` 清空、`d` 完成、`q` 取消 |
+| 2 | 可选组件清单：Nginx、PHP-FPM、MariaDB/MySQL、站点、HTTPS 一次性展示，按序号进入子对话框选择或修改；选完数据库的**类型 + 版本后紧接着问 root 密码策略**（自动生成 / 手动指定 / 沿用 `versions.conf`） | `1`–`6` 配置、`7` 解锁数据库、`u` 撤销、`c` 清空、`d` 完成、`q` 取消 |
 | 3 | 安装清单复核：统一汇总并确认 | `y` 确认 / `e` 返回阶段 2 修改 / `n`·`q` 零变更取消 |
 
 灰显在交互终端用 ANSI 灰色显示，非终端环境降级为 `[灰显·不可选]` 纯文本标记；它不只是显示效果 —— 输入被锁定的序号会被明确拒绝并提示先输入 `7` 清除数据库选择。阶段 3 清单里也会把未选的那种数据库画成灰色。
@@ -180,6 +181,7 @@ sudo bash webstack.sh uninstall --with all --purge-sites --purge-data   # 连数
 | 隐含 | 阶段 2 HTTPS → 建站 | 启用 HTTPS 自动带上建站，并要求填域名（输入 `s` 可跳过站点与 HTTPS，只装组件） |
 | 依赖 | 站点 / HTTPS → Nginx | 向导自动补齐 Nginx 并在清单标注；命令行请自行在 `--with` 里加 `nginx` |
 | 依赖 | `--db TYPE` ↔ `--with` 数据库 | 必须一致；未写 `--db` 时按组件自动推断，避免 `--with mysql` 误用 MariaDB 版本清单 |
+| 校验 | `--db-root-password` / `DB_ROOT_PASSWORD` | 动系统之前校验：空值、少于 8 位、含换行/制表符直接报错；清单里只显示「手动指定（N 位）」，不回显明文 |
 | 依赖 | `--wildcard` → `--issue-mode dns` + `--dns-plugin` | 泛域名证书只能走 DNS-01，且需事先 `export` 对应 API 凭据 |
 | 依赖 | `--dns-plugin` → `--issue-mode dns` | 给了插件却不是 dns 模式会直接报错 |
 | 覆盖 | `--all` 与 `--with` | `--all` 覆盖 `--with` 的组件清单（给出告警） |
@@ -238,7 +240,8 @@ tests/
   test-cfg-validate-offline.sh 阶段 1 路径校验：目录填进文件项 / 非 .conf / 交叉冲突 / 手误路径（20 项断言）
   test-nginx-start-order-offline.sh  安装期顺序契约：nginx -t 失败不启动、端口被占不启动、失败必回滚（17 项断言）
   test-uninstall-plan-offline.sh     卸载护栏：系统目录拒删、无标记不删、数据默认保留、清单去重（37 项断言）
-  test-db-unit-offline.sh    数据库单元探测（按类型选 mysqld/mariadb）+ 启动→就绪→设密码顺序 + 重入不轮换密码 + 进度条（33 项断言）
+  test-db-unit-offline.sh    数据库单元探测（按类型选 mysqld/mariadb）+ 启动→就绪→设密码顺序 + 重入不轮换密码 + 进度条（35 项断言）
+  test-db-root-password-offline.sh  root 密码：SQL 转义 / 策略优先级 / 三条改密策略 / 兜底护栏 / 回读验证 / 密码不进日志（51 项断言）
   test-https-fail-offline.sh 证书失败不得生成 443 配置 + die 不被 $( ) 吞掉 + 进度条不超预算（23 项断言）
 templates/                  14 个配置模板：nginx 主配置、systemd unit、日志轮转、HTTP/HTTPS vhost、
                             SSL 参数、ACME 片段、FPM pool、PHP ini、DB 调优、续期 service
@@ -290,7 +293,7 @@ sudo bash webstack.sh --config /path/to/versions.local.conf install --all
 | `仓库中找不到 mysql 8.4 的服务端包` | 仓库文件指向了没有该版本 repodata 的镜像目录（或文件是旧的脚本托管文件、指向别的版本） | 新版会先探该版本 `repomd.xml`，探不到自动回落官方源，并打印「已启用仓库 / 可见包」诊断；旧版请删掉 `/etc/yum.repos.d/webstack-mysql.repo` 后重跑 |
 | `检测到用户自定义配置，未覆盖：…/nginx.conf` | 该文件没有托管标记 | 若是 `make install` 出的出厂配置（与 `nginx.conf.default` 内容一致），新版会直接替换；若是你自己改过的，脚本只在旁边留 `.webstack.dist` |
 | `Failed to enable unit: Unit file mariadb.service does not exist` | 装的是 MySQL（单元名 `mysqld`），但探测走了硬编码兜底 `mariadb`。根因是 `systemctl list-unit-files \| grep -q` 在 `set -o pipefail` 下必然失败：grep 一命中就退出，systemctl 收到 SIGPIPE（141），管道整体被判为「没匹配」 | 新版按安装类型排候选（mysql → `mysqld`/`mysql`/`mariadb`）并直接检查单元文件是否存在，不再解析命令输出；找不到时会打印候选名单与本机实际存在的相关单元。旧版可手工 `sudo systemctl enable --now mysqld` 后重跑 |
-| `无法自动设置 root 密码` 但服务其实正常 | ① 老版在装完包、**服务还没启动**时就去 `ALTER USER`；② MySQL 8.4 首次初始化给的是**临时密码**，只写在错误日志里，路径随发行版而变（`/var/log/mysqld.log`、`/var/log/mysql/error.log`、datadir 下 `*.err`） | 新版顺序是「配置 → 启动 → 等就绪（最多 120s）→ 设密码」，并逐个候选错误日志找 `temporary password` 行；重入时若已有密码能登录就保持不变。仍失败时终端会给出取临时密码的确切命令 |
+| `无法自动设置 root 密码` 但服务其实正常 | ① 老版在装完包、**服务还没启动**时就去 `ALTER USER`；② MySQL 8.4 首次初始化给的是**临时密码**，只写在错误日志里，路径随发行版而变（`/var/log/mysqld.log`、`/var/log/mysql/error.log`、datadir 下 `*.err`）；③ 只试 socket 一种认证方式，MySQL 上必然不通；④ 改完不看结果 | 新版顺序是「配置 → 启动 → 等就绪（最多 120s）→ 三条策略依次改密（socket 免密 → 首次临时密码 → 免密重启兜底）→ **用新密码回读登录验证**」，凭据文件里的 `DB_ROOT_PASSWORD_STATUS` 如实记录结果。仍失败时终端给出三行可复制的手工命令，重跑 `install` 会自动重试（不会重装组件） |
 | `Job for nginx.service failed because the control process exited with error code` | 常见三种：① 阶段 1 的「Nginx 主配置文件」填成了目录（如 `/usr/local/nginx`），主配置写到了错误位置；② 主配置目录里没有 `mime.types`；③ 80/443 被别的进程占着 | 新版**先 `nginx -t` 再启动**，失败时直接打印 `nginx -t` 的真实报错行、端口占用者 PID/进程名、`journalctl -u nginx` 与 `error.log` 尾部，然后回滚本次写入；阶段 1 现在也会拒绝「文件项填目录」与非 `.conf` 路径，并对 `/usr/localcal` 这类手误提示确认 |
 
 | `nginx: [emerg] invalid number of arguments in "ssl_certificate"` | 证书没签下来，但主流程没停：`primary=$(https_issue ...)` 的命令替换开了子 shell，`die` 里的 `exit` 只退出子 shell，主流程拿着空字符串继续渲染，443 配置里就出现 `ssl_certificate ;`。空路径还会把 80→443 跳转一起写进去，等于顺手把还能用的 HTTP 站点打挂 | 新版把结果改成全局变量（`HTTPS_PRIMARY` / `HTTPS_CERT`），`die` 能真正终止；渲染前再查一遍证书非空且文件存在。签发失败时**一行配置都不写**，原 HTTP 站点原样可用。重跑只补证书这一步 |

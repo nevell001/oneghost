@@ -132,6 +132,12 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + 站�
   --php-version VER           PHP 版本，如 8.4 / 8.5 / 8.3
   --db TYPE                   mariadb | mysql | none
   --db-version VER            数据库分支版本，如 11.8 / 8.4
+  --db-root-password PASS     安装时设置 root@localhost 密码（≥8 位）；传 - 则交互式隐藏输入
+                              不传 = 自动生成 22 位随机密码。密码只在结束时显示一次，
+                              同时写入 /root/.webstack_db_credentials（600）
+  --db-root-password-auto     强制随机生成（覆盖 versions.conf 里的 DB_ROOT_PASSWORD）
+                              注：命令行传密码会出现在 ps / shell 历史里，多机部署建议写进
+                              versions.conf（权限 600）或用交互向导
   --php-cache LIST            缓存组件：opcache,apcu,redis,memcached
   --php-ext LIST              常用扩展：curl,mbstring,gd,zip,bcmath,intl,xml,imagick...
   --all                       一键安装默认全套；给出 --domain 时顺带创建站点
@@ -257,6 +263,8 @@ while (($#)); do
         --php-version)    OPT[php_version]=${2:-}; shift 2 ;;
         --db)             OPT[db]=${2:-}; shift 2 ;;
         --db-version)     OPT[db_version]=${2:-}; shift 2 ;;
+        --db-root-password) OPT[db_root_password]=${2:-}; OPT[db_pw_mode]=manual; shift 2 ;;
+        --db-root-password-auto) OPT[db_pw_mode]=auto; unset 'OPT[db_root_password]'; shift ;;
         --php-cache)      OPT[php_cache]=${2:-}; shift 2 ;;
         --php-ext)        OPT[php_ext]=${2:-}; shift 2 ;;
         --domain)         OPT[domain]=${2:-}; shift 2 ;;
@@ -423,6 +431,10 @@ fi
 [[ -n $(opt mirror_provider) ]] && MIRROR_PROVIDER=$(opt mirror_provider)
 [[ -n $(opt mirror_os_repos) ]] && MIRROR_OS_REPOS=$(opt mirror_os_repos)
 
+# 配置文件里的 root 密码先存一份：向导里可以「改回沿用配置」，
+# 若已按 auto 清空过 DB_ROOT_PASSWORD，就再也回不到配置值了。
+WS_DB_PASSWORD_CONF=${DB_ROOT_PASSWORD:-}
+
 # 加载功能模块（顶层仅定义函数，无副作用）
 for m in notify nginx php db vhost https uninstall; do
     [[ -f "$WS_LIB_DIR/$m.sh" ]] || die "缺少模块：$WS_LIB_DIR/$m.sh"
@@ -516,8 +528,13 @@ validate_install_relations() {
             die "--db $(opt db) 与组件清单里的 $comp_db 不一致：请去掉 --db，或改成 --db $comp_db"
         fi
         OPT[db]=$comp_db
+        # root 密码在动系统之前先校验：空值 / 太短 / 含换行都当场拦下
+        db_password_plan_check
     elif (( explicit_db )) && [[ $(opt db) != none ]]; then
         log_warn "组件清单里没有数据库，--db $(opt db) 本次不会触发安装"
+    fi
+    if [[ -z $comp_db ]] && { flag db_root_password || [[ -n $(opt db_pw_mode) ]]; }; then
+        log_warn '本次不安装数据库，因此 --db-root-password 不会生效'
     fi
 
     # 依赖：站点 / HTTPS
@@ -607,6 +624,10 @@ show_plan() {
             mysql)   menu_dim '               MariaDB LTS  —— 与 MySQL 互斥，本次未选' ;;
         esac
     fi
+    # root 密码只显示策略，绝不在清单里回显明文
+    if [[ $db_label != '不安装' ]]; then
+        printf '  root 密码 : %s\n' "$(db_password_label)" >&2
+    fi
     printf '  站点      : %s\n' "$site_label" >&2
     printf '  HTTPS     : %s\n' "$cert_label" >&2
     printf '  高级      : %s\n' "强制覆盖=$([[ $FORCE -eq 1 ]] && printf '是' || printf '否')  dry-run=$([[ $DRY_RUN -eq 1 ]] && printf '是' || printf '否')" >&2
@@ -637,7 +658,11 @@ plan_compute() {
     done
     IFS=$' \t\n'                   # 恢复默认，后续 list_contains 按空格分词
     WS_PLAN_COMPS=$(normalize_list "$normalized")
+    # --db-root-password - 先换成真实密码，再进关系校验（否则 "-" 会被当成过短的密码）
+    db_password_prompt_if_dash
     validate_install_relations "$WS_PLAN_COMPS"
+    # 密码策略落到 DB_ROOT_PASSWORD：向导/命令行优先，其次 versions.conf
+    db_password_apply_opt
 
     WS_PLAN_NGVER=$(opt nginx_version "$NGINX_VERSION_DEFAULT")
     WS_PLAN_PHPVER=$(opt php_version "$PHP_VERSION_DEFAULT")
@@ -772,6 +797,20 @@ do_status() {
                 "$(systemctl is-active "$u" 2>/dev/null)" "$(systemctl is-enabled "$u" 2>/dev/null)"
         fi
     done
+    printf '\n-- 数据库 root 账号 --\n'
+    local cred_file cred_status
+    cred_file=$(db_cred_file)
+    if [[ -f $cred_file ]]; then
+        cred_status=$(db_cred_status "$cred_file" 2>/dev/null || printf '')
+        if [[ $cred_status == ok* ]]; then
+            printf '  密码：已设置并验证（凭据 %s，600）\n' "$cred_file"
+        else
+            printf '  密码：未生效 / 未验证（凭据 %s）—— 重跑 install 可补齐\n' "$cred_file"
+        fi
+        printf '  连接：mysql -uroot -p"$(sed -n "s/^DB_ROOT_PASSWORD=//p" %s)"\n' "$cred_file"
+    else
+        printf '  未由本脚本托管 root 密码（无凭据文件）\n'
+    fi
     printf '\n-- 已安装 PHP-FPM --\n'; php_fpm_list 2>/dev/null || printf '  （无）\n'
     printf '\n-- 站点 --\n';           vhost_list 2>/dev/null  || printf '  （无）\n'
     printf '\n-- 证书 --\n';           https_list 2>/dev/null  || printf '  （无）\n'

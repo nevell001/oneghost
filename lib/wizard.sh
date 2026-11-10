@@ -83,6 +83,23 @@ ask() {
     printf '%s' "${ans:-$default}"
 }
 
+# ask_secret <提示>：隐藏输入（不回显、不进日志），用于密码类选项。
+# 非 tty（管道 / CI）时退化为普通读取，保证脚本仍可自动化。
+ask_secret() {
+    local prompt=$1 ans
+    if (( ASSUME_YES )); then printf ''; return 0; fi
+    if [[ -t 0 ]]; then
+        read -r -s -p "$prompt" ans || true
+        printf '\n' >&2
+    else
+        read -r ans || true
+    fi
+    case ${ans,,} in
+        q|quit|exit|cancel) ws_cancel ;;
+    esac
+    printf '%s' "$ans"
+}
+
 # menu_pick <提示> <默认值> <有效项(空格分隔)>：选中项写 stdout，无效原地重问
 menu_pick() {
     local prompt=$1 def=$2 valid=$3 ans try=0
@@ -572,12 +589,12 @@ draw_component_catalog() {
 
     note="可选版本 $MARIADB_VERSION_CHOICES"
     [[ $s1 == locked ]] && note="已锁定：本次已选 MySQL $(opt db_version)，输入 7 清除数据库选择后解锁"
-    [[ $db == mariadb ]] && { state=active; note="已选版本 $(opt db_version)"; } || state=$s1
+    [[ $db == mariadb ]] && { state=active; note="已选版本 $(opt db_version)；root 密码=$(db_pw_short)"; } || state=$s1
     menu_item 3 'MariaDB LTS' "$state" "$note"
 
     note="可选版本 $MYSQL_VERSION_CHOICES"
     [[ $s2 == locked ]] && note="已锁定：本次已选 MariaDB $(opt db_version)，输入 7 清除数据库选择后解锁"
-    [[ $db == mysql ]] && { state=active; note="已选版本 $(opt db_version)"; } || state=$s2
+    [[ $db == mysql ]] && { state=active; note="已选版本 $(opt db_version)；root 密码=$(db_pw_short)"; } || state=$s2
     menu_item 4 'MySQL LTS' "$state" "$note"
     menu_note 'MariaDB 与 MySQL 共用 3306 端口与数据目录：选定一种后另一种立即灰显，输入其序号会被拒绝。'
 
@@ -665,9 +682,92 @@ configure_clear_db() {
     menu_remove mariadb
     menu_remove mysql
     OPT[db]=none
-    unset 'OPT[db_version]'
+    unset 'OPT[db_version]' 'OPT[db_pw_mode]' 'OPT[db_root_password]'
     MENU_LAST_KEY=db
     log_info '已清除数据库选择，MariaDB / MySQL 重新变为可选'
+}
+
+# 数据库 root 密码策略：紧跟在「选类型 + 选版本」之后问，因为它属于安装产物的一部分，
+# 而不是装完之后再说。默认自动生成，避免用户被逼着想密码。
+db_pw_short() {
+    local p=${OPT[db_root_password]-}
+    case ${OPT[db_pw_mode]-} in
+        auto)   printf '自动生成' ;;
+        manual) printf '手动指定（%s 位）' "${#p}" ;;
+        config)
+            if [[ -n ${WS_DB_PASSWORD_CONF:-} ]]; then
+                printf '配置文件指定（%s 位）' "${#WS_DB_PASSWORD_CONF}"
+            else
+                printf '自动生成'
+            fi ;;
+        *)
+            if [[ -n ${WS_DB_PASSWORD_CONF:-} ]]; then
+                printf '配置文件指定（%s 位）' "${#WS_DB_PASSWORD_CONF}"
+            else
+                printf '自动生成'
+            fi ;;
+    esac
+}
+
+db_prompt_password() {
+    local type=$1 ans p1 p2 tries=0 def
+    if (( ASSUME_YES )); then OPT[db_pw_mode]=auto; return 0; fi
+    menu_sub "数据库 root 密码（$type）"
+    menu_note '只设置本次新装实例的 root@localhost；本机已有的数据库实例，密码绝不动。'
+    menu_note '密码最后会在终端显示一次，同时写入 0600 凭据文件，不会进日志。'
+    menu_item 1 '自动生成 22 位随机密码（推荐）' normal '无需记；装完立即显示并落盘 /root/.webstack_db_credentials'
+    menu_item 2 '手动指定密码' normal '至少 8 位；输入不回显；需连输两次确认'
+    # 默认项跟随「当前已选」：再次进来只是改版本时，不该悄悄把手动密码打回自动
+    case ${OPT[db_pw_mode]-} in
+        manual) def=2 ;;
+        config) def=3 ;;
+        auto)   def=1 ;;
+        *)      [[ -n ${WS_DB_PASSWORD_CONF:-} ]] && def=3 || def=1 ;;
+    esac
+    if [[ -n ${WS_DB_PASSWORD_CONF:-} ]]; then
+        menu_item 3 '沿用 versions.conf 里的 DB_ROOT_PASSWORD' normal "已配置 ${#WS_DB_PASSWORD_CONF} 位"
+    else
+        menu_item 3 '沿用 versions.conf 里的 DB_ROOT_PASSWORD' normal '当前为空 → 等同于自动生成'
+    fi
+    ans=$(menu_pick '请选择 1 / 2 / 3' "$def" '1 2 3')
+    case $ans in
+        1)
+            OPT[db_pw_mode]=auto
+            unset 'OPT[db_root_password]'
+            log_info '数据库 root 密码：自动生成（安装结束时显示一次）' ;;
+        2)
+            while :; do
+                if [[ ${OPT[db_pw_mode]-} == manual && -n ${OPT[db_root_password]-} ]]; then
+                    p1=$(ask_secret '  输入数据库 root 密码（不回显；直接回车沿用已设的值）: ')
+                    [[ -z $p1 ]] && { log_info "沿用已设定的 root 密码（${#OPT[db_root_password]} 位）"; return 0; }
+                else
+                    p1=$(ask_secret '  输入数据库 root 密码（不回显）: ')
+                fi
+                if ! db_password_policy_check "$p1"; then
+                    (( tries++ ))
+                    (( tries >= 3 )) && menu_abort 'root 密码连续 3 次不符合要求：请重新选择并换一个密码'
+                    continue
+                fi
+                p2=$(ask_secret '  再输入一次确认: ')
+                if [[ $p1 != "$p2" ]]; then
+                    (( tries++ ))
+                    (( tries >= 3 )) && menu_abort '两次输入连续 3 次不一致：请重新选择并重输'
+                    log_warn '两次输入不一致，请重新输入'
+                    continue
+                fi
+                break
+            done
+            OPT[db_pw_mode]=manual
+            OPT[db_root_password]=$p1
+            log_info "数据库 root 密码：已手动指定（${#p1} 位，安装结束时显示一次）" ;;
+        *)
+            OPT[db_pw_mode]=config
+            if [[ -n ${WS_DB_PASSWORD_CONF:-} ]]; then
+                log_info "数据库 root 密码：沿用 versions.conf（${#WS_DB_PASSWORD_CONF} 位）"
+            else
+                log_info '数据库 root 密码：versions.conf 未指定 → 安装时随机生成'
+            fi ;;
+    esac
 }
 
 configure_db() {
@@ -695,6 +795,7 @@ configure_db() {
             fi
             OPT[db]=$type
             OPT[db_version]=$ver
+            db_prompt_password "$type"
             menu_remove "$other"
             menu_add "$type"
             MENU_LAST_KEY=$type
@@ -850,7 +951,7 @@ menu_clear_all() {
     ws_clear_site_opts
     OPT[db]=none
     unset 'OPT[db_version]' 'OPT[nginx_version]' 'OPT[php_version]' \
-          'OPT[php_cache]' 'OPT[php_ext]'
+          'OPT[php_cache]' 'OPT[php_ext]' 'OPT[db_pw_mode]' 'OPT[db_root_password]'
     log_info '已清空全部组件 / 站点 / 证书选择；阶段 1 的路径与网络配置保留'
 }
 

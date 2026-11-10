@@ -103,13 +103,37 @@ printf 'DB_ROOT_PASSWORD=s3cr3t-X\n' >"$CRED"
 eq '读出已有密码' "$(db_cred_password "$CRED")" 's3cr3t-X'
 db_cred_password "$TMP/不存在" >/dev/null 2>&1 && bad '缺失文件应返回非 0' || ok '缺失文件返回非 0'
 
-echo '== 5) 重入不轮换已有 root 密码 =='
+echo '== 5) 重入不轮换已有 root 密码（用真实 db_secure_new + 桩客户端） =='
 FAKE_BIN=$TMP/bin
-mkdir -p "$FAKE_BIN"
+FAKE_DB=$TMP/fakedb
+mkdir -p "$FAKE_BIN" "$FAKE_DB"
 cat >"$FAKE_BIN/mysql" <<'EOS'
 #!/usr/bin/env bash
-# 桩：只要带 -p 就当认证成功；CRED_FAIL=1 时一律失败
-[[ ${CRED_FAIL:-0} == 1 ]] && exit 1
+# 桩客户端：只认「密码等于 state/pass」这一种登录方式
+dir=${FAKE_DB_DIR:?}
+state=$dir
+pass_arg=''; has_pass=0; sql=''
+while (($#)); do
+    case $1 in
+        -p*) has_pass=1; pass_arg=${1#-p}; shift ;;
+        -e)  sql=${2:-}; shift 2 || shift ;;
+        *)   shift ;;
+    esac
+done
+[[ -z $sql && ! -t 0 ]] && sql=$(cat)
+cur=$(cat "$state/pass" 2>/dev/null || printf '')
+authed=0
+if (( has_pass )); then [[ -n $cur && $pass_arg == "$cur" ]] && authed=1
+elif [[ -f $state/socket && -z $cur ]]; then authed=1
+fi
+if [[ $sql == *'ALTER USER'* ]]; then
+    (( authed )) || { printf 'ERROR 1045 (28000): Access denied\n' >&2; exit 1; }
+    new=$(printf '%s' "$sql" | sed -n "s/.*IDENTIFIED BY '\(.*\)'.*/\1/p" | head -n1)
+    printf '%s' "$new" >"$state/pass"
+    printf 'alter\n' >>"$state/calls"
+    exit 0
+fi
+(( authed )) || exit 1
 exit 0
 EOS
 chmod +x "$FAKE_BIN/mysql"
@@ -120,46 +144,27 @@ EOS
 chmod +x "$FAKE_BIN/mysqladmin"
 SAVED_PATH=$PATH
 PATH=$FAKE_BIN:$PATH
+export FAKE_DB_DIR=$FAKE_DB
 
-# db_secure_new 固定读写 /root/.webstack_db_credentials；测试里把 HOME 之外的这个
-# 路径换成临时文件：直接覆盖函数用到的变量不可行，故复制一份逻辑函数以注入路径。
-db_secure_new_test() {
-    local type=$1 cred=$2 pass tmp_pass sql_rc=1 client old
-    client=$(db_client_bin)
-    [[ -n $client ]] || { log_warn '未找到 mysql 客户端，跳过密码初始化'; return 0; }
-    if [[ -f $cred ]]; then
-        old=$(db_cred_password "$cred" 2>/dev/null || printf '')
-        if [[ -n $old ]] && "$client" -uroot -p"$old" -e 'SELECT 1' >/dev/null 2>&1; then
-            log_info "root 密码已生效，保持不变（凭据文件 $cred）"
-            return 0
-        fi
-    fi
-    pass=${DB_ROOT_PASSWORD:-}
-    if [[ -z $pass ]]; then
-        pass=$(openssl rand -base64 30 2>/dev/null | tr -dc 'A-Za-z0-9!@#%^+=' | head -c 22)
-    fi
-    [[ -n $pass ]] || die '无法生成随机数据库密码（openssl rand 失败）'
-    printf 'DB_ROOT_PASSWORD=%s\n' "$pass" >"$cred"
-    (( sql_rc == 0 )) || printf 'DB_ROOT_PASSWORD_STATUS=未自动生效\n' >>"$cred"
-}
-
+echo '  -- 已可用密码：保持不动 --'
 CRED2=$TMP/cred2
 printf 'DB_ROOT_PASSWORD=old-pass\n' >"$CRED2"
-: >"$LOG"
-db_secure_new_test mysql "$CRED2"
-has   '提示密码已生效' 'root 密码已生效'
+printf 'old-pass' >"$FAKE_DB/pass"
+: >"$LOG"; : >"$FAKE_DB/calls"
+DB_ROOT_PASSWORD='' DB_CRED_FILE=$CRED2 db_secure_new mysql >/dev/null 2>&1
+has   '提示密码已生效' '保持不变'
 eq    '密码未被轮换' "$(db_cred_password "$CRED2")" 'old-pass'
+[[ -s $FAKE_DB/calls ]] && bad '不该再执行 ALTER USER' || ok '没有重复执行 ALTER USER'
 
-if command -v openssl >/dev/null 2>&1; then
-    : >"$LOG"
-    CRED_FAIL=1 db_secure_new_test mysql "$CRED2"
-    newpass=$(db_cred_password "$CRED2")
-    [[ $newpass != 'old-pass' && -n $newpass ]] && ok '旧密码失效时重新生成' || bad "应重新生成密码（实际 '$newpass'）"
-    grep -q 'STATUS' "$CRED2" && ok '记下「未自动生效」状态' || bad '应记录 STATUS 行'
-else
-    ok '跳过密码重设用例（无 openssl）'
-    ok '跳过密码重设用例（无 openssl）'
-fi
+echo '  -- 旧密码失效：重新设置（socket 免密路径） --'
+rm -f "$FAKE_DB/pass"; : >"$FAKE_DB/socket"
+: >"$LOG"; : >"$FAKE_DB/calls"
+DB_ROOT_PASSWORD='' DB_CRED_FILE=$CRED2 db_secure_new mysql >/dev/null 2>&1
+# 重入时密码优先取凭据文件里的值（幂等），不会换成新随机串
+eq '沿用凭据文件里的密码' "$(db_cred_password "$CRED2")" 'old-pass'
+[[ $(wc -l <"$FAKE_DB/calls" 2>/dev/null | tr -d ' ') == 1 ]] && ok '执行了一次 ALTER USER' \
+    || bad '应执行一次 ALTER USER'
+grep -q 'DB_ROOT_PASSWORD_STATUS=ok' "$CRED2" && ok '记下「已验证可用」状态' || bad '应记录 STATUS=ok'
 PATH=$SAVED_PATH
 
 echo '== 6) 启动顺序：先 enable → 等就绪 → 再设密码 =='

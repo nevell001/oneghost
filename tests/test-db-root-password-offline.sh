@@ -1,0 +1,289 @@
+#!/usr/bin/env bash
+# 离线回归：MySQL / MariaDB 安装时的 root 密码设置
+# （不联网、不需要 root、不装任何软件、不动真实 /etc 与 systemd）
+#
+# 为什么要有这一套：
+#   线上实测（Anolis 8.10 + mysql-community-server 8.4）装完之后，日志里只有一条
+#   「无法自动设置 root 密码」，用户只能自己 grep 临时密码、手工 ALTER USER。
+#   根因是多条策略串在一起又都不做结果校验：
+#     * 装完包立刻 ALTER（服务还没起来）→ 必然失败；
+#     * 只用一种认证方式（socket 免密），MySQL 首次安装其实要临时密码；
+#     * 改完不验证，「执行过」被当成「设置成功」。
+# 这里锁死的行为：
+#   1) 密码来源三层优先：显式配置 > 已落盘凭据（不轮换）> 强随机；
+#   2) 三条改密策略依次尝试：socket 免密 → 首次临时密码 → 免密重启兜底；
+#   3) 兜底只对本脚本刚装的新实例开放，且临时配置必须删干净；
+#   4) 成功与否一律用「拿新密码真登录一次」判定，并写进凭据文件的 STATUS；
+#   5) 密码永远不进日志文件，只在终端显示一次。
+#
+# 用法：bash tests/test-db-root-password-offline.sh
+
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck disable=SC1091
+. "$ROOT/lib/common.sh"
+# shellcheck disable=SC1091
+. "$ROOT/lib/db.sh"
+
+PASS=0
+FAIL=0
+ok()  { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1"; }
+eq()  { if [[ $2 == "$3" ]]; then ok "$1"; else bad "$1（期望 '$3'，实际 '$2'）"; fi; }
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-dbpass.XXXXXX")
+command -v cygpath >/dev/null 2>&1 && TMP=$(cygpath -u "$TMP")
+trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
+
+LOG=$TMP/log
+: >"$LOG"
+WS_LOG=$TMP/webstack.log
+: >"$WS_LOG"
+DRY_RUN=0
+DB_CONFIG_DIR=$TMP/conf
+mkdir -p "$DB_CONFIG_DIR"
+
+log_info()  { printf 'info:%s\n'  "$*" >>"$LOG"; }
+log_warn()  { printf 'warn:%s\n'  "$*" >>"$LOG"; }
+log_error() { printf 'error:%s\n' "$*" >>"$LOG"; }
+log_step()  { printf 'step:%s\n'  "$*" >>"$LOG"; }
+log_debug() { :; }
+die()       { printf 'die:%s\n' "$*" >>"$LOG"; exit 1; }
+backup_path() { printf 'backup:%s\n' "$1" >>"$LOG"; return 0; }
+safe_install() { printf 'safe_install:%s\n' "$2" >>"$LOG"; cp "$1" "$2"; chmod "$3" "$2" 2>/dev/null; }
+db_wait_ready() { return 0; }
+
+has()   { if grep -qF -- "$2" "$LOG" 2>/dev/null; then ok "$1"; else bad "$1（日志：$(tr '\n' ' ' <"$LOG" 2>/dev/null)）"; fi; }
+hasnt() { if grep -qF -- "$2" "$LOG" 2>/dev/null; then bad "$1（不该出现：$2）"; else ok "$1"; fi; }
+
+# ---------------------------------------------------------------------------
+# 桩 mysql / mariadb 客户端
+#   FAKE_DB_DIR/pass       「数据库里」当前的 root 密码
+#   FAKE_DB_DIR/socket     存在 = root 可 socket 免密登录
+#   FAKE_DB_DIR/temppass   存在 = 首次安装临时密码可用
+#   FAKE_DB_DIR/skipgrant  存在 = 处于 skip-grant-tables 免密模式
+#   FAKE_DB_DIR/calls      ALTER USER 次数
+#   FAKE_DB_DIR/deny       存在 = 任何登录都拒绝（模拟彻底改不动）
+# ---------------------------------------------------------------------------
+FAKE_BIN=$TMP/bin
+FAKE_DB=$TMP/db
+mkdir -p "$FAKE_BIN" "$FAKE_DB"
+cat >"$FAKE_BIN/mysql" <<'EOS'
+#!/usr/bin/env bash
+state=${FAKE_DB_DIR:?}
+pass_arg=''; has_pass=0; sql=''
+while (($#)); do
+    case $1 in
+        -p*) has_pass=1; pass_arg=${1#-p}; shift ;;
+        -e)  sql=${2:-}; shift 2 || shift ;;
+        *)   shift ;;
+    esac
+done
+[[ -z $sql && ! -t 0 ]] && sql=$(cat)
+cur=$(cat "$state/pass" 2>/dev/null || printf '')
+tmp=$(cat "$state/temppass" 2>/dev/null || printf '')
+authed=0
+if [[ -f $state/deny ]]; then
+    printf 'ERROR 1045 (28000): Access denied\n' >&2; exit 1
+fi
+[[ -f $state/skipgrant ]] && authed=1
+if (( has_pass )); then
+    [[ -n $cur && $pass_arg == "$cur" ]] && authed=1
+    [[ -n $tmp && $pass_arg == "$tmp" ]] && authed=1
+elif [[ -f $state/socket && -z $cur ]]; then
+    authed=1
+fi
+if [[ $sql == *'ALTER USER'* ]]; then
+    (( authed )) || { printf 'ERROR 1045 (28000): Access denied\n' >&2; exit 1; }
+    new=$(printf '%s' "$sql" | sed -n "s/.*IDENTIFIED BY '\(.*\)'.*/\1/p" | head -n1)
+    printf '%s' "$new" >"$state/pass"
+    rm -f "$state/temppass"
+    printf 'alter\n' >>"$state/calls"
+    exit 0
+fi
+(( authed )) || exit 1
+exit 0
+EOS
+chmod +x "$FAKE_BIN/mysql"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$FAKE_BIN/mysqladmin"
+chmod +x "$FAKE_BIN/mysqladmin"
+SAVED_PATH=$PATH
+PATH=$FAKE_BIN:$PATH
+export FAKE_DB_DIR=$FAKE_DB
+
+reset_db() {
+    rm -f "$FAKE_DB/pass" "$FAKE_DB/socket" "$FAKE_DB/temppass" "$FAKE_DB/skipgrant" "$FAKE_DB/deny" "$FAKE_DB/calls"
+    : >"$LOG"
+    : >"$WS_LOG"
+}
+
+echo '== 1) SQL 转义：密码里的引号 / 反斜杠不许把语句拼坏 =='
+eq '无特殊字符原样返回'   "$(db_sql_escape 'abc123')"        'abc123'
+eq '单引号转义成两个'     "$(db_sql_escape "it's")"          "it''s"
+eq '反斜杠转义成两个'     "$(db_sql_escape 'a\b')"           'a\\b'
+eq '混合转义'             "$(db_sql_escape "a'b\\c")"        "a''b\\\\c"
+
+echo '== 2) 随机密码：22 位、纯字母数字（不碰 shell / SQL 特殊字符） =='
+p1=$(db_random_password)
+p2=$(db_random_password)
+eq '长度 22' "${#p1}" '22'
+if [[ $p1 =~ ^[A-Za-z0-9]+$ ]]; then ok '只含字母数字'; else bad "含其它字符：$p1"; fi
+[[ $p1 != "$p2" ]] && ok '两次生成不同' || bad '两次生成相同（随机源有问题）'
+
+echo '== 3) 手动密码门槛：空 / 太短 / 含换行都要拦 =='
+db_password_policy_check ''            && bad '空密码应拒绝' || ok '空密码拒绝'
+db_password_policy_check '1234567'     && bad '7 位应拒绝'   || ok '7 位拒绝'
+db_password_policy_check $'12345678\n' && bad '含换行应拒绝' || ok '含换行拒绝'
+db_password_policy_check '12345678'    && ok '8 位通过'      || bad '8 位应通过'
+db_password_policy_check 'Str0ng!Pass' && ok '带符号通过'    || bad '带符号应通过'
+
+echo '== 4) 策略选择：auto / manual / config 三种落法 =='
+declare -A OPT=()
+WS_DB_PASSWORD_CONF='conf-pass-1234'
+DB_ROOT_PASSWORD=$WS_DB_PASSWORD_CONF
+OPT[db_pw_mode]=auto;   db_password_apply_opt
+eq 'auto → 清空（走随机）' "$DB_ROOT_PASSWORD" ''
+OPT[db_pw_mode]=manual; OPT[db_root_password]='manual-pass-9'
+db_password_apply_opt
+eq 'manual → 用手输的值' "$DB_ROOT_PASSWORD" 'manual-pass-9'
+OPT[db_pw_mode]=config; db_password_apply_opt
+eq 'config → 回到配置文件的值' "$DB_ROOT_PASSWORD" "$WS_DB_PASSWORD_CONF"
+unset 'OPT[db_pw_mode]'; DB_ROOT_PASSWORD=''
+db_password_apply_opt
+eq '未选 → 保持配置文件的值' "$DB_ROOT_PASSWORD" ''
+
+echo '== 5) 清单文字：只显示策略与位数，绝不回显明文 =='
+set_manual_label() { OPT[db_pw_mode]=manual; OPT[db_root_password]=$1; db_password_apply_opt; db_password_label; }
+lab=$(set_manual_label 'SecretPass123')
+case $lab in
+    *'手动指定'*'13 位'*) ok "手动模式标注位数（$lab）" ;;
+    *) bad "手动模式标注不正确：$lab" ;;
+esac
+case $lab in
+    *SecretPass123*) bad '清单里泄露了明文密码' ;;
+    *) ok '清单不含明文密码' ;;
+esac
+OPT[db_pw_mode]=auto; db_password_apply_opt
+case $(db_password_label) in
+    *'自动生成'*) ok '自动模式标注自动生成' ;;
+    *) bad '自动模式标注不正确' ;;
+esac
+unset 'OPT[db_pw_mode]' 'OPT[db_root_password]'
+DB_ROOT_PASSWORD=''
+
+echo '== 6) 密码来源优先级：显式配置 > 已落盘凭据 > 随机 =='
+CRED=$TMP/cred
+printf '# x\nDB_ROOT_PASSWORD=from-file-123\n' >"$CRED"
+eq '读凭据文件' "$(db_target_password "$CRED")" 'from-file-123'
+DB_ROOT_PASSWORD='from-config-456'
+eq '显式配置优先' "$(db_target_password "$CRED")" 'from-config-456'
+DB_ROOT_PASSWORD=''
+printf 'DB_ROOT_PASSWORD=\n' >"$CRED"
+out=$(db_target_password "$CRED")
+eq '凭据为空时随机生成 22 位' "${#out}" '22'
+
+echo '== 7) 策略 1：socket 免密可用时直接改密并回读验证 =='
+reset_db
+: >"$FAKE_DB/socket"
+DB_ROOT_PASSWORD='RootPass-aaa1' DB_CRED_FILE=$CRED db_secure_new mysql >/dev/null 2>&1
+RC=$?
+(( RC == 0 )) && ok '返回成功' || bad "应返回 0（实际 $RC）"
+eq '数据库里的密码已变成目标值' "$(cat "$FAKE_DB/pass" 2>/dev/null)" 'RootPass-aaa1'
+grep -q 'DB_ROOT_PASSWORD_STATUS=ok' "$CRED" && ok '凭据 STATUS=ok' || bad '凭据应记 STATUS=ok'
+has '日志写明回读验证通过' '回读验证通过'
+[[ $(grep -c . "$FAKE_DB/calls" 2>/dev/null || printf 0) -ge 1 ]] && ok '执行了 ALTER USER' || bad '未执行 ALTER USER'
+grep -qF 'RootPass-aaa1' "$WS_LOG" && bad '密码被写进了日志文件' || ok '密码没有写进日志文件'
+
+echo '== 8) 策略 2：socket 不可用，但错误日志里有首次临时密码 =='
+reset_db
+printf 'TmpPw-9876' >"$FAKE_DB/temppass"
+db_temp_password() { printf 'TmpPw-9876'; }
+DB_ROOT_PASSWORD='RootPass-bbb2' DB_CRED_FILE=$CRED db_secure_new mysql >/dev/null 2>&1
+RC=$?
+db_temp_password() { :; }
+(( RC == 0 )) && ok '返回成功' || bad "应返回 0（实际 $RC）"
+eq '用临时密码登录后改成了目标值' "$(cat "$FAKE_DB/pass" 2>/dev/null)" 'RootPass-bbb2'
+has '提示用到了临时密码' '临时密码'
+
+echo '== 9) 策略 3：兜底免密重启，仅限本脚本新装实例，且临时配置必须清干净 =='
+reset_db
+systemctl() { printf 'systemctl:%s\n' "$*" >>"$LOG"
+    case $1 in
+        restart)
+            if [[ -f $DB_CONFIG_DIR/zz-webstack-root-reset.cnf ]]; then
+                : >"$FAKE_DB/skipgrant"; rm -f "$FAKE_DB/pass"
+            else
+                rm -f "$FAKE_DB/skipgrant"
+            fi ;;
+    esac
+    return 0
+}
+has_systemd() { return 0; }
+DB_ALLOW_ROOT_RESET=1 DB_ROOT_PASSWORD='RootPass-ccc3' DB_CRED_FILE=$CRED \
+    db_secure_new mysql >/dev/null 2>&1
+RC=$?
+(( RC == 0 )) && ok '返回成功' || bad "应返回 0（实际 $RC）"
+eq '兜底后密码为目标值' "$(cat "$FAKE_DB/pass" 2>/dev/null)" 'RootPass-ccc3'
+[[ -f $DB_CONFIG_DIR/zz-webstack-root-reset.cnf ]] && bad '临时免密配置没删掉（严重安全隐患）' \
+    || ok '临时免密配置已删除'
+eq '重启两次（进免密 + 恢复）' "$(grep -c '^systemctl:restart' "$LOG")" '2'
+
+echo '== 10) 禁止兜底：非本脚本新装实例绝不动 skip-grant-tables =='
+reset_db
+: >"$FAKE_DB/deny"
+DB_ALLOW_ROOT_RESET=0 DB_ROOT_PASSWORD='RootPass-ddd4' DB_CRED_FILE=$CRED \
+    db_secure_new mysql >/dev/null 2>&1
+RC=$?
+(( RC != 0 )) && ok '返回失败' || bad '应返回非 0'
+hasnt '没有写临时免密配置' 'zz-webstack-root-reset.cnf'
+has '说明跳过兜底的原因' '跳过 skip-grant-tables 兜底'
+grep -q 'DB_ROOT_PASSWORD_STATUS=未生效' "$CRED" && ok '凭据记下未生效' || bad '凭据应记未生效'
+grep -q 'ALTER USER' "$LOG" && ok '给出可复制的手工修复命令' || bad '应给出手工修复命令'
+
+echo '== 11) 全失败时不 die（已装好的 Nginx/PHP 不该被密码拖下水） =='
+reset_db
+: >"$FAKE_DB/deny"
+( DB_ALLOW_ROOT_RESET=0 DB_ROOT_PASSWORD='RootPass-eee5' DB_CRED_FILE=$CRED db_secure_new mysql >/dev/null 2>&1 )
+RC=$?
+(( RC == 1 )) && ok '返回 1 而不是中止整轮安装' || bad "应返回 1（实际 $RC）"
+hasnt '没有走 die' 'die:'
+
+echo '== 12) 计划阶段校验：手动模式却没给值，动手之前就报错 =='
+: >"$LOG"
+( declare -A OPT=(); OPT[db_pw_mode]=manual; WS_DB_PASSWORD_CONF=''
+  db_password_plan_check ) >/dev/null 2>&1
+RC=$?
+(( RC != 0 )) && ok '空值被拦下' || bad '空值应在计划阶段被拦下'
+has '提示怎么改' '--db-root-password'
+: >"$LOG"
+( declare -A OPT=(); OPT[db_pw_mode]=manual; OPT[db_root_password]='123'
+  db_password_plan_check ) >/dev/null 2>&1
+(( $? != 0 )) && ok '过短的密码被拦下' || bad '过短密码应被拦下'
+: >"$LOG"
+( declare -A OPT=(); OPT[db_pw_mode]=auto; db_password_plan_check ) >/dev/null 2>&1
+(( $? == 0 )) && ok '自动生成不拦' || bad '自动生成不该拦'
+
+echo '== 13) 收尾结论：ok 与未生效两种状态都要说清楚 =='
+: >"$LOG"
+printf 'DB_ROOT_PASSWORD=x\nDB_ROOT_PASSWORD_STATUS=ok（已回读验证）\n' >"$CRED"
+DB_CRED_FILE=$CRED db_cred_brief >/dev/null 2>&1
+has '成功时说明已验证' '已用新密码回读验证'
+: >"$LOG"
+printf 'DB_ROOT_PASSWORD=x\nDB_ROOT_PASSWORD_STATUS=未生效（自动改密全部失败）\n' >"$CRED"
+DB_CRED_FILE=$CRED db_cred_brief >/dev/null 2>&1
+has '失败时给出明确红灯' '未生效'
+
+echo '== 14) dry-run 不碰数据库、不写凭据 =='
+reset_db
+rm -f "$CRED"
+( DRY_RUN=1 DB_ROOT_PASSWORD='RootPass-fff6' DB_CRED_FILE=$CRED db_secure_new mysql ) >/dev/null 2>&1
+(( $? == 0 )) && ok 'dry-run 返回成功' || bad 'dry-run 应返回成功'
+[[ -f $CRED ]] && bad 'dry-run 不该写凭据文件' || ok 'dry-run 未写凭据文件'
+[[ -f $FAKE_DB/calls ]] && bad 'dry-run 不该执行 ALTER' || ok 'dry-run 未执行 ALTER'
+
+PATH=$SAVED_PATH
+
+echo
+printf ' 结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
+(( FAIL == 0 )) || exit 1

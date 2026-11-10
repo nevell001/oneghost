@@ -1073,4 +1073,10 @@ ws_summary() {
     if [[ -f $WS_BACKUP_DIR/MANIFEST.txt ]]; then
         log_info "配置备份清单：$WS_BACKUP_DIR/MANIFEST.txt"
     fi
+    # 数据库 root 密码是本脚本代为设置的产物：结束时必须给一句明确结论，
+    # 否则用户只能自己猜「到底设上了没有」。db.sh 未加载时静默跳过。
+    if declare -F db_cred_brief >/dev/null 2>&1; then
+        db_cred_brief || true
+    fi
+    return 0
 }

@@ -260,8 +260,8 @@ un_plan_db() {
             un_keep "$datadir（数据库数据，$(un_size "$datadir")）：默认保留。确认不再需要时加 --purge-data"
         fi
     fi
-    if [[ -f /root/.webstack_db_credentials ]]; then
-        un_keep '/root/.webstack_db_credentials（root 密码备份）：默认保留，卸载数据库后建议手工删除'
+    if [[ -f $(db_cred_file) ]]; then
+        un_keep "$(db_cred_file)（root 密码备份）：默认保留，卸载数据库后建议手工删除"
     fi
 }
 
