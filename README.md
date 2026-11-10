@@ -255,6 +255,23 @@ sudo bash webstack.sh --config /path/to/versions.local.conf install --all
 
 阶段 0 的只读体检也会报告「软件仓库」这一项，属于**提前告知**：那时不会装任何东西。
 
+### 装到一半失败后怎么恢复
+
+脚本的每一步都可重入：已编译的组件会按状态标记跳过、托管的配置文件会覆盖、无托管标记的用户配置只备份不覆盖。所以失败后**修好原因再跑同一条命令**即可，不需要重装。
+
+唯一需要手工收尾的是「上一轮用错的路径」留下的残留。以实测事故为例：阶段 1 把「Nginx 主配置文件」填成了 `/usr/localcal/nginx`，脚本在那里建了目录并写入了配置。重跑时新配置会写到正确位置并由新的 systemd 单元接管，但旧目录不会被自动删除（脚本无法判断它是不是用户自己的东西）。确认没用了再删：
+
+```bash
+# 先看里面有什么，确认没有你自己的文件
+sudo ls -la /usr/localcal 2>/dev/null
+# 只删脚本写进去的那个目录（存在才删）
+sudo rm -rf /usr/localcal
+# 让 systemd 忘掉旧的坏单元，再重跑
+sudo systemctl daemon-reload
+```
+
+重跑前可以用 `sudo bash ./webstack.sh --preflight` 复检环境；`--force` 只影响「无托管标记的配置文件」，不用于清理残留。
+
 ## 已知限制 / 上生产前必读
 
 | 级别 | 项 |
