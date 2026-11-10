@@ -225,9 +225,16 @@ mirror_download() {
     while IFS= read -r u; do
         [[ -n $u ]] || continue
         log_info "下载 $label：$u"
-        if curl -fsSL --retry "${MIRROR_DOWNLOAD_RETRY}" --retry-delay 1 \
+        # 心跳里显示真实下载进度：先问远端大小，再原地刷新已下载字节 / 百分比 / 速度。
+        # 非终端（CI / 重定向）不额外发 HEAD 请求，保持原行为。
+        WS_LIVE_KIND=file
+        WS_LIVE_FILE="${dest}.part"
+        WS_LIVE_LABEL="下载 $label"
+        WS_LIVE_TOTAL=0
+        progress_supported && WS_LIVE_TOTAL=$(_ws_http_size "$u")
+        if _ws_run_capture curl -fsSL --retry "${MIRROR_DOWNLOAD_RETRY}" --retry-delay 1 \
                 --connect-timeout 10 --max-time "${MIRROR_DOWNLOAD_TIMEOUT}" \
-                -o "${dest}.part" "$u" >>"${WS_LOG:-/dev/null}" 2>&1 \
+                -o "${dest}.part" "$u" \
            && [[ -s "${dest}.part" ]]; then
             # 防「200 但是错误页/HTML」：tarball 先验证完整性再接受该候选
             if [[ $dest == *.tar.gz || $dest == *.tgz ]] \

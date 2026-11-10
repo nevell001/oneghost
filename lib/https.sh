@@ -138,9 +138,14 @@ https_issue() {
             if has_systemd && systemctl is-active --quiet nginx 2>/dev/null; then
                 systemctl stop nginx >>"$WS_LOG" 2>&1; stopped=1
             fi
-            acme "${args[@]}" --standalone >>"$WS_LOG" 2>&1 || rc=$?
+            WS_CMD_LABEL="acme.sh 签发 $primary（standalone）"
+            WS_LIVE_KIND=tail
+            _ws_run_capture acme "${args[@]}" --standalone || rc=$?
             (( stopped == 1 )) && systemctl start nginx >>"$WS_LOG" 2>&1
-            (( rc == 0 )) || die "standalone 签发失败（退出码 $rc），nginx 已恢复；详见 $WS_LOG"
+            if (( rc != 0 )); then
+                ws_show_cmd_tail
+                die "standalone 签发失败（退出码 $rc），nginx 已恢复；详见 $WS_LOG"
+            fi
             log_info 'standalone 签发完成，nginx 已恢复'
             HTTPS_PRIMARY=$primary
             return 0 ;;
@@ -150,7 +155,10 @@ https_issue() {
     if [[ -n ${OPT[force_renew]-} || ${ACME_FORCE_RENEW:-no} == yes ]]; then
         args+=(--force)
     fi
-    if ! acme "${args[@]}" >>"$WS_LOG" 2>&1; then
+    WS_CMD_LABEL="acme.sh 签发 $primary"
+    WS_LIVE_KIND=tail
+    if ! _ws_run_capture acme "${args[@]}"; then
+        ws_show_cmd_tail
         log_error "证书签发失败。常见原因：DNS 未指向本机、80 端口被占（HTTP-01 必须能访问）、www 子域未解析、CA 限流"
         log_error "站点本身不受影响：HTTP 访问仍然正常，证书这一步可以单独重试"
         die "acme.sh --issue 失败，详见 $WS_LOG 末尾（可加 --no-www，或改 --issue-mode dns）"
@@ -168,10 +176,13 @@ https_deploy_cert() {
     mkdir -p "$SSL_DIR/$fd"
     chmod 700 "$SSL_DIR/$fd"
     # --install-cert 会把续期后的新证书自动同步到这两个路径，并执行 reloadcmd
-    if ! acme --install-cert -d "$primary" \
+    WS_CMD_LABEL="acme.sh 部署证书 $primary"
+    WS_LIVE_KIND=tail
+    if ! _ws_run_capture acme --install-cert -d "$primary" \
         --fullchain-file "$cert" \
         --key-file "$key" \
-        --reloadcmd "$NGINX_BIN -c $NGINX_CONF -s reload" >>"$WS_LOG" 2>&1; then
+        --reloadcmd "$NGINX_BIN -c $NGINX_CONF -s reload"; then
+        ws_show_cmd_tail
         die "证书部署失败：acme.sh --install-cert -d $primary（详见 $WS_LOG）"
     fi
     [[ -s $cert && -s $key ]] || die "证书文件未生成：$cert / $key"

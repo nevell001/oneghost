@@ -110,7 +110,7 @@ nginx_compile() {
     log_info "开始编译（configure → make -j${jobs} → make install），日志见 $WS_LOG"
     local rc=0
     # --with-pcre-jit / --with-http_v2_module 依赖系统 PCRE2/OpenSSL，已在 ensure_base_deps 安装
-    WS_CMD_LABEL="Nginx ./configure" WS_CMD_TAIL_LINES=20 \
+    WS_CMD_LABEL="Nginx ./configure" WS_CMD_TAIL_LINES=20 WS_LIVE_KIND=tail \
         _ws_run_capture nginx_run_configure "$src" \
             --prefix="$NGINX_PREFIX" \
             --sbin-path="$NGINX_BIN" \
@@ -142,7 +142,7 @@ nginx_compile() {
     fi
 
     rc=0
-    WS_CMD_LABEL="Nginx make -j${jobs} && make install" WS_CMD_TAIL_LINES=20 \
+    WS_CMD_LABEL="Nginx make -j${jobs} && make install" WS_CMD_TAIL_LINES=20 WS_LIVE_KIND=tail \
         _ws_run_capture nginx_run_make "$src" "$jobs" || rc=$?
     if (( rc != 0 )); then
         log_error "Nginx 编译/安装失败（退出码 $rc）"
