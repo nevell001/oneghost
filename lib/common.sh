@@ -506,13 +506,14 @@ check_disk_space() {
 }
 
 check_port_conflict() {
-    command -v ss >/dev/null 2>&1 || return 0
-    local p
+    local p owner pid comm
     for p in 80 443; do
-        if ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${p}$"; then
-            log_warn "端口 $p 已被占用；若不是本脚本管理的 Nginx，请先处理冲突（HTTP-01 需要 80 端口）"
-        fi
+        [[ -n $p ]] || continue
+        owner=$(ws_port_owner "$p" 2>/dev/null) || continue
+        pid=${owner%%|*}; comm=${owner#*|}; comm=${comm#*|}
+        log_warn "端口 $p 已被占用（${comm:-未知进程} pid=$pid）；若不是本脚本管理的 Nginx，请先处理冲突（HTTP-01 需要 80 端口）"
     done
+    return 0
 }
 
 check_existing_stack() {
@@ -608,18 +609,24 @@ mark_changed() {
 
 # 只回滚「本次阶段」写入的文件（从下标 start 起），不影响更早完成的组件
 rollback_since() {
-    local start=${1:-0} i dst bak
+    local start=${1:-0} i dst bak reload=0
     (( start < 0 )) && start=0
     ((${#WS_CHANGED_DST[@]} == 0 || start >= ${#WS_CHANGED_DST[@]})) && return 0
     log_warn "回滚本阶段写入的 $((${#WS_CHANGED_DST[@]} - start)) 个文件"
     for ((i=${#WS_CHANGED_DST[@]}-1; i>=start; i--)); do
         dst=${WS_CHANGED_DST[$i]}; bak=${WS_CHANGED_BAK[$i]}
+        case $dst in /etc/systemd/system/*) reload=1 ;; esac
         if [[ -n $bak && -e $bak ]]; then
             cp -a -- "$bak" "$dst" && log_info "已还原：$dst"
         elif [[ -e $dst ]]; then
             rm -f -- "$dst" && log_info "已移除本次新建：$dst"
         fi
     done
+    # 单元文件被还原后必须让 systemd 重新读取，否则内存里仍是回滚前的那份
+    if (( reload == 1 )) && command -v systemctl >/dev/null 2>&1; then
+        systemctl daemon-reload >>"${WS_LOG:-/dev/null}" 2>&1 || true
+        log_info '已重新加载 systemd 单元（回滚后）'
+    fi
     if (( start == 0 )); then
         WS_CHANGED_DST=(); WS_CHANGED_BAK=()
     else
@@ -707,10 +714,65 @@ service_ctl() {
     fi
 }
 
+# 启动 + 开机自启，失败只返回非 0：调用方要负责「先诊断再回滚」，
+# 不能像 run 那样直接 die —— 否则用户只看到退出码，看不到真实原因。
+service_start_soft() {
+    local unit=$1
+    if has_systemd; then
+        run_nofail systemctl daemon-reload
+        run_nofail systemctl enable "$unit" || log_warn "设置开机自启失败：$unit（服务仍会尝试启动）"
+        if systemctl is-active --quiet "$unit"; then
+            run_nofail systemctl restart "$unit" || return 1
+        else
+            run_nofail systemctl start "$unit" || return 1
+        fi
+    else
+        run_nofail service "$unit" start || return 1
+    fi
+    return 0
+}
+
+# 查占用指定 TCP 端口的进程：输出 "pid|可执行文件|进程名"，未占用/无法探测返回 1。
+# 只报「端口被占用」没有意义——用户需要知道是哪个进程才能停掉它。
+ws_port_owner() {
+    local p=$1 line='' pid='' exe='' comm=''
+    if command -v ss >/dev/null 2>&1; then
+        line=$(ss -ltnp 2>/dev/null | awk -v p="$p" '$4 ~ (":" p "$") {print; exit}')
+        pid=$(printf '%s' "$line" | grep -oE 'pid=[0-9]+' | head -n1 | cut -d= -f2)
+    fi
+    if [[ -z $pid ]] && command -v lsof >/dev/null 2>&1; then
+        pid=$(lsof -nP -iTCP:"$p" -sTCP:LISTEN -t 2>/dev/null | head -n1)
+    fi
+    [[ ${pid:-} =~ ^[0-9]+$ ]] || return 1
+    exe=$(readlink -f "/proc/$pid/exe" 2>/dev/null || printf '')
+    # 二进制被升级替换后，运行中进程的 exe 会带 " (deleted)" 后缀，去掉才能比对
+    exe=${exe% (deleted)}
+    comm=$(cat "/proc/$pid/comm" 2>/dev/null || printf '')
+    printf '%s|%s|%s' "$pid" "${exe:-未知}" "${comm:-未知}"
+}
+
 NGINX_BIN=${NGINX_BIN:-/usr/sbin/nginx}
+NGINX_TEST_OUT=''
+# 校验结果同时留一份在 NGINX_TEST_OUT：只写日志的话，用户在终端只能看到
+# systemd 的「Job for nginx.service failed」，真正的报错行（哪个 include 找不到）
+# 埋在日志文件里，等于没有提示。
 nginx_test() {
+    local out='' rc=0
     [[ -x $NGINX_BIN ]] || die "找不到 nginx 可执行文件：$NGINX_BIN"
-    "$NGINX_BIN" -c "${NGINX_CONF:-/etc/nginx/nginx.conf}" -t >>"$WS_LOG" 2>&1
+    out=$("$NGINX_BIN" -c "${NGINX_CONF:-/etc/nginx/nginx.conf}" -t 2>&1) || rc=$?
+    NGINX_TEST_OUT=$out
+    [[ -n ${WS_LOG:-} ]] && printf '%s\n' "$out" >>"$WS_LOG" 2>/dev/null
+    return $rc
+}
+
+# 把最近一次 nginx -t 的真实输出逐行打到 stderr（带前缀，便于直接复制去搜）
+nginx_test_report() {
+    local line
+    [[ -n ${NGINX_TEST_OUT:-} ]] || return 0
+    while IFS= read -r line; do
+        [[ -n $line ]] && log_error "  nginx -t: $line"
+    done <<< "$NGINX_TEST_OUT"
+    return 0
 }
 nginx_reload() {
     if has_systemd && systemctl is-active --quiet nginx 2>/dev/null; then
@@ -726,7 +788,7 @@ nginx_reload() {
 nginx_test_and_reload() {
     if ! nginx_test; then
         log_error "nginx -t 校验未通过，拒绝 reload（避免把线上站点打挂）"
-        log_error "日志末尾：$(tail -n 15 "$WS_LOG" 2>/dev/null | tr '\n' '|')"
+        nginx_test_report
         return 1
     fi
     nginx_reload || { log_error "nginx reload 失败"; return 1; }

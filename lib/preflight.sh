@@ -47,6 +47,18 @@ _ws_port_busy() {
     [[ -n $out ]] && printf '%s\n' "$out" | grep -qE "[:.]${p}$"
 }
 
+# 端口占用者描述：80(nginx pid=1234)。只写「80 被占用」用户不知道该停哪个服务。
+_ws_port_desc() {
+    local p=$1 owner pid comm
+    if declare -F ws_port_owner >/dev/null 2>&1 && owner=$(ws_port_owner "$p" 2>/dev/null); then
+        pid=${owner%%|*}; owner=${owner#*|}
+        comm=${owner#*|}
+        printf '%s(%s pid=%s)' "$p" "${comm:-?}" "$pid"
+    else
+        printf '%s' "$p"
+    fi
+}
+
 _ws_pkg_installed() {
     local p=$1
     if command -v dpkg-query >/dev/null 2>&1; then
@@ -182,7 +194,7 @@ ws_probe_env() {
 
     WS_ENV_BUSY_PORTS=''
     for p in 80 443; do
-        _ws_port_busy "$p" && WS_ENV_BUSY_PORTS="$WS_ENV_BUSY_PORTS $p"
+        _ws_port_busy "$p" && WS_ENV_BUSY_PORTS="$WS_ENV_BUSY_PORTS $(_ws_port_desc "$p")"
     done
     WS_ENV_BUSY_PORTS=${WS_ENV_BUSY_PORTS# }
 
@@ -343,7 +355,7 @@ preflight_check() {
     # 8) 端口占用
     if [[ -n $WS_ENV_BUSY_PORTS ]]; then
         pf_warn '端口 80/443' "已被占用：$WS_ENV_BUSY_PORTS" \
-            '若占用者不是本脚本管理的 Nginx，请先停用；HTTP-01 证书验证必须使用 80 端口。'
+            "占用者若是本脚本安装的 Nginx（${NGINX_PREFIX:-/usr/local/nginx}/sbin/nginx）可忽略；否则先停用（systemctl stop <服务> 或 kill <PID>）。HTTP-01 证书验证必须使用 80 端口。"
     else
         pf_ok '端口 80/443' '空闲（或无法探测，安装时仍会复查）'
     fi

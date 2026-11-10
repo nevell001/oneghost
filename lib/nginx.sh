@@ -17,6 +17,26 @@ nginx_create_user() {
     fi
 }
 
+# 标准文件（mime.types / fastcgi_params ...）必须先落到「主配置所在目录」：
+# 主配置模板里写的是 include {{NGINX_ETC}}/mime.types，缺这个文件 nginx -t 必失败。
+# 最容易漏的场景：Nginx 是上一轮已经编好的（本轮跳过编译），用户又把 NGINX_CONF
+# 改到了一个新目录 —— make install 不会再跑，这些文件就没人复制，于是装到最后一步
+# 才以「Job for nginx.service failed」收场。
+nginx_stage_support_files() {
+    local etc=$1 from=$2 f
+    [[ -n $etc ]] || return 0
+    [[ ${DRY_RUN:-0} -eq 1 ]] && return 0
+    mkdir -p "$etc" 2>/dev/null || return 0
+    for f in mime.types fastcgi.conf fastcgi_params scgi_params uwsgi_params koi-utf win-utf; do
+        [[ -e "$etc/$f" ]] && continue
+        [[ -f "$from/$f" ]] || continue
+        install -m 0644 "$from/$f" "$etc/$f" 2>/dev/null \
+            && log_debug "安装标准文件：$etc/$f" \
+            || log_warn "复制标准文件失败：$from/$f → $etc/$f"
+    done
+    return 0
+}
+
 nginx_compile() {
     local ver=$1 tarball src jobs etc
     tarball="$SRC_CACHE_DIR/nginx-${ver}.tar.gz"
@@ -79,15 +99,9 @@ nginx_compile() {
     ( cd "$src" && make -j"$jobs" && make install ) >>"$WS_LOG" 2>&1 \
         || die "Nginx 编译/安装失败，详见 $WS_LOG 末尾"
 
-    # 源码自带的 mime.types / fastcgi 参数文件复制进 /etc/nginx（已存在则保留原文件）
+    # 源码自带的 mime.types / fastcgi 参数文件复制进主配置目录（已存在则保留原文件）
     etc=$(dirname "$NGINX_CONF")
-    local f
-    for f in mime.types fastcgi.conf fastcgi_params scgi_params uwsgi_params koi-utf win-utf; do
-        if [[ -f "$src/conf/$f" && ! -e "$etc/$f" ]]; then
-            install -m 0644 "$src/conf/$f" "$etc/$f"
-            log_debug "安装标准文件：$etc/$f"
-        fi
-    done
+    nginx_stage_support_files "$etc" "$src/conf"
     log_info "Nginx $ver 编译完成：$NGINX_BIN"
 }
 
@@ -111,6 +125,17 @@ nginx_configure() {
     etc=$(dirname "$NGINX_CONF")
     mkdir -p "$etc" "$NGINX_VHOST_DIR" "$NGINX_SNIPPET_DIR" "$NGINX_LOG_DIR" "$ACME_WEBROOT"
     chown -R "$RUN_USER:$RUN_GROUP" "$ACME_WEBROOT" 2>/dev/null || true
+
+    # 主配置要 include $etc/mime.types：先确保它到位，再写配置。
+    # 这一步同时兜住「NGINX_CONF 被指到别的目录」的情况。
+    nginx_stage_support_files "$etc" "$NGINX_PREFIX/conf"
+    if [[ ! -f "$etc/mime.types" && ${DRY_RUN:-0} -eq 0 ]]; then
+        log_error "主配置需要 include $etc/mime.types，但该文件不存在（$NGINX_PREFIX/conf 下也没有）"
+        log_error "最常见的两个原因："
+        log_error "  1) 阶段 1「Nginx 主配置文件」填成了目录或其他非 .conf 路径（正确示例：$NGINX_PREFIX/conf/nginx.conf）"
+        log_error '  2) Nginx 尚未完成编译安装（先只装 nginx，再执行站点 / 证书动作）'
+        die "缺少 $etc/mime.types，写入主配置会得到一个起不来的 Nginx，已中止"
+    fi
 
     tmp=$(mktemp)
     render_tpl "$WS_TPL_DIR/nginx.conf.tpl" "$tmp" \
@@ -161,28 +186,64 @@ nginx_configure() {
     fi
 
     logrotate=$(mktemp)
-    cat > "$logrotate" <<'EOF'
-# Managed by webstack.sh — DO NOT EDIT
-/var/log/nginx/*.log {
-    daily
-    rotate 14
-    missingok
-    notifempty
-    compress
-    delaycompress
-    sharedscripts
-    create 0644 www www
-    postrotate
-        if [ -f /run/nginx.pid ]; then kill -USR1 "$(cat /run/nginx.pid)"; fi
-    endscript
-}
-EOF
+    # 日志目录 / 运行身份是可配置的，轮转规则不能写死 /var/log/nginx 与 www：
+    # 写死会让轮转脚本每天报「no such file」，日志无限增长。
+    render_tpl "$WS_TPL_DIR/nginx-logrotate.tpl" "$logrotate" \
+        "NGINX_LOG_DIR=$NGINX_LOG_DIR" \
+        "RUN_USER=$RUN_USER" \
+        "RUN_GROUP=$RUN_GROUP"
     safe_install "$logrotate" /etc/logrotate.d/webstack-nginx 0644
     rm -f "$logrotate"
 }
 
+# 80/443 被别的进程占着时，nginx 一定起不来。这时重启服务只会得到
+# 「Address already in use」埋在 journal 里，不如提前点名是谁占的。
+nginx_port_blockers() {
+    local p owner pid exe comm rc=0
+    for p in 80 443; do
+        owner=$(ws_port_owner "$p" 2>/dev/null) || continue
+        pid=${owner%%|*}; owner=${owner#*|}
+        exe=${owner%%|*}; comm=${owner#*|}
+        [[ $exe == "$NGINX_BIN" ]] && continue      # 是本脚本的 nginx 在监听，正常
+        log_error "端口 $p 被其他进程占用：PID $pid（进程 $comm，$exe）"
+        rc=1
+    done
+    if (( rc == 1 )); then
+        log_error '处理方式：停掉占用进程后重跑（systemctl stop <服务> 或 kill <PID>），或让 Nginx 换端口'
+        log_error '注意：HTTP-01（webroot / standalone）证书验证必须使用 80 端口'
+    fi
+    return $rc
+}
+
+# 启动失败时把能查的东西一次查完打出来：nginx -t 的真实报错、端口占用、
+# systemd 状态与 journal 尾部、error.log 尾部。缺了这些，用户只能看到退出码。
+nginx_diagnose_start_failure() {
+    local line
+    log_error "Nginx 启动失败，采集诊断信息（完整日志：${WS_LOG:-未初始化}）"
+    if [[ -x $NGINX_BIN ]]; then
+        while IFS= read -r line; do
+            [[ -n $line ]] && log_error "  nginx -t: $line"
+        done < <("$NGINX_BIN" -c "$NGINX_CONF" -t 2>&1 | tail -n 10)
+    fi
+    nginx_port_blockers || true
+    if has_systemd; then
+        while IFS= read -r line; do
+            [[ -n $line ]] && log_error "  journal: $line"
+        done < <(journalctl -u nginx -n 15 --no-pager 2>/dev/null | tail -n 15)
+        while IFS= read -r line; do
+            [[ -n $line ]] && log_error "  status: $line"
+        done < <(systemctl status nginx --no-pager -l 2>/dev/null | head -n 8)
+    fi
+    if [[ -f ${NGINX_LOG_DIR:-}/error.log ]]; then
+        while IFS= read -r line; do
+            [[ -n $line ]] && log_error "  error.log: $line"
+        done < <(tail -n 10 "$NGINX_LOG_DIR/error.log")
+    fi
+    return 0
+}
+
 nginx_install() {
-    local ver=$1 cur key
+    local ver=$1 cur key mark
     log_step "组件：Nginx $ver"
     cur=$(nginx_version_installed || true)
     key="nginx-${ver}"
@@ -192,23 +253,43 @@ nginx_install() {
     elif [[ $cur == "$ver" ]]; then
         log_info "Nginx $ver 二进制已存在 → 跳过编译，仅校验配置"
     else
-        [[ -n $cur ]] && log_warn "检测到现有 Nginx $cur，将升级为 $ver；/etc/nginx 下的配置不会被覆盖"
+        [[ -n $cur ]] && log_warn "检测到现有 Nginx $cur，将升级为 $ver；已有配置文件不会被覆盖"
         nginx_compile "$ver"
         state_set "$key" "$ver"
     fi
 
-    local mark=${#WS_CHANGED_DST[@]}
+    mark=${#WS_CHANGED_DST[@]}
     nginx_configure
 
     if [[ $DRY_RUN -eq 1 ]]; then
-        log_info "[dry-run] 跳过服务启动与开机自启"
-    else
-        service_ctl enable-now nginx
-        if ! nginx_test; then
-            log_error "nginx -t 失败，回滚本次 Nginx 配置写入"
-            rollback_since "$mark"
-            die "Nginx 主配置校验失败，请查看 $WS_LOG"
-        fi
-        log_info "Nginx 已启动并设为开机自启：$("$NGINX_BIN" -v 2>&1 | head -n1)"
+        log_info '[dry-run] 跳过 nginx -t、服务启动与开机自启'
+        return 0
     fi
+
+    # 顺序很关键：先 nginx -t，再起服务。
+    # 反过来（先 restart）会让配置错误退化成 systemd 的
+    # 「Job for nginx.service failed because the control process exited with error code」，
+    # 真正的原因（哪一行 include 不到文件）被 systemd 吞掉，用户无从下手。
+    if ! nginx_test; then
+        log_error "nginx -t 校验未通过：$NGINX_CONF"
+        nginx_test_report
+        log_warn '回滚本次写入的 Nginx 配置（还原备份 / 删除本次新建）'
+        rollback_since "$mark"
+        die 'Nginx 主配置校验失败，本次未启动也未重启服务；修正「Nginx 主配置文件」路径或对应 include 后重跑'
+    fi
+    log_info 'nginx -t 校验通过'
+
+    if ! nginx_port_blockers; then
+        log_warn '回滚本次写入的 Nginx 配置，服务保持原状'
+        rollback_since "$mark"
+        die 'Nginx 需要的 80/443 端口被其他进程占用，未启动服务；释放端口后重跑即可'
+    fi
+
+    if ! service_start_soft nginx; then
+        nginx_diagnose_start_failure
+        log_warn '回滚本次写入的 Nginx 配置，服务保持原状'
+        rollback_since "$mark"
+        die 'Nginx 启动失败（本次配置已回滚），请按上面的诊断信息处理'
+    fi
+    log_info "Nginx 已启动并设为开机自启：$("$NGINX_BIN" -v 2>&1 | head -n1)"
 }

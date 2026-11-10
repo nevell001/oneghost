@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# 离线回归：Nginx 安装期的「先校验、再启动」顺序（不联网、不需要 root）
+#
+# 线上事故（2026-11-10）：主配置路径填错后，脚本先 `systemctl restart nginx`、
+# 再 `nginx -t`，终端只剩「Job for nginx.service failed because the control
+# process exited with error code」，真正原因（include 的文件不存在）被 systemd 吞掉；
+# 而且配置已经落盘、服务被打停，没有任何回滚。
+#
+# 这里锁死顺序契约：
+#   1) nginx -t 失败 → 绝不启动服务，且回滚本次写入；
+#   2) 端口被外部进程占用 → 绝不启动服务，且回滚；
+#   3) 端口被本脚本的 nginx 占用（重启场景）→ 允许启动；
+#   4) 启动失败 → 打印诊断信息并回滚。
+#
+# 用法：bash tests/test-nginx-start-order-offline.sh
+
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck disable=SC1091
+. "$ROOT/lib/common.sh"
+# shellcheck disable=SC1091
+. "$ROOT/lib/nginx.sh"
+
+PASS=0
+FAIL=0
+ok()  { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1"; }
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-nginx.XXXXXX")
+command -v cygpath >/dev/null 2>&1 && TMP=$(cygpath -u "$TMP")
+trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
+
+WS_LOG=/dev/null
+DRY_RUN=0
+NGINX_BIN=$TMP/nginx       # 只作为路径比对用，不真正执行
+NGINX_CONF=$TMP/etc/nginx.conf
+WS_CHANGED_DST=(); WS_CHANGED_BAK=()
+
+# 依赖桩（覆盖真实实现，把「动作」记录成文件里的行）
+log_info()  { :; }
+log_warn()  { :; }
+log_error() { :; }
+log_step()  { :; }
+log_debug() { :; }
+nginx_version_installed() { printf '1.28.3'; }
+state_has() { return 0; }
+state_set()  { :; }
+nginx_compile() { :; }
+nginx_configure() { :; }
+nginx_test_report() { echo 'report' >>"$LOG"; }
+
+# run_case <名称> <nginx -t 退出码> <port_blockers 退出码> <启动退出码>
+run_case() {
+    local ttest=$1 portrc=$2 startrc=$3
+    LOG=$TMP/$RANDOM$RANDOM.log
+    : >"$LOG"
+    (
+        nginx_test() { NGINX_TEST_OUT='nginx: [emerg] open() failed'; return "$ttest"; }
+        nginx_port_blockers() { echo port >>"$LOG"; return "$portrc"; }
+        service_start_soft()  { echo start >>"$LOG"; return "$startrc"; }
+        nginx_diagnose_start_failure() { echo diag >>"$LOG"; }
+        rollback_since()      { echo rollback >>"$LOG"; }
+        die()                 { echo "die:$*" >>"$LOG"; exit 1; }
+        nginx_install 1.28.3
+        echo complete >>"$LOG"
+    ) >/dev/null 2>&1
+    RC=$?
+}
+has()  { if grep -qF -- "$2" "$LOG" 2>/dev/null; then ok "$1"; else bad "$1（实际记录：$(tr '\n' ' ' <"$LOG" 2>/dev/null)）"; fi; }
+hasnt(){ if grep -qF -- "$2" "$LOG" 2>/dev/null; then bad "$1（不该出现：$2）"; else ok "$1"; fi; }
+
+echo '== 1) nginx -t 失败：不启动、要回滚、要中止 =='
+run_case 1 0 0
+(( RC != 0 )) && ok '中止（非 0 退出）' || bad "应中止，实际退出码 $RC"
+hasnt '没有启动服务' 'start'
+has   '回滚本次写入' 'rollback'
+has   '打印 nginx -t 真实输出' 'report'
+has   '说明是校验失败' 'die:'
+
+echo '== 2) 校验通过 + 端口空闲：正常启动，不回滚 =='
+run_case 0 0 0
+(( RC == 0 )) && ok '执行完成（退出码 0）' || bad "应完成，实际退出码 $RC"
+has   '端口检查通过（未误拦）' 'port'
+has   '调用了启动' 'start'
+hasnt '没有回滚' 'rollback'
+
+echo '== 3) 端口被外部进程占用：不启动、回滚 =='
+run_case 0 1 0
+(( RC != 0 )) && ok '中止（非 0 退出）' || bad "应中止，实际退出码 $RC"
+has   '端口检查执行过' 'port'
+hasnt '没有启动服务' 'start'
+has   '回滚本次写入' 'rollback'
+
+echo '== 4) 启动失败：打印诊断并回滚 =='
+run_case 0 0 1
+(( RC != 0 )) && ok '中止（非 0 退出）' || bad "应中止，实际退出码 $RC"
+has   '尝试过启动' 'start'
+has   '打印诊断信息' 'diag'
+has   '回滚本次写入' 'rollback'
+
+printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
+(( FAIL == 0 )) || exit 1

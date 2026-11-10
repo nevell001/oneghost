@@ -218,6 +218,26 @@ cfg_validate() {
                 /etc|/usr|/usr/local|/var|/bin|/sbin|/boot|/dev|/proc|/sys|/root)
                     log_warn '路径不合法：不能把系统根目录当作安装/备份目录'; return 1 ;;
             esac
+            # 「文件」项填了目录，是最容易犯也最难自查的错：值本身是合法绝对路径，
+            # 校验一路通过，直到 systemctl restart 才报「control process exited」。
+            # 实测事故：把 Nginx 主配置填成 /usr/local/nginx（目录）。
+            if [[ $kind == file ]]; then
+                if [[ -d $v ]]; then
+                    log_warn "这里需要文件路径，但「$v」是一个已存在的目录"
+                    log_warn "  正确示例：${NGINX_PREFIX}/conf/nginx.conf"
+                    return 1
+                fi
+                if [[ $v != *.conf ]]; then
+                    log_warn "主配置文件必须以 .conf 结尾：「$v」看起来是目录而不是文件"
+                    log_warn "  正确示例：${NGINX_PREFIX}/conf/nginx.conf"
+                    return 1
+                fi
+                if [[ -e $v && ! -f $v ]]; then
+                    log_warn "「$v」已存在但不是普通文件"; return 1
+                fi
+            elif [[ -f $v ]]; then
+                log_warn "这里需要目录路径，但「$v」是一个已存在的文件"; return 1
+            fi
             ;;
         user)
             [[ $v =~ ^[a-z_][a-z0-9_-]*$ ]] || {
@@ -228,6 +248,112 @@ cfg_validate() {
             ;;
     esac
     return 0
+}
+
+# 在目录 d 下找与名字 b「只差几个字符」的兄弟目录：前缀互相包含且长度差 ≤ 4，
+# 视为手误嫌疑（/usr/localcal ← /usr/local）。仅提示，不阻断。
+cfg_similar_sibling() {
+    local d=$1 b=$2 x la lb diff
+    la=${#b}
+    (( la >= 5 )) || return 1
+    for x in "$d"/*/; do
+        [[ -d $x ]] || continue
+        x=${x%/}; x=${x##*/}
+        [[ $x == "$b" ]] && continue
+        [[ ${b,,} == "${x,,}"* || ${x,,} == "${b,,}"* ]] || continue
+        # conf → conf.d / nginx → nginx-backup 这类是常见的有意命名，不算手误
+        [[ ${b,,} == "${x,,}".* || ${b,,} == "${x,,}"[-_]* ]] && continue
+        [[ ${x,,} == "${b,,}".* || ${x,,} == "${b,,}"[-_]* ]] && continue
+        lb=${#x}
+        (( lb >= 5 )) || continue
+        diff=$(( la > lb ? la - lb : lb - la ))
+        if (( diff > 0 && diff <= 4 )); then printf '%s' "$x"; return 0; fi
+    done
+    return 1
+}
+
+# 交叉校验：每一项单独看都合法、组合起来却装不起来的配置，必须在这里拦下。
+# 返回 1 表示存在必须修改的冲突。
+cfg_crosscheck() {
+    local conf_dir p i j a b rc=0
+    local -a names=(NGINX_PREFIX NGINX_VHOST_DIR NGINX_SNIPPET_DIR NGINX_LOG_DIR
+                    WEB_ROOT_BASE ACME_WEBROOT SSL_DIR LOG_DIR BACKUP_ROOT STATE_DIR SRC_CACHE_DIR)
+    conf_dir=$(dirname "$NGINX_CONF")
+
+    if [[ $conf_dir == "$NGINX_PREFIX" ]]; then
+        log_error "主配置文件不能直接放在 Nginx 安装前缀下（$conf_dir）"
+        log_error "  请改成 $NGINX_PREFIX/conf/nginx.conf 之类的独立目录："
+        log_error "  前缀目录里混入配置文件后，编译安装 / 升级时容易被覆盖，出问题也难以定位"
+        rc=1
+    fi
+    case $conf_dir in
+        "$NGINX_VHOST_DIR"|"$NGINX_SNIPPET_DIR"|"$NGINX_LOG_DIR")
+            log_error "主配置文件所在目录不能与站点配置 / 片段 / 日志目录相同（$conf_dir）"
+            log_error '  否则主配置会被自己 include，nginx -t 直接失败'
+            rc=1 ;;
+    esac
+
+    for ((i=0; i<${#names[@]}; i++)); do
+        for ((j=i+1; j<${#names[@]}; j++)); do
+            a=${names[$i]}; b=${names[$j]}
+            if [[ ${!a} == "${!b}" ]]; then
+                log_error "配置冲突：${a} 与 ${b} 指向同一个目录（${!a}）"
+                rc=1
+            fi
+        done
+    done
+    return $rc
+}
+
+# 可疑路径：找到「第一个不存在的路径分量」，把它与所在目录的兄弟比较。
+# 只看最近一层不够——/usr/localcal/nginx.conf 里不存在的是 /usr/localcal 这一层。
+cfg_suspect_path() {
+    local cur=$1 base found
+    while [[ -n $cur && $cur != / ]]; do
+        base=${cur##*/}
+        cur=$(dirname "$cur")
+        if [[ -d $cur ]]; then
+            found=$(cfg_similar_sibling "$cur" "$base") || return 1
+            printf '%s/%s' "${cur%/}" "$found"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# 路径体检：把「上级目录不存在、且与已有目录只差几个字母」的手误提前暴露。
+# 实测事故：主配置填成 /usr/localcal/nginx —— 单项校验全过（合法绝对路径），
+# 装到最后一步才以 systemd 报错收场。返回 1 表示有可疑项需要用户确认。
+cfg_path_audit() {
+    local items=(NGINX_CONF NGINX_PREFIX NGINX_VHOST_DIR NGINX_SNIPPET_DIR NGINX_LOG_DIR \
+                 WEB_ROOT_BASE ACME_WEBROOT SSL_DIR LOG_DIR BACKUP_ROOT STATE_DIR SRC_CACHE_DIR)
+    local p s hit=0
+    printf '  %-24s %-42s %s\n' '路径项' '当前值' '状态' >&2
+    printf '  %s\n' '----------------------------------------------------------------------------' >&2
+    for p in "${items[@]}"; do
+        if [[ -d ${!p} ]]; then
+            printf '  %-24s %-42s %s\n' "$p" "${!p}" '已存在' >&2
+        elif [[ -e ${!p} ]]; then
+            printf '  %-24s %-42s %s\n' "$p" "${!p}" '已存在（非目录）' >&2
+        elif s=$(cfg_suspect_path "${!p}"); then
+            printf '  %-24s %-42s %s\n' "$p" "${!p}" "将创建（⚠ 与已有路径 $s 高度相似，疑似手误）" >&2
+            hit=1
+        else
+            printf '  %-24s %-42s %s\n' "$p" "${!p}" '将创建' >&2
+        fi
+    done
+    return $hit
+}
+
+# 让用户指定要返修的那一项：输入序号直达，回车则从第 1 项重新逐项确认
+cfg_fix_hint() {
+    local n=${#WS_CFG_KEYS[@]} pick
+    pick=$(ask "  输入要修改的序号（1-$n；回车=从第 1 项重新逐项确认）" '')
+    if [[ $pick =~ ^[0-9]+$ ]] && (( pick >= 1 && pick <= n )); then
+        cfg_walk "$((pick-1))"
+    else
+        cfg_walk 0
+    fi
 }
 
 cfg_postcheck() {
@@ -245,8 +371,11 @@ cfg_postcheck() {
     return 0
 }
 
+# cfg_walk [起始下标]：默认从第 1 项开始；交叉校验失败时可直接跳到指定项返修
 cfg_walk() {
-    local i=0 n=${#WS_CFG_KEYS[@]} key label kind cur ans
+    local i=${1:-0} n=${#WS_CFG_KEYS[@]} key label kind cur ans
+    (( i < 0 )) && i=0
+    (( i >= n )) && i=0
     while (( i < n )); do
         key=${WS_CFG_KEYS[$i]}; label=${WS_CFG_LABELS[$i]}; kind=${WS_CFG_KINDS[$i]}
         cur=$(cfg_get "$key")
@@ -341,9 +470,30 @@ choose_global_config() {
             "${WS_CFG_KINDS[$i]}" "$(cfg_get "${WS_CFG_KEYS[$i]}")" >&2
     done
     menu_note '说明：片段目录可自定义，vhost 的 include 会按 NGINX_SNIPPET_DIR 渲染，不需要同步改模板。'
+    menu_note '类型说明：file=单个配置文件（必须以 .conf 结尾，不能填目录）；path=目录路径。填错会在下面的自检里被拦下。'
     menu_note '逐项模式：回车=采用默认值；输入新值=修改；输入 - =置空；b=返回上一项；a=采用剩余全部默认值；q=取消。'
     mode=$(menu_pick '1 全部采用默认并继续 / 2 逐项确认或修改' 1 '1 2')
-    if [[ $mode == 2 ]]; then cfg_walk; else menu_note '已全部采用默认值（如需修改可在阶段 3 输入 e 返回）。'; fi
+    if [[ $mode == 2 ]]; then
+        while :; do
+            cfg_walk
+            menu_sub '阶段 1 自检：路径体检 + 交叉校验（写盘前的最后一道关）'
+            if ! cfg_crosscheck; then
+                log_warn '以上冲突必须修正后才能继续（本阶段仍未写入任何文件）'
+                if (( ASSUME_YES )); then
+                    menu_abort '阶段 1 的路径配置存在冲突，请检查 config/versions.conf'
+                fi
+                cfg_fix_hint
+                continue
+            fi
+            if cfg_path_audit; then break; fi
+            if (( ASSUME_YES )) || confirm '以上路径确认无误、继续安装？'; then break; fi
+            log_warn '已取消继续：请返修可疑路径（回车=从第 1 项重新逐项确认）'
+            cfg_fix_hint
+        done
+    else
+        menu_note '已全部采用默认值（如需修改可在阶段 3 输入 e 返回）。'
+        cfg_crosscheck || menu_abort '默认路径配置存在冲突，请检查 config/versions.conf'
+    fi
     cfg_postcheck
     choose_network_profile
     menu_sub '阶段 1 配置摘要'
