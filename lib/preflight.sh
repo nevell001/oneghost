@@ -80,6 +80,291 @@ _ws_tmo() {
     if command -v timeout >/dev/null 2>&1; then timeout "$secs" "$@"; else "$@"; fi
 }
 
+# ---------------------------------------------------------------------------
+# 已有组件现状（只读）
+# ---------------------------------------------------------------------------
+# 阶段 0 早于 ws_init，也早于 lib/db.sh / nginx.sh / php.sh 的加载，因此这里不能
+# 复用 db_installed_type 等函数，只能做一份最小探测。所有外部命令都套 _ws_tmo：
+# 个别机器上 systemctl / 数据库客户端可能卡住，不能让「体检」变成「卡死」。
+# 路径与命令名都可通过变量覆盖，离线测试用临时目录复现各类本机状态。
+
+_ws_db_state_dir() { printf '%s' "${WS_DB_STATE_DIR:-${STATE_DIR:-/var/lib/webstack}/state}"; }
+_ws_db_unit_dirs() {
+    # shellcheck disable=SC2086
+    printf '%s\n' ${WS_DB_UNIT_DIRS:-/etc/systemd/system /usr/lib/systemd/system /lib/systemd/system /run/systemd/system}
+}
+_ws_db_clients() {
+    # shellcheck disable=SC2086
+    printf '%s\n' ${WS_DB_CLIENTS:-mariadb mysql}
+}
+
+_ws_db_unit_candidates() {
+    case ${1:-} in
+        mysql)   printf '%s\n' mysqld mysql mariadb ;;
+        mariadb) printf '%s\n' mariadb mysqld mysql ;;
+        *)       printf '%s\n' mysqld mariadb mysql ;;
+    esac
+}
+
+_ws_db_unit_exists() {
+    local u=$1 d
+    [[ -n $u ]] || return 1
+    for d in $(_ws_db_unit_dirs); do
+        [[ -f "$d/$u.service" || -f "$d/$u" ]] && return 0
+    done
+    [[ -f "/etc/init.d/$u" ]] && return 0
+    return 1
+}
+
+_ws_db_find_unit() {
+    local want=${1:-} u
+    for u in $(_ws_db_unit_candidates "$want"); do
+        _ws_db_unit_exists "$u" && { printf '%s' "$u"; return 0; }
+    done
+    return 1
+}
+
+# 从客户端 / 包版本的文本里取 major.minor。
+# MariaDB 客户端同时打印 "Ver 15.1"（客户端库）与 "Distrib 11.8.2-MariaDB"（服务端），
+# 必须先认 Distrib，否则会把 15.1 当成数据库版本。
+_ws_db_ver_text() {
+    local text=$1 v=''
+    if [[ $text =~ Distrib[[:space:]]+([0-9]+\.[0-9]+) ]]; then
+        printf '%s' "${BASH_REMATCH[1]}"; return 0
+    fi
+    v=$(printf '%s\n' "$text" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)
+    [[ -n $v ]] || v=$(printf '%s\n' "$text" | grep -oE '[0-9]+\.[0-9]+' | head -n1 || true)
+    [[ $v =~ ^([0-9]+\.[0-9]+) ]] || return 1
+    printf '%s' "${BASH_REMATCH[1]}"
+}
+
+# 手装实例的客户端在 /usr/local/mysql/bin 这类目录，sudo 的 PATH 里通常没有。
+_ws_db_client_dirs() {
+    # shellcheck disable=SC2086
+    printf '%s\n' ${WS_DB_CLIENT_DIRS:-/usr/local/mysql/bin /usr/local/mariadb/bin /opt/mysql/bin /opt/mariadb/bin /usr/local/bin /usr/bin}
+}
+
+_ws_db_client_paths() {
+    local d n p
+    for d in $(_ws_db_client_dirs); do
+        for n in $(_ws_db_clients); do
+            [[ -x "$d/$n" ]] && printf '%s\n' "$d/$n"
+        done
+    done
+    for n in $(_ws_db_clients); do
+        p=$(command -v "$n" 2>/dev/null) || p=''
+        [[ -n $p ]] && printf '%s\n' "$p"
+    done
+}
+
+_ws_db_client_bin() {
+    local b
+    b=$(_ws_db_client_paths | head -n1 || true)
+    [[ -n $b ]] || return 1
+    printf '%s' "$b"
+}
+
+_ws_db_client_ver() {
+    local b out
+    while IFS= read -r b; do
+        [[ -n $b ]] || continue
+        out=$(_ws_tmo 5 "$b" --version 2>/dev/null | head -n1 || true)
+        [[ -n $out ]] || continue
+        _ws_db_ver_text "$out" && return 0
+    done < <(_ws_db_client_paths)
+    return 1
+}
+
+# 服务端版本：手装实例没有包记录，但 mysqld/mariadbd 自己会报版本，
+# 比发行版客户端（可能是另一个大版本）更可信。
+_ws_db_server_bins() {
+    # shellcheck disable=SC2086
+    printf '%s\n' ${WS_DB_SERVER_BINS:-/usr/local/mysql/bin/mysqld /usr/local/mariadb/bin/mariadbd /usr/sbin/mysqld /usr/sbin/mariadbd /usr/local/sbin/mysqld /usr/local/sbin/mariadbd}
+}
+
+_ws_db_server_ver() {
+    local b out
+    for b in $(_ws_db_server_bins); do
+        [[ -x $b ]] || continue
+        out=$(_ws_tmo 5 "$b" --version 2>/dev/null | head -n1 || true)
+        [[ -n $out ]] || continue
+        _ws_db_ver_text "$out" && return 0
+    done
+    return 1
+}
+
+# 主配置 + 片段目录（后面的覆盖前面的）；WS_DB_CONFIG_FILE 供离线测试注入。
+_ws_db_config_files() {
+    local d f
+    if [[ -n ${WS_DB_CONFIG_FILE:-} ]]; then
+        printf '%s\n' "$WS_DB_CONFIG_FILE"
+        return 0
+    fi
+    printf '%s\n' /etc/my.cnf /etc/mysql/my.cnf
+    for d in /etc/mysql/mariadb.conf.d /etc/mysql/mysql.conf.d /etc/my.cnf.d /etc/mysql/conf.d; do
+        [[ -d $d ]] || continue
+        for f in "$d"/*.cnf; do [[ -f $f ]] && printf '%s\n' "$f"; done
+    done
+}
+
+_ws_db_cnf_value() {
+    local key=$1 f line v found=''
+    while IFS= read -r f; do
+        [[ -f $f ]] || continue
+        while IFS= read -r line; do
+            [[ $line =~ ^[[:space:]]*${key}[[:space:]]*=[[:space:]]*(.*)$ ]] || continue
+            v=${BASH_REMATCH[1]}
+            v=${v%%[[:space:]]#*}
+            v=${v%"${v##*[![:space:]]}"}
+            v=${v#\"}; v=${v%\"}; v=${v#\'}; v=${v%\'}
+            [[ -n $v ]] && found=$v
+        done < "$f"
+    done < <(_ws_db_config_files)
+    [[ -n $found ]] || return 1
+    printf '%s' "$found"
+}
+
+_ws_db_pkg_ver() {
+    local p=$1 out=''
+    if command -v dpkg-query >/dev/null 2>&1; then
+        out=$(_ws_tmo 5 dpkg-query -W -f='${Version}' "$p" 2>/dev/null) || out=''
+    elif command -v rpm >/dev/null 2>&1; then
+        out=$(_ws_tmo 5 rpm -q --qf '%{VERSION}' "$p" 2>/dev/null) || out=''
+    fi
+    [[ -n $out ]] || return 1
+    _ws_db_ver_text "$out"
+}
+
+# systemctl 的返回值随 unit 状态变化（inactive 也是非 0），因此只取 stdout 并在
+# 白名单里归一；容器 / 无 systemd 的机器统一回落 unknown，不把报错当状态。
+_ws_db_unit_state() {
+    local u=$1 out=''
+    [[ -n $u ]] || { printf ''; return 0; }
+    command -v systemctl >/dev/null 2>&1 || { printf 'unknown'; return 0; }
+    out=$(_ws_tmo 5 systemctl is-active "$u" 2>/dev/null) || true
+    out=${out//$'\r'/}; out=${out//$'\n'/}
+    case $out in
+        active|inactive|failed|activating|deactivating|reloading) printf '%s' "$out" ;;
+        *) printf 'unknown' ;;
+    esac
+}
+
+_ws_db_unit_enabled() {
+    local u=$1 out=''
+    [[ -n $u ]] || { printf ''; return 0; }
+    command -v systemctl >/dev/null 2>&1 || { printf 'unknown'; return 0; }
+    out=$(_ws_tmo 5 systemctl is-enabled "$u" 2>/dev/null) || true
+    out=${out//$'\r'/}; out=${out//$'\n'/}
+    case $out in
+        enabled|disabled|static|masked|indirect|alias|generated|transient) printf '%s' "$out" ;;
+        *) printf 'unknown' ;;
+    esac
+}
+
+# 采集数据库事实，优先级与 db_installed_type 一致：
+#   本脚本状态记录 → 服务端包 → 服务单元；最后用客户端补版本。
+# 「只有客户端」单独标记，避免把客户端误报成已装服务端。
+_ws_probe_db_state() {
+    local sd f base pkg='' cand type='' ver='' unit='' src='' server=no client=no b datadir='' d
+    sd=$(_ws_db_state_dir)
+    for f in "$sd"/db-mariadb-* "$sd"/db-mysql-*; do
+        [[ -f $f ]] || continue
+        base=${f##*/db-}
+        [[ $base =~ ^(mariadb|mysql)-([0-9]+\.[0-9]+)$ ]] || continue
+        type=${BASH_REMATCH[1]}; ver=${BASH_REMATCH[2]}; src=state
+        break
+    done
+    if [[ -z $type ]]; then
+        for cand in mariadb-server mysql-community-server mysql-server; do
+            _ws_pkg_installed "$cand" || continue
+            case $cand in mariadb-server) type=mariadb ;; *) type=mysql ;; esac
+            pkg=$cand; src=pkg; break
+        done
+    fi
+    unit=$(_ws_db_find_unit "$type" 2>/dev/null) || unit=''
+    if [[ -z $type && -n $unit ]]; then
+        [[ $unit == mariadb ]] && type=mariadb || type=mysql
+        src=unit
+    fi
+    [[ -n $type ]] && server=yes
+
+    # 版本优先级：包记录 → 服务端二进制 → 客户端。手装实例没有包记录，
+    # 发行版客户端又可能是另一个大版本（例如 MySQL 8.4 装着 MariaDB 10.11 客户端）。
+    if [[ -z $ver && -n $pkg ]]; then
+        ver=$(_ws_db_pkg_ver "$pkg" 2>/dev/null) || ver=''
+    fi
+    if [[ -z $ver ]]; then
+        ver=$(_ws_db_server_ver 2>/dev/null) || ver=''
+    fi
+    if [[ -z $ver ]]; then
+        ver=$(_ws_db_client_ver 2>/dev/null) || ver=''
+    fi
+
+    b=$(_ws_db_client_bin 2>/dev/null) || b=''
+    [[ -n $b ]] && client=yes
+    if [[ -z $type && -n $b ]]; then
+        [[ ${b##*/} == mariadb ]] && type=mariadb || type=mysql
+        src=client
+    fi
+
+    if [[ $server == yes ]]; then
+        # 手装实例的数据目录只写在 my.cnf 里（如 /usr/local/mysql/data）
+        datadir=$(_ws_db_cnf_value datadir 2>/dev/null) || datadir=''
+        if [[ -z $datadir || ! -d $datadir ]]; then
+            datadir=''
+            for d in /var/lib/mysql /var/lib/mariadb; do
+                [[ -d $d ]] && { datadir=$d; break; }
+            done
+        fi
+    fi
+
+    WS_ENV_DB_TYPE=$type
+    WS_ENV_DB_VER=$ver
+    WS_ENV_DB_UNIT=$unit
+    WS_ENV_DB_SRC=$src
+    WS_ENV_DB_SERVER=$server
+    WS_ENV_DB_CLIENT=$client
+    WS_ENV_DB_DATADIR=$datadir
+    WS_ENV_DB_ACTIVE=$(_ws_db_unit_state "$unit")
+    WS_ENV_DB_ENABLED=$(_ws_db_unit_enabled "$unit")
+    return 0
+}
+
+_ws_nginx_version() {
+    local out='' b=${NGINX_BIN:-}
+    if [[ -n $b && -x $b ]]; then
+        out=$(_ws_tmo 5 "$b" -v 2>&1 | head -n1 || true)
+    fi
+    if [[ -z $out ]] && command -v nginx >/dev/null 2>&1; then
+        out=$(_ws_tmo 5 nginx -v 2>&1 | head -n1 || true)
+    fi
+    [[ $out =~ nginx/([0-9]+\.[0-9]+\.[0-9]+) ]] || return 1
+    printf '%s' "${BASH_REMATCH[1]}"
+}
+
+_ws_php_fpm_versions() {
+    local d
+    for d in "${WS_PHP_ETC:-/etc/php}"/*/fpm; do
+        [[ -d $d ]] || continue
+        printf '%s\n' "$(basename "$(dirname "$d")")"
+    done
+}
+
+_ws_state_cn() {
+    case ${1:-} in
+        active)     printf '运行中' ;;
+        inactive)   printf '未运行' ;;
+        failed)     printf '启动失败' ;;
+        activating|deactivating|reloading) printf '切换中' ;;
+        enabled)    printf '是' ;;
+        disabled)   printf '否' ;;
+        static)     printf 'static（无自启）' ;;
+        masked)     printf '已屏蔽' ;;
+        alias|indirect|generated|transient) printf '%s' "$1" ;;
+        *)          printf '未知' ;;
+    esac
+}
+
 _ws_repo_lines() {
     local mgr=${WS_ENV_PKG_MGR:-unknown} out='' flags f
     case $mgr in
@@ -235,11 +520,24 @@ ws_probe_env() {
     _ws_pkg_installed nginx && WS_ENV_NGINX_PKG=yes
     WS_ENV_NGINX_SRC=no
     [[ -x ${NGINX_PREFIX:-/usr/local/nginx}/sbin/nginx ]] && WS_ENV_NGINX_SRC=yes
+    WS_ENV_NGINX_VER=$(_ws_nginx_version 2>/dev/null) || WS_ENV_NGINX_VER=''
+
+    WS_ENV_PHP_FPM=''
+    tmp=$(_ws_php_fpm_versions 2>/dev/null | tr '\n' ' ') || tmp=''
+    WS_ENV_PHP_FPM=${tmp% }
+    WS_ENV_PHP_CLI_VER=''
+    if command -v php >/dev/null 2>&1; then
+        tmp=$(_ws_tmo 5 php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;' 2>/dev/null) || tmp=''
+        [[ $tmp =~ ^[0-9]+\.[0-9]+$ ]] && WS_ENV_PHP_CLI_VER=$tmp
+    fi
+
     WS_ENV_DB_PKG=''
     for c in mariadb-server mysql-server mysql-community-server; do
         _ws_pkg_installed "$c" && WS_ENV_DB_PKG="$WS_ENV_DB_PKG $c"
     done
     WS_ENV_DB_PKG=${WS_ENV_DB_PKG# }
+    _ws_probe_db_state
+
     WS_ENV_APACHE=no
     { _ws_pkg_installed apache2 || _ws_pkg_installed httpd; } && WS_ENV_APACHE=yes
     WS_ENV_PANEL=no
@@ -264,7 +562,7 @@ ws_probe_env() {
 #   report-only preflight 动作：不要求 root、不暂停、不改变任何东西
 # ---------------------------------------------------------------------------
 preflight_check() {
-    local mode=${1:-normal} i nf nw ans osline identity notes='' repos=0
+    local mode=${1:-normal} i nf nw ans osline identity repos=0 dbdesc db_label
     PF_FAIL_ITEM=();  PF_FAIL_REASON=();  PF_FAIL_FIX=()
     PF_WARN_ITEM=();  PF_WARN_REASON=();  PF_WARN_FIX=()
 
@@ -396,20 +694,61 @@ preflight_check() {
         pf_ok '编译依赖' 'curl / wget / make / gcc / openssl 齐备'
     fi
 
-    # 10) 已有软件冲突
+    # 10) 已有组件现状：只读清点，安装阶段据此决定「新装 / 跳过 / 升级 / 沿用」。
+    #     数据库单列，写明类型、版本、服务单元、运行状态与开机自启 ——
+    #     「本机已经有实例」必须在装包之前就知道，而不是装完才靠接管逻辑兜底。
     if [[ $WS_ENV_NGINX_PKG == yes && $WS_ENV_NGINX_SRC == no ]]; then
         pf_fail '已有软件' '检测到发行版仓库安装的 nginx 包，且未发现本脚本编译的 Nginx' \
             '源码版会与仓库版争抢 /etc/nginx 与 80 端口：请先卸载仓库版，或本次只装 php / 数据库；脚本不会自动删除已有软件。'
+    elif [[ $WS_ENV_NGINX_SRC == yes ]]; then
+        pf_ok 'Nginx 现状' "本脚本源码版${WS_ENV_NGINX_VER:+ ${WS_ENV_NGINX_VER}}（${NGINX_PREFIX:-/usr/local/nginx}/sbin/nginx）"
+    elif [[ $WS_ENV_NGINX_PKG == yes ]]; then
+        pf_ok 'Nginx 现状' "发行版仓库版${WS_ENV_NGINX_VER:+ ${WS_ENV_NGINX_VER}}（${NGINX_BIN:-/usr/sbin/nginx}）"
     else
-        [[ -n $WS_ENV_DB_PKG ]]  && notes="$notes 已装数据库($WS_ENV_DB_PKG)"
-        [[ $WS_ENV_APACHE == yes ]] && notes="$notes 检测到 Apache/httpd"
-        [[ $WS_ENV_PANEL == yes ]]  && notes="$notes 检测到其他面板目录"
-        if [[ -n $notes ]]; then
-            pf_warn '已有软件' "${notes# }" \
-                '数据库已装时本次会跳过安装且绝不重置 root 密码；Apache / 面板可能占用端口或改动配置路径，请自行确认。'
+        pf_ok 'Nginx 现状' '未安装'
+    fi
+
+    if [[ -n $WS_ENV_PHP_FPM ]]; then
+        pf_ok 'PHP 现状' "已装 PHP-FPM：${WS_ENV_PHP_FPM// /、}"
+    elif [[ -n $WS_ENV_PHP_CLI_VER ]]; then
+        pf_warn 'PHP 现状' "仅检测到 PHP CLI ${WS_ENV_PHP_CLI_VER}，未找到 PHP-FPM" \
+            '本次选择 php 时会安装对应版本的 PHP-FPM 与扩展；只用 CLI 的场景可忽略。'
+    else
+        pf_ok 'PHP 现状' '未安装 PHP'
+    fi
+
+    if [[ $WS_ENV_DB_SERVER == yes ]]; then
+        case $WS_ENV_DB_TYPE in
+            mariadb) db_label='MariaDB' ;;
+            mysql)   db_label='MySQL' ;;
+            *)       db_label='数据库' ;;
+        esac
+        dbdesc="$db_label${WS_ENV_DB_VER:+ $WS_ENV_DB_VER}"
+        [[ $WS_ENV_DB_SRC == state ]] && dbdesc="$dbdesc（本脚本安装记录）"
+        [[ -n $WS_ENV_DB_UNIT ]] && dbdesc="$dbdesc  服务=$WS_ENV_DB_UNIT"
+        dbdesc="$dbdesc  运行=$(_ws_state_cn "$WS_ENV_DB_ACTIVE")  自启=$(_ws_state_cn "$WS_ENV_DB_ENABLED")"
+        [[ -n $WS_ENV_DB_DATADIR ]] && dbdesc="$dbdesc  数据目录=$WS_ENV_DB_DATADIR"
+        [[ -n $WS_ENV_DB_PKG ]] && dbdesc="$dbdesc  包=$WS_ENV_DB_PKG"
+        if [[ $WS_ENV_DB_ACTIVE == active ]]; then
+            pf_ok '数据库现状' "$dbdesc"
         else
-            pf_ok '已有软件' '未发现 nginx 包冲突 / 已装数据库 / Apache / 面板'
+            pf_warn '数据库现状' "$dbdesc" \
+                '已有实例当前未运行：若本次安装数据库，脚本只会确保它启动，绝不重置 root 密码或改写 my.cnf；若本次不装数据库，请自行启动后再使用。'
         fi
+    elif [[ $WS_ENV_DB_CLIENT == yes ]]; then
+        pf_warn '数据库现状' '只检测到 mysql / mariadb 客户端，没有服务端与数据目录' \
+            '本次选择数据库时会从官方仓库安装服务端；现有客户端不受影响。'
+    else
+        pf_ok '数据库现状' '未安装 MySQL / MariaDB（选择数据库时会在安装阶段安装并初始化）'
+    fi
+
+    if [[ $WS_ENV_APACHE == yes ]]; then
+        pf_warn 'Web 服务冲突' '检测到 Apache/httpd' \
+            'Apache 会占用 80/443，且配置目录与 Nginx 不同：启用 Nginx 前请先停用或卸载 Apache。'
+    fi
+    if [[ $WS_ENV_PANEL == yes ]]; then
+        pf_warn '控制面板' '检测到宝塔等面板目录（/www/server/panel 或 /usr/local/btsoft）' \
+            '面板自带 Nginx / PHP / MySQL 与独立配置路径，混装容易互相覆盖：建议在干净机器上使用本脚本。'
     fi
 
     # 11) 系统时钟
