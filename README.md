@@ -19,7 +19,7 @@
 - **只读体检动作**：`bash webstack.sh preflight` 无需 root，打印阶段 0 报告且不产生任何变更
 - **网络环境前置**：阶段 1 最后一项选「国内 / 国际」，决定全部下载与仓库来源；默认关闭镜像，逐 URL 探活择优，失败自动回落官方上游
 - **选项关系校验**：互斥（MariaDB / MySQL）、依赖（站点与 HTTPS 需要 Nginx、泛域名需要 DNS-01）在动系统之前就拦下，向导自动补齐依赖组件并在清单里标注
-- **数据库 root 密码**：安装时就要设好 —— 向导里紧跟「选数据库类型/版本」问一次（自动生成 / 手动指定 / 沿用配置）；优先 socket 免密、再试首次临时密码、最后免密重启兜底，改完**用新密码真登录一次**才认；密码只在终端显示一次，落 `/root/.webstack_db_credentials`（600），不进日志
+- **数据库 root 密码**：安装时就要设好 —— 向导里紧跟「选数据库类型/版本」问一次（自动生成 / 手动指定 / 沿用配置），输入隐藏但**每位显示一个 `*`**（退格同步回删，Ctrl-U 清空）；自动生成的是 24 位、大小写+数字+特殊字符齐备（满足 MySQL 8.4 默认的 `validate_password`）；改密前先读实例实际策略，不达标就换合规密码或沿用已生效的旧密码，改完**用新密码真登录一次**才认；密码只在终端显示一次，落 `/root/.webstack_db_credentials`（600），不进日志
 - **不覆盖用户配置**：托管标记 + 时间戳备份 + `nginx -t` / `php-fpm -t` 校验通过才 reload + 按阶段回滚
 - **可卸载**：`uninstall` 按组件 / 站点 / 证书分项卸载，只删带托管标记的内容，站点目录与数据库数据默认保留；系统目录有路径护栏，删前打包，支持 `--dry-run` 预演
 - **依赖分级治理**：必需 / 仅编译 Nginx 需要 / 可选三档，装不上时可选项只告警不中止；包名按发行版多候选回落（`pkgconfig → pkgconf-pkg-config`、`pcre2-devel → pcre-devel`），先整批再逐个降级；失败时把 **dnf/apt 的真实报错**回显到终端并给出下一步，而不是只丢一句「退出码 1」
@@ -242,7 +242,8 @@ tests/
   test-uninstall-plan-offline.sh     卸载护栏：系统目录拒删、无标记不删、数据默认保留、清单去重（37 项断言）
   test-uninstall-cli-offline.sh      卸载入口全流程：未探测系统时包函数自愈 + 用户那条 --with all 命令的规划与 dry-run（28 项断言）
   test-db-unit-offline.sh    数据库单元探测（按类型选 mysqld/mariadb）+ 启动→就绪→设密码顺序 + 重入不轮换密码 + 进度条（35 项断言）
-  test-db-root-password-offline.sh  root 密码：SQL 转义 / 策略优先级 / 三条改密策略 / 兜底护栏 / 回读验证 / 密码不进日志（51 项断言）
+  test-db-root-password-offline.sh  root 密码：SQL 转义 / 策略优先级 / 三条改密策略 / 兜底护栏 / 回读验证 / 密码不进日志（60 项断言）
+  test-db-password-policy-offline.sh  密码 vs 实例策略：逐条判定 / 生成器四类齐备 / 对齐三策略 / ERROR 1819 定向提示（34 项断言）
   test-https-fail-offline.sh 证书失败不得生成 443 配置 + die 不被 $( ) 吞掉 + 进度条不超预算（23 项断言）
 templates/                  14 个配置模板：nginx 主配置、systemd unit、日志轮转、HTTP/HTTPS vhost、
                             SSL 参数、ACME 片段、FPM pool、PHP ini、DB 调优、续期 service
@@ -295,6 +296,7 @@ sudo bash webstack.sh --config /path/to/versions.local.conf install --all
 | `检测到用户自定义配置，未覆盖：…/nginx.conf` | 该文件没有托管标记 | 若是 `make install` 出的出厂配置（与 `nginx.conf.default` 内容一致），新版会直接替换；若是你自己改过的，脚本只在旁边留 `.webstack.dist` |
 | `Failed to enable unit: Unit file mariadb.service does not exist` | 装的是 MySQL（单元名 `mysqld`），但探测走了硬编码兜底 `mariadb`。根因是 `systemctl list-unit-files \| grep -q` 在 `set -o pipefail` 下必然失败：grep 一命中就退出，systemctl 收到 SIGPIPE（141），管道整体被判为「没匹配」 | 新版按安装类型排候选（mysql → `mysqld`/`mysql`/`mariadb`）并直接检查单元文件是否存在，不再解析命令输出；找不到时会打印候选名单与本机实际存在的相关单元。旧版可手工 `sudo systemctl enable --now mysqld` 后重跑 |
 | `lib/common.sh: line 371: PKG_MGR: unbound variable`（刚打出启动信息就退出） | `PKG_MGR` / `OS_*` 只在 `detect_os()` 里赋值，而 `install` / `vhost` / `https` 都会经 `check_prerequisites → detect_os`；`uninstall`、`status`、`backup` 直接进自己的流程，第一次调用 `pkg_installed` 就撞上 `set -u` | 新版给这些变量补了空字符串默认值，并加了惰性探测 `ensure_os()`（包相关函数各自先自愈，入口分发前再统一补一次），探测不到包管理器时只降级为「当作没装」，不会中止；`bash webstack.sh status` 也可用来快速验证。旧版临时绕过：`sudo bash webstack.sh uninstall ... --keep-packages` 前先跑一次 `sudo bash webstack.sh check`（会填好变量） |
+| `ERROR 1819 (HY000): Your password does not satisfy the current policy requirements`（终端只显示「root 密码未能自动设置」） | MySQL 8.4 默认启用 `validate_password`（MEDIUM：≥8 位且含大小写+数字+特殊字符）。老版本自动生成的密码是纯字母数字、手动输入的常是纯数字，两者都被这个策略拒掉；脚本还把三条改密策略拿同一个不合格密码重试，于是全失败，错误原因被「未能设置」盖住 | 新版改了三点：① 生成器产出 24 位四类字符齐备的密码；② 改密前先读实例的 `validate_password` 策略逐条判定，不达标就换成合规密码（凭据里已有能登录的密码则沿用它，不轮换）；③ 手动/配置的密码在**动系统之前**就按默认策略拦下，并说明缺哪一类。已经装完的机器：重跑 `install`（会自动重试改密）或用 `--db-root-password-auto` 让它生成合规密码 |
 | `无法自动设置 root 密码` 但服务其实正常 | ① 老版在装完包、**服务还没启动**时就去 `ALTER USER`；② MySQL 8.4 首次初始化给的是**临时密码**，只写在错误日志里，路径随发行版而变（`/var/log/mysqld.log`、`/var/log/mysql/error.log`、datadir 下 `*.err`）；③ 只试 socket 一种认证方式，MySQL 上必然不通；④ 改完不看结果 | 新版顺序是「配置 → 启动 → 等就绪（最多 120s）→ 三条策略依次改密（socket 免密 → 首次临时密码 → 免密重启兜底）→ **用新密码回读登录验证**」，凭据文件里的 `DB_ROOT_PASSWORD_STATUS` 如实记录结果。仍失败时终端给出三行可复制的手工命令，重跑 `install` 会自动重试（不会重装组件） |
 | `Job for nginx.service failed because the control process exited with error code` | 常见三种：① 阶段 1 的「Nginx 主配置文件」填成了目录（如 `/usr/local/nginx`），主配置写到了错误位置；② 主配置目录里没有 `mime.types`；③ 80/443 被别的进程占着 | 新版**先 `nginx -t` 再启动**，失败时直接打印 `nginx -t` 的真实报错行、端口占用者 PID/进程名、`journalctl -u nginx` 与 `error.log` 尾部，然后回滚本次写入；阶段 1 现在也会拒绝「文件项填目录」与非 `.conf` 路径，并对 `/usr/localcal` 这类手误提示确认 |
 

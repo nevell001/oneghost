@@ -132,10 +132,13 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + 站�
   --php-version VER           PHP 版本，如 8.4 / 8.5 / 8.3
   --db TYPE                   mariadb | mysql | none
   --db-version VER            数据库分支版本，如 11.8 / 8.4
-  --db-root-password PASS     安装时设置 root@localhost 密码（≥8 位）；传 - 则交互式隐藏输入
-                              不传 = 自动生成 22 位随机密码。密码只在结束时显示一次，
-                              同时写入 /root/.webstack_db_credentials（600）
+  --db-root-password PASS     安装时设置 root@localhost 密码；传 - 则交互式隐藏输入
+                              要求 ≥8 位且含小写/大写/数字/特殊字符（MySQL 8.4 默认的
+                              validate_password 策略，纯数字会被 ERROR 1819 拒绝）
+                              不传 = 自动生成 24 位随机密码（自带四类字符）。密码只在结束时
+                              显示一次，同时写入 /root/.webstack_db_credentials（600）
   --db-root-password-auto     强制随机生成（覆盖 versions.conf 里的 DB_ROOT_PASSWORD）
+  --allow-weak-db-password    跳过上面的强度校验（实例已关闭 validate_password 时才用）
                               注：命令行传密码会出现在 ps / shell 历史里，多机部署建议写进
                               versions.conf（权限 600）或用交互向导
   --php-cache LIST            缓存组件：opcache,apcu,redis,memcached
@@ -265,6 +268,7 @@ while (($#)); do
         --db-version)     OPT[db_version]=${2:-}; shift 2 ;;
         --db-root-password) OPT[db_root_password]=${2:-}; OPT[db_pw_mode]=manual; shift 2 ;;
         --db-root-password-auto) OPT[db_pw_mode]=auto; unset 'OPT[db_root_password]'; shift ;;
+        --allow-weak-db-password) DB_PW_ALLOW_WEAK=1; shift ;;
         --php-cache)      OPT[php_cache]=${2:-}; shift 2 ;;
         --php-ext)        OPT[php_ext]=${2:-}; shift 2 ;;
         --domain)         OPT[domain]=${2:-}; shift 2 ;;

@@ -83,13 +83,37 @@ ask() {
     printf '%s' "${ans:-$default}"
 }
 
-# ask_secret <提示>：隐藏输入（不回显、不进日志），用于密码类选项。
-# 非 tty（管道 / CI）时退化为普通读取，保证脚本仍可自动化。
+# ask_secret <提示>：隐藏输入（不显示内容、不进日志），但每敲一位回显一个 *
+#   —— 老的 `read -s` 全程一片空白，用户连自己输了几位、退格有没有生效都看不见，
+#      只能盲打、再靠「两次输入不一致」反推。这里改成逐字符读 + 打印星号：
+#      退格（Backspace/DEL）同步回删一个 *，Ctrl-U 清空重来，Ctrl-C 中止向导。
+#   值只走 stdout，提示与星号走 stderr，不污染调用方的命令替换。
+# 非 tty（管道 / CI）时退化为普通按行读取，保证脚本仍可自动化。
 ask_secret() {
-    local prompt=$1 ans
+    local prompt=${1-} ans='' ch
     if (( ASSUME_YES )); then printf ''; return 0; fi
+    printf '%s' "$prompt" >&2
     if [[ -t 0 ]]; then
-        read -r -s -p "$prompt" ans || true
+        while IFS= read -rsn1 ch; do
+            case $ch in
+                ''|$'\n')                  # 回车：结束输入
+                    break ;;
+                $'\x7f'|$'\b')            # 退格：删一个星号
+                    if [[ -n $ans ]]; then
+                        ans=${ans%?}
+                        printf '\b \b' >&2
+                    fi ;;
+                $'\x03')                  # Ctrl-C：整条流程取消
+                    printf '\n' >&2
+                    ws_cancel ;;
+                $'\x15')                  # Ctrl-U：清空重来
+                    while [[ -n $ans ]]; do ans=${ans%?}; done
+                    printf '\r\033[K%s' "$prompt" >&2 ;;
+                *)
+                    ans+=$ch
+                    printf '*' >&2 ;;
+            esac
+        done
         printf '\n' >&2
     else
         read -r ans || true
@@ -715,8 +739,8 @@ db_prompt_password() {
     menu_sub "数据库 root 密码（$type）"
     menu_note '只设置本次新装实例的 root@localhost；本机已有的数据库实例，密码绝不动。'
     menu_note '密码最后会在终端显示一次，同时写入 0600 凭据文件，不会进日志。'
-    menu_item 1 '自动生成 22 位随机密码（推荐）' normal '无需记；装完立即显示并落盘 /root/.webstack_db_credentials'
-    menu_item 2 '手动指定密码' normal '至少 8 位；输入不回显；需连输两次确认'
+    menu_item 1 '自动生成 24 位随机密码（推荐）' normal '自带大小写/数字/特殊字符；装完显示一次并落盘 /root/.webstack_db_credentials'
+    menu_item 2 '手动指定密码' normal '≥8 位且含大小写+数字+特殊字符；不回显；需连输两次'
     # 默认项跟随「当前已选」：再次进来只是改版本时，不该悄悄把手动密码打回自动
     case ${OPT[db_pw_mode]-} in
         manual) def=2 ;;
@@ -738,17 +762,17 @@ db_prompt_password() {
         2)
             while :; do
                 if [[ ${OPT[db_pw_mode]-} == manual && -n ${OPT[db_root_password]-} ]]; then
-                    p1=$(ask_secret '  输入数据库 root 密码（不回显；直接回车沿用已设的值）: ')
+                    p1=$(ask_secret '  输入数据库 root 密码（不回显，每敲一位显示一个 *；回车沿用已设的值）: ')
                     [[ -z $p1 ]] && { log_info "沿用已设定的 root 密码（${#OPT[db_root_password]} 位）"; return 0; }
                 else
-                    p1=$(ask_secret '  输入数据库 root 密码（不回显）: ')
+                    p1=$(ask_secret '  输入数据库 root 密码（不回显，每敲一位显示一个 *）: ')
                 fi
                 if ! db_password_policy_check "$p1"; then
                     (( tries++ ))
                     (( tries >= 3 )) && menu_abort 'root 密码连续 3 次不符合要求：请重新选择并换一个密码'
                     continue
                 fi
-                p2=$(ask_secret '  再输入一次确认: ')
+                p2=$(ask_secret '  再输入一次确认（同样显示 *）: ')
                 if [[ $p1 != "$p2" ]]; then
                     (( tries++ ))
                     (( tries >= 3 )) && menu_abort '两次输入连续 3 次不一致：请重新选择并重输'
@@ -764,6 +788,11 @@ db_prompt_password() {
             OPT[db_pw_mode]=config
             if [[ -n ${WS_DB_PASSWORD_CONF:-} ]]; then
                 log_info "数据库 root 密码：沿用 versions.conf（${#WS_DB_PASSWORD_CONF} 位）"
+                # 提前提示，别等到装完 MySQL 才因为 ERROR 1819 失败
+                if ! db_password_policy_check "$WS_DB_PASSWORD_CONF" >/dev/null 2>&1; then
+                    log_warn 'versions.conf 里的 DB_ROOT_PASSWORD 不满足密码强度要求（≥8 位且含大小写+数字+特殊字符）'
+                    log_warn '  安装时会改用自动生成的密码；想固定密码请先改配置'
+                fi
             else
                 log_info '数据库 root 密码：versions.conf 未指定 → 安装时随机生成'
             fi ;;

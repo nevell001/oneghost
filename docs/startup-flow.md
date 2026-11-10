@@ -238,14 +238,18 @@ grep 临时密码、手工 `ALTER USER`。所以密码策略是**阶段 2 的子
 
 | 键 | 选项 | 结果 |
 |---|---|---|
-| `1` | 自动生成 22 位随机密码（默认） | 纯字母数字（不碰 shell / SQL 特殊字符），安装结束在终端显示一次 |
-| `2` | 手动指定密码 | 不回显输入、连输两次；空 / <8 位 / 含换行都会被拒绝，3 次不过则终止向导（零变更） |
-| `3` | 沿用 `versions.conf` 的 `DB_ROOT_PASSWORD` | 配置为空时等同自动生成 |
+| `1` | 自动生成 24 位随机密码（默认） | 小写/大写/数字/特殊字符各至少一个，特殊字符只取 `!@#%^+=~-_.`（不需要 SQL / shell 转义），安装结束在终端显示一次 |
+| `2` | 手动指定密码 | 输入隐藏但**每位显示一个 `*`**（退格同步回删、Ctrl-U 清空）；空 / <8 位 / 含换行 / 缺大小写或数字或特殊字符都会被拒绝并说明缺哪一类，3 次不过则终止向导（零变更） |
+| `3` | 沿用 `versions.conf` 的 `DB_ROOT_PASSWORD` | 配置为空时等同自动生成；配置里的密码不达标会当场提示，执行期改用自动生成 |
 
 - 清单（阶段 3）只显示策略与位数：`root 密码 : 手动指定（13 位；安装结束显示一次并写入 0600 凭据文件）`，**不回显明文**。
 - 密码在执行期才真正落库；无论成功失败都会写进 `/root/.webstack_db_credentials`（600），
   成功记 `DB_ROOT_PASSWORD_STATUS=ok`，失败记「未生效」并给出三行手工命令。
 - 已有实例（非本脚本安装）**绝不改密码**；本脚本装过的实例重入时若现有密码能登录则保持不变。
+- **为什么门槛卡在大小写+数字+特殊字符**：MySQL 8.4 默认启用 `validate_password`（MEDIUM），
+  纯数字 / 纯字母会被 `ERROR 1819` 直接拒掉（线上真实踩过：8 位纯数字，装到最后一步才失败）。
+  与其装完再报错，不如在动系统之前就按默认策略问清楚；确认实例确实关了策略时可加
+  `--allow-weak-db-password` 放行。
 
 清单字段：网络环境（档位/供应商/是否改系统源）、**安装路径**（Nginx 前缀与主配置）、**目录/身份**（站点根、日志、备份、运行用户组）、安装组件（含自动补齐标注）、Nginx/PHP 版本与扩展、数据库（未选的那种画成灰色）、站点类型与根目录、HTTPS（验证方式/邮箱/www/HSTS/泛域名）、高级开关（`--force` / `--dry-run`）。
 
@@ -342,6 +346,19 @@ MySQL 的 root 此时既没有密码、也没有可用的认证插件状态。�
 | 2 | 首次安装临时密码 | RHEL 系 MySQL 8.x 首次初始化 | 在 `/var/log/mysqld.log`、`/var/log/mysql/*.log`、`/var/log/mariadb/*.log`、datadir `*.err` 里找 `temporary password`，带 `--connect-expired-password` 登录 |
 | 3 | 免密重启兜底 | 临时密码已被消费 / 认证插件异常 / 半初始化数据目录 | 写临时 `skip-grant-tables + skip-networking` → 重启 → `FLUSH PRIVILEGES` + `ALTER USER` → **删掉临时配置** → 重启 |
 
+**改密之前先对齐密码策略**（策略 1/2/3 每次动手前都过一遍，只对齐一次）：
+
+1. 用当前可用的认证方式读 `SHOW VARIABLES LIKE 'validate_password%'`，解析出
+   `policy / length / mixed_case_count / number_count / special_char_count`；
+   实例没装该组件（MariaDB、手工关掉的 MySQL）时视为无策略，直接放行。
+2. 按这些值逐条判定目标密码，不合规时：
+   - 凭据文件里已有的密码**此刻能登录** → 沿用它（否则每次重跑都会轮换一次密码）；
+   - 否则生成一个满足该策略的随机密码（最多重抽 6 次），并把「原密码不合规、已替换」
+     写进凭据文件的 `DB_ROOT_PASSWORD_NOTE`，终端也会再说一遍。
+3. 判定结果会带到失败提示里：真失败且输出含 `1819` 时，直接打印
+   `SHOW VARIABLES LIKE 'validate_password%'` 与「至少 8 位且含四类字符」的建议，
+   而不是笼统一句「未能自动设置」。
+
 约束：
 
 - 策略 3 只对**本次由本脚本安装**的实例开放（`DB_ALLOW_ROOT_RESET=1`）；非本脚本安装的实例
@@ -352,6 +369,10 @@ MySQL 的 root 此时既没有密码、也没有可用的认证插件状态。�
 - 无论走哪条策略，最后都**用新密码真登录一次**；只有登录成功才写 `DB_ROOT_PASSWORD_STATUS=ok`。
 - 密码本身只 `printf` 到 stderr（终端），**从不写进日志文件**；凭据文件 `0600`。
 - 失败不 `die`：已装好的 Nginx / PHP 不该被一个密码拖下水，但汇总行会亮红并给出三行手工命令。
+- **失败时不覆盖还能用的凭据**：如果凭据文件里的旧密码此刻仍能登录，就不写「未生效」的新密码进去 ——
+  那等于把唯一可用的凭据也弄丢了；此时只提示「新密码没生效、凭据保持原样」。
+- 密码输入（向导与 `--db-root-password -`）逐字符读入、每位回显 `*`：既不泄露内容，
+  也能看出输了几位、退格有没有生效（老实现 `read -s` 全程一片空白，只能盲打）。
 
 ## 执行期：证书这一步失败时不许动站点
 
@@ -504,6 +525,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 卸载层（`tests/test-uninstall-plan-offline.sh`，37 项断言）：`/`、`/usr/local`、`/etc/nginx`、`/var/lib`、含 `..`、相对路径、带空格路径全部拒绝；托管配置删 / 无标记配置留；站点目录默认保留、`--purge-sites` 才删、记录异常（等于基址）拒绝删；证书目录 + acme 续期表同步摘除；仍有其他证书时保留续期定时器、全清后移除；同一路径被多 scope 命中只登记一次。
 - 数据库单元层（`tests/test-db-unit-offline.sh`，35 项断言）：`text_has` 在长文本里不被 SIGPIPE 误判；单元探测按安装类型排候选（mysql → `mysqld`/`mysql`/`mariadb`）、只有 mariadb 时才回落 mariadb、什么都没有时不再硬编码成 mariadb；`systemctl` 输出里能定位 `mysqld.service`；凭据读取；重入时已有密码能登录则保持不变、失效时才重新生成并记 STATUS；`enable → 等就绪（60s）→ 设密码` 的顺序；单元缺失时点名候选并中止、不去 enable 猜出来的单元；进度条格数 / 百分比 / 时长格式化 / 无总格数时退化。
 - root 密码层（`tests/test-db-root-password-offline.sh`，51 项断言）：SQL 转义（单引号 / 反斜杠 / 混合）、随机密码长度与字符集、手动密码门槛（空 / 7 位 / 含换行）、auto/manual/config 三种策略落法、清单只显示位数不回显明文、密码来源三层优先、三条改密策略各自生效、兜底只对新装实例开放且临时配置必删、全失败返回 1 不 die、计划阶段拦下空值/过短、收尾结论两种状态、密码不写进日志、dry-run 不落盘。
+- 密码策略层（`tests/test-db-password-policy-offline.sh`，34 项断言）：按 `policy/length/mixed/number/special` 逐条判定并给出具体理由（纯数字点出缺小写/大写/特殊字符，长度不够点出位数）；生成器连抽 100 次全部满足 STRONG/length=12 且不含需转义字符；读策略的三种通道（socket / 临时密码 / 无组件视为放行）；对齐三分支（合规不动 / 凭据里能登录就沿用 / 都没有才换新的）；端到端复现线上那一幕（8 位纯数字 + MEDIUM 策略）最终改密成功且凭据记录 NOTE；合规密码不被替换；重跑不轮换；失败时文案点名 ERROR 1819；门槛默认拒绝弱密码、`--allow-weak-db-password` 才放行。
 - 证书失败路径（`tests/test-https-fail-offline.sh`，23 项断言）：签发成功经 `HTTPS_PRIMARY` 返回、www 解析不到时剔除 www、签发/部署失败退出码为 1（`die` 不再被 `$( )` 吞掉）、主域名为空提前拦截、证书为空或文件不存在时拒绝渲染且不落盘、源码层不含 `$(https_issue ...)`、全链路上 CA 失败时原 HTTP vhost 字节级不变且不生成任何 443 配置、进度条超预算不撑大总数。
 - 卸载入口层（`tests/test-uninstall-cli-offline.sh`，28 项断言）：未探测系统时 `pkg_installed` / `pkg_available` / `pkg_candidates` / `_ws_dep_spec` 全部自愈且不出现 `unbound variable`；`ensure_os` 正确认出 apt（debian）/ dnf（rhel）并在已探测时保持幂等；直接跑 `--with all --purge-sites --purge-data` 的规划阶段与 `do_uninstall` dry-run 全流程不崩、计划含文件 / 单元 / `wipedir` 条目、dry-run 不删文件不产备份包；静态护栏确保入口分发前调用 `ensure_os` 且全仓没有裸 `$PKG_MGR`。
 - 完整安装（编译 Nginx / 装包 / 签发证书）仍需在目标 Linux 主机复验。

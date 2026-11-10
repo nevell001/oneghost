@@ -364,7 +364,7 @@ db_password_apply_opt() {
 db_password_label() {
     local n
     case ${OPT[db_pw_mode]-} in
-        auto)   printf '自动生成 22 位随机密码（写入 0600 凭据文件，安装结束显示一次）' ; return 0 ;;
+        auto)   printf '自动生成 24 位随机密码（自带大小写/数字/特殊字符；写入 0600 凭据文件，安装结束显示一次）' ; return 0 ;;
         manual)
             n=${#DB_ROOT_PASSWORD}
             printf '手动指定（%s 位；安装结束显示一次并写入 0600 凭据文件）' "$n"
@@ -373,7 +373,7 @@ db_password_label() {
     if [[ -n ${DB_ROOT_PASSWORD:-} ]]; then
         printf '由配置文件指定（%s 位；安装结束显示一次并写入 0600 凭据文件）' "${#DB_ROOT_PASSWORD}"
     else
-        printf '自动生成 22 位随机密码（配置未指定；写入 0600 凭据文件）'
+        printf '自动生成 24 位随机密码（配置未指定；写入 0600 凭据文件）'
     fi
 }
 
@@ -384,9 +384,9 @@ db_password_prompt_if_dash() {
     [[ ${WS_DB_PW_PROMPTED:-0} -eq 1 ]] && return 0
     WS_DB_PW_PROMPTED=1
     local p1 p2
-    p1=$(ask_secret '  数据库 root 密码（不回显）: ')
+    p1=$(ask_secret '  数据库 root 密码（不回显，每敲一位显示一个 *）: ')
     db_password_policy_check "$p1" || die '数据库 root 密码不符合要求（见上）'
-    p2=$(ask_secret '  再输入一次确认: ')
+    p2=$(ask_secret '  再输入一次确认（同样显示 *）: ')
     [[ $p1 == "$p2" ]] || die '两次输入的 root 密码不一致，请重跑并用 --db-root-password - 重输'
     OPT[db_root_password]=$p1
     OPT[db_pw_mode]=manual
@@ -407,7 +407,20 @@ db_password_plan_check() {
             die '已选择手动指定 root 密码但值为空：请用 --db-root-password <密码>（或用 --db-root-password auto 改回自动生成）'
         return 0
     fi
-    db_password_policy_check "$p" || die '数据库 root 密码不符合要求（见上），请修改后重跑'
+    if db_password_policy_check "$p"; then
+        return 0
+    fi
+    if [[ $mode == manual ]]; then
+        # 用户明确指定的密码不合格：直接拦下，别等到装完 MySQL 才报 1819
+        die '数据库 root 密码不符合要求（见上），请修改后重跑'
+    fi
+    # 配置文件里的密码不合格：不打断流程，本次改用自动生成（满足策略），
+    # 并在结束前提示用户去改 versions.conf，否则每次重跑都会走到这里
+    log_warn 'versions.conf 里的 DB_ROOT_PASSWORD 不满足密码强度要求：本次改用自动生成'
+    log_warn '  如需固定密码，请改成至少 8 位且含小写/大写/数字/特殊字符后重跑'
+    OPT[db_pw_mode]=auto
+    unset 'OPT[db_root_password]'
+    DB_ROOT_PASSWORD=''
     return 0
 }
 
@@ -448,21 +461,178 @@ db_sql_escape() {
     printf '%s' "$s"
 }
 
-db_random_password() {
-    local p=''
-    if command -v openssl >/dev/null 2>&1; then
-        p=$(openssl rand -base64 48 2>/dev/null | tr -dc 'A-Za-z0-9' | head -c 22)
+# 取一串随机字节（0..255，空格分隔）。整段一次读完 —— 逐字符调 od 在
+# Git Bash / 容器里要几十毫秒一次，一个密码就拖到秒级。
+db_rand_bytes() {
+    local n=${1:-96} raw='' hex='' i
+    if [[ -r /dev/urandom ]]; then
+        raw=$(od -An -v -N"$n" -tu1 </dev/urandom 2>/dev/null | tr -s ' \n' ' ')
     fi
-    if [[ -z $p && -r /dev/urandom ]]; then
-        p=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c 22)
+    if [[ -z ${raw// /} ]] && command -v openssl >/dev/null 2>&1; then
+        hex=$(openssl rand -hex "$n" 2>/dev/null)
+        for (( i = 0; i + 1 < ${#hex}; i += 2 )); do
+            raw+=" $((16#${hex:i:2}))"
+        done
     fi
-    printf '%s' "$p"
+    printf '%s' "${raw# }"
 }
 
-# 手动指定的密码过一遍门槛。只做必要拦截：空 / 含控制字符 / 太短。
-# 不限制大小写数字符号 —— 口令策略是用户的事，脚本只校验「能不能写进 SQL」。
+# 强随机密码：默认就满足 MySQL 8 的 validate_password 默认策略（MEDIUM）——
+# 长度 24，且保证各有小写 / 大写 / 数字 / 特殊字符。
+#
+# 线上踩过的坑（2026-11-10，Anolis 8.10 + MySQL 8.4.13）：老版本只生成纯字母数字，
+# 8.4 默认启用 validate_password，ALTER USER 直接 ERROR 1819 拒绝；三条改密策略
+# 全都拿着同一个不合格密码重试，于是全失败，用户只看到一句「无法自动设置 root 密码」。
+#
+# 特殊字符只取 !@#%^+=~-_. —— 都不需要 SQL / shell 转义，不会把 ALTER 语句
+# 或命令行连接搞坏；同时避开易混淆字符 l I O 0 1。
+db_random_password() {
+    local len=${1:-24}
+    local lower='abcdefghijkmnopqrstuvwxyz'
+    local upper='ABCDEFGHJKLMNPQRSTUVWXYZ'
+    local digit='23456789'
+    local special='!@#%^+=~-_.'
+    local pool="${lower}${upper}${digit}${special}"
+    local letters="${lower}${upper}"
+    local raw v i attempt pw j=0
+    local -a rb=()
+    raw=$(db_rand_bytes 128)
+    read -r -a rb <<<"$raw"
+    ((${#rb[@]})) || return 1
+    # 直接拿策略判定当自检：随机抽样不保证四类都出现，抽不齐就重抽。
+    # （手动「按类别强制落位」看似保险，实际会互相覆盖 —— 曾出现过缺数字的密码。）
+    for (( attempt = 0; attempt < 20; attempt++ )); do
+        v=${rb[j % ${#rb[@]}]}; j=$((j + 1))
+        pw=${letters:$(( v % ${#letters} )):1}      # 首位固定字母：命令行连接时不必加 --
+        for (( i = 1; i < len; i++ )); do
+            v=${rb[j % ${#rb[@]}]}; j=$((j + 1))
+            pw+=${pool:$(( v % ${#pool} )):1}
+        done
+        if db_pw_violations "$pw" 'policy=MEDIUM mixed=1 number=1 special=1' >/dev/null 2>&1; then
+            printf '%s' "$pw"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# 按「实例实际生效的密码策略」检查一个密码；不合规时把原因写 stdout 并返回 1。
+# 策略串由 db_fetch_pw_policy 生成：policy=… length=… mixed=… number=… special=…
+db_pw_violations() {
+    local p=${1-} spec=${2-} level='MEDIUM' plen=8 mixed=1 number=1 special=1 kv k v
+    local n_low=0 n_up=0 n_dig=0 n_sp=0 i ch reasons=''
+    local IFS=$' \t\n'
+    for kv in $spec; do
+        k=${kv%%=*}; v=${kv#*=}
+        case $k in
+            policy)  level=${v:-MEDIUM} ;;
+            length)  plen=${v:-8} ;;
+            mixed)   mixed=${v:-1} ;;
+            number)  number=${v:-1} ;;
+            special) special=${v:-1} ;;
+        esac
+    done
+    level=${level^^}
+    case $level in
+        LOW) mixed=0; number=0; special=0 ;;
+    esac
+    for (( i = 0; i < ${#p}; i++ )); do
+        ch=${p:i:1}
+        case $ch in
+            [a-z]) n_low=$((n_low + 1)) ;;
+            [A-Z]) n_up=$((n_up + 1)) ;;
+            [0-9]) n_dig=$((n_dig + 1)) ;;
+            *)     n_sp=$((n_sp + 1)) ;;
+        esac
+    done
+    (( ${#p} >= plen ))  || reasons+="长度不足 ${plen} 位（当前 ${#p} 位）；"
+    (( n_low  >= mixed ))   || reasons+="缺小写字母（策略要求 ${mixed} 个）；"
+    (( n_up   >= mixed ))   || reasons+="缺大写字母（策略要求 ${mixed} 个）；"
+    (( n_dig  >= number ))  || reasons+="缺数字（策略要求 ${number} 个）；"
+    (( n_sp   >= special )) || reasons+="缺特殊字符（策略要求 ${special} 个，如 !@#%^+=）；"
+    [[ -z $reasons ]] && return 0
+    printf '%s' "${reasons%；}"
+    return 1
+}
+
+# 读取实例上真正生效的密码强度策略（MySQL 8 的 validate_password 组件）。
+# 没装该组件（MariaDB / 手工关掉的实例）时返回 1，调用方按「无策略」放行。
+db_fetch_pw_policy() {
+    local auth=${1-} client out='' rc=0 key val sql
+    local policy='' plen='' mixed='' number='' special=''
+    client=$(db_client_bin)
+    [[ -n $client ]] || return 1
+    sql="SHOW VARIABLES LIKE 'validate_password%';"
+    if [[ $auth == socket ]]; then
+        out=$(printf '%s\n' "$sql" | "$client" --protocol=socket -uroot \
+              --batch --skip-column-names 2>/dev/null) || rc=$?
+    else
+        out=$(printf '%s\n' "$sql" | "$client" -uroot -p"$auth" --connect-expired-password \
+              --batch --skip-column-names 2>/dev/null) || rc=$?
+        if (( rc != 0 )); then
+            out=$(printf '%s\n' "$sql" | "$client" -uroot -p"$auth" \
+                  --batch --skip-column-names 2>/dev/null) || rc=$?
+        fi
+    fi
+    (( rc == 0 )) || return 1
+    [[ -n $out ]] || return 1
+    while IFS=$'\t' read -r key val; do
+        [[ -n ${key:-} ]] || continue
+        case ${key##*.} in
+            policy)             policy=${val:-} ;;
+            length)             plen=${val:-} ;;
+            mixed_case_count)   mixed=${val:-} ;;
+            number_count)       number=${val:-} ;;
+            special_char_count) special=${val:-} ;;
+        esac
+    done <<<"$out"
+    [[ -n $policy || -n $plen ]] || return 1
+    printf 'policy=%s length=%s mixed=%s number=%s special=%s' \
+        "$policy" "$plen" "$mixed" "$number" "$special"
+}
+
+# 把目标密码对齐到实例实际生效的策略：
+#   合规 → 原样返回；不合规 → 先看凭据文件里有没有「已生效」的密码（有就沿用，
+#   避免每次重跑都轮换），否则生成一个满足该策略的新密码。
+# 结果写 DB_PW_EFFECTIVE，不合规原因写 DB_PW_REASON。
+db_align_root_password() {
+    local auth=${1-} pass=${2-} cred=${3-} policy reasons nxt i cur
+    DB_PW_EFFECTIVE=$pass
+    DB_PW_REASON=''
+    policy=$(db_fetch_pw_policy "$auth" 2>/dev/null) || return 0
+    # 注意判反向：db_pw_violations 合规时返回 0、不合规返回 1 并把理由写 stdout
+    if reasons=$(db_pw_violations "$pass" "$policy"); then
+        log_debug 'root 密码满足实例策略，不做调整'
+        return 0
+    fi
+    DB_PW_REASON=$reasons
+    log_warn "root 密码不满足实例密码策略（${policy}）：${reasons}"
+    cur=$(db_cred_password "$cred" 2>/dev/null || printf '')
+    if [[ -n $cur && $cur != "$pass" ]] && db_root_login_ok "$cur"; then
+        log_warn "沿用凭据文件里已生效的密码（不因每次重跑而轮换）"
+        DB_PW_EFFECTIVE=$cur
+        return 0
+    fi
+    for (( i = 0; i < 6; i++ )); do
+        nxt=$(db_random_password) || continue
+        if db_pw_violations "$nxt" "$policy" >/dev/null; then
+            DB_PW_EFFECTIVE=$nxt
+            log_warn '已改用满足该策略的随机密码（写入 0600 凭据文件，安装结束在终端显示一次）'
+            return 0
+        fi
+    done
+    log_error '无法自动生成满足实例密码策略的密码：请手工设置，或调整 validate_password 策略'
+    return 1
+}
+
+# 手动指定的密码过一遍门槛：空 / 含控制字符 / 太短 / 不满足 MySQL 默认强度策略。
+#
+# 为什么这里要管强度：MySQL 8.4 默认启用 validate_password（MEDIUM），纯数字或
+# 纯字母会直接被 `ERROR 1819` 拒掉 —— 那时安装已经跑到最后一步，用户只能看到
+# 「root 密码未能自动设置」。所以在**动系统之前**就按默认策略拦下来，
+# 想放行可以加 --allow-weak-db-password（比如实例已经关掉了该组件）。
 db_password_policy_check() {
-    local p=${1-}
+    local p=${1-} reasons=''
     if [[ -z $p ]]; then log_warn '数据库 root 密码不能为空'; return 1; fi
     case $p in
         *$'\n'*|*$'\t'*|*$'\r'*) log_warn '密码不能包含换行或制表符'; return 1 ;;
@@ -474,6 +644,20 @@ db_password_policy_check() {
     if (( ${#p} > 128 )); then
         log_warn "数据库 root 密码过长（${#p} 位，上限 128）"
         return 1
+    fi
+    reasons=$(db_pw_violations "$p" 'policy=MEDIUM length=8 mixed=1 number=1 special=1') || true
+    if [[ -n $reasons ]]; then
+        if [[ ${DB_PW_ALLOW_WEAK:-0} -eq 1 ]]; then
+            log_warn "数据库 root 密码强度偏低：${reasons}"
+            log_warn '已按 --allow-weak-db-password 放行；若实例开着 validate_password，改密会被 ERROR 1819 拒绝'
+        else
+            log_warn "数据库 root 密码不满足 MySQL 默认密码策略（MEDIUM）：${reasons}"
+            log_warn '  MySQL 8.4 默认启用 validate_password：纯数字 / 纯字母都会被拒绝（ERROR 1819）'
+            log_warn '  建议：至少 8 位，且同时含小写、大写、数字、特殊字符（如 !@#%^+=）'
+            log_warn '  或用向导里的「自动生成」/ 命令行 --db-root-password-auto'
+            log_warn '  确认实例没有开密码策略，可加 --allow-weak-db-password 强行使用'
+            return 1
+        fi
     fi
     [[ $p == *" "* ]] && log_warn '密码含空格：可以使用，但命令行连接时容易出错，建议改掉'
     return 0
@@ -518,22 +702,28 @@ db_root_socket_ok() { db_root_login_ok ''; }
 # 认证方式：socket = 免密走本地 socket（MariaDB unix_socket / Debian auth_socket）
 #           其它值 = 当作现有密码登录
 db_apply_root_password() {
-    local pass=$1 auth=${2:-socket} client sql
+    local pass=$1 auth=${2:-socket} client sql out='' rc=0
     client=$(db_client_bin)
     [[ -n $client ]] || return 1
     sql="ALTER USER 'root'@'localhost' IDENTIFIED BY '$(db_sql_escape "$pass")';"
     if [[ $auth == socket ]]; then
-        printf '%s\n' "$sql" | "$client" --protocol=socket -uroot >>"$WS_LOG" 2>&1
-        return $?
+        out=$(printf '%s\n' "$sql" | "$client" --protocol=socket -uroot 2>&1) || rc=$?
+    else
+        # MySQL 首次安装的临时密码是「过期」状态，必须带 --connect-expired-password；
+        # MariaDB 老客户端不认这个参数，所以去掉再试一次。
+        out=$(printf '%s\n' "$sql" | "$client" -uroot -p"$auth" --connect-expired-password 2>&1) || rc=$?
+        if (( rc != 0 )); then
+            out=$(printf '%s\n' "$sql" | "$client" -uroot -p"$auth" 2>&1) || rc=$?
+        fi
     fi
-    # MySQL 首次安装的临时密码是「过期」状态，必须带 --connect-expired-password；
-    # MariaDB 老客户端不认这个参数，所以去掉再试一次。
-    printf '%s\n' "$sql" | "$client" -uroot -p"$auth" --connect-expired-password >>"$WS_LOG" 2>&1 && return 0
-    printf '%s\n' "$sql" | "$client" -uroot -p"$auth" >>"$WS_LOG" 2>&1
+    # 原始输出留在日志里；同时记到 DB_ALTER_TAIL，失败时据此给定向提示（如 1819）
+    [[ -n $out ]] && printf '%s\n' "$out" >>"$WS_LOG" 2>/dev/null
+    DB_ALTER_TAIL=$out
+    return $rc
 }
 
 db_write_credentials() {
-    local type=$1 pass=$2 status=$3 cred prev
+    local type=$1 pass=$2 status=$3 note=${4-} cred prev
     cred=$(db_cred_file)
     prev=''
     [[ -f $cred ]] && prev=$(db_cred_password "$cred" 2>/dev/null || printf '')
@@ -547,6 +737,7 @@ db_write_credentials() {
         printf 'DB_ROOT_USER=root\n'
         printf 'DB_ROOT_HOST=localhost\n'
         printf 'DB_ROOT_PASSWORD=%s\n' "$pass"
+        [[ -n $note ]] && printf 'DB_ROOT_PASSWORD_NOTE=%s\n' "$note"
         if [[ $status == ok ]]; then
             printf 'DB_ROOT_PASSWORD_STATUS=ok（已用新密码回读验证可登录）\n'
         else
@@ -629,6 +820,27 @@ EOF
         db_reset_cleanup "$unit" "$cnf" || true
         return 1
     fi
+    # 免密模式下照样能读变量：先把密码对齐到实例策略，否则 FLUSH PRIVILEGES
+    # 之后 ALTER USER 又会被 validate_password 拒（ERROR 1819），白重启一次
+    DB_PW_EFFECTIVE=$pass
+    local policy reasons nxt i
+    if policy=$(db_fetch_pw_policy socket 2>/dev/null); then
+        if reasons=$(db_pw_violations "$pass" "$policy"); then
+            log_debug '免密重置前校验：密码满足实例策略'
+        else
+            DB_PW_REASON=$reasons
+            log_warn "root 密码不满足实例密码策略（${policy}）：${reasons}"
+            for (( i = 0; i < 6; i++ )); do
+                nxt=$(db_random_password) || continue
+                if db_pw_violations "$nxt" "$policy" >/dev/null; then
+                    pass=$nxt
+                    DB_PW_EFFECTIVE=$nxt
+                    log_warn '已改用满足该策略的随机密码（写入 0600 凭据文件）'
+                    break
+                fi
+            done
+        fi
+    fi
     # 免密模式下也要先 FLUSH PRIVILEGES 才能改账号（MySQL 8 起的行为）
     if printf "FLUSH PRIVILEGES;\nALTER USER 'root'@'localhost' IDENTIFIED BY '%s';\n" \
         "$(db_sql_escape "$pass")" | "$client" --protocol=socket -uroot >>"$WS_LOG" 2>&1; then
@@ -642,7 +854,7 @@ EOF
 # 返回 0 = 已设置并验证；1 = 未完成（调用方负责提示，不在此处 die，
 # 因为密码失败不该把已装好的 Nginx/PHP 一起废掉）
 db_secure_new() {
-    local type=$1 cred pass client tmp_pass strategy=''
+    local type=$1 cred pass client tmp_pass strategy='' pw_note='' align_auth=''
 
     cred=$(db_cred_file)
     client=$(db_client_or_warn)
@@ -653,7 +865,11 @@ db_secure_new() {
     fi
 
     pass=$(db_target_password "$cred") || die '无法生成随机数据库密码（openssl / /dev/urandom 均不可用）'
-    db_password_policy_check "$pass" || die "数据库 root 密码不符合要求：请修改 DB_ROOT_PASSWORD 后重跑"
+    # 这里只提示、不 die：强度门槛在计划阶段（用户输入处）已经拦过一次；
+    # 执行期再用已生效的旧密码 / 实例真实策略去判定，硬中止反而会打断已装好的组件。
+    if ! db_password_policy_check "$pass" >/dev/null 2>&1; then
+        log_warn '目标 root 密码不满足默认强度要求：先按实例实际策略尝试，必要时自动换成合规密码'
+    fi
 
     # 显式指定了新密码：这是在「轮换」，不是幂等补齐，得说清楚后果
     local prev_pass=''
@@ -672,8 +888,28 @@ db_secure_new() {
         return 0
     fi
 
+    # 有一个能用的认证方式之后，先问清楚这台实例到底开没开密码强度策略。
+    # 开了而目标密码不达标（典型：8 位纯数字 / 纯字母），ALTER USER 必然
+    # ERROR 1819，再按三条策略重试也一样 —— 所以先把密码对齐成能过的。
+    # 这一步只改「要写入的密码」，不动数据库。
+    align_pw() {
+        local auth=$1
+        [[ -n $align_auth ]] && return 0        # 每次执行只对齐一次
+        align_auth=$auth
+        DB_PW_EFFECTIVE=$pass
+        DB_PW_REASON=''
+        db_align_root_password "$auth" "$pass" "$cred" || true
+        if [[ -n ${DB_PW_EFFECTIVE:-} && $DB_PW_EFFECTIVE != "$pass" ]]; then
+            pw_note="原定密码不满足实例密码策略（${DB_PW_REASON:-策略要求}），已替换为满足策略的随机密码"
+            log_warn "改用符合策略的 root 密码（其余内容不变）：${DB_PW_EFFECTIVE}"
+            pass=$DB_PW_EFFECTIVE
+            prev_pass=$pass                  # 新密码不算「轮换旧密码」，别再报一次告警
+        fi
+    }
+
     # 策略 1：本地 socket 免密（MariaDB unix_socket / Debian/Ubuntu auth_socket）
     if db_root_socket_ok; then
+        align_pw socket
         if db_apply_root_password "$pass" socket; then strategy='socket 免密（unix_socket / auth_socket）'; fi
     else
         log_debug 'root 不能免密走 socket 登录，跳过该策略'
@@ -684,6 +920,7 @@ db_secure_new() {
         tmp_pass=$(db_temp_password 2>/dev/null || printf '')
         if [[ -n $tmp_pass ]]; then
             log_info '检测到首次安装的临时密码，用它登录并改密'
+            align_pw "$tmp_pass"
             if db_apply_root_password "$pass" "$tmp_pass"; then strategy='首次安装临时密码'; fi
         else
             log_debug '未在任何候选错误日志中找到 temporary password 行'
@@ -694,7 +931,15 @@ db_secure_new() {
     # 别人的既有实例绝不这么干（那等于把线上库的密码改掉）
     if ! db_root_login_ok "$pass"; then
         if [[ ${DB_ALLOW_ROOT_RESET:-0} -eq 1 ]]; then
-            if db_reset_root_by_skip_grant "$type" "$pass"; then strategy='skip-grant-tables 兜底重置'; fi
+            DB_PW_EFFECTIVE=''
+            if db_reset_root_by_skip_grant "$type" "$pass"; then
+                strategy='skip-grant-tables 兜底重置'
+                # 兜底里可能按策略换过密码：以它为准，否则下一步登录验证会失败
+                if [[ -n ${DB_PW_EFFECTIVE:-} && $DB_PW_EFFECTIVE != "$pass" ]]; then
+                    pw_note="原定密码不满足实例密码策略（${DB_PW_REASON:-策略要求}），已替换为满足策略的随机密码"
+                    pass=$DB_PW_EFFECTIVE
+                fi
+            fi
         else
             log_warn '非本次新装的实例：跳过 skip-grant-tables 兜底，避免影响既有业务'
         fi
@@ -703,15 +948,36 @@ db_secure_new() {
     if db_root_login_ok "$pass"; then
         log_info "root 密码已生效（方式：${strategy:-已有密码}），回读验证通过"
         db_post_secure "$pass"
-        db_write_credentials "$type" "$pass" ok
+        db_write_credentials "$type" "$pass" ok "$pw_note"
+        [[ -n $pw_note ]] && log_warn "注意：$pw_note"
         db_report_credentials "$cred" "$pass"
         return 0
     fi
 
-    # 到这里说明所有策略都失败：如实记账，给出可复制的手工命令，不假装成功
-    db_write_credentials "$type" "$pass" failed
+    # 到这里说明所有策略都失败：如实记账，给出可复制的手工命令，不假装成功。
+    #
+    # 但有个前提：凭据文件里旧的密码如果现在还能登录，就绝不能用一个「没生效」
+    # 的新密码把它覆盖掉 —— 那等于把唯一可用的凭据也弄丢了。
+    local keep_old=0
+    if [[ -n ${prev_pass:-} && $prev_pass != "$pass" ]] && db_root_login_ok "$prev_pass"; then
+        keep_old=1
+    fi
+    if (( keep_old )); then
+        log_warn "新密码未生效：数据库仍在用旧密码，凭据文件 $cred 保持原样（未改动）"
+    else
+        db_write_credentials "$type" "$pass" failed "$pw_note"
+    fi
     WS_DB_PASSWORD_PENDING=1
     log_error '数据库 root 密码未能自动设置（已尝试 socket 免密 / 首次临时密码 / 免密重启重置）'
+    # 最常见且最容易被「通用失败文案」盖掉的真实原因：密码被策略拒绝
+    if text_has '1819' "${DB_ALTER_TAIL:-}"; then
+        log_error '  数据库明确拒绝了这条密码：ERROR 1819 —— 不符合 validate_password 策略'
+        log_error "  查看策略：mysql -uroot -p --connect-expired-password -e \"SHOW VARIABLES LIKE 'validate_password%';\""
+        log_error '  换一条密码即可：至少 8 位，且同时含小写、大写、数字、特殊字符（如 !@#%^+=）'
+        log_error '  或重跑并加 --db-root-password-auto，让脚本生成一条满足策略的密码'
+    elif [[ -n ${DB_PW_REASON:-} ]]; then
+        log_error "  实例密码策略要求：${DB_PW_REASON}"
+    fi
     log_error "  目标密码已记录在 $cred（600），但数据库里**尚未**生效"
     log_error '  手工修复（三步，复制即可）：'
     log_error "    1) 取临时密码：grep -i 'temporary password' /var/log/mysqld.log /var/log/mysql/*.log 2>/dev/null | tail -n1"

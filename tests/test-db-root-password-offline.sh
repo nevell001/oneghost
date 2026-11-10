@@ -124,19 +124,32 @@ eq '单引号转义成两个'     "$(db_sql_escape "it's")"          "it''s"
 eq '反斜杠转义成两个'     "$(db_sql_escape 'a\b')"           'a\\b'
 eq '混合转义'             "$(db_sql_escape "a'b\\c")"        "a''b\\\\c"
 
-echo '== 2) 随机密码：22 位、纯字母数字（不碰 shell / SQL 特殊字符） =='
+echo '== 2) 随机密码：24 位 + 四类字符齐备（满足 MySQL 8 默认 validate_password） =='
 p1=$(db_random_password)
 p2=$(db_random_password)
-eq '长度 22' "${#p1}" '22'
-if [[ $p1 =~ ^[A-Za-z0-9]+$ ]]; then ok '只含字母数字'; else bad "含其它字符：$p1"; fi
+eq '长度 24' "${#p1}" '24'
+[[ $p1 =~ [a-z] ]] && ok '含小写' || bad "缺小写：$p1"
+[[ $p1 =~ [A-Z] ]] && ok '含大写' || bad "缺大写：$p1"
+[[ $p1 =~ [0-9] ]] && ok '含数字' || bad "缺数字：$p1"
+[[ $p1 =~ [!@#%^+=~._-] ]] && ok '含特殊字符' || bad "缺特殊字符：$p1"
+# 特殊字符只能来自安全集：不能出现 ' " \ $ ` ; 空格，否则 ALTER / 命令行会被拼坏
+if [[ $p1 == *[\'\"\\\$\`\;\ ]* ]]; then bad "含需要转义的字符：$p1"; else ok '特殊字符只取安全集'; fi
+[[ $p1 =~ ^[[:alnum:]] ]] && ok '首位是字母/数字（避免以 - 开头）' || bad "首位可疑：$p1"
 [[ $p1 != "$p2" ]] && ok '两次生成不同' || bad '两次生成相同（随机源有问题）'
 
 echo '== 3) 手动密码门槛：空 / 太短 / 含换行都要拦 =='
 db_password_policy_check ''            && bad '空密码应拒绝' || ok '空密码拒绝'
 db_password_policy_check '1234567'     && bad '7 位应拒绝'   || ok '7 位拒绝'
 db_password_policy_check $'12345678\n' && bad '含换行应拒绝' || ok '含换行拒绝'
-db_password_policy_check '12345678'    && ok '8 位通过'      || bad '8 位应通过'
-db_password_policy_check 'Str0ng!Pass' && ok '带符号通过'    || bad '带符号应通过'
+db_password_policy_check '12345678'    && bad '纯数字应拒绝' || ok '纯数字拒绝（MySQL 会 ERROR 1819）'
+db_password_policy_check 'abcdefgh'    && bad '纯字母应拒绝' || ok '纯字母拒绝'
+db_password_policy_check 'Abcdefg1'    && bad '缺特殊字符应拒绝' || ok '缺特殊字符拒绝'
+db_password_policy_check 'Str0ng!Pass' && ok '四类齐全通过'  || bad '四类齐全应通过'
+db_password_policy_check 'Abcdef1!'    && ok '刚好 8 位通过' || bad '8 位四类齐全应通过'
+# 实例已关掉 validate_password 时允许放行
+DB_PW_ALLOW_WEAK=1 db_password_policy_check '12345678' && ok '--allow-weak-db-password 放行弱密码' \
+    || bad '放行开关无效'
+unset DB_PW_ALLOW_WEAK
 
 echo '== 4) 策略选择：auto / manual / config 三种落法 =='
 declare -A OPT=()
@@ -181,7 +194,7 @@ eq '显式配置优先' "$(db_target_password "$CRED")" 'from-config-456'
 DB_ROOT_PASSWORD=''
 printf 'DB_ROOT_PASSWORD=\n' >"$CRED"
 out=$(db_target_password "$CRED")
-eq '凭据为空时随机生成 22 位' "${#out}" '22'
+eq '凭据为空时随机生成 24 位' "${#out}" '24'
 
 echo '== 7) 策略 1：socket 免密可用时直接改密并回读验证 =='
 reset_db
