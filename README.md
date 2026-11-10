@@ -59,7 +59,7 @@ scp -r webstack/ root@server:/opt/
 # 1) 语法自检 + 离线回归 —— 上生产前务必在目标机跑一次
 cd /opt/webstack
 bash -n webstack.sh && for f in lib/*.sh tools/*.sh; do bash -n "$f"; done
-bash tests/test-deps-offline.sh        # 16 项断言，不需要 root、不联网
+bash tests/test-deps-offline.sh        # 22 项断言，不需要 root、不联网
 bash tests/test-db-repo-offline.sh     # 23 项断言，MySQL 仓库选择 / 自愈 / 模板渲染
 bash tests/test-menu-flow-offline.sh   # 28 项断言，快速部署 / 推荐预设 / 快照撤销
 bash tests/test-dry-run-offline.sh     # 13 项断言，预演不建目录、不改源、不误报
@@ -250,7 +250,7 @@ lib/
 tools/
   renew-all.sh              每日续期任务（flock 防并发 + 双层失败判定）
 tests/
-  test-deps-offline.sh      依赖层离线回归（桩模拟 RHEL，16 项断言，不需要 root）
+  test-deps-offline.sh      依赖层离线回归（桩模拟 RHEL，22 项断言，不需要 root；含逗号分隔组件清单）
   test-db-repo-offline.sh   MySQL 仓库选择/自愈 + nginx 出厂配置 + 模板渲染（23 项断言）
   test-cfg-validate-offline.sh 阶段 1 路径校验：目录填进文件项 / 非 .conf / 交叉冲突 / 手误路径（20 项断言）
   test-nginx-start-order-offline.sh  安装期顺序契约：nginx -t 失败不启动、端口被占不启动、失败必回滚（17 项断言）
@@ -303,6 +303,8 @@ sudo bash webstack.sh --config /path/to/versions.local.conf install --all
 
 编译类依赖不再只看「头文件在不在」：装完会用 `cc` **真编译链接**一个小程序（`-lpcre2-8` / `-lz` / `-lssl -lcrypto`），和 `./configure` 的判定口径一致。dev 包不完整、装错架构、`.so` 缺失都会在这里提前拦住并给出 `--reinstall` 命令，而不是等到编译阶段才失败。
 
+组件清单在 `--with` 与向导里是逗号分隔（`nginx,php,mariadb`）。判断「是否需要装编译档」前会先归一化，否则 `nginx,php` 匹配不上 `nginx`，`libpcre2-dev` 等三个包会被整档跳过，最终在 `./configure` 报 `the HTTP rewrite module requires the PCRE library`。
+
 装不上时终端会直接给出 dnf/apt 的原始报错末 12 行 + 按发行版定制的处理建议。常见情形：
 
 | 现象 | 原因 | 处理 |
@@ -313,6 +315,7 @@ sudo bash webstack.sh --config /path/to/versions.local.conf install --all
 | `Nginx 编译依赖不可用（pcre2 zlib openssl）` | 依赖包可能已装，但头文件缺失 / `.so` 链接不到（dev 包不完整、装错架构） | 新版用真实编译链接探测，失败时回显编译器输出并中止在 `./configure` 之前；按提示执行 `sudo apt-get install --reinstall -y libpcre2-dev zlib1g-dev libssl-dev`（RHEL：`dnf reinstall -y pcre2-devel zlib-devel openssl-devel`） |
 | 阶段 0 报 `未检测到启用的软件仓库` | 体检阶段就发现装不了包 | 先修好仓库再跑向导，避免填完整套菜单才失败 |
 | 阶段 0 在 Debian 12+ / Ubuntu 24.04+ 误报 `未检测到启用的软件仓库` | 这些版本默认使用 deb822 格式的 `/etc/apt/sources.list.d/*.sources`，里面只有 `Types:` / `URIs:` 字段，没有传统的 `deb http://...` 行；旧版只统计后者 | 新版同时解析 deb822 配置（跳过 `Enabled: no`）；可运行 `bash webstack.sh preflight` 复检 |
+| 阶段 0 停在「包管理器」那一行不动，后面的「软件仓库」永远不出来 | 5b 的仓库统计对 `/etc/apt/sources.list*` 做无超时读取：该路径若是 FIFO、指向设备 / 网络挂载的符号链接，或 `sources.list.d` 本身是符号链接，`grep` / `awk` 会一直阻塞；向导不报错、按键只回显 | 新版只把普通文件交给 `grep` / `awk`（`find -H -type f`），并给 `find` / `grep` / `awk` 各加超时，异常文件会被跳过而不是卡死；旧版可先 `timeout 5 grep -rhE '^[[:space:]]*deb' /etc/apt/sources.list /etc/apt/sources.list.d/` 确认卡在哪 |
 | `仓库中找不到 mysql 8.4 的服务端包` | 仓库文件指向了没有该版本 repodata 的镜像目录（或文件是旧的脚本托管文件、指向别的版本） | 新版会先探该版本 `repomd.xml`，探不到自动回落官方源，并打印「已启用仓库 / 可见包」诊断；旧版请删掉 `/etc/yum.repos.d/webstack-mysql.repo` 后重跑 |
 | `检测到用户自定义配置，未覆盖：…/nginx.conf` | 该文件没有托管标记 | 若是 `make install` 出的出厂配置（与 `nginx.conf.default` 内容一致），新版会直接替换；若是你自己改过的，脚本只在旁边留 `.webstack.dist` |
 | `Failed to enable unit: Unit file mariadb.service does not exist` | 装的是 MySQL（单元名 `mysqld`），但探测走了硬编码兜底 `mariadb`。根因是 `systemctl list-unit-files \| grep -q` 在 `set -o pipefail` 下必然失败：grep 一命中就退出，systemctl 收到 SIGPIPE（141），管道整体被判为「没匹配」 | 新版按安装类型排候选（mysql → `mysqld`/`mysql`/`mariadb`）并直接检查单元文件是否存在，不再解析命令输出；找不到时会打印候选名单与本机实际存在的相关单元。旧版可手工 `sudo systemctl enable --now mysqld` 后重跑 |
@@ -346,7 +349,7 @@ sudo systemctl daemon-reload
 
 | 级别 | 项 |
 |---|---|
-| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-10 又在开发机用 bash 5.3 跑通**全量 `bash -n`**（主入口 + 全部 12 个 lib/tools 脚本）、`--help` / `--list-versions` / `preflight` 实跑；随后在 Debian 13 / bash 5.2 容器（`--network none`）中跑通全部 13 个离线测试脚本（共 353 项断言），并实际走通「快速部署 / 自定义安装 / `--dry-run install --all`」三条向导路径。**但完整安装流程（编译 Nginx / 装包 / 签发证书）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
+| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-10 又在开发机用 bash 5.3 跑通**全量 `bash -n`**（主入口 + 全部 12 个 lib/tools 脚本）、`--help` / `--list-versions` / `preflight` 实跑；随后在 Debian 13 / bash 5.2 容器（`--network none`）中跑通全部 13 个离线测试脚本（共 359 项断言），并实际走通「快速部署 / 自定义安装 / `--dry-run install --all`」三条向导路径。**但完整安装流程（编译 Nginx / 装包 / 签发证书）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
 | **Mid** | sury / ondrej / remi / repo.mysql.com 的 URL 与包名随发行版变化；脚本逐包探测，缺包告警跳过。MySQL 9.7 仓库在部分发行版尚未提供，建议用 8.4。 |
 | **Mid** | acme.sh tarball 默认拉 GitHub，国内不通时开 `--mirror cn`（Gitee 镜像）或设置 `ACME_TARBALL_URL`；首次签发前确认 DNS 已指向本机、80 端口未被占用。 |
 | **Low** | `--force` 会覆盖无托管标记的用户配置（仍先备份）；`http2 on;` 要求 Nginx ≥ 1.25.1，清单内版本均满足。 |

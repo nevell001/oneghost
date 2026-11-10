@@ -53,7 +53,7 @@
 | 3 | 当前用户身份与权限 | `id -un` / `id -u` / `id -g` / `$EUID` / `sudo -n true` | 安装类动作要求 `EUID=0`；只读动作不要求 | 非 root 且动作需要 root → 前置 `require_root_or_exit` 直接 **FAIL**（退出码 1） |
 | 4 | 解释器 | `$BASH_VERSINFO` | 要求 bash ≥ 4.2 | 低于 → **FAIL** |
 | 5 | 包管理器 / init | `command -v apt-get/dnf/yum`、`/run/systemd/system` | 三者之一；`systemd（运行中）` 为佳 | 找不到包管理器 → **FAIL**；非运行中 systemd → WARN |
-| 5b | 软件仓库 | `dnf -C -q repolist --enabled`（30s 超时，先读缓存）／`apt` 统计传统 `deb` 行 + deb822 `*.sources` 的 `Types:` / `URIs:`（跳过 `Enabled: no`） | 启用仓库数 ≥1 | 为 0 → WARN（确认清单后装依赖会失败，提前告知） |
+| 5b | 软件仓库 | `dnf -C -q repolist --enabled`（30s 超时，先读缓存）／`apt` 用 `find -H -type f` 挑出普通文件后统计传统 `deb` 行 + deb822 `*.sources` 的 `Types:` / `URIs:`（跳过 `Enabled: no`）；`find` / `grep` / `awk` 各自带超时 | 启用仓库数 ≥1 | 为 0 → WARN（确认清单后装依赖会失败，提前告知） |
 | 6 | 目录写权限 | `[[ -w /etc ]]` / `[[ -w /usr/local ]]` | root 时两处都必须可写 | 任一不可写 → **FAIL** |
 | 7 | 磁盘空间 | `df -Pm /usr/local`（回落 `/`） | `<1024MB` → **FAIL**；`<2048MB` → WARN；默认建议 ≥2048MB | — |
 | 8 | 物理内存 | `/proc/meminfo` 的 `MemTotal` | `<1024MB` → WARN（建议把「编译并发数」设为 1）；读不到 → WARN | — |
@@ -573,13 +573,13 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 全量 `bash -n`（主入口 + 全部 `lib/*.sh` + `tools/*.sh`）、`--help`、`--list-versions` 通过。
 - `bash webstack.sh preflight` 在 Windows 开发机上按预期阻断（缺 `/etc/os-release` 与包管理器），退出码 3，输出原因/影响/建议。
 - 离线驱动模拟合规 Debian 12 / x86_64 主机，覆盖：阶段 0 阻断（i686 → 不进入阶段 1）、完整全套选择、数据库灰显拒绝 + `7` 解锁改选、`u` 撤销 / `c` 清空、阶段 1 逐项改路径、`q`/`n` 取消（各阶段均零安装）、阶段 3 `e` 返回修改后重新出清单、`-y` 非交互默认组合。
-- 依赖层用桩程序模拟 RHEL（`dnf` + `rpm`）验证：`pkgconfig` 经 `--whatprovides` 判为已装、`pcre2-devel` 缺失自动回落 `pcre-devel`、必需依赖失败带真实输出中止（exit 1）、可选依赖失败仅 WARN（exit 0）、`pkg_install` 严格失败回显报错。
+- 依赖层用桩程序模拟 RHEL（`dnf` + `rpm`）验证（`tests/test-deps-offline.sh`，22 项断言）：`pkgconfig` 经 `--whatprovides` 判为已装、`pcre2-devel` 缺失自动回落 `pcre-devel`、必需依赖失败带真实输出中止（exit 1）、可选依赖失败仅 WARN（exit 0）、`pkg_install` 严格失败回显报错；逗号分隔的组件清单（向导写入的 `OPT[components]` 与 `--with nginx,php`）同样会触发编译档，装齐 `pcre-devel` / `zlib-devel` / `ssl-devel`。
 - MySQL 仓库层（`tests/test-db-repo-offline.sh`，23 项断言）：镜像有目录但缺该版本 repodata → 回落官方；脚本托管文件指向旧版本 → 备份重写；用户自建 repo → 不覆盖且 `DB_REPO_SOURCE` 标记为用户自建；出厂 `nginx.conf`（与 `.default` 一致）→ 走替换分支；vhost 模板按自定义片段目录渲染且无残留占位符。
 - 阶段 1 路径校验（`tests/test-cfg-validate-offline.sh`，20 项断言）：目录填进「文件」项被拒、非 `.conf` 被拒、主配置放在安装前缀根下 / 与站点目录同目录被判冲突、两个配置项同值被判冲突、`/usr/localcal` 这类手误被识别为可疑、`conf`/`conf.d` 不误报。
 - 安装期顺序契约（`tests/test-nginx-start-order-offline.sh`，17 项断言）：`nginx -t` 失败 → 不起服务 + 回滚 + 打印真实报错；端口被外部进程占用 → 不起服务 + 回滚；端口被本脚本 nginx 占用（重启场景）→ 正常启动；启动失败 → 打印诊断 + 回滚。
 - 卸载层（`tests/test-uninstall-plan-offline.sh`，37 项断言）：`/`、`/usr/local`、`/etc/nginx`、`/var/lib`、含 `..`、相对路径、带空格路径全部拒绝；托管配置删 / 无标记配置留；站点目录默认保留、`--purge-sites` 才删、记录异常（等于基址）拒绝删；证书目录 + acme 续期表同步摘除；仍有其他证书时保留续期定时器、全清后移除；同一路径被多 scope 命中只登记一次。
 - 数据库单元层（`tests/test-db-unit-offline.sh`，35 项断言）：`text_has` 在长文本里不被 SIGPIPE 误判；单元探测按安装类型排候选（mysql → `mysqld`/`mysql`/`mariadb`）、只有 mariadb 时才回落 mariadb、什么都没有时不再硬编码成 mariadb；`systemctl` 输出里能定位 `mysqld.service`；凭据读取；重入时已有密码能登录则保持不变、失效时才重新生成并记 STATUS；`enable → 等就绪（60s）→ 设密码` 的顺序；单元缺失时点名候选并中止、不去 enable 猜出来的单元；进度条格数 / 百分比 / 时长格式化 / 无总格数时退化。
-- root 密码层（`tests/test-db-root-password-offline.sh`，51 项断言）：SQL 转义（单引号 / 反斜杠 / 混合）、随机密码长度与字符集、手动密码门槛（空 / 7 位 / 含换行）、auto/manual/config 三种策略落法、清单只显示位数不回显明文、密码来源三层优先、三条改密策略各自生效、兜底只对新装实例开放且临时配置必删、全失败返回 1 不 die、计划阶段拦下空值/过短、收尾结论两种状态、密码不写进日志、dry-run 不落盘。
+- root 密码层（`tests/test-db-root-password-offline.sh`，60 项断言）：SQL 转义（单引号 / 反斜杠 / 混合）、随机密码长度与字符集、手动密码门槛（空 / 7 位 / 含换行）、auto/manual/config 三种策略落法、清单只显示位数不回显明文、密码来源三层优先、三条改密策略各自生效、兜底只对新装实例开放且临时配置必删、全失败返回 1 不 die、计划阶段拦下空值/过短、收尾结论两种状态、密码不写进日志、dry-run 不落盘。
 - 密码策略层（`tests/test-db-password-policy-offline.sh`，34 项断言）：按 `policy/length/mixed/number/special` 逐条判定并给出具体理由（纯数字点出缺小写/大写/特殊字符，长度不够点出位数）；生成器连抽 100 次全部满足 STRONG/length=12 且不含需转义字符；读策略的三种通道（socket / 临时密码 / 无组件视为放行）；对齐三分支（合规不动 / 凭据里能登录就沿用 / 都没有才换新的）；端到端复现线上那一幕（8 位纯数字 + MEDIUM 策略）最终改密成功且凭据记录 NOTE；合规密码不被替换；重跑不轮换；失败时文案点名 ERROR 1819；门槛默认拒绝弱密码、`--allow-weak-db-password` 才放行。
 - 证书失败路径（`tests/test-https-fail-offline.sh`，23 项断言）：签发成功经 `HTTPS_PRIMARY` 返回、www 解析不到时剔除 www、签发/部署失败退出码为 1（`die` 不再被 `$( )` 吞掉）、主域名为空提前拦截、证书为空或文件不存在时拒绝渲染且不落盘、源码层不含 `$(https_issue ...)`、全链路上 CA 失败时原 HTTP vhost 字节级不变且不生成任何 443 配置、进度条超预算不撑大总数。
 - 卸载入口层（`tests/test-uninstall-cli-offline.sh`，28 项断言）：未探测系统时 `pkg_installed` / `pkg_available` / `pkg_candidates` / `_ws_dep_spec` 全部自愈且不出现 `unbound variable`；`ensure_os` 正确认出 apt（debian）/ dnf（rhel）并在已探测时保持幂等；直接跑 `--with all --purge-sites --purge-data` 的规划阶段与 `do_uninstall` dry-run 全流程不崩、计划含文件 / 单元 / `wipedir` 条目、dry-run 不删文件不产备份包；静态护栏确保入口分发前调用 `ensure_os` 且全仓没有裸 `$PKG_MGR`。
@@ -589,4 +589,4 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 编译失败反馈与链接探测（`tests/test-nginx-configure-fail-offline.sh`，19 项断言）：configure 失败回显真实报错、`objs/autoconf.err`（含 `ld: cannot find -lpcre2-8`）、常见原因与「真实输出」标题，不再只说「详见日志」；完整输出仍进日志；make 失败同样回显；链接探测在库链接失败时判为不可用并保留编译器报错，无编译器时返回「退回看头文件」。
 - 真实编译成功路径：Debian 13 arm64 容器内用新包装跑通 Nginx 1.28.3 `configure → make -j2 → make install`，产物 `nginx -v` 正常。
 - deb822 仓库识别：在 Debian 13 容器内运行 `bash webstack.sh preflight`，`repo_count=2`（系统默认 `*.sources` 被正确统计，不再误报「未检测到启用的软件仓库」）。
-- 2026-11-10 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通全部 13 个离线测试脚本、共 353 项断言；`--dry-run install --all --domain example.com --email … --https` 全流程 RC=0，快速部署与自定义安装的脚本化输入均走到阶段 3 并正常确认。
+- 2026-11-10 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通全部 13 个离线测试脚本、共 359 项断言；`--dry-run install --all --domain example.com --email … --https` 全流程 RC=0，快速部署与自定义安装的脚本化输入均走到阶段 3 并正常确认。
