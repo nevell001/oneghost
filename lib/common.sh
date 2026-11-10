@@ -61,7 +61,11 @@ log_raw() {
     local level=$1; shift
     local msg="$*" ts
     ts=$(date '+%Y-%m-%d %H:%M:%S')
-    [[ -n $WS_LOG ]] && printf '[%s] [%-5s] %s\n' "$ts" "$level" "$msg" >> "$WS_LOG" 2>/dev/null
+    # 向导阶段运行目录是延迟创建的：此时 WS_LOG 已有目标路径但文件还不存在。
+    # 直接追加会让 bash 把 "No such file or directory" 打到终端（重定向错误
+    # 不受命令自身 2>/dev/null 影响），用户会以为每一步都出错了。
+    [[ -n $WS_LOG && -w $WS_LOG ]] && \
+        printf '[%s] [%-5s] %s\n' "$ts" "$level" "$msg" >> "$WS_LOG" 2>/dev/null
     [[ ${WS_QUIET:-0} -eq 1 ]] && return 0
     local prefix color
     case $level in

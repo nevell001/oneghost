@@ -91,7 +91,18 @@ _ws_repo_lines() {
             done ;;
         apt)
             out=$(grep -rhE '^[[:space:]]*deb(-src)?[[:space:]]' \
-                      /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null || true) ;;
+                      /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null || true)
+            # Debian 12 / Ubuntu 24.04 起默认用 deb822（*.sources），里面没有
+            # 传统的 "deb http://..." 行，只有 Types: / URIs: 字段。只按老格式
+            # grep 会把一个完全正常的系统误报成「未检测到启用的软件仓库」。
+            local deb822
+            deb822=$(awk '
+                /^[[:space:]]*Types:/       { types=$0; next }
+                /^[[:space:]]*Enabled:[[:space:]]*[Nn][Oo]/ { types=""; next }
+                /^[[:space:]]*URIs:/        { if (types ~ /(^|[[:space:]])deb([[:space:]]|$)/) print $0 }
+                /^[[:space:]]*$/            { types="" }
+            ' /etc/apt/sources.list.d/*.sources 2>/dev/null || true)
+            [[ -n $deb822 ]] && out="${out}${out:+$'\n'}${deb822}" ;;
     esac
     printf '%s' "$out"
 }
@@ -429,13 +440,14 @@ preflight_check() {
     # 交互暂停点：让用户看得完报告，并提供明确的取消入口
     if [[ $mode == normal && ${ASSUME_YES:-0} -eq 0 && ${WS_PREFLIGHT_INTERACTIVE:-0} -eq 1 ]]; then
         if (( nw > 0 )); then
-            read -r -p '存在提醒项，仍要继续进入「阶段 1：安装路径与全局配置」？[y/N] ' ans || ws_cancel
+            # 提醒项不阻断：回车默认继续。之前的 [y/N] 让用户读报告时顺手一回车
+            # 就把整个向导取消了；真正的取消入口在阶段 3，风险由那一关兜底。
+            read -r -p '存在提醒项（不阻断安装），继续进入向导？[Y/n] ' ans || ws_cancel
             case ${ans,,} in
-                y|yes) : ;;
-                *) ws_cancel ;;
+                n|no) ws_cancel ;;
             esac
         else
-            read -r -p '按回车进入「阶段 1：安装路径与全局配置」，输入 q 取消 > ' ans || ws_cancel
+            read -r -p '按回车进入部署方式选择（快速部署 / 自定义安装），输入 q 取消 > ' ans || ws_cancel
             case ${ans,,} in
                 q|quit|exit|cancel) ws_cancel ;;
             esac

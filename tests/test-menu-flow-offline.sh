@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# 离线回归：交互向导的阶段 2 菜单与快速部署（不联网、不需要 root）
+#
+# 锁死 2026-11 优化后的几条交互契约：
+#   1) 阶段 2 什么都没选时，回车默认「套用推荐预设」，而不是生成空清单；
+#   2) f 预设恢复默认组件，但保留站点 / 证书选择；
+#   3) 数据库类型改变时清掉旧版本号（mysql 8.4 不能被当成 MariaDB 版本）；
+#   4) u 撤销恢复到修改前的完整状态（不是无条件删组件）；
+#   5) 快速部署只问网络 / 域名 / HTTPS，直接得到默认组件组合；
+#   6) 站点根目录提示里的默认值必须是 ${WEB_ROOT_BASE}/<域名>。
+#
+# 用法：bash tests/test-menu-flow-offline.sh
+
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-menu.XXXXXX")
+trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
+
+# --- 最小运行环境（向导只依赖这些） ---------------------------------------
+declare -A OPT=()
+opt()  { printf '%s' "${OPT[$1]-${2-}}"; }
+flag() { [[ -n ${OPT[$1]-} ]]; }
+list_contains() {
+    local IFS=$' \t\n' list=${1//,/ } item=$2 x
+    for x in $list; do [[ $x == "$item" ]] && return 0; done
+    return 1
+}
+
+log_info()  { printf '[ OK ] %s\n' "$*" >&2; }
+log_warn()  { printf '[WARN] %s\n' "$*" >&2; }
+log_error() { printf '[FAIL] %s\n' "$*" >&2; }
+log_step()  { :; }
+log_debug() { :; }
+state_get() { printf ''; }
+state_set() { :; }
+
+DEFAULT_COMPONENTS='nginx,php,mariadb'
+DEFAULT_DOMAIN=''
+DEFAULT_WEB_ROOT=''
+WEB_ROOT_BASE=/data/wwwroot
+LOG_DIR=/var/log/webstack
+BACKUP_ROOT=/var/backups/webstack
+STATE_DIR=/var/lib/webstack
+MIRROR_PROFILE=off
+WS_MIRROR_CLI=''
+ACME_EMAIL=''
+ACME_ISSUE_MODE=webroot
+NGINX_PREFIX=/usr/local/nginx
+NGINX_CONF=/usr/local/nginx/conf/nginx.conf
+SSL_DIR=/etc/nginx/ssl
+RUN_USER=www
+RUN_GROUP=www
+ASSUME_YES=0
+
+# shellcheck disable=SC1091
+. "$ROOT/lib/wizard.sh"
+
+PASS=0
+FAIL=0
+ok()  { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1"; }
+has() { if grep -qF -- "$2" <<<"${1:-}"; then ok "$3"; else bad "$3（输出里没有：$2）"; fi; }
+reset_menu() {
+    MENU_COMPS=(); MENU_AUTO=(); MENU_LAST_KEY=''
+    MENU_SNAP_VALID=0; MENU_SNAP_LABEL=''
+    OPT=()
+    WS_MIRROR_CLI=''; MIRROR_PROFILE=off
+}
+
+echo '== 1) 阶段 2 默认动作 =='
+reset_menu
+[[ $(catalog_default_action) == f ]] && ok '空清单回车 = 推荐预设' || bad '空清单回车没有落到 f'
+MENU_COMPS=(nginx)
+[[ $(catalog_default_action) == d ]] && ok '已选组件回车 = 完成' || bad '已选组件时默认不是 d'
+reset_menu
+OPT[need_vhost]=1
+[[ $(catalog_default_action) == d ]] && ok '只建站（无组件）回车 = 完成，不被预设覆盖' \
+    || bad '建站场景被默认预设覆盖'
+
+echo '== 2) f 推荐预设 =='
+reset_menu
+OPT[domain]=site.example.com
+OPT[need_vhost]=1
+OPT[no_php]=1
+menu_apply_preset >/dev/null 2>&1
+[[ ${MENU_COMPS[*]-} == 'nginx php mariadb' ]] && ok '组件恢复为默认组合' \
+    || bad "组件为 ${MENU_COMPS[*]-}"
+[[ $(opt db) == mariadb ]] && ok '数据库设为默认类型' || bad "db=$(opt db)"
+[[ $(opt domain) == site.example.com && $(flag need_vhost && echo y) == y ]] \
+    && ok '站点选择保持不变' || bad '预设把站点选择清掉了'
+OPT=()
+MENU_COMPS=()
+OPT[db]=mysql
+OPT[db_version]=8.4
+menu_apply_preset >/dev/null 2>&1
+[[ -z ${OPT[db_version]-} ]] && ok '数据库类型改变时清掉旧版本号' \
+    || bad "旧版本号残留：${OPT[db_version]-}"
+reset_menu
+OPT[db]=mariadb
+OPT[db_version]=11.8
+menu_apply_preset >/dev/null 2>&1
+[[ ${OPT[db_version]-} == 11.8 ]] && ok '同类型保留用户选的版本' \
+    || bad "版本被误清：${OPT[db_version]-}"
+
+echo '== 3) u 撤销恢复完整状态 =='
+reset_menu
+MENU_COMPS=(nginx php mariadb)
+MENU_AUTO=('php（PHP 站点需要 PHP-FPM）')
+OPT[domain]=a.example.com
+OPT[nginx_version]=1.30.6
+OPT[db]=mariadb
+menu_snapshot '一次修改'
+menu_remove php
+OPT[db]=mysql
+unset 'OPT[domain]'
+OPT[hsts]=1
+menu_restore_snapshot
+[[ ${MENU_COMPS[*]-} == 'nginx php mariadb' ]] && ok '组件恢复' || bad "组件为 ${MENU_COMPS[*]-}"
+[[ ${MENU_AUTO[*]-} == 'php（PHP 站点需要 PHP-FPM）' ]] && ok '自动补齐标注恢复' \
+    || bad '自动补齐标注丢失'
+[[ $(opt db) == mariadb && $(opt domain) == a.example.com ]] && ok 'OPT 键值恢复' \
+    || bad 'OPT 未恢复'
+[[ -z ${OPT[hsts]-} ]] && ok '撤销后不残留新增键' || bad '残留了 OPT[hsts]'
+[[ $(opt nginx_version) == 1.30.6 ]] && ok '未涉及的键保持不变' || bad 'nginx_version 丢失'
+menu_restore_snapshot && bad '快照应只能撤销一次' || ok '快照用后失效'
+
+echo '== 4) 快速部署 =='
+reset_menu
+printf '2\n\n' > "$TMP/in1"
+quick_deploy <"$TMP/in1" >"$TMP/out1" 2>&1
+out=$(cat "$TMP/out1")
+out=$(cat "$TMP/out1")
+has "$out" '[ OK ]' '快速部署可走完（仅装组件）'
+[[ ${MENU_COMPS[*]-} == 'nginx php mariadb' ]] && ok '默认组件已选中' \
+    || bad "组件为 ${MENU_COMPS[*]-}"
+[[ -z $(opt domain) ]] && ok '域名留空不建站' || bad "意外设置域名 $(opt domain)"
+[[ $MIRROR_PROFILE == off ]] && ok '选 2 = 国际直连' || bad "MIRROR_PROFILE=$MIRROR_PROFILE"
+
+reset_menu
+printf '2\nexample.com\nn\n' > "$TMP/in2"
+quick_deploy <"$TMP/in2" >"$TMP/out2" 2>&1
+out=$(cat "$TMP/out2")
+[[ $(opt domain) == example.com ]] && ok '域名写入 OPT' || bad '域名未写入'
+[[ $(flag need_vhost && echo y) == y ]] && ok '自动创建 PHP 站点' || bad '未创建站点'
+[[ -z ${OPT[https]-} ]] && ok 'HTTPS 选否时不启用' || bad '意外启用了 HTTPS'
+has "$out" '/data/wwwroot/example.com' '摘要里给出站点根目录'
+
+reset_menu
+printf '1\nexample.com\ny\nali@example.com\n' > "$TMP/in3"
+quick_deploy <"$TMP/in3" >"$TMP/out3" 2>&1
+[[ ${OPT[https]-} == 1 ]] && ok 'HTTPS 选是时启用' || bad 'HTTPS 未启用'
+[[ ${OPT[issue_mode]-} == webroot ]] && ok '默认 webroot 验证' || bad "issue_mode=${OPT[issue_mode]-}"
+[[ ${OPT[email]-} == ali@example.com ]] && ok '邮箱写入 OPT' || bad '邮箱未写入'
+[[ $MIRROR_PROFILE == cn ]] && ok '选 1 = 国内镜像' || bad "MIRROR_PROFILE=$MIRROR_PROFILE"
+
+echo '== 5) 站点根目录默认值 =='
+reset_menu
+ASK_LOG=$TMP/ask.log
+ASK_QUEUE=$TMP/ask.queue
+: > "$ASK_LOG"
+printf '1\nexample.com\n' > "$ASK_QUEUE"
+# 管道/无 tty 时 bash 不会打印 read -p 的提示，直接断言 stderr 看不到默认值。
+# 这里替换 ask，记录它收到的 prompt 与默认值，并按键序返回输入。
+ask() {
+    printf '%s|%s\n' "$1" "$2" >> "$ASK_LOG"
+    local v=''
+    if [[ -s $ASK_QUEUE ]]; then
+        v=$(sed -n '1p' "$ASK_QUEUE"); sed -i '1d' "$ASK_QUEUE"
+    fi
+    printf '%s' "${v:-$2}"
+}
+configure_site >/dev/null 2>&1
+has "$(cat "$ASK_LOG")" \
+    '站点根目录（直接回车用默认）|/data/wwwroot/example.com' \
+    '根目录提示默认值包含域名'
+[[ -z ${OPT[web_root]-} ]] && ok '回车不写死 web_root（由域名推导）' \
+    || bad "web_root=${OPT[web_root]-}"
+
+printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
+(( FAIL == 0 )) || exit 1

@@ -23,6 +23,14 @@ fi
 WS_MENU_MODE=0
 declare -ga MENU_COMPS=() MENU_AUTO=()
 MENU_LAST_KEY=''
+# 撤销快照：每次进入修改动作前整份保存，u 恢复「这次修改之前」的状态，
+# 而不是像旧实现那样无条件把组件删掉（改版本后撤销会连组件一起消失）。
+# OPT 用「键数组 + 值数组」保存，避免 eval declare 在函数内创建局部变量。
+declare -ga MENU_SNAP_COMPS=() MENU_SNAP_AUTO=()
+declare -ga MENU_SNAP_OPT_KEYS=() MENU_SNAP_OPT_VALS=()
+MENU_SNAP_LAST=''
+MENU_SNAP_LABEL=''
+MENU_SNAP_VALID=0
 declare -ga WS_CFG_KEYS=() WS_CFG_LABELS=() WS_CFG_KINDS=()
 
 # ---------------------------------------------------------------------------
@@ -72,11 +80,12 @@ menu_abort() {
     exit 2
 }
 
-# ask <提示> <默认值>：q / quit / cancel 统一走 ws_cancel（全局取消）
+# ask <提示> <默认值> [默认值展示文案]
+# 第三项用于「空值本身不合法」的必填项：默认值仍为空，但不能显示成「留空」误导用户。
 ask() {
-    local prompt=$1 default=${2:-} ans
+    local prompt=$1 default=${2:-} hint=${3:-} ans
     if (( ASSUME_YES )); then printf '%s' "$default"; return 0; fi
-    read -r -p "$prompt [${default:-留空}] " ans || true
+    read -r -p "$prompt [${hint:-${default:-留空}}] " ans || true
     case ${ans,,} in
         q|quit|exit|cancel) ws_cancel ;;
     esac
@@ -210,6 +219,35 @@ wizard_sync_components() {
         joined="$joined$c"
     done
     OPT[components]=$joined
+}
+
+menu_snapshot() {
+    local k
+    MENU_SNAP_LABEL=${1:-修改}
+    MENU_SNAP_LAST=$MENU_LAST_KEY
+    MENU_SNAP_OPT_KEYS=(); MENU_SNAP_OPT_VALS=()
+    for k in "${!OPT[@]}"; do
+        MENU_SNAP_OPT_KEYS+=("$k")
+        MENU_SNAP_OPT_VALS+=("${OPT[$k]}")
+    done
+    if ((${#MENU_COMPS[@]})); then MENU_SNAP_COMPS=("${MENU_COMPS[@]}"); else MENU_SNAP_COMPS=(); fi
+    if ((${#MENU_AUTO[@]}));  then MENU_SNAP_AUTO=("${MENU_AUTO[@]}");  else MENU_SNAP_AUTO=();  fi
+    MENU_SNAP_VALID=1
+}
+
+menu_restore_snapshot() {
+    (( MENU_SNAP_VALID == 1 )) || return 1
+    if ((${#MENU_SNAP_COMPS[@]})); then MENU_COMPS=("${MENU_SNAP_COMPS[@]}"); else MENU_COMPS=(); fi
+    if ((${#MENU_SNAP_AUTO[@]}));  then MENU_AUTO=("${MENU_SNAP_AUTO[@]}");  else MENU_AUTO=();  fi
+    MENU_LAST_KEY=$MENU_SNAP_LAST
+    # 先清空再恢复：撤销后不能残留快照里没有的 OPT 键
+    local k i
+    for k in "${!OPT[@]}"; do unset "OPT[$k]"; done
+    for ((i=0; i<${#MENU_SNAP_OPT_KEYS[@]}; i++)); do
+        OPT[${MENU_SNAP_OPT_KEYS[$i]}]=${MENU_SNAP_OPT_VALS[$i]}
+    done
+    MENU_SNAP_VALID=0
+    return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -511,7 +549,7 @@ cfg_summary() {
 
 # 网络环境是阶段 1 的最后一项：它决定所有下载与仓库来源，但不能混进组件清单。
 choose_network_profile() {
-    menu_sub '网络环境（阶段 1 最后一项；决定全部下载与仓库来源）'
+    menu_sub '网络环境（决定全部下载与仓库来源）'
     if [[ -n ${WS_MIRROR_CLI:-} ]]; then
         menu_note "命令行已指定镜像档位 $WS_MIRROR_CLI，跳过选择"
         return 0
@@ -642,7 +680,8 @@ draw_component_catalog() {
     fi
 
     menu_item 7 '清除数据库选择 / 解锁互斥' normal '把 MariaDB / MySQL 恢复为都可选'
-    menu_item u '撤销最近一次修改' normal '按上次修改的组件/站点/证书项回退'
+    menu_item f '套用推荐预设' normal "组件恢复为默认组合 ${DEFAULT_COMPONENTS:-（未配置）}；站点 / 证书不变"
+    menu_item u '撤销最近一次修改' normal '恢复到上一次修改前的状态（不是删除组件）'
     menu_item c '清空全部选择' normal '组件、站点、证书全部恢复未选（阶段 1 配置保留）'
     menu_item d '完成选择，生成安装清单' normal '进入阶段 3 复核'
     menu_item q '取消并退出' normal '零变更退出（也可随时按 Ctrl-C）'
@@ -837,7 +876,7 @@ configure_db() {
 menu_ask_domain() {
     local try=0 d
     while :; do
-        d=$(ask '站点域名（例 example.com；输入 s 跳过站点与 HTTPS，q 取消向导）' "$(opt domain "$DEFAULT_DOMAIN")")
+        d=$(ask '站点域名（例 example.com；输入 s 跳过站点与 HTTPS，q 取消向导）' "$(opt domain "$DEFAULT_DOMAIN")" '必填')
         case ${d,,} in
             s|skip|跳过)
                 ws_clear_site_opts
@@ -849,7 +888,7 @@ menu_ask_domain() {
         if (( ASSUME_YES )) || (( try >= 3 )); then
             menu_abort '创建站点 / HTTPS 必须提供域名：请重新选择并填写，或用 --domain example.com 以命令行方式运行'
         fi
-        log_warn '域名不能为空，请重新输入（s 跳过站点/HTTPS，q 取消向导）'
+        log_warn '域名不能为空（必填）；输入 s 跳过站点 / HTTPS，或输入 q 取消向导'
     done
 }
 
@@ -875,9 +914,12 @@ configure_site() {
             menu_ask_domain || return 0
             d=$(opt domain)
             menu_note "站点根目录默认：${WEB_ROOT_BASE}/$d"
-            root=$(ask '  站点根目录（直接回车用默认）' "$(opt web_root "$DEFAULT_WEB_ROOT")")
-            if [[ -n $root ]]; then
-                if cfg_validate path "$root"; then OPT[web_root]=$root; else OPT[web_root]="${WEB_ROOT_BASE}/$d"; fi
+            root=$(ask '  站点根目录（直接回车用默认）' "$(opt web_root "${WEB_ROOT_BASE}/$d")")
+            if [[ -n $root && $root == "${WEB_ROOT_BASE}/$d" ]]; then
+                # 采用派生默认值时不写死：之后改域名，根目录会跟着变
+                unset 'OPT[web_root]'
+            elif [[ -n $root ]]; then
+                if cfg_validate path "$root"; then OPT[web_root]=$root; else unset 'OPT[web_root]'; fi
             else
                 unset 'OPT[web_root]'
             fi
@@ -960,17 +1002,11 @@ configure_https() {
 }
 
 menu_undo_last() {
-    local k=${MENU_LAST_KEY:-}
-    [[ -z $k ]] && { log_warn '还没有可撤销的修改'; return 0; }
-    case $k in
-        nginx)   menu_remove nginx; unset 'OPT[nginx_version]' ;;
-        php)     menu_remove php;   unset 'OPT[php_version]' 'OPT[php_cache]' 'OPT[php_ext]' ;;
-        mariadb|mysql|db) configure_clear_db ;;
-        site)    ws_clear_site_opts ;;
-        https)   ws_clear_https_opts ;;
-    esac
-    MENU_LAST_KEY=''
-    log_info "已撤销最近一次修改：$k"
+    if ! menu_restore_snapshot; then
+        log_warn '还没有可撤销的修改'
+        return 0
+    fi
+    log_info "已撤销最近一次修改：${MENU_SNAP_LABEL:-修改}（恢复到修改前的状态）"
 }
 
 menu_clear_all() {
@@ -986,7 +1022,7 @@ menu_clear_all() {
 
 # 非交互 -y：跳过清单循环，直接采用 versions.conf 的默认组合。
 # 不这么做的话 catalog 的默认动作是「d 完成」，会生成一个空清单。
-menu_apply_defaults() {
+menu_load_default_components() {
     local IFS=', ' c
     for c in $DEFAULT_COMPONENTS; do
         [[ -z $c ]] && continue
@@ -995,12 +1031,39 @@ menu_apply_defaults() {
             mariadb|mysql)    OPT[db]=$c; menu_add "$c" ;;
         esac
     done
-    IFS=$' \t\n'
-    log_info "非交互模式：采用默认组件组合 $DEFAULT_COMPONENTS"
+}
+
+menu_apply_defaults() {
+    menu_load_default_components
+    log_info "采用默认组件组合 $DEFAULT_COMPONENTS"
+}
+
+# 阶段 2 的「推荐预设」：把组件恢复成 versions.conf 的默认组合。
+# 站点 / 证书 / 手动设定的 root 密码保留 —— 用户改的是「装什么」，不是「站怎么建」。
+menu_apply_preset() {
+    local olddb newdb
+    olddb=$(opt db none)
+    MENU_COMPS=(); MENU_AUTO=(); MENU_LAST_KEY=''
+    OPT[db]=none
+    menu_load_default_components
+    newdb=$(opt db none)
+    # 数据库类型变了就清掉旧版本号，否则 mysql 8.4 会被当成 MariaDB 的版本去校验
+    [[ $olddb != "$newdb" ]] && unset 'OPT[db_version]'
+    log_info "已套用推荐预设：${DEFAULT_COMPONENTS:-（空）}（站点 / 证书 / 密码策略保持不变）"
+}
+
+# 阶段 2 的默认动作：什么都没选时回车应得到「推荐预设」，否则才是「完成」。
+# 单独成函数便于离线测试锁定这条交互契约。
+catalog_default_action() {
+    if ((${#MENU_COMPS[@]} == 0)) && ! flag need_vhost && ! flag https; then
+        printf 'f'
+    else
+        printf 'd'
+    fi
 }
 
 component_catalog() {
-    local ans
+    local ans def
     if (( ASSUME_YES )); then
         menu_apply_defaults
         menu_reconcile_dependencies
@@ -1009,19 +1072,26 @@ component_catalog() {
     fi
     while :; do
         draw_component_catalog
-        ans=$(ask '输入序号配置；7 解锁数据库；u 撤销；c 清空；d 完成；q 取消' 'd')
+        # 什么都没选时，回车/直接结束会得到一个空清单；此时默认套用推荐预设，
+        # 已经是「至少选了 Nginx + 数据库」时按回车才表示完成。
+        def=$(catalog_default_action)
+        ans=$(ask '输入序号配置；f 推荐预设；7 解锁数据库；u 撤销；c 清空；d 完成；q 取消' "$def")
         case ${ans,,} in
             d|done|'') break ;;
-            1) configure_nginx ;;
-            2) configure_php ;;
-            3) configure_db mariadb ;;
-            4) configure_db mysql ;;
-            5) configure_site ;;
-            6) configure_https ;;
-            7) configure_clear_db ;;
-            u|undo)   menu_undo_last ;;
-            c|clear)  menu_clear_all ;;
-            *) log_warn "无法识别 '$ans'：可选 1-7 / u / c / d / q" ;;
+            1) menu_snapshot 'Nginx';            configure_nginx ;;
+            2) menu_snapshot 'PHP-FPM';          configure_php ;;
+            3) menu_snapshot 'MariaDB';          configure_db mariadb ;;
+            4) menu_snapshot 'MySQL';            configure_db mysql ;;
+            5) menu_snapshot '站点 / 虚拟主机';  configure_site ;;
+            6) menu_snapshot 'HTTPS 证书';       configure_https ;;
+            7) menu_snapshot '数据库选择';       configure_clear_db ;;
+            f|preset|默认|推荐)
+                menu_snapshot '套用推荐预设'; menu_apply_preset ;;
+            u|undo)
+                menu_undo_last ;;
+            c|clear)
+                menu_snapshot '清空全部选择'; menu_clear_all ;;
+            *) log_warn "无法识别 '$ans'：可选 1-7 / f / u / c / d / q" ;;
         esac
     done
     menu_reconcile_dependencies
@@ -1032,19 +1102,78 @@ component_catalog() {
 # ---------------------------------------------------------------------------
 # 向导入口（阶段 0 已在主入口完成；阶段 3 在 do_install 中完成）
 # ---------------------------------------------------------------------------
+# 快速部署：跳过阶段 1 的 21 项路径确认，直接采用 versions.conf 的默认值，
+# 只问「网络环境 / 域名 / 是否 HTTPS」三个问题，然后进入阶段 3 复核。
+quick_deploy() {
+    menu_sub '快速部署（默认路径，跳过阶段 1 逐项确认）'
+    menu_note "组件：${DEFAULT_COMPONENTS:-（未配置）}；路径取自 config/versions.conf。"
+    menu_note '需要改路径 / 版本 / 扩展时，先取消再选「自定义安装」；阶段 3 输入 e 也能返回阶段 2。'
+
+    choose_network_profile
+    menu_apply_defaults
+
+    local d try=0
+    while :; do
+        d=$(ask '站点域名（可留空：只装组件不建站）' "$DEFAULT_DOMAIN")
+        case ${d,,} in
+            ''|s|skip|跳过) d=''; break ;;
+        esac
+        if [[ $d =~ ^[A-Za-z0-9*]([A-Za-z0-9.*-]*[A-Za-z0-9])?$ ]] \
+           && [[ $d != *..* && $d != */* && ${#d} -le 253 ]]; then
+            break
+        fi
+        (( try++ ))
+        (( try >= 3 )) && menu_abort '域名格式不正确：请输入 example.com 这类域名（或留空跳过建站）'
+        log_warn "域名格式不正确：$d（留空跳过建站）"
+    done
+
+    if [[ -n $d ]]; then
+        OPT[domain]=$d
+        OPT[need_vhost]=1
+        unset 'OPT[no_php]'
+        OPT[php_pool]=yes
+        menu_note "将创建 PHP 站点：$d  根目录 ${WEB_ROOT_BASE}/$d"
+        local https_ans mail
+        https_ans=$(menu_pick '同时启用 HTTPS（acme.sh 自动签发 / 续期）？' no 'yes y 1 no n 2')
+        case $https_ans in
+            yes|y|1)
+                OPT[https]=1
+                OPT[issue_mode]=${ACME_ISSUE_MODE:-webroot}
+                mail=$(ask 'ACME 邮箱（可留空）' "$ACME_EMAIL")
+                if [[ -n $mail ]]; then OPT[email]=$mail; else unset 'OPT[email]'; fi ;;
+        esac
+    else
+        log_info '未填写域名：本次只安装组件，不创建站点 / 证书（之后可用 vhost / https 动作补上）'
+    fi
+
+    menu_reconcile_dependencies
+    wizard_sync_components
+    menu_sub '快速部署配置摘要'
+    cfg_summary
+}
+
 interactive_menu() {
     require_root_for_install
     WS_MENU_MODE=1
     MENU_COMPS=()
     MENU_AUTO=()
     MENU_LAST_KEY=''
+    MENU_SNAP_VALID=0
     printf '\n===== webstack 交互式安装向导 =====\n' >&2
-    menu_note '流程：阶段 0 环境体检（已完成）→ 阶段 1 配置确认 → 阶段 2 组件清单 → 阶段 3 清单复核。'
-    menu_note '任意提示处输入 q 或按 Ctrl-C 均可取消；确认清单之前零变更。'
+    menu_note '流程：阶段 0 环境体检（已完成）→ 阶段 3 清单复核；确认之前零变更。'
+    menu_note '任意提示处输入 q 或按 Ctrl-C 均可取消。'
     menu_note '要卸载已装组件请用独立入口：sudo bash webstack.sh uninstall（默认不删任何数据）'
-    choose_global_config          # 阶段 1
-    component_catalog             # 阶段 2
-    if [[ -z $(opt components) ]]; then
+    menu_item 1 '快速部署（推荐）' normal "默认 ${DEFAULT_COMPONENTS:-（未配置）}；只问网络 / 域名，直接生成清单"
+    menu_item 2 '自定义安装' normal '逐项确认 21 项路径，再按需挑选组件'
+    local mode
+    mode=$(menu_pick '请选择部署方式' 1 '1 2')
+    if [[ $mode == 1 ]]; then
+        quick_deploy
+    else
+        choose_global_config          # 阶段 1
+        component_catalog             # 阶段 2
+    fi
+    if [[ -z $(opt components) ]] && ! flag need_vhost; then
         log_warn '没有选择任何组件：本次只做站点 / 证书配置（需本机已装对应服务）'
     fi
     ACTION=install                # 阶段 3 由 do_install → show_plan → 确认完成

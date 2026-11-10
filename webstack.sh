@@ -579,8 +579,20 @@ show_plan() {
     fi
     nginx_label="$(opt nginx_version "$NGINX_VERSION_DEFAULT")（源码编译 → $NGINX_PREFIX）"
     php_label="$(opt php_version "$PHP_VERSION_DEFAULT")  缓存=$(opt php_cache "$PHP_CACHE_DEFAULT")  扩展=$(opt php_ext "$PHP_EXT_DEFAULT")"
-    if ! list_contains "$comps" nginx && ! flag all; then nginx_label='不安装（沿用本机已有实例）'; fi
-    if ! list_contains "$comps" php   && ! flag all; then php_label='不安装（站点按纯静态创建）'; fi
+    if ! list_contains "$comps" nginx && ! flag all; then
+        if [[ -x $NGINX_BIN ]] || command -v nginx >/dev/null 2>&1; then
+            nginx_label='不安装（沿用本机已有 Nginx）'
+        else
+            nginx_label='不安装'
+        fi
+    fi
+    if ! list_contains "$comps" php && ! flag all; then
+        if flag need_vhost && flag no_php; then
+            php_label='不安装（站点按纯静态创建）'
+        else
+            php_label='不安装'
+        fi
+    fi
 
     domain=$(opt domain)
     site_label='（不创建）'
