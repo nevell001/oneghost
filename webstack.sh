@@ -829,6 +829,10 @@ do_db_passwd() {
         return 0
     fi
 
+    # 先确认数据库健康（已启动且可连接），再问密码：实例没跑起来时改密必然失败，
+    # 不该让用户白输一遍密码，更不该在不可用的实例上做任何变更。
+    db_ensure_ready_for_passwd "$unit" || die '数据库未就绪：本次未修改 root 密码'
+
     db_reset_target_password
     pass=$DB_RESET_TARGET
     DB_ROOT_PASSWORD=$pass
@@ -841,22 +845,6 @@ do_db_passwd() {
         if (( ! ASSUME_YES )) && [[ -t 0 ]]; then
             confirm '确认允许必要时用 skip-grant-tables 重启数据库？' || { log_info '已取消，未做任何变更'; ws_cancel; }
         fi
-    fi
-
-    # 已在运行就别重启：重置密码不该带来一次无谓的数据库中断
-    if ! db_wait_ready 1; then
-        if [[ -n $unit ]]; then
-            log_info "数据库未就绪，先启动 $unit"
-            if ! service_start_soft "$unit"; then
-                log_warn "$unit 启动失败：仍会尝试改密，失败时请按下面的诊断处理"
-                db_show_start_failure "$unit"
-            fi
-        else
-            log_warn '数据库未就绪，且找不到服务单元：跳过启动，直接尝试改密'
-        fi
-    fi
-    if ! db_wait_ready 60 && ! db_wait_ready 60; then
-        log_warn "${unit:+unit=$unit }120 秒内未能连接数据库；仍会尝试改密"
     fi
 
     if db_secure_new "$type"; then

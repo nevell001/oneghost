@@ -851,7 +851,7 @@ db_target_password() {
 # 而重置动作的目的就是换一条新密码。结果写 DB_RESET_TARGET；
 # 本函数可能 die()，调用方禁止用 `$( )` 取值（退出码会被子 shell 吞掉）。
 db_reset_target_password() {
-    local pass='' p2
+    local pass='' p2 tries=0
     DB_RESET_TARGET=''
     case ${OPT[db_pw_mode]-} in
         manual) pass=${OPT[db_root_password]-} ;;
@@ -859,19 +859,34 @@ db_reset_target_password() {
     esac
     # --db-root-password - 是「交互输入」的占位符，不是密码本身
     [[ $pass == '-' ]] && pass=''
-    if [[ -z $pass ]]; then
-        if (( ASSUME_YES )); then
-            pass=$(db_random_password) || die '无法生成随机数据库密码（openssl / /dev/urandom 均不可用）'
-            log_info '非交互模式：已生成 24 位随机密码'
-        else
-            pass=$(ask_secret '  新的数据库 root 密码（不回显，每敲一位显示一个 *）: ')
-            db_password_policy_check "$pass" || die '数据库 root 密码不符合要求（见上）'
-            p2=$(ask_secret '  再输入一次确认（同样显示 *）: ')
-            [[ $pass == "$p2" ]] || die '两次输入的密码不一致，请重跑'
-        fi
-    else
+    if [[ -n $pass ]]; then
         db_password_policy_check "$pass" || die '数据库 root 密码不符合要求（见上）'
+        DB_RESET_TARGET=$pass
+        return 0
     fi
+    if (( ASSUME_YES )); then
+        pass=$(db_random_password) || die '无法生成随机数据库密码（openssl / /dev/urandom 均不可用）'
+        log_info '非交互模式：已生成 24 位随机密码'
+        DB_RESET_TARGET=$pass
+        return 0
+    fi
+    # 交互输入：不达标 / 两次不一致都重新问，不立刻退出脚本（与安装期向导一致，限 3 次）。
+    while :; do
+        tries=$((tries + 1))
+        pass=$(ask_secret '  新的数据库 root 密码（不回显，每敲一位显示一个 *）: ')
+        if ! db_password_policy_check "$pass"; then
+            (( tries >= 3 )) && die '数据库 root 密码连续 3 次不符合要求'
+            log_warn '请重新输入新的 root 密码（Ctrl-C 取消）'
+            continue
+        fi
+        p2=$(ask_secret '  再输入一次确认（同样显示 *）: ')
+        if [[ $pass != "$p2" ]]; then
+            (( tries >= 3 )) && die '两次输入的密码连续 3 次不一致'
+            log_warn '两次输入的密码不一致，请重新输入（Ctrl-C 取消）'
+            continue
+        fi
+        break
+    done
     DB_RESET_TARGET=$pass
 }
 
@@ -1205,6 +1220,32 @@ db_wait_ready() {
         sleep 1
     done
     return 1
+}
+
+# 改密前的健康检查：实例必须真的在跑、能连上，ALTER USER 才不会白跑。
+# 未就绪时先尝试启动一次；启动失败或 120 秒仍连不上就带诊断返回 1，
+# 由调用方中止 —— 此时不会问密码，也不会做任何密码变更。
+db_ensure_ready_for_passwd() {
+    local unit=${1-}
+    db_wait_ready 1 && return 0
+    if [[ -z $unit ]]; then
+        log_error '数据库未就绪，且找不到服务单元：无法启动它，本次未修改 root 密码'
+        log_error '请先手工启动数据库（systemctl start mysql / mariadb / mysqld），确认能连接后重跑'
+        return 1
+    fi
+    log_info "数据库未就绪，先启动 $unit"
+    if ! service_start_soft "$unit"; then
+        log_error "$unit 启动失败：数据库不可用，本次未修改 root 密码"
+        db_show_start_failure "$unit"
+        return 1
+    fi
+    if ! db_wait_ready 60 && ! db_wait_ready 60; then
+        log_error "数据库 120 秒内仍未就绪（unit=$unit）：本次未修改 root 密码"
+        db_show_start_failure "$unit"
+        return 1
+    fi
+    log_info '数据库已启动并可以连接'
+    return 0
 }
 
 # MySQL 首次初始化会把临时密码写进错误日志，但位置随发行版/配置而变：

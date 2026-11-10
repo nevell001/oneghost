@@ -327,14 +327,25 @@ printf 'AskPass-1!\nAskPass-1!\n' >"$ASK_QUEUE"
 db_reset_target_password
 eq '交互输入两次一致时采用' "$DB_RESET_TARGET" 'AskPass-1!'
 : >"$LOG"
-printf 'WeakPass\nWeakPass\n' >"$ASK_QUEUE"
-( db_reset_target_password ) >/dev/null 2>&1
-(( $? != 0 )) && ok '交互输入弱密码被拦下' || bad '弱密码应在输入处拦下'
+printf 'WeakPass\nAskPass-2!\nAskPass-2!\n' >"$ASK_QUEUE"
+db_reset_target_password
+eq '弱密码后重输合格密码即采用' "$DB_RESET_TARGET" 'AskPass-2!'
+has '弱密码提示重新输入而不是退出' '请重新输入新的 root 密码'
 : >"$LOG"
-printf 'AskPass-2!\nAskPass-3!\n' >"$ASK_QUEUE"
-( db_reset_target_password ) >/dev/null 2>&1
-(( $? != 0 )) && ok '两次输入不一致中止' || bad '两次不一致应中止'
-has '不一致时说明原因' '两次输入的密码不一致'
+printf 'AskPass-3!\nAskPass-4!\nAskPass-4!\nAskPass-4!\n' >"$ASK_QUEUE"
+db_reset_target_password
+eq '两次不一致后重输一致即采用' "$DB_RESET_TARGET" 'AskPass-4!'
+has '不一致时提示重新输入' '两次输入的密码不一致，请重新输入'
+: >"$LOG"
+printf 'WeakPass\nWeakPass\nWeakPass\n' >"$ASK_QUEUE"
+( db_reset_target_password ) </dev/null >/dev/null 2>&1
+(( $? != 0 )) && ok '连续 3 次不合格才中止' || bad '连续 3 次不合格应中止'
+has '中止说明连续失败次数' '连续 3 次不符合要求'
+: >"$LOG"
+printf 'AskPass-5!\nAskPass-6!\nAskPass-7!\nAskPass-8!\nAskPass-9!\nAskPass-10!\n' >"$ASK_QUEUE"
+( db_reset_target_password ) </dev/null >/dev/null 2>&1
+(( $? != 0 )) && ok '连续 3 次不一致也中止' || bad '连续不一致应中止'
+has '不一致中止说明次数' '连续 3 次不一致'
 OPT[db_pw_mode]=manual; OPT[db_root_password]='-'
 printf 'DashPass-9!\nDashPass-9!\n' >"$ASK_QUEUE"
 db_reset_target_password
@@ -342,7 +353,48 @@ eq '--db-root-password - 走交互输入' "$DB_RESET_TARGET" 'DashPass-9!'
 unset 'OPT[db_pw_mode]' 'OPT[db_root_password]'
 ASSUME_YES=0
 
-echo '== 16) 实例类型 / 版本识别：状态记录优先，其次包名，最后服务单元 =='
+echo '== 16) 改密前先查数据库健康：已就绪不动，没起来先启动，起不来就不改密 =='
+: >"$LOG"
+( db_wait_ready() { return 0; }
+  service_start_soft() { printf 'start:%s\n' "$1" >>"$LOG"; }
+  db_ensure_ready_for_passwd mysqld )
+(( $? == 0 )) && ok '已就绪时直接继续' || bad '已就绪应直接继续'
+hasnt '已就绪时不重复启动' 'start:'
+
+: >"$LOG"
+( db_wait_ready() { return 1; }
+  db_ensure_ready_for_passwd '' ) >/dev/null 2>&1
+(( $? != 0 )) && ok '未就绪且找不到服务单元 → 中止' || bad '找不到单元应中止'
+has '说明找不到服务单元' '找不到服务单元'
+has '说明本次未改密码' '未修改 root 密码'
+
+: >"$LOG"
+( db_wait_ready() { return 1; }
+  service_start_soft() { return 1; }
+  db_show_start_failure() { printf 'diag:%s\n' "$1" >>"$LOG"; }
+  db_ensure_ready_for_passwd mysqld ) >/dev/null 2>&1
+(( $? != 0 )) && ok '启动失败 → 中止' || bad '启动失败应中止'
+has '启动失败时打印诊断' 'diag:mysqld'
+has '启动失败时说明未改密码' '未修改 root 密码'
+
+: >"$LOG"
+( db_wait_ready() { return 1; }
+  service_start_soft() { return 0; }
+  db_show_start_failure() { printf 'diag:%s\n' "$1" >>"$LOG"; }
+  db_ensure_ready_for_passwd mysqld ) >/dev/null 2>&1
+(( $? != 0 )) && ok '启动成功但始终连不上 → 中止' || bad '仍连不上应中止'
+has '连不上时打印诊断' 'diag:mysqld'
+
+: >"$LOG"
+( first=1
+  db_wait_ready() { if (( first )); then first=0; return 1; fi; return 0; }
+  service_start_soft() { printf 'start:%s\n' "$1" >>"$LOG"; return 0; }
+  db_ensure_ready_for_passwd mysqld )
+(( $? == 0 )) && ok '启动后等待到就绪即继续' || bad '启动后应继续'
+has '启动过一次' 'start:mysqld'
+has '说明数据库已可连接' '数据库已启动并可以连接'
+
+echo '== 17) 实例类型 / 版本识别：状态记录优先，其次包名，最后服务单元 =='
 mkdir -p "$TMP/units"
 out=$( ( pkg_installed() { [[ $1 == mariadb-server ]]; }; db_installed_type ) )
 eq '按包名识别 MariaDB' "$out" 'mariadb'
@@ -361,7 +413,7 @@ rm -f "$STATE_DIR/state/db-mariadb-11.8"
 ( DB_UNIT_DIRS=$TMP/units; pkg_installed() { return 1; }; has_systemd() { return 1; }
   db_server_present ) && ok '只有服务单元时也判为已安装' || bad '有服务单元应判为已安装'
 
-echo '== 17) 重置只换密码：不清理匿名用户 / test 库 =='
+echo '== 18) 重置只换密码：不清理匿名用户 / test 库 =='
 reset_db
 : >"$FAKE_DB/socket"
 : >"$LOG"
@@ -379,11 +431,16 @@ reset_db
 grep -q 'post-secure' "$LOG" && ok '安装流程仍会做安全清理' \
     || bad '安装流程不该被跳过清理'
 
-echo '== 18) 入口接线：动作、帮助、独立脚本都能到达 db-passwd =='
+echo '== 19) 入口接线：动作、帮助、独立脚本都能到达 db-passwd，且先健康检查再问密码 =='
 grep -q 'db-passwd)' "$ROOT/webstack.sh" && ok '解析器接受 db-passwd 动作' \
     || bad '解析器缺少 db-passwd 动作'
 grep -q 'do_db_passwd' "$ROOT/webstack.sh" && ok '分发到 do_db_passwd' \
     || bad '缺少 do_db_passwd 分发'
+ln_health=$(awk '/^do_db_passwd\(\) \{/{f=1} f && /db_ensure_ready_for_passwd/{print NR; exit}' "$ROOT/webstack.sh")
+ln_prompt=$(awk '/^do_db_passwd\(\) \{/{f=1} f && /db_reset_target_password/{print NR; exit}' "$ROOT/webstack.sh")
+[[ -n $ln_health ]] && ok 'db-passwd 调用了健康检查' || bad 'db-passwd 缺少健康检查'
+[[ -n $ln_health && -n $ln_prompt && $ln_health -lt $ln_prompt ]] \
+    && ok '健康检查在输入密码之前' || bad '应先检查数据库健康再问密码'
 grep -q -- '--force-reset' "$ROOT/webstack.sh" && ok '帮助里说明 --force-reset' \
     || bad '帮助缺少 --force-reset'
 grep -q 'db-passwd' "$ROOT/webstack.sh" && ok '用法里列出 db-passwd' \
