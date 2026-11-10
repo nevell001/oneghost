@@ -517,6 +517,97 @@ echo '== 10) systemd 惰性探测：不走 check_prerequisites 的动作也能�
     && ok '未探测时惰性探测并缓存结果（不报未定义）' \
     || bad '惰性探测后 HAS_SYSTEMD 未落值'
 
+echo '== 11) 手装实例：客户端不在 PATH、socket 写在 my.cnf 里 =='
+unset DB_SOCKET DB_CLIENT_DIRS DB_CONFIG_FILE DB_CONFIG_DIR
+SRC_BIN=$TMP/srcbin
+mkdir -p "$SRC_BIN"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$SRC_BIN/mysql"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$SRC_BIN/mysqladmin"
+chmod +x "$SRC_BIN/mysql" "$SRC_BIN/mysqladmin"
+eq '客户端从手装目录解析（不在 PATH 也行）' \
+   "$( PATH=/nonexistent DB_CLIENT_DIRS=$SRC_BIN db_client_bin )" "$SRC_BIN/mysql"
+eq '管理客户端从手装目录解析' \
+   "$( PATH=/nonexistent DB_CLIENT_DIRS=$SRC_BIN db_admin_bin )" "$SRC_BIN/mysqladmin"
+
+CNF=$TMP/my.cnf
+cat >"$CNF" <<'EOF'
+[mysqld]
+datadir=/usr/local/mysql/data
+# socket 下面这行才是有效值
+socket = "/usr/local/mysql/data/mysql.sock"    # 非默认路径
+EOF
+eq '从 my.cnf 读自定义 socket（去引号 / 去注释）' \
+   "$( DB_CONFIG_FILE=$CNF DB_CONFIG_DIR=$TMP/no-conf db_socket_path )" \
+   '/usr/local/mysql/data/mysql.sock'
+eq 'socket 参数可直接拼进命令' \
+   "$( DB_SOCKET=/usr/local/mysql/data/mysql.sock db_socket_opt )" \
+   '--socket=/usr/local/mysql/data/mysql.sock'
+eq '从 my.cnf 读 datadir' \
+   "$( DB_CONFIG_FILE=$CNF DB_CONFIG_DIR=$TMP/no-conf db_datadir_path )" \
+   '/usr/local/mysql/data'
+
+DATA_DIR=$TMP/mysql-data
+mkdir -p "$DATA_DIR"
+printf '2026-11-10T23:33:06 [Note] A temporary password is generated for root@localhost: Tmp-Abcd1234\n' \
+    >"$DATA_DIR/err.log"
+CNF2=$TMP/my2.cnf
+printf '[mysqld]\ndatadir=%s\n' "$DATA_DIR" >"$CNF2"
+eq '临时密码从 my.cnf 的 datadir 读取' \
+   "$( DB_CONFIG_FILE=$CNF2 DB_CONFIG_DIR=$TMP/no-conf db_temp_password )" 'Tmp-Abcd1234'
+
+# 桩：只有带 --socket 才判就绪，用来证明就绪探测确实用了 my.cnf 的值
+PROBE_BIN=$TMP/probebin
+mkdir -p "$PROBE_BIN"
+cat >"$PROBE_BIN/mysqladmin" <<'EOS'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$WS_PROBE_LOG"
+for a in "$@"; do [[ $a == --socket=* ]] && exit 0; done
+exit 1
+EOS
+chmod +x "$PROBE_BIN/mysqladmin"
+PROBE_LOG=$TMP/probe.log
+: >"$PROBE_LOG"
+( export WS_PROBE_LOG=$PROBE_LOG
+  DB_CLIENT_DIRS=$PROBE_BIN DB_SOCKET=/usr/local/mysql/data/mysql.sock db_wait_ready 1 )
+(( $? == 0 )) && ok '带自定义 socket 时判为就绪' || bad '应判为就绪'
+grep -qF -- '--socket=/usr/local/mysql/data/mysql.sock' "$PROBE_LOG" \
+    && ok '就绪探测实际带上了 socket' || bad "探测未带 socket：$(cat "$PROBE_LOG" 2>/dev/null)"
+
+echo '== 12) 改密健康检查：已运行实例只探测不重启，连不上快速失败 =='
+: >"$LOG"
+( has_systemd() { return 0; }
+  systemctl() { [[ $1 == is-active ]] && printf 'active\n'; return 0; }
+  db_wait_ready() { printf 'probe:%s\n' "$1" >>"$LOG"; return 1; }
+  service_start_soft() { printf 'start:%s\n' "$1" >>"$LOG"; }
+  DB_SOCKET=/usr/local/mysql/data/mysql.sock
+  db_ensure_ready_for_passwd mysqld ) >/dev/null 2>&1
+(( $? != 0 )) && ok '连不上时中止' || bad '连不上应中止'
+hasnt '不重启已在运行的实例' 'start:'
+has '点名服务已在运行' '已在运行'
+has '诊断里给出 socket 路径' '/usr/local/mysql/data/mysql.sock'
+
+: >"$LOG"
+( has_systemd() { return 0; }
+  systemctl() { [[ $1 == is-active ]] && printf 'active\n'; return 0; }
+  first=1
+  db_wait_ready() { if (( first )); then first=0; return 1; fi; return 0; }
+  service_start_soft() { printf 'start:%s\n' "$1" >>"$LOG"; }
+  DB_SOCKET=/usr/local/mysql/data/mysql.sock
+  db_ensure_ready_for_passwd mysqld )
+(( $? == 0 )) && ok '已运行 + 按 socket 重试成功 → 继续' || bad '应按 socket 重试后继续'
+hasnt '重试成功也不重启' 'start:'
+has '说明已就绪与 socket' '数据库已就绪（socket=/usr/local/mysql/data/mysql.sock）'
+
+: >"$LOG"
+( has_systemd() { return 0; }
+  systemctl() { [[ $1 == is-active ]] && printf 'inactive\n'; return 0; }
+  first=1
+  db_wait_ready() { if (( first )); then first=0; return 1; fi; return 0; }
+  service_start_soft() { printf 'start:%s\n' "$1" >>"$LOG"; }
+  db_ensure_ready_for_passwd mysqld )
+(( $? == 0 )) && ok '未运行实例启动后继续' || bad '未运行实例应启动并继续'
+has '未运行实例仍会启动一次' 'start:mysqld'
+
 echo
 printf ' 结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

@@ -56,7 +56,31 @@ db_detect_unit() {
     return 1
 }
 
-db_client_bin() { command -v mariadb || command -v mysql || printf ''; }
+# 手装的 MySQL / MariaDB 通常放在 /usr/local/*/bin，而 sudo 的 secure_path
+# 只有 /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin。
+# 只查 PATH 会把「实例正在跑」误判成「连不上」，进而对健康实例做重启。
+db_client_dirs() {
+    # shellcheck disable=SC2086
+    printf '%s\n' ${DB_CLIENT_DIRS:-/usr/local/mysql/bin /usr/local/mariadb/bin /opt/mysql/bin /opt/mariadb/bin /usr/local/bin /usr/bin}
+}
+
+# 先在常见安装目录里找（同名时优先 mysql，避免手装 MySQL 被发行版旧客户端接管），
+# 再回落 PATH。返回绝对路径，调用处可以直接执行。
+db_find_bin() {
+    local n d
+    for d in $(db_client_dirs); do
+        for n in "$@"; do
+            [[ -x "$d/$n" ]] && { printf '%s' "$d/$n"; return 0; }
+        done
+    done
+    for n in "$@"; do
+        if command -v "$n" >/dev/null 2>&1; then command -v "$n"; return 0; fi
+    done
+    return 1
+}
+
+db_client_bin() { db_find_bin mysql mariadb; }
+db_admin_bin()  { db_find_bin mysqladmin mariadb-admin; }
 
 db_installed() {
     command -v mariadb >/dev/null 2>&1 || command -v mysql >/dev/null 2>&1 || \
@@ -104,6 +128,32 @@ db_installed_version() {
     printf ''
 }
 
+# 安装清单一句话：目标类型/版本 vs 本机现状 → 本次会怎么处置。
+# 只读，不启动服务、不写状态；参数（依次）：
+#   目标类型 目标版本 本机类型 本机版本 服务端是否存在 是否只有客户端
+db_plan_action() {
+    local want_type=$1 want_ver=$2 cur_type=${3:-} cur_ver=${4:-}
+    local server=${5:-no} client=${6:-no} cur_desc
+    case $cur_type in
+        mariadb) cur_desc="MariaDB${cur_ver:+ $cur_ver}" ;;
+        mysql)   cur_desc="MySQL${cur_ver:+ $cur_ver}" ;;
+        *)       cur_desc="已有数据库${cur_ver:+ $cur_ver}" ;;
+    esac
+    if [[ $server == yes ]]; then
+        if [[ -n $cur_type && $cur_type != "$want_type" ]]; then
+            printf '冲突：本机已有 %s，本次不会安装，也不会改动它' "$cur_desc"
+        elif state_has "db-${want_type}-${want_ver}"; then
+            printf '已就绪（重跑只补齐配置 / 服务）'
+        else
+            printf '跳过安装，沿用本机 %s（不重置 root 密码、不改写 my.cnf）' "$cur_desc"
+        fi
+    elif [[ $client == yes ]]; then
+        printf '新装（本机只有客户端，不动它）'
+    else
+        printf '新装（官方仓库安装 + 初始化 root 密码）'
+    fi
+}
+
 # systemd 只回「control process exited with error code」时，真正的根因在 status / journal
 # 末尾（端口占用、datadir 权限、配置语法…）。只读诊断，不改变任何状态。
 db_show_start_failure() {
@@ -131,7 +181,7 @@ db_server_pids() {
 # 安装/升级数据库包前把残留进程正常关掉：先服务、再 mysqladmin（socket），
 # 都不行就停下并给出手工命令——不用 kill -9 去赌未提交的事务。
 db_stop_running_before_install() {
-    local pids i unit
+    local pids i unit adm
     pids=$(db_server_pids)
     [[ -n $pids ]] || return 0
     log_warn "检测到正在运行的数据库进程（PID: $pids）：apt 解包前必须先停掉它"
@@ -149,9 +199,10 @@ db_stop_running_before_install() {
         pids=$(db_server_pids); [[ -n $pids ]] || break
         sleep 1
     done
-    if [[ -n $pids ]] && command -v mysqladmin >/dev/null 2>&1; then
+    adm=$(db_admin_bin)
+    if [[ -n $pids && -n $adm ]]; then
         log_info '服务已停但进程仍在，改用 mysqladmin（socket）优雅关闭'
-        mysqladmin --protocol=socket shutdown >>"$WS_LOG" 2>&1 || true
+        "$adm" $(db_socket_opt) --protocol=socket shutdown >>"$WS_LOG" 2>&1 || true
         for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
             pids=$(db_server_pids); [[ -n $pids ]] || break
             sleep 1
@@ -176,6 +227,80 @@ db_config_dir() {
         [[ -d $d ]] && { printf '%s' "$d"; return 0; }
     done
     printf '/etc/my.cnf.d'
+}
+
+# 主配置 + 片段目录，按 MySQL 的读取顺序列出（后面的覆盖前面的）。
+# DB_CONFIG_FILE / DB_CONFIG_DIR 只用于离线测试注入。
+db_config_files() {
+    local d f
+    if [[ -n ${DB_CONFIG_FILE:-} ]]; then
+        # 测试注入：只读指定的主配置与片段目录，避免被宿主机的 mysql 配置干扰
+        printf '%s\n' "$DB_CONFIG_FILE"
+        if [[ -n ${DB_CONFIG_DIR:-} && -d $DB_CONFIG_DIR ]]; then
+            for f in "$DB_CONFIG_DIR"/*.cnf; do [[ -f $f ]] && printf '%s\n' "$f"; done
+        fi
+        return 0
+    fi
+    printf '%s\n' /etc/my.cnf /etc/mysql/my.cnf
+    for d in "$(db_config_dir)" /etc/mysql/conf.d /etc/mysql/mysql.conf.d /etc/mysql/mariadb.conf.d; do
+        [[ -d $d ]] || continue
+        for f in "$d"/*.cnf; do
+            [[ -f $f ]] && printf '%s\n' "$f"
+        done
+    done
+}
+
+# 从配置文件里取一个键的值（去引号 / 去行尾注释，后读到的覆盖先读到的）。
+db_cnf_value() {
+    local key=$1 f line v found=''
+    while IFS= read -r f; do
+        [[ -f $f ]] || continue
+        while IFS= read -r line; do
+            [[ $line =~ ^[[:space:]]*${key}[[:space:]]*=[[:space:]]*(.*)$ ]] || continue
+            v=${BASH_REMATCH[1]}
+            v=${v%%[[:space:]]#*}
+            v=${v%"${v##*[![:space:]]}"}
+            v=${v#\"}; v=${v%\"}; v=${v#\'}; v=${v%\'}
+            [[ -n $v ]] && found=$v
+        done < "$f"
+    done < <(db_config_files)
+    [[ -n $found ]] || return 1
+    printf '%s' "$found"
+}
+
+# my.cnf 里的 socket 可能指向 /usr/local/mysql/data/mysql.sock 这类非默认位置。
+# 不读它就只能猜三个默认路径：实例明明在跑，脚本却永远「未就绪」，还会顺手
+# restart 一个健康的数据库。
+db_socket_path() {
+    [[ -n ${DB_SOCKET:-} ]] && { printf '%s' "$DB_SOCKET"; return 0; }
+    local v found=''
+    found=$(db_cnf_value socket 2>/dev/null) || found=''
+    if [[ -z $found ]]; then
+        for v in /run/mysqld/mysqld.sock /var/lib/mysql/mysql.sock /tmp/mysql.sock; do
+            [[ -S $v ]] && { found=$v; break; }
+        done
+    fi
+    [[ -n $found ]] || return 1
+    DB_SOCKET=$found
+    printf '%s' "$found"
+}
+
+# 手装实例的数据目录同样只写在 my.cnf 里；临时密码文件通常就在它下面。
+db_datadir_path() {
+    [[ -n ${DB_DATADIR:-} ]] && { printf '%s' "$DB_DATADIR"; return 0; }
+    local d
+    d=$(db_cnf_value datadir 2>/dev/null) || d=''
+    [[ -n $d ]] || return 1
+    DB_DATADIR=$d
+    printf '%s' "$d"
+}
+
+# 供所有 socket 登录 / 探测统一带上；找不到 socket 时输出空串。
+db_socket_opt() {
+    local s
+    s=$(db_socket_path 2>/dev/null) || s=''
+    [[ -n $s ]] && printf -- '--socket=%s' "$s"
+    return 0
 }
 
 # MariaDB 官方源有三种历史写法，国内镜像只与其中两种同构：
@@ -747,13 +872,13 @@ db_fetch_pw_policy() {
     [[ -n $client ]] || return 1
     sql="SHOW VARIABLES LIKE 'validate_password%';"
     if [[ $auth == socket ]]; then
-        out=$(printf '%s\n' "$sql" | "$client" --protocol=socket -uroot \
+        out=$(printf '%s\n' "$sql" | "$client" $(db_socket_opt) --protocol=socket -uroot \
               --batch --skip-column-names 2>/dev/null) || rc=$?
     else
-        out=$(printf '%s\n' "$sql" | "$client" -uroot -p"$auth" --connect-expired-password \
+        out=$(printf '%s\n' "$sql" | "$client" $(db_socket_opt) -uroot -p"$auth" --connect-expired-password \
               --batch --skip-column-names 2>/dev/null) || rc=$?
         if (( rc != 0 )); then
-            out=$(printf '%s\n' "$sql" | "$client" -uroot -p"$auth" \
+            out=$(printf '%s\n' "$sql" | "$client" $(db_socket_opt) -uroot -p"$auth" \
                   --batch --skip-column-names 2>/dev/null) || rc=$?
         fi
     fi
@@ -918,9 +1043,9 @@ db_root_login_ok() {
     client=$(db_client_bin)
     [[ -n $client ]] || return 1
     if [[ -z $pass ]]; then
-        "$client" --protocol=socket -uroot -e 'SELECT 1' >/dev/null 2>&1
+        "$client" $(db_socket_opt) --protocol=socket -uroot -e 'SELECT 1' >/dev/null 2>&1
     else
-        "$client" -uroot -p"$pass" -e 'SELECT 1' >/dev/null 2>&1
+        "$client" $(db_socket_opt) -uroot -p"$pass" -e 'SELECT 1' >/dev/null 2>&1
     fi
 }
 
@@ -934,13 +1059,13 @@ db_apply_root_password() {
     [[ -n $client ]] || return 1
     sql="ALTER USER 'root'@'localhost' IDENTIFIED BY '$(db_sql_escape "$pass")';"
     if [[ $auth == socket ]]; then
-        out=$(printf '%s\n' "$sql" | "$client" --protocol=socket -uroot 2>&1) || rc=$?
+        out=$(printf '%s\n' "$sql" | "$client" $(db_socket_opt) --protocol=socket -uroot 2>&1) || rc=$?
     else
         # MySQL 首次安装的临时密码是「过期」状态，必须带 --connect-expired-password；
         # MariaDB 老客户端不认这个参数，所以去掉再试一次。
-        out=$(printf '%s\n' "$sql" | "$client" -uroot -p"$auth" --connect-expired-password 2>&1) || rc=$?
+        out=$(printf '%s\n' "$sql" | "$client" $(db_socket_opt) -uroot -p"$auth" --connect-expired-password 2>&1) || rc=$?
         if (( rc != 0 )); then
-            out=$(printf '%s\n' "$sql" | "$client" -uroot -p"$auth" 2>&1) || rc=$?
+            out=$(printf '%s\n' "$sql" | "$client" $(db_socket_opt) -uroot -p"$auth" 2>&1) || rc=$?
         fi
     fi
     # 原始输出留在日志里；同时记到 DB_ALTER_TAIL，失败时据此给定向提示（如 1819）
@@ -991,7 +1116,7 @@ db_post_secure() {
     local client pass=$1
     client=$(db_client_bin)
     # 只做最小必要清理，不调用交互式 mysql_secure_installation
-    "$client" -uroot -p"$pass" -e \
+    "$client" $(db_socket_opt) -uroot -p"$pass" -e \
         "DELETE FROM mysql.user WHERE User=''; DROP DATABASE IF EXISTS test; DELETE FROM mysql.db WHERE Db LIKE 'test%'; FLUSH PRIVILEGES;" \
         >>"$WS_LOG" 2>&1 || log_warn '清理匿名用户 / test 库时出现告警（不影响 root 密码，详见日志）'
 }
@@ -1071,7 +1196,7 @@ EOF
     fi
     # 免密模式下也要先 FLUSH PRIVILEGES 才能改账号（MySQL 8 起的行为）
     if printf "FLUSH PRIVILEGES;\nALTER USER 'root'@'localhost' IDENTIFIED BY '%s';\n" \
-        "$(db_sql_escape "$pass")" | "$client" --protocol=socket -uroot >>"$WS_LOG" 2>&1; then
+        "$(db_sql_escape "$pass")" | "$client" $(db_socket_opt) --protocol=socket -uroot >>"$WS_LOG" 2>&1; then
         rc=0
     fi
     db_reset_cleanup "$unit" "$cnf" || return 1
@@ -1217,20 +1342,42 @@ db_secure_new() {
     return 1
 }
 
+# systemd 下判断实例是否在跑（只读，不触发启动）。非 systemd 环境不猜：
+# SysV 的 service status 退出码不可靠，交给后面的连接探测。
+db_unit_active() {
+    local unit=$1 out=''
+    [[ -n $unit ]] || return 1
+    has_systemd || return 1
+    # 只认 stdout 里的 active：--quiet 只看退出码，测试桩 / 异常 systemctl
+    # 输出任何成功码都会被误判成「实例在跑」。
+    out=$(systemctl is-active "$unit" 2>/dev/null) || true
+    out=${out//$'\r'/}; out=${out//$'\n'/}
+    [[ $out == active ]]
+}
+
 # 等数据库真正能连上：装完包后首次启动要初始化数据目录，几秒到几十秒不等。
 # 早先的实现装完包立刻 ALTER USER，必然失败并留下「无法自动设置 root 密码」
 # 这条误导性告警 —— 真正的原因是服务当时还没起来。
+# 探测必须带 my.cnf 里的 socket：手装实例的 socket 常在 /usr/local/mysql/data，
+# 只试默认路径会永远「未就绪」。每条外部命令都加超时，避免探测本身卡住。
 db_wait_ready() {
-    local tries=${1:-60} i adm c
-    adm=$(command -v mysqladmin || command -v mariadb-admin || printf '')
+    local tries=${1:-60} i adm c sock tmo=''
+    adm=$(db_admin_bin)
     c=$(db_client_bin)
+    sock=$(db_socket_path 2>/dev/null) || sock=''
+    command -v timeout >/dev/null 2>&1 && tmo='timeout 5'
     for (( i = 0; i < tries; i++ )); do
-        if [[ -n $adm ]] && "$adm" ping --silent >/dev/null 2>&1; then return 0; fi
-        if [[ -n $c ]] && "$c" -uroot -e 'SELECT 1' >/dev/null 2>&1; then return 0; fi
-        if [[ -S /run/mysqld/mysqld.sock || -S /var/lib/mysql/mysql.sock || -S /tmp/mysql.sock ]]; then
+        # shellcheck disable=SC2086
+        if [[ -n $adm ]] && $tmo "$adm" $(db_socket_opt) ping --silent >/dev/null 2>&1; then return 0; fi
+        # shellcheck disable=SC2086
+        if [[ -n $c ]] && $tmo "$c" $(db_socket_opt) -uroot -e 'SELECT 1' >/dev/null 2>&1; then return 0; fi
+        if [[ -n $sock && -S $sock ]]; then
             # socket 已出现：再给 2 秒让 grant 表加载完
             sleep 2
             return 0
+        fi
+        if (( tries > 10 )) && (( i > 0 && i % 10 == 0 )); then
+            log_info "等待数据库就绪（${i}/${tries} 秒，socket=${sock:-默认}）"
         fi
         sleep 1
     done
@@ -1238,14 +1385,31 @@ db_wait_ready() {
 }
 
 # 改密前的健康检查：实例必须真的在跑、能连上，ALTER USER 才不会白跑。
-# 未就绪时先尝试启动一次；启动失败或 120 秒仍连不上就带诊断返回 1，
-# 由调用方中止 —— 此时不会问密码，也不会做任何密码变更。
+# 服务已经 active 时绝不重启（重启健康实例会中断业务）；连接探测失败只做
+# 快速重试与诊断，然后中止 —— 此时不会问密码，也不会改任何密码。
 db_ensure_ready_for_passwd() {
-    local unit=${1-}
+    local unit=${1-} sock client
     db_wait_ready 1 && return 0
+    sock=$(db_socket_path 2>/dev/null) || sock=''
+    client=$(db_client_bin)
     if [[ -z $unit ]]; then
         log_error '数据库未就绪，且找不到服务单元：无法启动它，本次未修改 root 密码'
+        log_error "  客户端：${client:-未找到 mysql / mariadb 客户端}"
+        log_error "  socket：${sock:-未找到（my.cnf 未配置，默认路径也没有 socket）}"
         log_error '请先手工启动数据库（systemctl start mysql / mariadb / mysqld），确认能连接后重跑'
+        return 1
+    fi
+    if db_unit_active "$unit"; then
+        # 服务在跑却探测失败：多半是 socket / 客户端路径不对，不是实例挂了。
+        log_info "服务 $unit 已在运行，但默认连接方式探测失败；按 my.cnf 的 socket 重试"
+        if db_wait_ready 5; then
+            log_info "数据库已就绪（socket=${sock:-默认}）"
+            return 0
+        fi
+        log_error "服务 $unit 在运行，但客户端连不上：本次未修改 root 密码"
+        log_error "  客户端：${client:-未找到 mysql / mariadb 客户端}"
+        log_error "  socket：${sock:-未找到（my.cnf 未配置，默认路径也没有 socket）}"
+        log_error "  排查：核对 my.cnf 的 socket；手工执行 ${client:-mysql} ${sock:+--socket=$sock }-uroot -p -e 'SELECT 1'"
         return 1
     fi
     log_info "数据库未就绪，先启动 $unit"
@@ -1256,6 +1420,8 @@ db_ensure_ready_for_passwd() {
     fi
     if ! db_wait_ready 60 && ! db_wait_ready 60; then
         log_error "数据库 120 秒内仍未就绪（unit=$unit）：本次未修改 root 密码"
+        log_error "  客户端：${client:-未找到 mysql / mariadb 客户端}"
+        log_error "  socket：${sock:-未找到（my.cnf 未配置，默认路径也没有 socket）}"
         db_show_start_failure "$unit"
         return 1
     fi
@@ -1267,9 +1433,13 @@ db_ensure_ready_for_passwd() {
 # 官方 8.4 包默认 /var/log/mysqld.log，部分发行版是 /var/log/mysql/error.log，
 # 还有把 log_error 配到 datadir 下 *.err 的。逐个探，探到为止。
 db_temp_password() {
-    local f line
+    local f line datadir
     local -a cands=(/var/log/mysqld.log /var/log/mysql/mysqld.log /var/log/mysql/error.log
                     /var/log/mariadb/mariadb.log /var/lib/mysql/*.err /var/lib/mysql/*.log)
+    # 手装实例的错误日志通常在自定义 datadir 下（如 /usr/local/mysql/data/*.err）
+    if datadir=$(db_datadir_path 2>/dev/null) && [[ -n $datadir ]]; then
+        cands=("$datadir"/*.err "$datadir"/*.log "${cands[@]}")
+    fi
     for f in "${cands[@]}"; do
         [[ -f $f ]] || continue
         line=$(grep -i 'temporary password' "$f" 2>/dev/null | tail -n1)
