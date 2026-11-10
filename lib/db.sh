@@ -60,6 +60,54 @@ db_installed() {
         pkg_installed mariadb-server || pkg_installed mysql-community-server || pkg_installed mysql-server
 }
 
+# 正在运行的数据库进程。上一次安装中断、systemd 单元又不存在时会留下这种进程；
+# dpkg 的 preinst 找不到可停的服务就直接失败（exit 5），整次 apt 卡在解包阶段。
+db_server_pids() {
+    ps -eo pid=,comm= 2>/dev/null \
+        | awk '$2=="mysqld"||$2=="mariadbd"||$2=="mysqld_safe"||$2=="mariadbd-safe" { printf "%s ", $1 }' \
+        | sed -e 's/ *$//'
+}
+
+# 安装/升级数据库包前把残留进程正常关掉：先服务、再 mysqladmin（socket），
+# 都不行就停下并给出手工命令——不用 kill -9 去赌未提交的事务。
+db_stop_running_before_install() {
+    local pids i unit
+    pids=$(db_server_pids)
+    [[ -n $pids ]] || return 0
+    log_warn "检测到正在运行的数据库进程（PID: $pids）：apt 解包前必须先停掉它"
+    if has_systemd; then
+        for unit in mariadb mysql; do
+            db_unit_exists "$unit" || continue
+            systemctl stop "$unit" >>"$WS_LOG" 2>&1 || true
+        done
+    else
+        for unit in mariadb mysql; do
+            service "$unit" stop >>"$WS_LOG" 2>&1 || true
+        done
+    fi
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        pids=$(db_server_pids); [[ -n $pids ]] || break
+        sleep 1
+    done
+    if [[ -n $pids ]] && command -v mysqladmin >/dev/null 2>&1; then
+        log_info '服务已停但进程仍在，改用 mysqladmin（socket）优雅关闭'
+        mysqladmin --protocol=socket shutdown >>"$WS_LOG" 2>&1 || true
+        for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+            pids=$(db_server_pids); [[ -n $pids ]] || break
+            sleep 1
+        done
+    fi
+    if [[ -n $pids ]]; then
+        log_error "数据库进程仍在运行（PID: $pids），安装包无法继续。请先手工停掉再重跑："
+        log_error "  sudo systemctl stop mariadb mysql    # 或"
+        log_error "  sudo mysqladmin shutdown             # 本机 root 走 socket 登录"
+        log_error "  sudo kill $pids                      # 上面都无效时（会中断未完成的事务）"
+        die '存在无法自动停止的数据库进程，未做任何安装变更'
+    fi
+    log_warn '已停止旧数据库进程，继续安装（数据目录不动）'
+    return 0
+}
+
 db_config_dir() {
     local d
     # DB_CONFIG_DIR 仅用于离线测试注入；生产环境按下面的顺序探测
@@ -79,6 +127,8 @@ db_config_dir() {
 db_rewrite_mariadb_repo_file() {
     local f=$1 mirror=$2 orig tmp
     [[ -f $f ]] || return 1
+    # repo_setup 会把旧源改名成 *.old_N.disabled 留在同目录，备份文件不参与改写
+    case $f in *.disabled|*.webstack-orig) return 0 ;; esac
     grep -qE 'https?://(dlm|deb|apt)\.mariadb\.(com|org)' "$f" 2>/dev/null || return 0
     [[ $mirror == https://apt.mariadb.org/mariadb/repo ]] && return 0
     orig=$(mirror_backup_repo_file "$f") || { log_warn "无法备份仓库文件：$f"; return 1; }
@@ -1126,6 +1176,7 @@ db_install() {
         die "仓库中找不到 ${type} ${ver} 的服务端包（诊断见上）。版本 / 发行版兼容性见 --list-versions。"
     }
     log_info "安装服务端包：$pkg"
+    db_stop_running_before_install
     pkg_install "$pkg"
 
     db_installed || die "${type} 安装后仍找不到客户端，请检查 $WS_LOG"

@@ -143,6 +143,15 @@ has 'deb.mariadb.org 改写' "deb $USTC/11.8/debian trixie main" "$(cat "$MARIA_
 printf 'deb http://apt.mariadb.org/mariadb/repo/11.8/debian trixie main\n' >"$MARIA_APT"
 db_rewrite_mariadb_repo_file "$MARIA_APT" "$USTC"
 has 'apt.mariadb.org 改写' "deb $USTC/11.8/debian trixie main" "$(cat "$MARIA_APT")"
+# repo_setup 把旧源改名成 .old_N.disabled 留在同目录，备份文件不能被改写
+printf 'deb https://dlm.mariadb.com/repo/mariadb-server/11.8/repo/debian trixie main\n' >"$MARIA_APT.disabled"
+db_rewrite_mariadb_repo_file "$MARIA_APT.disabled" "$USTC"
+if grep -qF 'dlm.mariadb.com' "$MARIA_APT.disabled"; then
+    ok '.disabled 备份保持原样'
+else
+    bad 'repo_setup 的 .disabled 备份被改写了'
+fi
+rm -f "$MARIA_APT.disabled"
 
 echo '== 9) 版本不支持当前发行版时给出可选版本 =='
 curl() { local u=${@: -1}; [[ $u == */11.8/* || $u == */11.4/* ]]; }
