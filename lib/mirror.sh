@@ -20,8 +20,13 @@
 : "${MIRROR_DOWNLOAD_RETRY:=2}"
 : "${MIRROR_AUTO_LATENCY:=1.5}"
 
-declare -A MIRROR_URLS=() MIRROR_OFFICIAL=() MIRROR_PROBE=()
-declare -A MIRROR_PROBE_CACHE=() MIRROR_CHOSEN=()
+# 注意：本文件由 common.sh 的 ws_init() 在【函数内部】source。bash 的 declare
+# 在函数内会隐式创建局部变量，ws_init 一返回这些关联数组就消失了；随后
+# mirror_load_table() 里的 MIRROR_URLS=() 会把它们重建为「索引数组」，
+# 于是 MIRROR_URLS[nginx] 的下标进入算术上下文，键 nginx 被当成变量名，
+# 在 set -u 下报 "nginx: unbound variable"。必须用 -g 强制全局（bash >= 4.2）。
+declare -gA MIRROR_URLS=() MIRROR_OFFICIAL=() MIRROR_PROBE=()
+declare -gA MIRROR_PROBE_CACHE=() MIRROR_CHOSEN=()
 WS_MIRROR_ORIG_FILES=()
 MIRROR_USED_URL=""
 MIRROR_KEYS="nginx sury_key sury_base remi_rpm remi_base mariadb_setup mariadb_apt mariadb_yum mysql_apt mysql_yum mysql_key acme acme_single"
@@ -67,7 +72,9 @@ mirror_register() {
 
 # 从 mirrors.conf 载入 URL 表；放在 mirror_init 中执行，确保用户配置已 source
 mirror_load_table() {
-    MIRROR_URLS=(); MIRROR_OFFICIAL=(); MIRROR_PROBE=()
+    # 重新声明为「全局关联数组」而不是简单 MIRROR_URLS=()：即使上面的声明因
+    # 加载路径变化失效，这里也保证下标是字符串键，不会被当成算术表达式求值。
+    declare -gA MIRROR_URLS=() MIRROR_OFFICIAL=() MIRROR_PROBE=()
     local nginx_official acme_official
     nginx_official=${MIRROR_NGINX_OFFICIAL:-}
     [[ -z $nginx_official ]] && \
