@@ -580,7 +580,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - `bash webstack.sh preflight` 在 Windows 开发机上按预期阻断（缺 `/etc/os-release` 与包管理器），退出码 3，输出原因/影响/建议。
 - 离线驱动模拟合规 Debian 12 / x86_64 主机，覆盖：阶段 0 阻断（i686 → 不进入阶段 1）、完整全套选择、数据库灰显拒绝 + `7` 解锁改选、`u` 撤销 / `c` 清空、阶段 1 逐项改路径、`q`/`n` 取消（各阶段均零安装）、阶段 3 `e` 返回修改后重新出清单、`-y` 非交互默认组合。
 - 依赖层用桩程序模拟 RHEL（`dnf` + `rpm`）验证（`tests/test-deps-offline.sh`，22 项断言）：`pkgconfig` 经 `--whatprovides` 判为已装、`pcre2-devel` 缺失自动回落 `pcre-devel`、必需依赖失败带真实输出中止（exit 1）、可选依赖失败仅 WARN（exit 0）、`pkg_install` 严格失败回显报错；逗号分隔的组件清单（向导写入的 `OPT[components]` 与 `--with nginx,php`）同样会触发编译档，装齐 `pcre-devel` / `zlib-devel` / `ssl-devel`。
-- MySQL 仓库层（`tests/test-db-repo-offline.sh`，23 项断言）：镜像有目录但缺该版本 repodata → 回落官方；脚本托管文件指向旧版本 → 备份重写；用户自建 repo → 不覆盖且 `DB_REPO_SOURCE` 标记为用户自建；出厂 `nginx.conf`（与 `.default` 一致）→ 走替换分支；vhost 模板按自定义片段目录渲染且无残留占位符。
+- MySQL/MariaDB 仓库层（`tests/test-db-repo-offline.sh`，31 项断言）：镜像有目录但缺该版本 repodata → 回落官方；脚本托管文件指向旧版本 → 备份重写；用户自建 repo → 不覆盖且 `DB_REPO_SOURCE` 标记为用户自建；MariaDB 新版 `dlm.mariadb.com/repo/mariadb-server/<ver>/repo/<dist>` 与两种旧写法都改写成 `<mirror>/<ver>/<dist>` 且带托管标记；官方仓库不支持当前发行版时点名版本并列出本系统可用版本与 apt 候选；出厂 `nginx.conf`（与 `.default` 一致）→ 走替换分支；vhost 模板按自定义片段目录渲染且无残留占位符。
 - 阶段 1 路径校验（`tests/test-cfg-validate-offline.sh`，20 项断言）：目录填进「文件」项被拒、非 `.conf` 被拒、主配置放在安装前缀根下 / 与站点目录同目录被判冲突、两个配置项同值被判冲突、`/usr/localcal` 这类手误被识别为可疑、`conf`/`conf.d` 不误报。
 - 安装期顺序契约（`tests/test-nginx-start-order-offline.sh`，17 项断言）：`nginx -t` 失败 → 不起服务 + 回滚 + 打印真实报错；端口被外部进程占用 → 不起服务 + 回滚；端口被本脚本 nginx 占用（重启场景）→ 正常启动；启动失败 → 打印诊断 + 回滚。
 - 卸载层（`tests/test-uninstall-plan-offline.sh`，37 项断言）：`/`、`/usr/local`、`/etc/nginx`、`/var/lib`、含 `..`、相对路径、带空格路径全部拒绝；托管配置删 / 无标记配置留；站点目录默认保留、`--purge-sites` 才删、记录异常（等于基址）拒绝删；证书目录 + acme 续期表同步摘除；仍有其他证书时保留续期定时器、全清后移除；同一路径被多 scope 命中只登记一次。
@@ -595,4 +595,4 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 编译失败反馈与链接探测（`tests/test-nginx-configure-fail-offline.sh`，19 项断言）：configure 失败回显真实报错、`objs/autoconf.err`（含 `ld: cannot find -lpcre2-8`）、常见原因与「真实输出」标题，不再只说「详见日志」；完整输出仍进日志；make 失败同样回显；链接探测在库链接失败时判为不可用并保留编译器报错，无编译器时返回「退回看头文件」。
 - 真实编译成功路径：Debian 13 arm64 容器内用新包装跑通 Nginx 1.28.3 `configure → make -j2 → make install`，产物 `nginx -v` 正常。
 - deb822 仓库识别：在 Debian 13 容器内运行 `bash webstack.sh preflight`，`repo_count=2`（系统默认 `*.sources` 被正确统计，不再误报「未检测到启用的软件仓库」）。
-- 2026-11-10 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通全部 13 个离线测试脚本、共 374 项断言；`--dry-run install --all --domain example.com --email … --https` 全流程 RC=0，快速部署与自定义安装的脚本化输入均走到阶段 3 并正常确认。
+- 2026-11-10 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通全部 13 个离线测试脚本、共 382 项断言；`--dry-run install --all --domain example.com --email … --https` 全流程 RC=0，快速部署与自定义安装的脚本化输入均走到阶段 3 并正常确认。

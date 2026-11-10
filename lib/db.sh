@@ -70,6 +70,61 @@ db_config_dir() {
     printf '/etc/my.cnf.d'
 }
 
+# MariaDB 官方源有三种历史写法，国内镜像只与其中两种同构：
+#   deb.mariadb.org/11.8/debian                            → <mirror>/11.8/debian
+#   apt.mariadb.org/mariadb/repo/11.8/debian                → <mirror>/11.8/debian
+#   dlm.mariadb.com/repo/mariadb-server/11.8/repo/debian    → <mirror>/11.8/debian
+# 新版 repo_setup 用的是第三种：只替换域名会拼出双重 /repo/，apt update 直接 404，
+# 于是又退回慢速官方源（国内实测能拖到 20 分钟以上）。
+db_rewrite_mariadb_repo_file() {
+    local f=$1 mirror=$2 orig tmp
+    [[ -f $f ]] || return 1
+    grep -qE 'https?://(dlm|deb|apt)\.mariadb\.(com|org)' "$f" 2>/dev/null || return 0
+    [[ $mirror == https://apt.mariadb.org/mariadb/repo ]] && return 0
+    orig=$(mirror_backup_repo_file "$f") || { log_warn "无法备份仓库文件：$f"; return 1; }
+    tmp=$(mktemp) || return 1
+    sed -E \
+        -e "s#https?://dlm\.mariadb\.com/repo/mariadb-server/([^/[:space:]]+)/repo/#${mirror}/\\1/#g" \
+        -e "s#https?://deb\.mariadb\.org#${mirror}#g" \
+        -e "s#https?://apt\.mariadb\.org/mariadb/repo#${mirror}#g" \
+        "$f" >"$tmp"
+    if ! grep -qF "$MANAGED_MARKER" "$tmp"; then
+        { printf '# %s — mirror source; original saved at %s\n' "$MANAGED_MARKER" "$orig"; cat "$tmp"; } >"${tmp}.2"
+        mv -f "${tmp}.2" "$tmp"
+    fi
+    cat "$tmp" >"$f" || { rm -f "$tmp"; log_warn "写入镜像源失败：$f"; return 1; }
+    rm -f "$tmp"
+    log_info "MariaDB 仓库源已指向国内镜像：$f → $mirror"
+    return 0
+}
+
+# 官方仓库并不覆盖所有发行版（10.11 没有 Debian 13/trixie）。失败时直接列出
+# 这台机器上真正有仓库的版本和系统自带候选，省得用户挨个试。
+db_mariadb_repo_hint() {
+    local ver=$1 base=${2:-} codename=${OS_CODENAME:-} v avail=() cand='' url
+    if [[ -z $codename ]]; then
+        log_error "MariaDB ${ver} 官方仓库配置失败（详见上方真实输出与 $WS_LOG）"
+        return 0
+    fi
+    for v in ${MARIADB_VERSION_CHOICES:-}; do
+        [[ $v == "$ver" ]] && continue
+        if [[ -n $base ]]; then
+            url="$base/$v/debian/dists/$codename/Release"
+        else
+            url="https://dlm.mariadb.com/repo/mariadb-server/$v/repo/debian/dists/$codename/Release"
+        fi
+        curl -fsI --connect-timeout 3 --max-time 6 "$url" >/dev/null 2>&1 && avail+=("$v")
+    done
+    log_error "MariaDB ${ver} 没有为 Debian ${codename} 提供仓库（官方只覆盖部分发行版）"
+    (( ${#avail[@]} )) && log_error "本系统有官方仓库的 MariaDB 版本：${avail[*]}"
+    if [[ ${PKG_MGR:-} == apt ]]; then
+        cand=$(apt-cache policy mariadb-server 2>/dev/null | awk '/Candidate:/ {print $2; exit}')
+        [[ -n $cand && $cand != '(none)' ]] && \
+            log_error "当前可安装的 mariadb-server：$cand（版本够用可直接改选对应分支）"
+    fi
+    log_error "改选可用版本后重跑同一命令；已完成的组件会自动跳过"
+}
+
 db_repo_setup() {
     local type=$1 ver=$2 tmp repo_file setup_script key_tmp keyring
     local mysql_base mysql_yum mirror_apt mirror_yum mark f
@@ -86,20 +141,23 @@ db_repo_setup() {
                 mirror_download mariadb_setup "$setup_script" 'mariadb_repo_setup' \
                     || die 'mariadb_repo_setup 下载失败（可手工配置官方源后重试，或加 --mirror cn）'
             fi
-            run bash "$setup_script" --mariadb-server-version="mariadb-${ver}" \
-                --skip-maxscale --skip-tools
-            # 脚本生成的源文件仍指向官方域名；启用镜像时只替换前缀，刷新失败自动还原
+            log_info "执行: bash $setup_script --mariadb-server-version=mariadb-${ver} --skip-maxscale --skip-tools"
+            WS_CMD_LABEL="配置 MariaDB ${ver} 仓库"
+            WS_LIVE_KIND=tail
+            if ! _ws_run_capture bash "$setup_script" --mariadb-server-version="mariadb-${ver}" \
+                    --skip-maxscale --skip-tools; then
+                ws_show_cmd_tail
+                db_mariadb_repo_hint "$ver" "$(mirror_pick mariadb_apt)"
+                die "MariaDB ${ver} 官方仓库配置失败：按上面的可用版本改选后重跑"
+            fi
+            # 脚本生成的源文件仍指向官方域名；启用镜像时改写成国内镜像，刷新失败自动还原
             if mirror_enabled; then
                 mirror_apt=$(mirror_pick mariadb_apt)
                 mirror_yum=$(mirror_pick mariadb_yum)
                 mark=${#WS_MIRROR_ORIG_FILES[@]}
                 for f in /etc/apt/sources.list.d/*mariadb* /etc/apt/sources.list.d/*MariaDB*; do
                     [[ -f $f ]] || continue
-                    mirror_rewrite_repo_file "$f" \
-                        "${MIRROR_MARIADB_APT_OFFICIAL:-https://apt.mariadb.org/mariadb/repo}" "$mirror_apt"
-                    # 新版官方仓库用 deb.mariadb.org/<ver>/<dist>，镜像对应 <mirror>/<ver>/<dist>
-                    mirror_rewrite_repo_file "$f" 'https://deb.mariadb.org' "$mirror_apt"
-                    mirror_rewrite_repo_file "$f" 'http://apt.mariadb.org/mariadb/repo' "$mirror_apt"
+                    db_rewrite_mariadb_repo_file "$f" "$mirror_apt"
                 done
                 for f in /etc/yum.repos.d/*mariadb* /etc/yum.repos.d/*MariaDB*; do
                     [[ -f $f ]] || continue

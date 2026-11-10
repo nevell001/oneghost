@@ -126,6 +126,35 @@ has 'include 使用自定义片段目录' "include $SNIP/acme-challenge.conf;" "
 has '域名已渲染' 'server_name example.com;' "$out"
 grep -qF '{{' <<<"$out" && bad '仍有未替换占位符' || ok '无未替换占位符'
 
+echo '== 8) MariaDB 源改写（新版 dlm 路径 / 旧版域名） =='
+MARIA_APT=$TMP/mariadb.sources
+mirror_backup_repo_file() { WS_MIRROR_ORIG_FILES+=("$1"); printf '%s.webstack-orig' "$1"; }
+WS_MIRROR_ORIG_FILES=()
+USTC='https://mirrors.ustc.edu.cn/mariadb/repo'
+# 新版 repo_setup 的 deb822 写法：路径比国内镜像多 mariadb-server/ 与第二个 repo/
+printf 'Types: deb\nURIs: https://dlm.mariadb.com/repo/mariadb-server/11.8/repo/debian\nSuites: trixie\nComponents: main\n' >"$MARIA_APT"
+db_rewrite_mariadb_repo_file "$MARIA_APT" "$USTC"
+has 'dlm 路径改写为镜像路径' "URIs: $USTC/11.8/debian" "$(cat "$MARIA_APT")"
+if grep -qF 'dlm.mariadb.com' "$MARIA_APT"; then bad '仍残留 dlm 域名'; else ok '无 dlm 域名残留'; fi
+if grep -qF 'Managed by webstack.sh' "$MARIA_APT"; then ok '改写后带托管标记'; else bad '缺少托管标记'; fi
+printf 'deb https://deb.mariadb.org/11.8/debian trixie main\n' >"$MARIA_APT"
+db_rewrite_mariadb_repo_file "$MARIA_APT" "$USTC"
+has 'deb.mariadb.org 改写' "deb $USTC/11.8/debian trixie main" "$(cat "$MARIA_APT")"
+printf 'deb http://apt.mariadb.org/mariadb/repo/11.8/debian trixie main\n' >"$MARIA_APT"
+db_rewrite_mariadb_repo_file "$MARIA_APT" "$USTC"
+has 'apt.mariadb.org 改写' "deb $USTC/11.8/debian trixie main" "$(cat "$MARIA_APT")"
+
+echo '== 9) 版本不支持当前发行版时给出可选版本 =='
+curl() { local u=${@: -1}; [[ $u == */11.8/* || $u == */11.4/* ]]; }
+apt-cache() { printf 'mariadb-server:\n  Installed: (none)\n  Candidate: 1:11.8.3-1\n'; }
+PKG_MGR=apt
+OS_CODENAME=trixie
+MARIADB_VERSION_CHOICES='11.8 12.3 11.4 10.11'
+out=$(db_mariadb_repo_hint 10.11 "$USTC" 2>&1)
+has '点名不支持的版本与发行版' 'MariaDB 10.11 没有为 Debian trixie 提供仓库' "$out"
+has '列出实际可用的版本' '11.8 11.4' "$out"
+has '给出系统自带候选' '11.8.3' "$out"
+
 echo
 printf 'PASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 [[ $FAIL -eq 0 ]]
