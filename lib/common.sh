@@ -1478,3 +1478,237 @@ ws_summary() {
     fi
     return 0
 }
+
+# 安装结束的完整信息汇总：装了什么、装到哪、账号密码、配置在哪、下一步做什么。
+# 与 ws_summary 分开：成功收尾要给一份能直接照做的清单，而不是只有日志与备份路径。
+# 密码只 printf 到终端，绝不经过 log_*（日志文件权限更宽，写进去等于泄露）。
+ws_install_report() {
+    local planned_nginx=0 planned_php=0 planned_db=0
+    local nginx_present=0 php_present=0 php_fpm_ok=0 db_present=0
+    local nginx_ver='' nginx_src='' php_ver='' php_src='' php_ini=''
+    local php_dir=''
+    local db_type='' db_ver='' db_label='' db_src='' db_unit='' db_datadir=''
+    local domain='' root='' fd='' vhost_conf='' url=''
+    local cert='' key='' cred='' cred_status='' cred_pass=''
+    local step=1
+    local script=${SCRIPT_DIR:-.}
+
+    list_contains "${WS_PLAN_COMPS:-}" nginx && planned_nginx=1
+    list_contains "${WS_PLAN_COMPS:-}" php && planned_php=1
+    case ${WS_PLAN_DBTYPE:-none} in
+        mysql|mariadb) planned_db=1 ;;
+    esac
+
+    if [[ -x ${NGINX_BIN:-} ]]; then
+        nginx_present=1
+        nginx_ver=$("$NGINX_BIN" -v 2>&1 | sed -n 's#^nginx version: nginx/##p')
+    elif command -v nginx >/dev/null 2>&1; then
+        nginx_present=1
+        nginx_ver=$(nginx -v 2>&1 | sed -n 's#^nginx version: nginx/##p')
+    fi
+    # 状态标记代表「本脚本装过」；二进制存在但没标记的是本机原有，不能冒充本次安装
+    if (( planned_nginx )) && state_has "nginx-${WS_PLAN_NGVER:-$nginx_ver}"; then
+        nginx_src='本次已就绪'
+    else
+        nginx_src='沿用本机已有'
+    fi
+
+    php_ver=${WS_PLAN_PHPVER:-}
+    if (( ! planned_php )); then
+        # 没装 PHP 时别拿默认版本冒充本机已有版本
+        php_ver=''
+        for php_dir in /etc/php/*/fpm; do
+            [[ -d $php_dir ]] || continue
+            php_ver=$(basename "$(dirname "$php_dir")")
+            break
+        done
+        [[ -n $php_ver ]] || \
+            php_ver=$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;' 2>/dev/null || printf '')
+    fi
+    if php_fpm_present "$php_ver"; then
+        php_present=1
+        php_fpm_ok=1
+    elif command -v php >/dev/null 2>&1; then
+        php_present=1
+    fi
+    if (( planned_php )) && state_has "php-${php_ver}"; then
+        php_src='本次已就绪'
+    else
+        php_src='沿用本机已有'
+    fi
+
+    db_type=${WS_PLAN_DBTYPE:-}
+    if db_server_present; then
+        db_present=1
+        if [[ -z $db_type || $db_type == none ]]; then
+            db_type=$(db_installed_type 2>/dev/null || printf '')
+            planned_db=0
+        fi
+    fi
+    db_ver=${DB_INSTALLED_VERSION:-}
+    [[ -n $db_ver ]] || db_ver=$(db_installed_version 2>/dev/null || printf '')
+    [[ -n $db_ver ]] || db_ver=${WS_PLAN_DBVER:-}
+    case $db_type in
+        mariadb) db_label='MariaDB' ;;
+        mysql)   db_label='MySQL' ;;
+        *)       db_label=${db_type:-数据库} ;;
+    esac
+    # 别人装的实例会在 db_install 里被整体跳过（不改密码、不写状态标记）
+    if (( planned_db )) && state_has "db-${db_type}-${db_ver}"; then
+        db_src='本次已就绪'
+    else
+        db_src='沿用本机已有、未改动'
+    fi
+
+    domain=$(opt domain)
+    root=$(opt web_root "${WEB_ROOT_BASE}${domain:+/$domain}")
+    if [[ -n $domain ]]; then
+        fd=$(vhost_file_domain "$domain")
+        vhost_conf=$(vhost_conf_path "$fd")
+        url="http://$domain"
+        if flag https; then
+            url="https://$domain"
+            cert="$SSL_DIR/$fd/fullchain.pem"
+            key="$SSL_DIR/$fd/privkey.pem"
+        fi
+    fi
+
+    printf '\n========== 安装完成 ==========\n' >&2
+
+    # 组件与版本
+    printf '  组件\n' >&2
+    if (( nginx_present )); then
+        printf '    Nginx    %s（%s）\n' "${nginx_ver:-已安装}" "$nginx_src" >&2
+        printf '             程序 %s\n' "$NGINX_BIN" >&2
+        printf '             主配置 %s\n' "$NGINX_CONF" >&2
+        printf '             站点配置 %s   片段 %s\n' "$NGINX_VHOST_DIR" "$NGINX_SNIPPET_DIR" >&2
+        printf '             访问日志 %s/access.log\n' "$NGINX_LOG_DIR" >&2
+    else
+        printf '    Nginx    未安装\n' >&2
+    fi
+
+    if (( php_present )); then
+        printf '    PHP      %s（%s）\n' "${php_ver:-已安装}" "$php_src" >&2
+        if (( php_fpm_ok )); then
+            case ${OS_FAMILY:-debian} in
+                debian) php_ini="/etc/php/$php_ver/fpm/php.ini" ;;
+                *)      php_ini=/etc/php.ini ;;
+            esac
+            printf '             主配置 %s\n' "$php_ini" >&2
+            printf '             服务 %s   pool 目录 %s\n' \
+                "$(php_fpm_unit "$php_ver")" "$(php_pool_dir "$php_ver")" >&2
+            if (( planned_php )); then
+                printf '             缓存 %s\n' "$(opt php_cache "${PHP_CACHE_DEFAULT:-}")" >&2
+                printf '             扩展 %s\n' "$(opt php_ext "${PHP_EXT_DEFAULT:-}")" >&2
+            fi
+        else
+            printf '             仅检测到 PHP CLI，未找到 PHP-FPM\n' >&2
+        fi
+    else
+        printf '    PHP      未安装\n' >&2
+    fi
+
+    if (( db_present )); then
+        db_unit=$(db_detect_unit "$db_type" 2>/dev/null || printf '')
+        printf '    数据库   %s%s（%s）\n' "$db_label" "${db_ver:+ $db_ver}" "$db_src" >&2
+        printf '             调优配置 %s/99-webstack.cnf\n' "$(db_config_dir)" >&2
+        for db_datadir in /var/lib/mysql /var/lib/mariadb; do
+            [[ -d $db_datadir ]] && break
+            db_datadir=''
+        done
+        [[ -n $db_datadir ]] && printf '             数据目录 %s\n' "$db_datadir" >&2
+        [[ -n $db_unit ]] && printf '             服务 %s\n' "$db_unit" >&2
+        printf '             监听 %s:3306（仅本机）\n' "${DB_BIND_ADDRESS:-127.0.0.1}" >&2
+    else
+        printf '    数据库   未安装\n' >&2
+    fi
+
+    # 站点与证书
+    printf '  站点\n' >&2
+    if [[ -n $domain ]]; then
+        printf '    地址 %s → %s\n' "$url" "$root" >&2
+        printf '    Nginx 配置 %s\n' "$vhost_conf" >&2
+        if flag https; then
+            if [[ -s $cert ]]; then
+                printf '    证书 %s\n' "$cert" >&2
+                printf '    私钥 %s（600）\n' "$key" >&2
+                printf '    自动续期已启用（webstack-renew，每日 %s）\n' "${RENEW_CHECK_TIME:-03:17}" >&2
+            else
+                printf '    HTTPS 已请求，但证书文件未找到：请检查日志定位签发失败原因\n' >&2
+            fi
+        else
+            printf '    HTTPS 未启用：sudo bash %s/webstack.sh https --domain %s --email 你的邮箱\n' \
+                "$script" "$domain" >&2
+        fi
+    else
+        printf '    本次未创建站点\n' >&2
+        printf '    创建站点：sudo bash %s/webstack.sh vhost --domain example.com\n' "$script" >&2
+    fi
+
+    # root 账号：密码只在这里打印，绝不进日志文件
+    printf '  数据库 root 账号\n' >&2
+    if (( db_present )); then
+        cred=$(db_cred_file)
+        if [[ -f $cred ]]; then
+            cred_status=$(db_cred_status "$cred" 2>/dev/null || printf '')
+            if [[ $cred_status == ok* ]]; then
+                cred_pass=$(db_cred_password "$cred" 2>/dev/null || printf '')
+                printf '    账号 root@localhost\n' >&2
+                if [[ -n $cred_pass ]]; then
+                    printf '    密码 %s\n' "$cred_pass" >&2
+                else
+                    printf '    密码 见下方凭据文件\n' >&2
+                fi
+                printf '    凭据 %s（600，仅 root 可读）\n' "$cred" >&2
+                printf '    连接 mysql -uroot -p （密码见上，或从凭据文件读取）\n' >&2
+                printf '    提示 密码只显示在终端、不写入日志；请转存到密码管理器\n' >&2
+            else
+                printf '    root 密码未生效（自动改密失败，日志末尾有手工修复步骤）\n' >&2
+                printf '    凭据文件 %s（600）\n' "$cred" >&2
+                printf '    修复后重跑：sudo bash %s/webstack.sh install --with %s\n' \
+                    "$script" "$db_type" >&2
+            fi
+        else
+            printf '    本脚本未管理 root 密码（检测到既有实例，未改动其密码）\n' >&2
+        fi
+    else
+        printf '    未安装数据库\n' >&2
+    fi
+
+    # 目录与收尾信息
+    printf '  目录\n' >&2
+    printf '    站点根目录 %s\n' "$WEB_ROOT_BASE" >&2
+    printf '    脚本日志   %s\n' "${LOG_DIR:-}" >&2
+    printf '    配置备份   %s\n' "${BACKUP_ROOT:-}" >&2
+    printf '    状态目录   %s   SSL %s\n' "${STATE_DIR:-}" "${SSL_DIR:-}" >&2
+
+    printf '  常用命令\n' >&2
+    printf '    查看状态   sudo bash %s/webstack.sh status\n' "$script" >&2
+    printf '    校验 Nginx %s -t\n' "$NGINX_BIN" >&2
+    (( db_present )) && \
+        printf '    重置密码   sudo bash %s/webstack.sh db-passwd\n' "$script" >&2
+    flag https && \
+        printf '    手动续期   sudo bash %s/webstack.sh renew\n' "$script" >&2
+
+    printf '  下一步\n' >&2
+    if [[ -n $domain ]]; then
+        printf '    %d. 把网站文件放到 %s（属主 %s:%s），默认 index.html 可直接替换\n' \
+            "$step" "$root" "${RUN_USER:-www}" "${RUN_GROUP:-www}" >&2
+        step=$((step + 1))
+        printf '    %d. 确认 %s 的 DNS 已指向本机，再访问 %s\n' "$step" "$domain" "$url" >&2
+        step=$((step + 1))
+    else
+        printf '    %d. 把网站文件放到站点根目录下的站点目录，属主 %s:%s\n' \
+            "$step" "${RUN_USER:-www}" "${RUN_GROUP:-www}" >&2
+        step=$((step + 1))
+    fi
+    printf '    %d. 改完配置先校验再 reload：%s -t（PHP 为 php-fpm -t）\n' "$step" "$NGINX_BIN" >&2
+
+    printf '  日志与备份\n' >&2
+    printf '    本次日志 %s\n' "$WS_LOG" >&2
+    if [[ -f $WS_BACKUP_DIR/MANIFEST.txt ]]; then
+        printf '    配置备份 %s/MANIFEST.txt\n' "$WS_BACKUP_DIR" >&2
+    fi
+    printf '==============================\n\n' >&2
+    return 0
+}

@@ -801,8 +801,13 @@ do_install() {
     fi
 
     progress_finish
-    ws_summary
-    [[ $DRY_RUN -eq 1 ]] && log_warn '本次为 dry-run，未做任何实际变更'
+    if (( DRY_RUN )); then
+        ws_summary
+        log_warn '本次为 dry-run，未做任何实际变更'
+    else
+        # 安装成功给一份完整清单：组件版本、路径、账号密码、站点、命令与下一步
+        ws_install_report
+    fi
     return 0                       # 避免最后一条 [[ ]] 返回 1 让脚本整体退出码变成失败
 }
 
