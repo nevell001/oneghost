@@ -229,6 +229,97 @@ esac
 { WS_TASK_TOTAL=0; progress_step '组件：Nginx'; } >/dev/null 2>&1
 grep -qF 'step:组件：Nginx' "$LOG" && ok '没有总格数时退化为普通步骤行' \
     || bad "退化为普通步骤行失败（实际：$(tr '\n' ' ' <"$LOG")）"
+
+eq '字节格式化：B'    "$(ws_human_bytes 512)"        '512B'
+eq '字节格式化：KB'   "$(ws_human_bytes 1536)"       '1KB'
+eq '字节格式化：MB'   "$(ws_human_bytes 1048576)"    '1.0MB'
+eq '字节格式化：GB'   "$(ws_human_bytes 1610612736)" '1.5GB'
+
+# 每一步都标出上一步耗时：慢在下载还是慢在编译，用户不用翻日志去算
+out=$( { SECONDS=1000; progress_init 3
+         SECONDS=1007; progress_step '下载 Nginx'
+         SECONDS=1067; progress_step '编译 Nginx'; } 2>&1 )
+case $out in
+    *'下载 Nginx'*'上一步 7s'*'编译 Nginx'*'上一步 1m00s'*)
+        ok '每步附带上一步耗时' ;;
+    *) bad "上一步耗时缺失：$out" ;;
+esac
+
+# file：下载进度（字节 / 百分比 / 速度）
+part=$TMP/nginx.tar.gz.part
+printf '%0100d' 0 >"$part"
+out=$( WS_LIVE_KIND=file WS_LIVE_FILE=$part WS_LIVE_TOTAL=200 \
+       WS_LIVE_LABEL='下载 Nginx' _ws_live_render 5 50 2>&1 )
+case $out in
+    *'下载 Nginx'*'50%'*'100B/200B'*'50B/s'*'5s'*)
+        ok '下载进度：百分比 + 字节 + 速度' ;;
+    *) bad "下载进度不符：$out" ;;
+esac
+out=$( WS_LIVE_KIND=file WS_LIVE_FILE=$part WS_LIVE_TOTAL=0 \
+       WS_LIVE_LABEL='下载 Nginx' _ws_live_render 5 0 2>&1 )
+case $out in
+    *'已下载 100B'*'%'*) bad "没有总大小时不该出现百分比：$out" ;;
+    *'已下载 100B'*) ok '拿不到总大小时只报已下载字节' ;;
+    *) bad "无总大小进度不符：$out" ;;
+esac
+
+# pkgs：按「已装包数」推进（dpkg/rpm 探测用桩替换，离线可跑）
+_ws_pkg_installed_quiet() { [[ $1 == nginx ]]; }
+PKG_MGR=dnf
+_ws_live_pkgs nginx php
+if [[ ${#WS_LIVE_PKGS[@]} -eq 1 && ${WS_LIVE_PKGS[0]} == php && $WS_LIVE_TOTAL -eq 1 ]]; then
+    ok '待装清单剔除已装包'
+else
+    bad "待装清单未剔除已装包：total=$WS_LIVE_TOTAL pkgs=${WS_LIVE_PKGS[*]-}"
+fi
+WS_LIVE_KIND=pkgs
+WS_LIVE_TOTAL=2
+WS_LIVE_PKGS=(nginx php)
+out=$(_ws_live_render 12 0 2>&1)
+case $out in
+    *'1/2 个包'*'12s'*) ok '安装包进度按已装数量推进' ;;
+    *) bad "安装包进度不符：$out" ;;
+esac
+WS_LIVE_TOTAL=0
+WS_LIVE_PKGS=()
+out=$(_ws_live_render 3 0 2>&1)
+case $out in
+    *'无需新装（已是最新）'*) ok '全部已装时不显示误导性的 0/0' ;;
+    *) bad "全部已装时输出不符：$out" ;;
+esac
+unset -f _ws_pkg_installed_quiet
+
+# tail：编译类长命令显示日志末行，能看出卡在 configure 还是 make
+taillog=$TMP/make.log
+printf 'checking for C compiler...\nobjs/ngx_modules.o\n' >"$taillog"
+out=$( WS_LIVE_KIND=tail WS_LIVE_TAIL_FILE=$taillog WS_LIVE_LABEL='Nginx make' \
+       _ws_live_render 90 0 2>&1 )
+case $out in
+    *'Nginx make'*'1m30s'*'最后输出：objs/ngx_modules.o'*) ok '长命令显示日志末行' ;;
+    *) bad "日志末行不符：$out" ;;
+esac
+
+# 远端大小取重定向后的最终响应；没有 Content-Length（chunked）时不瞎猜
+curl() { printf 'HTTP/1.1 302 Found\r\nContent-Length: 10\r\nLocation: /b\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2048\r\n\r\n'; }
+eq '远端大小取重定向后的最终响应' "$(_ws_http_size 'http://example.com/a')" '2048'
+curl() { printf 'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n'; }
+eq '无 Content-Length 时返回 0' "$(_ws_http_size 'http://example.com/a')" '0'
+unset -f curl
+
+WS_CMD_LABEL='上一条命令'
+_ws_run_capture true >/dev/null 2>&1
+[[ -z $WS_CMD_LABEL ]] && ok '命令结束后清掉一次性标签' \
+    || bad "一次性标签残留：$WS_CMD_LABEL，下一条命令会顶着旧名字刷心跳"
+
+WS_LIVE_KIND=file WS_LIVE_FILE=$part WS_LIVE_TOTAL=200
+WS_LIVE_PKGS=(nginx) WS_LIVE_TAIL_FILE=$taillog WS_LIVE_LABEL=demo
+_ws_live_reset
+if [[ -z $WS_LIVE_KIND && -z $WS_LIVE_FILE && $WS_LIVE_TOTAL -eq 0 \
+      && ${#WS_LIVE_PKGS[@]} -eq 0 && -z $WS_LIVE_TAIL_FILE && -z $WS_LIVE_LABEL ]]; then
+    ok '命令结束后清空实时进度来源'
+else
+    bad '实时进度来源未清空，下一条命令会显示上一条的数据'
+fi
 WS_QUIET=$OLD
 
 echo
