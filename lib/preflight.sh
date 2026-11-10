@@ -81,7 +81,7 @@ _ws_tmo() {
 }
 
 _ws_repo_lines() {
-    local mgr=${WS_ENV_PKG_MGR:-unknown} out='' flags
+    local mgr=${WS_ENV_PKG_MGR:-unknown} out='' flags f
     case $mgr in
         dnf|yum)
             for flags in '-C' ''; do
@@ -90,19 +90,30 @@ _ws_repo_lines() {
                 [[ -n $out ]] && break
             done ;;
         apt)
-            out=$(grep -rhE '^[[:space:]]*deb(-src)?[[:space:]]' \
-                      /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null || true)
-            # Debian 12 / Ubuntu 24.04 起默认用 deb822（*.sources），里面没有
-            # 传统的 "deb http://..." 行，只有 Types: / URIs: 字段。只按老格式
-            # grep 会把一个完全正常的系统误报成「未检测到启用的软件仓库」。
-            local deb822
-            deb822=$(awk '
-                /^[[:space:]]*Types:/       { types=$0; next }
-                /^[[:space:]]*Enabled:[[:space:]]*[Nn][Oo]/ { types=""; next }
-                /^[[:space:]]*URIs:/        { if (types ~ /(^|[[:space:]])deb([[:space:]]|$)/) print $0 }
-                /^[[:space:]]*$/            { types="" }
-            ' /etc/apt/sources.list.d/*.sources 2>/dev/null || true)
-            [[ -n $deb822 ]] && out="${out}${out:+$'\n'}${deb822}" ;;
+            # 只读普通文件并整体加超时：sources.list.d 里若有 FIFO、指向设备或
+            # 网络挂载的符号链接，`grep -r` 会一直阻塞，向导看起来就像卡死在
+            # 「包管理器」这一行（后面那行「软件仓库」永远打不出来）。
+            local files=() list='' deb822=''
+            [[ -f /etc/apt/sources.list ]] && files+=(/etc/apt/sources.list)
+            # -H 只跟随命令行上的目录符号链接，-type f 排除 FIFO / 设备文件
+            list=$(_ws_tmo 6 find -H /etc/apt/sources.list.d -maxdepth 2 -type f 2>/dev/null || true)
+            while IFS= read -r f; do
+                [[ -n $f && -f $f ]] && files+=("$f")
+            done <<< "$list"
+            if ((${#files[@]})); then
+                out=$(_ws_tmo 8 grep -hE '^[[:space:]]*deb(-src)?[[:space:]]' \
+                          "${files[@]}" 2>/dev/null || true)
+                # Debian 12 / Ubuntu 24.04 起默认用 deb822（*.sources），里面没有
+                # 传统的 "deb http://..." 行，只有 Types: / URIs: 字段。只按老格式
+                # grep 会把一个完全正常的系统误报成「未检测到启用的软件仓库」。
+                deb822=$(_ws_tmo 8 awk '
+                    /^[[:space:]]*Types:/       { types=$0; next }
+                    /^[[:space:]]*Enabled:[[:space:]]*[Nn][Oo]/ { types=""; next }
+                    /^[[:space:]]*URIs:/        { if (types ~ /(^|[[:space:]])deb([[:space:]]|$)/) print $0 }
+                    /^[[:space:]]*$/            { types="" }
+                ' "${files[@]}" 2>/dev/null || true)
+                [[ -n $deb822 ]] && out="${out}${out:+$'\n'}${deb822}"
+            fi ;;
     esac
     printf '%s' "$out"
 }
