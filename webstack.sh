@@ -6,12 +6,13 @@
 #   sudo bash webstack.sh                          # 交互式向导（推荐第一次用）
 #   sudo bash webstack.sh install --all --domain example.com --email a@b.com --https
 #   sudo bash webstack.sh install --with nginx,php,mariadb \
-#          --nginx-version 1.30.6 --php-version 8.4 --db-version 11.8 \
+#          --nginx-version 1.30.6 --php-version 8.4 --db-version 12.3 \
 #          --php-cache opcache,apcu,redis --php-ext curl,gd,zip,intl
 #   sudo bash webstack.sh vhost --domain example.com --php-version 8.4
 #   sudo bash webstack.sh https --domain example.com --email a@b.com
 #   sudo bash webstack.sh renew --domain example.com ; sudo bash webstack.sh status
 #   sudo bash webstack.sh uninstall --with all --dry-run     # 卸载预演（零变更）
+#   sudo bash webstack.sh uninstall --purge-all --dry-run    # 一键清空的预演
 #   sudo bash webstack.sh uninstall --with nginx,php         # 只拆组件，数据与站点目录保留
 # ---------------------------------------------------------------------------
 # 安全约定（重复执行时）：
@@ -130,9 +131,9 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + 站�
   --with, --components LIST   组件组合：nginx,php,mariadb,mysql（也可写 php8.4）
                               例：nginx,php,mariadb / nginx / php,mysql
   --nginx-version VER         Nginx 版本，默认取 versions.conf
-  --php-version VER           PHP 版本，如 8.4 / 8.5 / 8.3
+  --php-version VER           PHP 版本，如 8.4 / 8.5 / 8.3（补丁号自动忽略）
   --db TYPE                   mariadb | mysql | none
-  --db-version VER            数据库分支版本，如 11.8 / 8.4
+  --db-version VER            数据库分支版本，如 12.3 / 11.8 / 8.4（补丁号自动忽略）
   --db-root-password PASS     安装时设置 root@localhost 密码；传 - 则交互式隐藏输入
                               要求 ≥8 位且含小写/大写/数字/特殊字符（MySQL 8.4 默认的
                               validate_password 策略，纯数字会被 ERROR 1819 拒绝）
@@ -176,6 +177,7 @@ HTTPS 选项:
   uninstall --with nginx,php,db,site,https,all,webstack
                      要卸载的范围。db 自动识别 MariaDB / MySQL；all = 全选；
                      webstack = 脚本自身的日志/备份/状态目录（一般放最后）
+                     `uninstall --all` 是 `--with all` 的别名
   --domain NAME      只卸这个站点（可逗号分隔多个）；站点对应的证书会一并移除，
                      否则 vhost 里引用的证书文件消失会导致 nginx -t 失败
   --purge-sites      连站点根目录一起删（含站点程序与上传文件，不可恢复）
@@ -183,6 +185,10 @@ HTTPS 选项:
   --keep-packages    只停服务、删托管配置，不卸载软件包
   --purge-acme       连 acme.sh 本体与全部账户/续期配置一起删
   --purge-backup     连脚本日志目录与备份目录一起删（备份里有本次卸载前的配置）
+  --purge-all        一键清除本脚本安装的全部内容：组件与软件包、托管配置、站点、
+                     证书、数据库数据、acme.sh、日志/备份/状态、源码缓存、数据库凭据；
+                     执行前会先还原被镜像加速改写的系统软件源
+                     （不可恢复；需现场输入 yes，-y 不足以跳过，要静默需再加 --force）
   安全约定：
     * 只删首行含 "Managed by webstack.sh" 的配置；没有标记的文件视为你的资产，保留并在清单里点名；
     * 站点目录 / 数据库数据 / 日志 / 备份 / 源码缓存 默认全部保留，需上面的开关显式要求；
@@ -241,6 +247,10 @@ HTTPS 选项:
 
   # 连数据一起清空（要求现场输入 yes）
   sudo bash webstack.sh uninstall --with all --purge-sites --purge-data
+
+  # 一键清空本脚本安装的全部内容（先 dry-run 看清单）
+  sudo bash webstack.sh uninstall --purge-all --dry-run
+  sudo bash webstack.sh uninstall --purge-all
 EOF
 }
 
@@ -279,9 +289,9 @@ while (($#)); do
                           ACTION=$1; shift ;;
         --with|--components) OPT[components]=${2:-}; shift 2 ;;
         --nginx-version)  OPT[nginx_version]=${2:-}; shift 2 ;;
-        --php-version)    OPT[php_version]=${2:-}; shift 2 ;;
+        --php-version)    OPT[php_version]=$(version_branch "${2:-}"); shift 2 ;;
         --db)             OPT[db]=${2:-}; shift 2 ;;
-        --db-version)     OPT[db_version]=${2:-}; shift 2 ;;
+        --db-version)     OPT[db_version]=$(version_branch "${2:-}"); shift 2 ;;
         --db-root-password) OPT[db_root_password]=${2:-}; OPT[db_pw_mode]=manual; shift 2 ;;
         --db-root-password-auto) OPT[db_pw_mode]=auto; unset 'OPT[db_root_password]'; shift ;;
         --allow-weak-db-password) DB_PW_ALLOW_WEAK=1; shift ;;
@@ -306,6 +316,7 @@ while (($#)); do
         --keep-packages)  OPT[keep_packages]=1; shift ;;
         --purge-acme)     OPT[purge_acme]=1; shift ;;
         --purge-backup)   OPT[purge_backup]=1; shift ;;
+        --purge-all)      OPT[purge_all]=1; shift ;;
         --*)              printf '未知选项：%s\n' "$1" >&2; usage; exit 2 ;;
         *)                printf '未知参数：%s\n' "$1" >&2; usage; exit 2 ;;
     esac
@@ -584,18 +595,24 @@ validate_install_relations() {
 show_plan() {
     local comps=$1 dbtype=${2:-} dbver=${3:-} net_label='国际 / 海外' db_label
     local site_label cert_label domain a nginx_label php_label
+    local want_db_type want_db_ver plan_php_branch
     case ${MIRROR_PROFILE:-off} in
         cn|china|on|yes|custom) net_label='国内' ;;
         auto)                   net_label='自动判断（安装时按上游延迟决定）' ;;
     esac
-    db_label="${dbtype:-$(opt db "$DB_DEFAULT")} ${dbver:-$(opt db_version)}"
+    want_db_type=${dbtype:-$(opt db "$DB_DEFAULT")}
+    want_db_ver=${dbver:-$(opt db_version)}
+    [[ -n $want_db_ver ]] || want_db_ver=$([[ $want_db_type == mysql ]] && printf '%s' "$MYSQL_VERSION_DEFAULT" || printf '%s' "$MARIADB_VERSION_DEFAULT")
+    want_db_ver=$(version_branch "$want_db_ver")
+    db_label="$want_db_type $want_db_ver"
     # 组件清单里没有数据库时，不要把默认版本显示成「将要安装」
-    if [[ ${dbtype:-$(opt db "$DB_DEFAULT")} == none ]] || \
+    if [[ $want_db_type == none ]] || \
        { ! list_contains "$comps" mysql && ! list_contains "$comps" mariadb && ! flag all; }; then
         db_label='不安装'
     fi
+    plan_php_branch=$(version_branch "$(opt php_version "$PHP_VERSION_DEFAULT")")
     nginx_label="$(opt nginx_version "$NGINX_VERSION_DEFAULT")（源码编译 → $NGINX_PREFIX）"
-    php_label="$(opt php_version "$PHP_VERSION_DEFAULT")  缓存=$(opt php_cache "$PHP_CACHE_DEFAULT")  扩展=$(opt php_ext "$PHP_EXT_DEFAULT")"
+    php_label="$plan_php_branch  缓存=$(opt php_cache "$PHP_CACHE_DEFAULT")  扩展=$(opt php_ext "$PHP_EXT_DEFAULT")"
     if ! list_contains "$comps" nginx && ! flag all; then
         if [[ -x $NGINX_BIN ]] || command -v nginx >/dev/null 2>&1; then
             nginx_label='不安装（沿用本机已有 Nginx）'
@@ -606,9 +623,37 @@ show_plan() {
     if ! list_contains "$comps" php && ! flag all; then
         if flag need_vhost && flag no_php; then
             php_label='不安装（站点按纯静态创建）'
+        elif [[ -n ${WS_ENV_PHP_FPM:-} ]]; then
+            php_label="不安装（沿用本机已有 PHP-FPM ${WS_ENV_PHP_FPM// /、}）"
         else
             php_label='不安装'
         fi
+    fi
+
+    # 处置动作：本机现状（阶段 0 采集）→ 这次会新装 / 跳过 / 升级 / 冲突
+    if list_contains "$comps" nginx || flag all; then
+        if [[ -n ${WS_ENV_NGINX_VER:-} ]]; then
+            if [[ $WS_ENV_NGINX_VER == "$(opt nginx_version "$NGINX_VERSION_DEFAULT")" ]]; then
+                nginx_label="$nginx_label  →  已装同版本（跳过编译，仅校验配置）"
+            else
+                nginx_label="$nginx_label  →  升级：本机已有 $WS_ENV_NGINX_VER"
+            fi
+        else
+            nginx_label="$nginx_label  →  新装"
+        fi
+    fi
+    if list_contains "$comps" php || flag all; then
+        if state_has "php-${plan_php_branch}"; then
+            php_label="$php_label  →  已就绪（重跑只补缓存 / 扩展）"
+        elif [[ ${WS_ENV_PHP_FPM:-} == *"$plan_php_branch"* ]]; then
+            php_label="$php_label  →  本机已有 $plan_php_branch FPM（补齐缓存 / 扩展并接管配置）"
+        else
+            php_label="$php_label  →  新装"
+        fi
+    fi
+    if [[ $db_label != '不安装' ]]; then
+        db_label="$db_label  →  $(db_plan_action "$want_db_type" "$want_db_ver" \
+            "${WS_ENV_DB_TYPE:-}" "${WS_ENV_DB_VER:-}" "${WS_ENV_DB_SERVER:-no}" "${WS_ENV_DB_CLIENT:-no}")"
     fi
 
     domain=$(opt domain)
@@ -682,7 +727,7 @@ plan_compute() {
         [[ -z $token ]] && continue
         case $token in
             php[0-9]*)
-                OPT[php_version]=${token#php}
+                OPT[php_version]=$(version_branch "${token#php}")
                 normalized="$normalized php" ;;
             nginx|php|mysql|mariadb|none)
                 normalized="$normalized $token" ;;
@@ -698,13 +743,15 @@ plan_compute() {
     db_password_apply_opt
 
     WS_PLAN_NGVER=$(opt nginx_version "$NGINX_VERSION_DEFAULT")
-    WS_PLAN_PHPVER=$(opt php_version "$PHP_VERSION_DEFAULT")
+    # 版本默认值可能来自自定义的 versions.conf，同样按分支号兜底
+    WS_PLAN_PHPVER=$(version_branch "$(opt php_version "$PHP_VERSION_DEFAULT")")
     WS_PLAN_DBTYPE=$(opt db "$DB_DEFAULT")
     WS_PLAN_DBVER=$(opt db_version)
     if [[ -z $WS_PLAN_DBVER ]]; then
         if [[ $WS_PLAN_DBTYPE == mysql ]]; then WS_PLAN_DBVER=$MYSQL_VERSION_DEFAULT
         else WS_PLAN_DBVER=$MARIADB_VERSION_DEFAULT; fi
     fi
+    WS_PLAN_DBVER=$(version_branch "$WS_PLAN_DBVER")
     return 0
 }
 
@@ -969,7 +1016,7 @@ case $ACTION in
     vhost)
         check_prerequisites
         [[ -n $(opt domain) ]] || die 'vhost 需要 --domain'
-        vhost_phpver=$(opt php_version "$PHP_VERSION_DEFAULT")
+        vhost_phpver=$(version_branch "$(opt php_version "$PHP_VERSION_DEFAULT")")
         vhost_no_php=0
         flag no_php && vhost_no_php=1
         vhost_add "$(opt domain)" "$(opt web_root "${WEB_ROOT_BASE}/$(opt domain)")" \
