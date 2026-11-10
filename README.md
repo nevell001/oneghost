@@ -36,7 +36,7 @@
 
 - Debian 11/12/13、Ubuntu 22.04/24.04；RHEL 8/9 及兼容发行版、Fedora
 - systemd（无 systemd 时自动续期改用 cron 兜底）
-- root 权限（`sudo bash webstack.sh ...`）：交互菜单与 `install` 动作在**最开始**就检查 root，非 root 会直接提示改用 sudo；`status` / `check` / `--list-versions` 等只读动作无需 root
+- root 权限（`sudo bash webstack.sh ...`）：脚本在**任何初始化输出之前**检查权限，普通用户运行安装/修改类动作会立即中止，只输出一行可直接复制的 `sudo bash ...` 命令，不创建日志/备份目录、不改动系统；`status` / `check` / `mirror --mirror-check` / `--list-versions` 等只读动作无需 root
 - **必须用 `bash` 执行，不要用 `sh`**：`sh webstack.sh` 会绕过 shebang，交给 `/bin/sh`（多数发行版是 dash），而脚本使用了 `[[ ]]`、数组、进程替换 `< <(...)` 等 bash 特性，会报 `syntax error near unexpected token '<'`。脚本已内置解释器守卫 —— 被 `sh` 调用时会自动用 `bash` 重新执行同一脚本与参数；若切换失败会打印明确原因。
 - bash 4+、curl、tar、openssl、gpg；能访问软件源与上游下载站（国内机器在交互第 1 步选「国内」，命令行用 `--mirror cn`）
 

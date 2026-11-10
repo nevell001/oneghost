@@ -52,6 +52,8 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + 站�
 
 用法: sudo bash webstack.sh [全局选项] <动作> [动作选项]
 注意: 必须用 bash 执行，不要用 sh；误用 sh 时脚本会自动切换到 bash。
+注意: 安装/修改类动作必须 root；普通用户运行时脚本立即中止并给出可直接复制的 sudo 命令
+      （status / check / mirror --mirror-check / --list-versions 等只读动作无需 root）。
 
 动作:
   (无参数|menu)   交互式菜单，逐项选择组件与版本
@@ -155,6 +157,7 @@ EOF
 # 参数解析
 # ---------------------------------------------------------------------------
 declare -A OPT=()
+declare -a WS_ARGV=("$@")   # 保留原始参数：权限不足时拼出可直接复制的 sudo 命令
 ACTION=""
 CONFIG_FILE="$WS_CONFIG_DIR/versions.conf"
 WANT_HELP=0
@@ -261,6 +264,39 @@ probe_latest() {
 (( WANT_LATEST )) && probe_latest
 
 # ---------------------------------------------------------------------------
+# 权限前置检查：必须早于 ws_init
+# ---------------------------------------------------------------------------
+# 先推断动作，使权限判断不依赖后续初始化（--help / --list-versions 已在上面退出）。
+if [[ -z $ACTION ]]; then
+    # 带了参数但没写动作 → 直接按 install 处理；完全无参数 → 交互菜单
+    if flag mirror_check || flag mirror_restore; then ACTION=mirror
+    elif flag components || flag all || flag domain; then ACTION=install
+    else ACTION=menu; fi
+fi
+
+# 普通用户直接中止：不创建日志/备份目录、不打印启动横幅，也不输出
+# 「排查日志 / 修复后可重复执行」这类在根本没开始安装时会误导排查方向的收尾话术。
+require_root_or_exit() {
+    (( EUID == 0 )) && return 0
+    case $ACTION in
+        status|check) return 0 ;;
+        mirror)
+            # mirror --mirror-check 是纯只读探测，允许普通用户执行
+            if flag mirror_check && ! flag mirror_restore && [[ -z $(opt mirror) ]]; then
+                return 0
+            fi ;;
+    esac
+    local cmd="sudo bash ${SCRIPT_DIR}/webstack.sh"
+    if (( ${#WS_ARGV[@]} )); then cmd="$cmd ${WS_ARGV[*]}"; fi
+    printf '%s\n' \
+        "[FAIL] 权限不足：当前是普通用户（uid=$EUID），动作 $ACTION 需要 root，脚本已中止，未对系统做任何变更。" \
+        "       请改用 root 运行：$cmd" \
+        '       只读动作无需 root：bash webstack.sh status | check | --list-versions' >&2
+    exit 1
+}
+require_root_or_exit
+
+# ---------------------------------------------------------------------------
 # 初始化
 # ---------------------------------------------------------------------------
 ws_init "$CONFIG_FILE"
@@ -276,13 +312,6 @@ else
 fi
 [[ -n $(opt mirror_provider) ]] && MIRROR_PROVIDER=$(opt mirror_provider)
 [[ -n $(opt mirror_os_repos) ]] && MIRROR_OS_REPOS=$(opt mirror_os_repos)
-
-if [[ -z $ACTION ]]; then
-    # 带了参数但没写动作 → 直接按 install 处理；完全无参数 → 交互菜单
-    if flag mirror_check || flag mirror_restore; then ACTION=mirror
-    elif flag components || flag all || flag domain; then ACTION=install
-    else ACTION=menu; fi
-fi
 
 # 加载功能模块（顶层仅定义函数，无副作用）
 for m in notify nginx php db vhost https; do
@@ -301,11 +330,9 @@ ask() {
     printf '%s' "${ans:-$default}"
 }
 
-# 安装类动作必须 root；放在交互之前，避免用户填完整套菜单才撞上权限错误。
-require_root_for_install() {
-    (( EUID == 0 )) || \
-        die "安装/修改配置需要 root：请改用 sudo bash $WS_ROOT/webstack.sh ...（status/check 等只读动作无需 root）"
-}
+# 二次保险：正常流程已在 ws_init 之前由 require_root_or_exit 拦下非 root；
+# 保留此处，防止将来新增调用路径绕过前置检查。
+require_root_for_install() { require_root_or_exit; }
 
 # 第 1 步：网络环境。镜像档位是全部下载/仓库的前提，不该混在组件清单里当「第 7 项」。
 # 命令行已显式指定档位时不重复提问，避免覆盖用户意图。
@@ -469,6 +496,9 @@ interactive_menu() {
 # 计划与执行
 # ---------------------------------------------------------------------------
 validate_choice() {
+    # 版本清单按空格分隔；显式固定 IFS，防止调用方的 local IFS=',' 沿动态作用域
+    # 传进来，把 "1.30.6 1.28.3 1.31.8" 当成一个词而误报「不在允许清单内」。
+    local IFS=$' \t\n'
     local label=$1 value=$2 list=$3
     [[ -z $value ]] && return 0
     list_contains "$list" "$value" || \
