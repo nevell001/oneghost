@@ -80,5 +80,37 @@ out=$(mirror_setup_os_repos 2>&1); rc=$?
 [[ $rc -eq 0 ]] && ok 'mirror_setup_os_repos 返回 0' || bad "退出码 $rc"
 has "$out" '不改写任何文件' '明确说明未改写'
 
+echo '== 6) --mirror-check 只列当前系统会用到的候选 =='
+MIRROR_URLS[nginx]='https://nginx.example/%FILE%'
+MIRROR_URLS[sury_base]='https://sury.example/'
+MIRROR_URLS[mariadb_apt]='https://maria.example/repo'
+MIRROR_URLS[mysql_key]=''
+MIRROR_URLS[remi_rpm]='https://remi.example/%PATH%'
+MIRROR_URLS[mariadb_yum]='https://maria.example/yum'
+MIRROR_URLS[mysql_yum]='https://mysql.example'
+MIRROR_OFFICIAL[nginx]='https://nginx.org/download/%FILE%'
+MIRROR_OFFICIAL[sury_base]='https://packages.sury.org/php/'
+MIRROR_OFFICIAL[mariadb_apt]='https://apt.mariadb.org/mariadb/repo'
+MIRROR_OFFICIAL[remi_rpm]='https://rpms.remirepo.net/%PATH%'
+MIRROR_OFFICIAL[mariadb_yum]='http://yum.mariadb.org'
+MIRROR_OFFICIAL[mysql_yum]='https://repo.mysql.com/yum'
+mirror_probe_url() { return 0; }
+
+OS_FAMILY=debian
+out=$(mirror_check 2>&1)
+has "$out" 'nginx' 'Debian：保留 nginx'
+has "$out" 'sury_base' 'Debian：保留 sury'
+has "$out" 'mariadb_apt' 'Debian：保留 MariaDB apt'
+grep -q 'remi_rpm' <<<"$out" && bad 'Debian：出现了 remi（yum 专用）' || ok 'Debian：不列 remi'
+grep -q 'mysql_yum' <<<"$out" && bad 'Debian：出现了 MySQL yum' || ok 'Debian：不列 MySQL yum'
+grep -q 'mysql_key' <<<"$out" && bad '空候选类型仍被列出' || ok '没有镜像候选的类型不列'
+
+OS_FAMILY=rhel
+out=$(mirror_check 2>&1)
+has "$out" 'remi_rpm' 'RHEL：保留 remi'
+has "$out" 'mysql_yum' 'RHEL：保留 MySQL yum'
+grep -q 'sury_base' <<<"$out" && bad 'RHEL：出现了 sury' || ok 'RHEL：不列 sury'
+grep -q 'mariadb_apt' <<<"$out" && bad 'RHEL：出现了 MariaDB apt' || ok 'RHEL：不列 MariaDB apt'
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

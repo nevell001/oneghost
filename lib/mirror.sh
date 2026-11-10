@@ -476,6 +476,24 @@ mirror_status() {
     printf '  恢复命令    : sudo bash webstack.sh mirror --restore\n'
 }
 
+# --mirror-check 只列当前系统真正会用到的候选：Debian 不探 remi/yum，
+# RHEL 不探 sury/apt；配置里没有镜像候选（只有官方直连）的类型也不列。
+mirror_key_applies() {
+    local key=$1
+    [[ -n ${MIRROR_URLS[$key]:-} ]] || return 1
+    case ${OS_FAMILY:-} in
+        debian)
+            case $key in
+                remi_rpm|remi_base|mariadb_yum|mysql_yum) return 1 ;;
+            esac ;;
+        rhel)
+            case $key in
+                sury_key|sury_base|mariadb_apt|mysql_apt|mysql_key) return 1 ;;
+            esac ;;
+    esac
+    return 0
+}
+
 mirror_check() {
     printf '\n===== 镜像候选探测（只读，不改任何配置）=====\n'
     printf '  当前档位: %s  探活超时: %ss\n' "$MIRROR_PROFILE" "$MIRROR_PROBE_TIMEOUT"
@@ -489,6 +507,7 @@ mirror_check() {
     )
     local key probe_tpl u purl state
     for key in $MIRROR_KEYS; do
+        mirror_key_applies "$key" || continue
         probe_tpl=${MIRROR_PROBE[$key]:-}
         while IFS= read -r u; do
             [[ -n $u ]] || continue
