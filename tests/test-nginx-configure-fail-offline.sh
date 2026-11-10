@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# ===========================================================================
+# 离线回归：Nginx ./configure / make 失败时必须回显真实报错
+# ---------------------------------------------------------------------------
+# 线上实跑（2026-11-10，Debian 13 arm64）只打印：
+#   [FAIL] Nginx ./configure 失败，详见 /var/log/webstack/... 末尾
+# 用户拿不到任何可操作信息（缺哪个库、编译器是否可用都看不到）。
+# 这里锁死：失败时终端必须出现日志末尾的真实输出与常见原因提示。
+# 用法：bash tests/test-nginx-configure-fail-offline.sh
+# ===========================================================================
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck disable=SC1091
+. "$ROOT/lib/common.sh"
+# shellcheck disable=SC1091
+. "$ROOT/lib/nginx.sh"
+
+PASS=0
+FAIL=0
+ok()  { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1"; }
+has()  { case $3 in *"$2"*) ok "$1" ;; *) bad "$1（未出现：$2）" ;; esac; }
+hasnt(){ case $3 in *"$2"*) bad "$1（不应出现：$2）" ;; *) ok "$1" ;; esac; }
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-ngx-cfg.XXXXXX")
+trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
+
+# 真实流程会先装 make；测试机（如 debian:slim）可能没有，用桩保证可复现
+STUB_BIN=$TMP/stub-bin
+mkdir -p "$STUB_BIN"
+printf '%s\n' '#!/bin/sh' 'echo "cc: fatal error: no input files" >&2' 'exit 1' > "$STUB_BIN/make"
+chmod +x "$STUB_BIN/make"
+PATH="$STUB_BIN:$PATH"
+
+DRY_RUN=0
+WS_TICKER_ON=0
+WS_QUIET=0
+WS_LOG=$TMP/webstack.log
+NGINX_PREFIX=$TMP/nginx
+NGINX_BIN=$NGINX_PREFIX/sbin/nginx
+NGINX_CONF=$TMP/etc/nginx.conf
+NGINX_LOG_DIR=$TMP/log/nginx
+NGINX_VHOST_DIR=$TMP/etc/conf.d
+NGINX_SNIPPET_DIR=$TMP/etc/snippets
+ACME_WEBROOT=$TMP/www/_acme
+SRC_CACHE_DIR=$TMP/src
+RUN_USER=www
+RUN_GROUP=www
+NGINX_MAKE_JOBS=1
+NGINX_EXTRA_CONFIGURE_OPTS=''
+NGINX_SHA256=''
+mkdir -p "$SRC_CACHE_DIR"
+
+nginx_create_user() { :; }
+mirror_download() { :; }
+
+make_tarball() {
+    local mode=$1 tarroot=$TMP/tar dir=$TMP/tar/nginx-1.28.3
+    rm -rf "$tarroot"
+    mkdir -p "$dir"
+    if [[ $mode == configure ]]; then
+        cat > "$dir/configure" <<'EOS'
+#!/bin/sh
+mkdir -p objs
+{
+    printf '%s\n' 'checking for PCRE2 library'
+    printf '%s\n' 'ld: cannot find -lpcre2-8'
+} > objs/autoconf.err
+echo "checking for C compiler ... not found"
+echo "./configure: error: C compiler cc is not found" >&2
+exit 1
+EOS
+    else
+        printf '%s\n' '#!/bin/sh' 'echo "configure ok"' 'exit 0' > "$dir/configure"
+        printf '%s\n' 'all:' '	@echo "cc: fatal error: no input files" >&2' '	@exit 1' \
+            > "$dir/Makefile"
+    fi
+    chmod +x "$dir/configure"
+    tar czf "$SRC_CACHE_DIR/nginx-1.28.3.tar.gz" -C "$tarroot" nginx-1.28.3
+}
+
+echo '== 1) configure 失败：回显真实报错 + 常见原因 =='
+make_tarball configure
+: >"$WS_LOG"
+out=$( (nginx_compile 1.28.3) 2>&1 ); rc=$?
+(( rc != 0 )) && ok '中止（非 0 退出）' || bad "应中止，实际退出码 $rc"
+has '标明 configure 失败' 'Nginx ./configure 失败（退出码 1）' "$out"
+has '回显真实报错' 'C compiler cc is not found' "$out"
+has '带「真实输出」标题' '真实输出（末尾' "$out"
+has '给出开发库建议' 'zlib1g-dev' "$out"
+has '给出 noexec 提示' 'noexec' "$out"
+hasnt '不再只说「详见日志」' '详见' "$out"
+has '回显 autoconf.err 里的链接报错' 'ld: cannot find -lpcre2-8' "$out"
+has '标明探测报错来源' 'objs/autoconf.err' "$out"
+has '完整输出仍写入日志' 'C compiler cc is not found' "$(cat "$WS_LOG" 2>/dev/null)"
+
+echo '== 2) make 失败：同样回显真实报错 =='
+make_tarball make
+: >"$WS_LOG"
+out=$( (nginx_compile 1.28.3) 2>&1 ); rc=$?
+(( rc != 0 )) && ok '中止（非 0 退出）' || bad "应中止，实际退出码 $rc"
+has '标明编译/安装失败' 'Nginx 编译/安装失败（退出码' "$out"
+has '回显 make 真实报错' 'no input files' "$out"
+has '仍给出常见原因' 'build-essential' "$out"
+
+echo '== 3) configure 丢失可执行位：用 sh 显式执行仍可运行 =='
+mkdir -p "$TMP/noexec/nginx-1.28.3"
+printf '%s\n' '#!/bin/sh' 'exit 0' > "$TMP/noexec/nginx-1.28.3/configure"
+chmod 0644 "$TMP/noexec/nginx-1.28.3/configure"
+if nginx_run_configure "$TMP/noexec/nginx-1.28.3" --prefix=/nonexistent >/dev/null 2>&1; then
+    ok '无执行位也能运行（不报 Permission denied）'
+else
+    bad '无执行位的 configure 执行失败'
+fi
+
+echo '== 4) 编译链接探测：头文件在但链接不到时必须判为不可用 =='
+STUB_CC=$TMP/ccbin
+mkdir -p "$STUB_CC"
+cat > "$STUB_CC/cc" <<'EOS'
+#!/bin/sh
+case " $* " in *' -lws_no_such_lib '*) echo 'ld: cannot find -lws_no_such_lib' >&2; exit 1 ;; esac
+exit 0
+EOS
+chmod +x "$STUB_CC/cc"
+OLD_PATH=$PATH
+CC=cc PATH="$STUB_CC:$PATH" dep_cc_probe 'int main(void){return 0;}' '-lws_no_such_lib'; rc=$?
+(( rc == 1 )) && ok '链接失败的库判为不可用' || bad "应返回 1，实为 $rc"
+has '保留编译器真实报错' 'cannot find -lws_no_such_lib' "${DEP_CC_PROBE_ERR:-}"
+CC=cc PATH="$STUB_CC:$PATH" dep_cc_probe 'int main(void){return 0;}'; rc=$?
+(( rc == 0 )) && ok '可编译的程序判为可用' || bad "应返回 0，实为 $rc"
+mkdir -p "$TMP/nocc"
+hash -r   # 清掉 command -v 的命令缓存，否则仍会命中之前的 cc
+CC=cc PATH="$TMP/nocc" dep_cc_probe 'int main(void){return 0;}'; rc=$?
+(( rc == 2 )) && ok '无编译器时返回 2（调用方退回看头文件）' || bad "应返回 2，实为 $rc"
+PATH=$OLD_PATH
+hash -r
+
+printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
+(( FAIL == 0 )) || exit 1

@@ -37,6 +37,44 @@ nginx_stage_support_files() {
     return 0
 }
 
+nginx_run_configure() {
+    local src=$1; shift
+    local cc=${CC:-}
+    # configure 默认调用 cc；有的系统只装了 gcc 没有 cc 别名，显式回落避免白跑一轮。
+    [[ -n $cc ]] || cc=$(command -v cc 2>/dev/null || command -v gcc 2>/dev/null || printf 'cc')
+    # 用 sh 显式执行：部分镜像/重打包 tarball 会丢可执行位，直接 ./configure
+    # 会以「Permission denied」瞬间失败；configure 本身兼容 POSIX sh。
+    ( cd "$src" && CC=$cc sh ./configure "$@" )
+}
+
+nginx_run_make() {
+    local src=$1 jobs=$2
+    ( cd "$src" && make -j"$jobs" && make install )
+}
+
+# 之前 configure/make 失败只打印「详见日志」，终端上看不到任何可操作信息。
+# 这里把日志末尾的真实报错回显出来，并给出三类最常见原因。
+nginx_compile_failure_hint() {
+    log_error '常见原因与处理：'
+    log_error '  1) C 编译器不可用 / 无法运行：检查 cc -v、gcc -v；Debian/Ubuntu 可装 build-essential'
+    log_error '  2) 缺少开发库：sudo apt-get install -y zlib1g-dev libssl-dev libpcre2-dev'
+    log_error '     RHEL 系：sudo dnf install -y zlib-devel openssl-devel pcre2-devel'
+    log_error '  3) 报错含「requires the PCRE library」：头文件在但链接不到 -lpcre2-8，多为 dev 包'
+    log_error '     不完整或装错架构：sudo apt-get install --reinstall -y libpcre2-dev'
+    log_error '  4) 源码缓存目录不可执行（noexec）：configure 的测试程序跑不起来；把 SRC_CACHE_DIR 换到可执行目录'
+}
+
+# configure 失败时终端只有「not found」，真正的答案在 objs/autoconf.err：
+# nginx 把每个探测程序的源码、编译命令和编译器/链接器报错都写在那里。
+nginx_show_autoconf_err() {
+    local f=$1/objs/autoconf.err
+    [[ -s $f ]] || return 0
+    log_error "configure 探测程序的真实报错（${f} 末尾）："
+    while IFS= read -r line; do
+        log_error "  $line"
+    done < <(tail -n 40 "$f")
+}
+
 nginx_compile() {
     local ver=$1 tarball src jobs etc
     tarball="$SRC_CACHE_DIR/nginx-${ver}.tar.gz"
@@ -69,10 +107,11 @@ nginx_compile() {
              "$(dirname "$NGINX_CONF")" "$ACME_WEBROOT"
 
     jobs=${NGINX_MAKE_JOBS:-$(nproc 2>/dev/null || printf 1)}
-    log_info "开始编译（make -j${jobs}），日志见 $WS_LOG"
+    log_info "开始编译（configure → make -j${jobs} → make install），日志见 $WS_LOG"
+    local rc=0
     # --with-pcre-jit / --with-http_v2_module 依赖系统 PCRE2/OpenSSL，已在 ensure_base_deps 安装
-    (
-        cd "$src" && ./configure \
+    WS_CMD_LABEL="Nginx ./configure" WS_CMD_TAIL_LINES=20 \
+        _ws_run_capture nginx_run_configure "$src" \
             --prefix="$NGINX_PREFIX" \
             --sbin-path="$NGINX_BIN" \
             --conf-path="$NGINX_PREFIX/conf/nginx.conf" \
@@ -93,11 +132,24 @@ nginx_compile() {
             --with-stream_ssl_module \
             --with-stream_realip_module \
             --with-threads --with-file-aio --with-pcre-jit --with-compat \
-            $NGINX_EXTRA_CONFIGURE_OPTS
-    ) >>"$WS_LOG" 2>&1 || die "Nginx ./configure 失败，详见 $WS_LOG 末尾"
+            $NGINX_EXTRA_CONFIGURE_OPTS || rc=$?
+    if (( rc != 0 )); then
+        log_error "Nginx ./configure 失败（退出码 $rc）"
+        ws_show_cmd_tail
+        nginx_show_autoconf_err "$src"
+        nginx_compile_failure_hint
+        die "Nginx ./configure 失败：按上面的真实报错处理后重跑（完成后可直接复跑同一命令）"
+    fi
 
-    ( cd "$src" && make -j"$jobs" && make install ) >>"$WS_LOG" 2>&1 \
-        || die "Nginx 编译/安装失败，详见 $WS_LOG 末尾"
+    rc=0
+    WS_CMD_LABEL="Nginx make -j${jobs} && make install" WS_CMD_TAIL_LINES=20 \
+        _ws_run_capture nginx_run_make "$src" "$jobs" || rc=$?
+    if (( rc != 0 )); then
+        log_error "Nginx 编译/安装失败（退出码 $rc）"
+        ws_show_cmd_tail
+        nginx_compile_failure_hint
+        die "Nginx 编译/安装失败：按上面的真实报错处理后重跑（已下载的源码包会复用）"
+    fi
 
     # 源码自带的 mime.types / fastcgi 参数文件复制进主配置目录（已存在则保留原文件）
     etc=$(dirname "$NGINX_CONF")
@@ -244,6 +296,13 @@ nginx_diagnose_start_failure() {
 nginx_install() {
     local ver=$1 cur key mark
     progress_step "组件：Nginx $ver（源码编译）"
+    # dry-run 只描述动作：源码包并不存在，继续往下会触发「源码包损坏」的误报，
+    # nginx_configure 还会预先建目录（预演不该产生任何副作用）。
+    if [[ $DRY_RUN -eq 1 ]]; then
+        log_info "[dry-run] 将编译安装 Nginx $ver（前缀 $NGINX_PREFIX）"
+        log_info "[dry-run] 将生成主配置 / systemd 单元 / 日志轮转，并跳过 nginx -t 与服务启动"
+        return 0
+    fi
     cur=$(nginx_version_installed || true)
     key="nginx-${ver}"
 

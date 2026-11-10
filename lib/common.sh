@@ -306,14 +306,15 @@ _ws_run_capture() {
     fi
     # 命令始终在前台跑（stdin、信号、Ctrl-C 行为与之前一致），
     # 只是旁边挂一个只负责刷心跳的子 shell，避免长时间静默让用户以为卡死。
-    label=$*
+    # 调用方可设 WS_CMD_LABEL 给心跳一个短标签（默认拼接完整命令）。
+    label=${WS_CMD_LABEL:-$*}
     _ws_ticker_start "$label" || true
     "$@" >"$tmp" 2>&1
     rc=$?
     _ws_ticker_stop
     [[ -n ${WS_LOG:-} ]] && cat "$tmp" >>"$WS_LOG" 2>/dev/null
     if (( rc != 0 )); then
-        WS_CMD_TAIL=$(tail -n 12 -- "$tmp" 2>/dev/null || printf '')
+        WS_CMD_TAIL=$(tail -n "${WS_CMD_TAIL_LINES:-12}" -- "$tmp" 2>/dev/null || printf '')
     fi
     rm -f -- "$tmp" 2>/dev/null || true
     return $rc
@@ -496,10 +497,73 @@ pkg_candidates() {
     esac
 }
 
+# 头文件在 ≠ 能编译链接：dpkg/rpm 说「已安装」、/usr/include 下也有头文件，
+# 但 .so 缺失或装成了别的架构时，nginx ./configure 的探测程序照样失败，
+# 报错还只有一句「the HTTP rewrite module requires the PCRE library」。
+# 这里按 configure 的方式真编译链接一次，结论才和它一致。
+# 返回：0=通过；1=失败（DEP_CC_PROBE_ERR 保留编译器输出）；2=没有可用的 C 编译器
+DEP_CC_PROBE_ERR=''
+dep_cc_probe() {
+    local code=$1 libs=${2:-} cc=${CC:-} out
+    # CC 可能被设成一个并不存在的名字：能用才用，否则回落到 cc/gcc
+    if [[ -n $cc ]] && command -v "$cc" >/dev/null 2>&1; then
+        :
+    else
+        cc=$(command -v cc 2>/dev/null || command -v gcc 2>/dev/null) || return 2
+    fi
+    out=$(printf '%s\n' "$code" | "$cc" -x c - -o /dev/null $libs 2>&1) || {
+        DEP_CC_PROBE_ERR=$out
+        return 1
+    }
+    DEP_CC_PROBE_ERR=''
+    return 0
+}
+
+# 编译期库的判定：头文件 + 链接探测。没有编译器时退回只看头文件
+# （gcc 属 req 依赖，稍后一定会装，届时 post-check 会再探测一次）。
+dep_lib_ok() {
+    local logical=$1 rc
+    case $logical in
+        pcre-devel)
+            dep_cc_probe '#define PCRE2_CODE_UNIT_WIDTH 8
+#include <pcre2.h>
+int main(void){pcre2_code *re = pcre2_compile(0, 0, 0, 0, 0, 0); return re == 0;}' '-lpcre2-8'
+            rc=$?
+            (( rc == 0 )) && return 0
+            (( rc == 2 )) && return 2
+            # 老系统可能只有 PCRE1
+            dep_cc_probe '#include <pcre.h>
+int main(void){pcre *re = pcre_compile(0, 0, 0, 0, 0); return re == 0;}' '-lpcre'
+            rc=$?
+            (( rc == 0 )) && return 0
+            (( rc == 2 )) && return 2
+            return 1 ;;
+        zlib-devel)
+            dep_cc_probe '#include <zlib.h>
+int main(void){return zlibVersion() == 0;}' '-lz'
+            rc=$?
+            (( rc == 0 )) && return 0
+            (( rc == 2 )) && return 2
+            return 1 ;;
+        ssl-devel)
+            dep_cc_probe '#include <openssl/ssl.h>
+int main(void){SSL_library_init(); return 0;}' '-lssl -lcrypto'
+            rc=$?
+            (( rc == 0 )) && return 0
+            (( rc == 2 )) && return 2
+            return 1 ;;
+        *) return 1 ;;
+    esac
+}
+
 # 逻辑依赖是否已满足：先看包（含虚拟提供），再看可执行文件/头文件
 dep_satisfied() {
     local logical=$1 cand
     local IFS=$' \t\n'
+    # 编译期库不能只信包管理器状态（见 dep_lib_ok），否则会在 configure 才炸
+    case $logical in
+        pcre-devel|zlib-devel|ssl-devel) dep_lib_ok "$logical"; return $? ;;
+    esac
     for cand in $(pkg_candidates "$logical"); do
         pkg_installed "$cand" && return 0
     done
@@ -509,9 +573,6 @@ dep_satisfied() {
         pkgconfig)  command -v pkg-config >/dev/null 2>&1 ;;
         cron)       command -v crond >/dev/null 2>&1 || command -v cron >/dev/null 2>&1 ;;
         gnupg|gnupg2) command -v gpg >/dev/null 2>&1 ;;
-        pcre-devel) [[ -f /usr/include/pcre2.h || -f /usr/include/pcre.h ]] ;;
-        zlib-devel) [[ -f /usr/include/zlib.h ]] ;;
-        ssl-devel)  [[ -f /usr/include/openssl/ssl.h ]] ;;
         *) return 1 ;;
     esac
 }
@@ -683,18 +744,26 @@ ensure_base_deps() {
     # 最后用「命令是否存在」复核一遍：包装上了但二进制没落到 PATH 的情况也拦一下
     local c
     for c in curl tar make gcc; do need_cmd "$c"; done
-    # 编译 Nginx 需要头文件；缺了会在 ./configure 阶段才报错，这里提前给出确切修法
+    # 编译 Nginx 需要「头文件 + 可链接的库」。只查头文件会漏掉 dev 包不完整 /
+    # 装错架构的情况，最后在 ./configure 里以「requires the PCRE library」收场。
     if (( need_build == 1 )) && [[ $DRY_RUN -eq 0 ]]; then
-        local hdr_bad=''
-        [[ -f /usr/include/zlib.h ]] || hdr_bad="$hdr_bad zlib"
-        [[ -f /usr/include/openssl/ssl.h ]] || hdr_bad="$hdr_bad openssl"
-        { [[ -f /usr/include/pcre2.h || -f /usr/include/pcre.h ]]; } || hdr_bad="$hdr_bad pcre"
-        if [[ -n $hdr_bad ]]; then
-            log_warn "缺少编译头文件（${hdr_bad# }）：Nginx ./configure 会失败"
+        local lib_bad='' line cc_err=''
+        dep_satisfied pcre-devel || lib_bad="$lib_bad pcre2"
+        dep_satisfied zlib-devel || lib_bad="$lib_bad zlib"
+        dep_satisfied ssl-devel  || lib_bad="$lib_bad openssl"
+        if [[ -n $lib_bad ]]; then
+            log_error "Nginx 编译依赖不可用（${lib_bad# }）：依赖包可能已装，但编译链接测试没通过"
+            cc_err=${DEP_CC_PROBE_ERR:-}
+            if [[ -n $cc_err ]]; then
+                while IFS= read -r line; do
+                    [[ -n $line ]] && log_error "  编译器输出：$line"
+                done < <(printf '%s\n' "$cc_err" | tail -n 5)
+            fi
             case ${PKG_MGR:-} in
-                apt) log_warn "  建议手工安装：sudo apt-get install -y zlib1g-dev libssl-dev libpcre2-dev" ;;
-                *)   log_warn "  建议手工安装：sudo ${PKG_MGR:-dnf} install -y zlib-devel openssl-devel pcre2-devel" ;;
+                apt) log_error '  处理：sudo apt-get install --reinstall -y libpcre2-dev zlib1g-dev libssl-dev' ;;
+                *)   log_error "  处理：sudo ${PKG_MGR:-dnf} reinstall -y pcre2-devel zlib-devel openssl-devel" ;;
             esac
+            die "缺少 Nginx 编译依赖（${lib_bad# }），已在 ./configure 之前中止；按上面提示修复后重跑"
         fi
     fi
 }

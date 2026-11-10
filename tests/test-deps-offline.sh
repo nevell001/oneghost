@@ -58,6 +58,11 @@ dnf() {
 # shellcheck disable=SC1091
 . "$WS_LIB"
 WS_LOG=$(mktemp "${TMPDIR:-/tmp}/ws-test-log.XXXXXX")   # common.sh 顶部会重置它
+# common.sh 还会把 PKG_MGR / OS_FAMILY 重置为空。桩模拟的是 RHEL，这两个值
+# 必须在 source 之后再指定；否则测试机若是 Debian，ensure_os 会走 apt 分支，
+# 断言结果取决于宿主发行版。
+PKG_MGR=dnf
+OS_FAMILY=rhel
 
 # 末尾的 need_cmd 复核要求这些二进制存在；开发机可能没有，用桩顶上
 STUB_BIN=$(mktemp -d "${TMPDIR:-/tmp}/ws-test-bin.XXXXXX")
