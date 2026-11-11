@@ -55,7 +55,7 @@ php_ext_pkg() {
         debian)
             case $ext in
                 mysql|mysqlnd) printf 'php%s-mysql' "$ver" ;;
-                fileinfo|core|common) printf '' ;;
+                fileinfo|core|common|pcntl) printf '' ;;
                 *) printf 'php%s-%s' "$ver" "$ext" ;;
             esac ;;
         *)
@@ -183,6 +183,54 @@ php_repo_setup() {
     esac
 }
 
+# Debian 上 /usr/sbin/phpenmod 需要 /usr/lib/php/php-helper（由 php-common 提供）。
+# 之前卸载/中断可能留下“php-common 已登记安装但 helper 文件缺失”的半损坏状态，
+# 后续 php8.4-igbinary 等 postinst 调 phpenmod 时就会报
+#   .: cannot open /usr/lib/php/php-helper: No such file
+# 这里在装 PHP 前做一次最小修复（只修 php-common，不动用户其他包）。
+php_fix_php_common() {
+    [[ ${OS_FAMILY:-debian} == debian ]] || return 0
+    pkg_installed php-common 2>/dev/null && [[ -f /usr/lib/php/php-helper ]] && return 0
+    log_warn '检测到 php-common 不完整（缺少 /usr/lib/php/php-helper）：先修复再装 PHP'
+    [[ ${PKG_MGR:-} == apt ]] && apt_update_once
+    if pkg_installed php-common 2>/dev/null; then
+        _ws_run_capture env DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall php-common \
+            || log_warn 'php-common 重装失败，继续尝试 dpkg 配置'
+    else
+        _ws_run_capture pkg_install_raw php-common || log_warn 'php-common 安装失败'
+    fi
+    if [[ ! -f /usr/lib/php/php-helper ]]; then
+        _ws_run_capture env DEBIAN_FRONTEND=noninteractive dpkg --configure -a \
+            || log_warn 'dpkg --configure -a 未完全成功（可稍后手工处理）'
+    fi
+    [[ -f /usr/lib/php/php-helper ]] && log_info 'php-common 修复完成' \
+        || log_warn 'php-common 仍缺失 php-helper；PHP 扩展 postinst 可能继续失败'
+    return 0
+}
+
+# 缓存 / 扩展属于“增强项”：核心 PHP（cli/fpm/common/mysql）装好后，即使某个
+# 扩展 postinst 失败，也不该把整个 LNMP 安装中止；这里改为告警并让重跑补齐。
+php_install_soft() {
+    local -a pkgs=("$@")
+    ((${#pkgs[@]})) || return 0
+    [[ ${DRY_RUN:-0} -eq 1 ]] && { log_info "[dry-run] 将安装 PHP 缓存/扩展：${pkgs[*]}"; return 0; }
+    [[ ${PKG_MGR:-} == apt ]] && apt_update_once
+    local rc=0 n
+    WS_LIVE_KIND=pkgs
+    _ws_apt_prepare "${pkgs[@]}"
+    n=${WS_LIVE_TOTAL:-0}
+    (( n > 0 )) || n=${#pkgs[@]}
+    WS_LIVE_LABEL="安装 $n 个 PHP 扩展包"
+    _ws_run_capture pkg_install_raw "${pkgs[@]}" || rc=$?
+    if (( rc != 0 )); then
+        log_warn "PHP 缓存/扩展安装失败（退出码 $rc）：${pkgs[*]}"
+        ws_show_cmd_tail
+        log_warn '核心 PHP 已可用；修好上面的报错后重跑 install 会自动补齐扩展'
+        return 1
+    fi
+    return 0
+}
+
 php_install() {
     local ver=$1 cache_list=${2:-} ext_list=${3:-}
     progress_step "组件：PHP ${ver}（FPM + 缓存 + 扩展）"
@@ -200,6 +248,7 @@ php_install() {
         # 否则「已装 → 整段跳过」会让扩展永远装不上。
         local c e pkg oldpkgs merged=() x
         local -a addpkgs=() cache_items=() ext_items=()
+        php_fix_php_common
         IFS=',' read -r -a cache_items <<< "$cache_list"
         IFS=',' read -r -a ext_items <<< "$ext_list"
         for c in "${cache_items[@]}"; do
@@ -218,7 +267,7 @@ php_install() {
         done
         if ((${#addpkgs[@]})); then
             log_info "补齐 PHP ${ver} 缓存 / 扩展：${addpkgs[*]}"
-            pkg_install "${addpkgs[@]}"
+            php_install_soft "${addpkgs[@]}" || true
             oldpkgs=$(state_get "php-${ver}-pkgs" 2>/dev/null || printf '')
             for x in $oldpkgs "${addpkgs[@]}"; do
                 list_contains "${merged[*]-}" "$x" || merged+=("$x")
@@ -229,14 +278,16 @@ php_install() {
         fi
     else
         php_repo_setup "$ver"
-        local pkgs=() mandatory=() p
+        php_fix_php_common
+        local mandatory=() p
+        local -a core_pkgs=() extra_pkgs=()
         case ${OS_FAMILY:-debian} in
             debian) mandatory=("php${ver}-cli" "php${ver}-fpm" "php${ver}-common" "php${ver}-mysql") ;;
             *)      mandatory=(php-cli php-fpm php-common php-mysqlnd) ;;
         esac
         for p in "${mandatory[@]}"; do
             pkg_available "$p" || die "仓库中找不到核心包 $p：请确认 PHP ${ver} 在当前发行版可用（--list-versions 查看推荐版本）"
-            pkgs+=("$p")
+            core_pkgs+=("$p")
         done
 
         local c e pkg
@@ -245,14 +296,14 @@ php_install() {
             c=$(printf '%s' "$c" | tr -d '[:space:]'); [[ -z $c ]] && continue
             pkg=$(php_cache_pkg "$ver" "$c")
             [[ -z $pkg ]] && { log_warn "未知缓存组件：$c（跳过）"; continue; }
-            pkg_available "$pkg" && pkgs+=("$pkg") \
+            pkg_available "$pkg" && extra_pkgs+=("$pkg") \
                 || log_warn "仓库无 $pkg，跳过缓存组件 $c（可稍后用 pecl 安装）"
         done
         for e in $ext_list; do
             e=$(printf '%s' "$e" | tr -d '[:space:]'); [[ -z $e ]] && continue
             pkg=$(php_ext_pkg "$ver" "$e")
             [[ -z $pkg ]] && continue
-            pkg_available "$pkg" && pkgs+=("$pkg") \
+            pkg_available "$pkg" && extra_pkgs+=("$pkg") \
                 || log_warn "仓库无 $pkg，跳过扩展 $e"
         done
         # 必须恢复 IFS：local IFS=',' 会一路传给被调用函数，
@@ -260,15 +311,27 @@ php_install() {
         # 2) state_set "php-<ver>-pkgs" "${uniq[*]}" 会被写成逗号分隔，
         #    卸载时整串当成一个包名 → 「软件包未安装，跳过」。线上真实踩过。
         IFS=$' \t\n'
-        # 去重
-        local uniq=() x
-        for x in "${pkgs[@]}"; do list_contains "${uniq[*]-}" "$x" || uniq+=("$x"); done
-        log_info "将安装 ${#uniq[@]} 个 PHP 包：${uniq[*]}"
-        pkg_install "${uniq[@]}"
-        # 记下到底装了哪些包：卸载时按这份清单精确反装，不靠猜包名规则
-        state_set "php-${ver}-pkgs" "${uniq[*]}"
-        php_fpm_present "$ver" || die "安装后仍未找到 PHP ${ver} FPM 配置目录，请检查 $WS_LOG"
+        # 核心包先装：cli/fpm/common/mysql 是 PHP 能启动的最低要求。
+        log_info "将安装 ${#core_pkgs[@]} 个 PHP 核心包：${core_pkgs[*]}"
+        pkg_install "${core_pkgs[@]}"
+        php_fpm_present "$ver" || die "安装核心包后仍未找到 PHP ${ver} FPM 配置目录，请检查 $WS_LOG"
         state_set "$key" "$ver"
+
+        # 缓存/扩展单独一批：失败只告警，不让核心 PHP 和已装 Nginx 一起中止。
+        local -a uniq=() x
+        for x in "${extra_pkgs[@]}"; do list_contains "${uniq[*]-}" "$x" || uniq+=("$x"); done
+        if ((${#uniq[@]})); then
+            log_info "将安装 ${#uniq[@]} 个 PHP 缓存/扩展包：${uniq[*]}"
+            php_install_soft "${uniq[@]}" || true
+        fi
+        # 记下实际装上的包：核心 + 成功配置的扩展；卸载时按这份清单精确反装
+        local -a installed=()
+        for x in "${core_pkgs[@]}" "${uniq[@]}"; do
+            if pkg_installed "$x"; then
+                list_contains "${installed[*]-}" "$x" || installed+=("$x")
+            fi
+        done
+        state_set "php-${ver}-pkgs" "${installed[*]}"
     fi
 
     php_configure "$ver" "$cache_list"
