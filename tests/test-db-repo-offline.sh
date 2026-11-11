@@ -218,6 +218,27 @@ REPO
 db_rewrite_mariadb_yum_repo "$MARIA_YUM" 'https://mirrors.ustc.edu.cn/mariadb/yum'
 has '旧 yum.mariadb.org 也改写' 'https://mirrors.ustc.edu.cn/mariadb/yum/12.3/rhel/10/aarch64' "$(cat "$MARIA_YUM")"
 
+# --- 国内镜像直接提供 MariaDB Debian 仓库：绕开 dlm.mariadb.com ---
+OS_FAMILY=debian
+OS_CODENAME=trixie
+DB_REPO_APT_DIR=$TMP/apt-maria
+DB_MARIADB_KEYRING=$TMP/mariadb.gpg
+printf 'dummy-key\n' >"$DB_MARIADB_KEYRING"
+mkdir -p "$DB_REPO_APT_DIR"
+mirror_enabled() { return 0; }
+mirror_pick() { printf 'https://mirrors.ustc.edu.cn/mariadb/repo'; }
+dpkg() { printf 'arm64\n'; }
+curl() { return 0; }
+apt_update_once() { :; }
+pkg_available() { [[ $1 == mariadb-server ]]; }
+state_set() { :; }
+db_mariadb_setup_from_mirror 12.3 && ok 'MariaDB 12.3 走国内镜像 APT 源' || bad '镜像 APT 源失败'
+has '镜像源使用 trixie/arm64 包路径' 'https://mirrors.ustc.edu.cn/mariadb/repo/12.3/debian trixie main' "$(cat "$DB_REPO_APT_DIR/mariadb.list")"
+if grep -qF 'dlm.mariadb.com' "$DB_REPO_APT_DIR/mariadb.list"; then bad '仍写入 dlm 域名'; else ok '镜像源不含 dlm 域名'; fi
+curl() { return 1; }
+db_mariadb_setup_from_mirror 12.3 && bad '镜像不可达仍返回成功' || ok '镜像不可达回落到官方 setup'
+unset -f mirror_enabled mirror_pick dpkg curl gpg apt_update_once pkg_available state_set
+
 # --- Debian arm64：MySQL 官方 apt 无 arm64 包，应在阶段 2 提前拦住 ---
 OS_FAMILY=debian
 OS_ID=debian

@@ -412,6 +412,60 @@ db_mysql_apt_repo_line() {
     printf 'deb [signed-by=%s] %s %s mysql-%s-lts\n' "$keyring" "$base" "$codename" "$ver"
 }
 
+# 国内镜像站直接提供 MariaDB 的 Debian 仓库（比 mariadb_repo_setup 更快，
+# 也绕开 dlm.mariadb.com 在国内可能解析失败的问题）。返回 0 表示已配置好。
+db_mariadb_setup_from_mirror() {
+    local ver=$1 base codename arch keyring keytmp src tmp url rc=0
+    [[ ${OS_FAMILY:-debian} == debian ]] || return 1
+    mirror_enabled || return 1
+    base=$(mirror_pick mariadb_apt 2>/dev/null) || return 1
+    [[ -n $base && $base != *apt.mariadb.org* ]] || return 1
+    codename=${OS_CODENAME:-}
+    [[ -n $codename ]] || return 1
+    arch=$(dpkg --print-architecture 2>/dev/null || printf '')
+    [[ -n $arch ]] || return 1
+    url="${base%/}/${ver}/debian/dists/${codename}/main/binary-${arch}/Packages.gz"
+    if ! curl -fsI --connect-timeout 5 --max-time 12 "$url" >/dev/null 2>&1; then
+        log_debug "国内 MariaDB 镜像没有 ${ver}/${codename}/${arch}：$url"
+        return 1
+    fi
+    keyring=${DB_MARIADB_KEYRING:-/usr/share/keyrings/mariadb-webstack.gpg}
+    if [[ ! -f $keyring ]]; then
+        keytmp=$(mktemp)
+        # 先试 downloads（国内通常可达），再试 mariadb.org
+        for url in 'https://downloads.mariadb.com/MariaDB/mariadb_release_signing_key.asc' \
+                   'https://mariadb.org/mariadb_release_signing_key.asc'; do
+            if curl -fsSL --connect-timeout 8 --max-time 30 "$url" -o "$keytmp" 2>/dev/null && [[ -s $keytmp ]]; then
+                break
+            fi
+        done
+        if [[ ! -s $keytmp ]] || ! gpg --dearmor -o "$keyring" "$keytmp" >>"$WS_LOG" 2>&1; then
+            rm -f "$keytmp" "$keyring" 2>/dev/null || true
+            log_warn 'MariaDB 国内镜像可用，但签名公钥下载失败；回落到官方 repo_setup'
+            return 1
+        fi
+        rm -f "$keytmp"
+        chmod 644 "$keyring" 2>/dev/null || true
+        state_set db-mariadb-keyring "$keyring" 2>/dev/null || true
+    fi
+    src="${DB_REPO_APT_DIR:-/etc/apt/sources.list.d}/mariadb.list"
+    tmp=$(mktemp)
+    printf '# Managed by webstack.sh — DO NOT EDIT\ndeb [signed-by=%s] %s/%s/debian %s main\n' \
+        "$keyring" "${base%/}" "$ver" "$codename" > "$tmp"
+    safe_install "$tmp" "$src" 0644
+    rm -f "$tmp"
+    DB_REPO_FILE=$src
+    DB_REPO_SOURCE=$base
+    APT_UPDATED=0
+    apt_update_once force
+    if ! pkg_available mariadb-server; then
+        log_warn "MariaDB 镜像源已写入，但 apt 索引里仍找不到 mariadb-server（${base}/${ver}/${codename}）"
+        return 1
+    fi
+    log_info "MariaDB ${ver} 使用国内镜像 APT 源：${base}/${ver}/debian ${codename} main（arm64 可用）"
+    return 0
+}
+
 db_repo_setup() {
     local type=$1 ver=$2 tmp repo_file setup_script key_tmp keyring
     local mysql_base mysql_yum mirror_apt mirror_yum mark f
@@ -419,7 +473,8 @@ db_repo_setup() {
     case $type in
         mariadb)
             # 官方仓库配置脚本：下载到本地再执行（不管道直跑远端脚本），便于审计与重试
-            if [[ -f /etc/apt/sources.list.d/mariadb.list || -f /etc/yum.repos.d/mariadb.repo ]]; then
+            if [[ -f /etc/apt/sources.list.d/mariadb.list || -f /etc/apt/sources.list.d/mariadb.sources \
+                  || -f /etc/yum.repos.d/mariadb.repo ]]; then
                 log_info '检测到已有 MariaDB 仓库配置，跳过配置（不覆盖用户源）'
                 # 上次运行可能留下指向官方 dlm/yum.mariadb.org 的源；国内档位下补一次
                 # 纯域名改写（只动官方域名，用户自建源不会命中），否则重跑仍会卡在官方源。
@@ -441,6 +496,11 @@ db_repo_setup() {
                     mirror_verify_repos "$_mark" || \
                         log_warn 'MariaDB 镜像源刷新失败，已还原官方仓库前缀（不影响后续安装）'
                 fi
+                return 0
+            fi
+            # 优先用国内镜像的 Debian 仓库直接写源：12.3 在 USTC/TUNA/阿里/华为
+            # 都有 trixie/arm64 包，且不需要 dlm.mariadb.com 解析成功。
+            if db_mariadb_setup_from_mirror "$ver"; then
                 return 0
             fi
             setup_script="$SRC_CACHE_DIR/mariadb_repo_setup"
