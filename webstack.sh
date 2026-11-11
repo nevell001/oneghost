@@ -151,7 +151,7 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   --node-version VER          Node.js LTS 主版本，如 26 / 24 / 22（不含 EOL 的 20）
   --jdk-version VER           JDK LTS 主版本，如 25 / 21 / 17（Adoptium Temurin）
   --maven-version VER         Maven 版本，如 3.9.16 / 3.9.11 / 3.9.10 / 3.9.9
-  --redis-version VER         Redis 版本；目前固定 auto（发行版仓库，随系统安全更新）
+  --redis-version VER         Redis 版本：auto（发行版仓库）/ 8（源码 8.10.3）/ 7（源码 7.4.12）
   --db TYPE                   mariadb | mysql | none
   --db-version VER            数据库分支版本，如 12.3 / 11.8 / 8.4（补丁号自动忽略）
   --db-root-password PASS     安装时设置 root@localhost 密码；传 - 则交互式隐藏输入
@@ -454,7 +454,7 @@ list_versions() {
     printf '%-10s %-12s %s\n' 'Node.js' "${NODE_VERSION_DEFAULT:-}"    "${NODE_VERSION_CHOICES:-}"
     printf '%-10s %-12s %s\n' 'JDK'     "${JDK_VERSION_DEFAULT:-}"     "${JDK_VERSION_CHOICES:-}"
     printf '%-10s %-12s %s\n' 'Maven'   "${MAVEN_VERSION_DEFAULT:-}"   "${MAVEN_VERSION_CHOICES:-}"
-    printf '%-10s %-12s %s\n' 'Redis'   "${REDIS_VERSION_DEFAULT:-auto}" "发行版仓库自动（端口 ${REDIS_PORT:-6379} / 绑定 ${REDIS_BIND_ADDRESS:-127.0.0.1}）"
+    printf '%-10s %-12s %s\n' 'Redis'   "${REDIS_VERSION_DEFAULT:-auto}" "auto=发行版仓库 / 8=$(printf '%s' "${REDIS_PATCH_8:-}") 源码 / 7=$(printf '%s' "${REDIS_PATCH_7:-}") 源码（端口 ${REDIS_PORT:-6379}）"
     printf '%-10s %-12s %s\n' 'PHP缓存' "${PHP_CACHE_DEFAULT:-}"       "${PHP_CACHE_CHOICES:-}"
     printf '%-10s %-12s %s\n' 'PHP扩展' '-'                            "${PHP_EXT_CHOICES:-}"
     printf '%-10s %-12s %s\n' '预设'    'web'                          "${PRESET_CHOICES:-}"
@@ -967,14 +967,36 @@ show_plan() {
             "${RUNTIME_PREFIX:-/usr/local}" "${RUNTIME_PROFILE_DIR:-/etc/profile.d}" >&2
     fi
     if list_contains "$comps" redis; then
-        local redis_ver redis_state redis_cur
+        local redis_ver redis_full redis_state redis_cur
         redis_ver=$(opt redis_version "$REDIS_VERSION_DEFAULT")
-        redis_state='新装（发行版仓库，版本自动）'
-        if redis_present 2>/dev/null; then
-            redis_cur=$(redis_version_installed 2>/dev/null || printf '已安装')
-            redis_state="沿用本机已有 Redis ${redis_cur}（不改发行版配置）"
+        redis_full=$(redis_resolve_version "$redis_ver")
+        if [[ $redis_ver == auto ]]; then
+            redis_state='新装（发行版仓库，版本自动）'
+            if redis_present 2>/dev/null; then
+                redis_cur=$(redis_version_installed 2>/dev/null || printf '已安装')
+                redis_state="沿用本机已有 Redis ${redis_cur}（不改发行版配置）"
+            fi
+            printf '  Redis     : %s  →  %s\n' "$redis_ver" "$redis_state" >&2
+        else
+            redis_cur=''
+            redis_source_mode 2>/dev/null && redis_cur=$(redis_source_version)
+            if [[ -n $redis_cur && $redis_cur == "$redis_full" ]]; then
+                redis_state="已装源码版 ${redis_full}（跳过编译）"
+            elif [[ -n $redis_cur ]]; then
+                redis_state="源码升级：${redis_cur} → ${redis_full}（旧目录保留）"
+            else
+                redis_state="新装（源码编译 → ${REDIS_SOURCE_PREFIX%/}/${redis_full}，独立服务 ${REDIS_SOURCE_SERVICE}）"
+            fi
+            if declare -F ws_port_owner >/dev/null 2>&1; then
+                local _rport _rowner
+                _rport=$(redis_config_value port "${REDIS_PORT:-6379}")
+                _rowner=$(ws_port_owner "$_rport" 2>/dev/null || printf '')
+                if [[ -n $_rowner ]]; then
+                    redis_state="$redis_state；WARN 端口 ${_rport} 当前被占用（${_rowner}），实装会要求先停用发行版 Redis"
+                fi
+            fi
+            printf '  Redis     : %s（大版本 %s → 源码 %s）  →  %s\n' "$redis_ver" "$redis_ver" "$redis_full" "$redis_state" >&2
         fi
-        printf '  Redis     : %s  →  %s\n' "$redis_ver" "$redis_state" >&2
     fi
     if [[ -n $(opt preset) ]]; then
         printf '  预设      : %s\n' "$(opt preset)" >&2

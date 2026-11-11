@@ -778,7 +778,7 @@ preflight_check() {
         if redis_present 2>/dev/null; then
             pf_ok 'Redis 现状' "$(redis_status_line 2>/dev/null || printf '已安装')"
         else
-            pf_ok 'Redis 现状' '未安装（选择 Redis 时从发行版仓库安装，不改发行版配置）'
+            pf_ok 'Redis 现状' '未安装（auto=发行版仓库；8/7=源码编译，需 6379 空闲）'
         fi
     fi
 

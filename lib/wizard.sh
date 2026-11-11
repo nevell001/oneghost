@@ -594,7 +594,13 @@ cfg_summary() {
         [[ -n $rsel ]] && printf '  %-22s %s\n' '运行时' "${rsel# }" >&2
     fi
     if list_contains "${MENU_COMPS[*]-}" redis; then
-        printf '  %-22s %s\n' 'Redis' "${REDIS_VERSION_DEFAULT:-auto}（发行版仓库，端口 ${REDIS_PORT:-6379}）" >&2
+        local rv
+        rv=$(opt redis_version "${REDIS_VERSION_DEFAULT:-auto}")
+        if [[ $rv == auto ]]; then
+            printf '  %-22s %s\n' 'Redis' "auto（发行版仓库，端口 ${REDIS_PORT:-6379}）" >&2
+        else
+            printf '  %-22s %s\n' 'Redis' "源码编译 ${rv} → $(redis_resolve_version "$rv")（独立服务 ${REDIS_SOURCE_SERVICE}）" >&2
+        fi
     fi
     return 0
 }
@@ -731,12 +737,15 @@ draw_component_catalog() {
     fi
     if declare -F redis_register_components >/dev/null 2>&1 || declare -F redis_present >/dev/null 2>&1; then
         if list_contains "${MENU_COMPS[*]-}" redis; then
-            local rinst=''
-            redis_present 2>/dev/null && rinst="；本机已装 $(redis_version_installed 2>/dev/null || printf 'Redis')（将沿用）"
-            menu_item 8 'Redis（缓存 / 消息队列）' active "发行版仓库，版本自动${rinst}"
+            local rv rmode='发行版仓库，版本自动'
+            rv=$(opt redis_version "${REDIS_VERSION_DEFAULT:-auto}")
+            if [[ $rv != auto ]]; then
+                rmode="源码编译 ${rv}（基线 $(redis_resolve_version "$rv")，独立服务 ${REDIS_SOURCE_SERVICE}）"
+            fi
+            menu_item 8 'Redis（缓存 / 消息队列）' active "$rmode"
         else
             menu_item 8 'Redis（缓存 / 消息队列）' normal \
-                "未选；发行版仓库安装，默认仅监听 ${REDIS_BIND_ADDRESS:-127.0.0.1}:${REDIS_PORT:-6379}"
+                "未选；auto=发行版仓库；8/7=源码编译（需 ${REDIS_PORT:-6379} 端口空闲）"
         fi
     else
         menu_item 8 'Redis（缓存 / 消息队列）' normal 'Redis 模块未加载（检查 lib/redis.sh）'
@@ -1026,24 +1035,30 @@ configure_runtime_one() {
 # Redis：发行版仓库安装，版本自动；不改写 /etc/redis/redis.conf
 configure_redis() {
     menu_sub 'Redis（缓存 / 消息队列）'
-    local installed=0 cur='' ans
-    redis_present 2>/dev/null && { installed=1; cur=$(redis_version_installed 2>/dev/null || printf '已安装'); }
-    if (( installed )); then
-        menu_note "检测到本机已有 Redis ${cur}：选择后将沿用（不改包、不改发行版配置）"
-    else
-        menu_note '从发行版仓库安装 redis-server，版本随系统安全更新；默认仅监听 127.0.0.1'
+    local ans='' ver=''
+    if redis_source_mode 2>/dev/null; then
+        menu_note "当前：源码版 Redis $(redis_source_version)（独立服务 $(redis_source_service)）"
+    elif redis_present 2>/dev/null; then
+        menu_note "当前：本机已有 Redis $(redis_version_installed)（选 auto 时只沿用，不改发行版配置）"
     fi
-    menu_note "端口/绑定报表值：${REDIS_BIND_ADDRESS:-127.0.0.1}:${REDIS_PORT:-6379}（可在 versions.conf 改）"
-    menu_item 1 '安装 / 启用 Redis' normal '服务启动并设为开机自启；不改 /etc/redis/redis.conf'
+    menu_note 'auto = 发行版仓库（推荐，随系统安全更新）；8 / 7 = 源码编译该大版本最新补丁'
+    menu_note "源码版需要独占 ${REDIS_BIND_ADDRESS:-127.0.0.1}:${REDIS_PORT:-6379}；如发行版 Redis 在跑会拒绝并提示先停用"
+    menu_item 1 '安装 / 修改版本' normal "可选：${REDIS_VERSION_CHOICES:-auto 8 7}；8 → ${REDIS_PATCH_8:-?}，7 → ${REDIS_PATCH_7:-?}"
     menu_item 2 '不安装（从清单移除）' normal
     menu_item 3 '返回组件清单' normal
     ans=$(menu_pick '请选择 1 / 2 / 3' 1 '1 2 3')
     case $ans in
         1)
-            OPT[redis_version]=${REDIS_VERSION_DEFAULT:-auto}
+            ver=$(wizard_pick_version '  Redis 版本' "$(opt redis_version "${REDIS_VERSION_DEFAULT:-auto}")" \
+                "${REDIS_VERSION_CHOICES:-auto 8 7}" 'Redis')
+            OPT[redis_version]=$ver
             menu_add redis
             MENU_LAST_KEY=redis
-            log_info "Redis 已加入清单（${REDIS_VERSION_DEFAULT:-auto}，发行版仓库）" ;;
+            if [[ $ver == auto ]]; then
+                log_info 'Redis 已加入清单：发行版仓库（auto）'
+            else
+                log_info "Redis 已加入清单：源码编译 ${ver}（实际 $(redis_resolve_version "$ver")，需 ${REDIS_PORT:-6379} 端口空闲）"
+            fi ;;
         2)
             menu_remove redis
             unset 'OPT[redis_version]'

@@ -145,5 +145,45 @@ un_plan_redis >/dev/null 2>&1
     && ok '清理 Redis 状态' || bad '未清理 Redis 状态'
 [[ $(printf '%s' "${UN_KEEP[*]-}") == *'保留'* ]] && ok '配置/数据登记保留' || bad '缺少配置/数据保留说明'
 
+echo '== 6) 大版本选择 / 源码模式 =='
+eq '8 解析到配置基线' "$(redis_resolve_version 8)" "$REDIS_PATCH_8"
+eq '7 解析到配置基线' "$(redis_resolve_version 7)" "$REDIS_PATCH_7"
+eq 'auto 保持 auto' "$(redis_resolve_version auto)" 'auto'
+eq '完整版本原样返回' "$(redis_resolve_version 8.10.3)" '8.10.3'
+eq '8 的 SHA256 已内置' "$(redis_source_sha256 "$REDIS_PATCH_8")" "$REDIS_SOURCE_SHA256_8_10_3"
+eq '7 的 SHA256 已内置' "$(redis_source_sha256 "$REDIS_PATCH_7")" "$REDIS_SOURCE_SHA256_7_4_12"
+DRY_RUN=1
+out=$(redis_install redis 8 2>&1); rc=$?
+eq '源码 dry-run 返回 0' "$rc" '0'
+has 'dry-run 说明源码编译路径' 'SHA256' "$out"
+has 'dry-run 提示端口独占' '端口' "$out"
+DRY_RUN=0
+_redis_source_install() { printf 'SRC-INSTALL:%s\n' "$1"; }
+out=$(redis_install redis 8 2>&1)
+has '源码安装按解析后的完整版本分发' "SRC-INSTALL:${REDIS_PATCH_8}" "$out"
+unset -f _redis_source_install
+
+echo '== 7) 源码模式状态 / 卸载归属 =='
+state_set redis-mode source
+state_set redis-source-version "$REDIS_PATCH_8"
+state_set redis-source-service redis-webstack
+state_set redis-source-prefix "$TMP/redis-src"
+mkdir -p "$TMP/redis-data"
+state_set redis-source-data "$TMP/redis-data"
+redis_source_mode && ok '识别源码模式' || bad '未识别源码模式'
+eq '源码模式 unit' 'redis-webstack' "$(redis_unit)"
+eq '源码模式版本' "$REDIS_PATCH_8" "$(redis_source_version)"
+mkdir -p "$TMP/redis-src/current/bin"
+printf '#!/bin/sh\necho "Redis server v=%s"\n' "$REDIS_PATCH_8" >"$TMP/redis-src/current/bin/redis-server"
+chmod +x "$TMP/redis-src/current/bin/redis-server"
+REDIS_SOURCE_PREFIX=$TMP/redis-src
+redis_present && ok '源码模式识别为已安装' || bad '源码模式未识别已安装'
+UN_ITEMS=(); UN_KEEP=(); UN_STATES=(); UN_SEEN='|'; UN_SCOPES=(redis)
+un_plan_redis >/dev/null 2>&1
+[[ $(printf '%s\n' "${UN_ITEMS[@]-}") == *'dir|redis|'* ]] && ok '源码版卸载登记安装目录' || bad "源码版卸载缺少安装目录：${UN_ITEMS[*]-}"
+[[ $(printf '%s\n' "${UN_ITEMS[@]-}") == *'unit|redis|redis-webstack'* ]] && ok '源码版卸载停止独立服务' || bad '源码版卸载未停服务'
+[[ $(printf '%s\n' "${UN_STATES[@]-}") == *redis-source-version* ]] && ok '源码版清理状态' || bad '源码版未清理状态'
+[[ $(printf '%s' "${UN_KEEP[*]-}") == *'数据'* ]] && ok '源码版数据登记保留' || bad '源码版缺少数据保留说明'
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

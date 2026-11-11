@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # ===========================================================================
-# Redis（缓存 / 消息队列）：发行版仓库安装 + 服务启停 + 状态 / 报表 / 卸载信息
+# Redis（缓存 / 消息队列）：发行版仓库 auto，或源码编译大版本 8 / 7
 # ---------------------------------------------------------------------------
 # 设计取向：
-#  1) 不引入第三方 Redis 仓库：Debian 12/13、Ubuntu、RHEL 系的官方仓库都带
-#     redis-server，版本随系统安全更新。为了「可选版本」而长期维护一个外部源
-#     得不偿失，因此 REDIS_VERSION_CHOICES 目前是 auto。
-#  2) 绝不改写发行版的 /etc/redis/redis.conf：脚本只负责装包、启动、开机自启；
-#     默认配置本就只监听 127.0.0.1，安全边界交给发行版。需要密码/绑定/端口时
-#     用户改发行版配置，脚本只在报告里如实展示当前值。
+#  1) auto：用发行版官方包（Debian/Ubuntu/RHEL 都带 redis-server），版本随系统
+#     安全更新，适合大多数场景；不引入第三方 Redis 仓库。
+#  2) 8 / 7：源码编译最新 8.x / 7.x 到 /usr/local/redis/<版本>，使用独立
+#     systemd 服务 redis-webstack、独立配置与数据目录；绝不改写发行版配置。
+#     必须独占 REDIS_PORT（默认 6379），若发行版 Redis 在跑会明确拒绝并给出停用命令。
 #  3) 已存在的 Redis（用户自己装的）只确保服务在跑，不改包、不改配置、不写
 #     「本脚本安装」的状态记录 —— 卸载时才会据此保留用户资产。
 # ===========================================================================
@@ -18,10 +17,85 @@ if [ -z "${BASH_VERSION:-}" ]; then
     exit 1
 fi
 
-: "${REDIS_VERSION_CHOICES:=auto}"
+: "${REDIS_VERSION_CHOICES:=auto 8 7}"
 : "${REDIS_VERSION_DEFAULT:=auto}"
+: "${REDIS_PATCH_8:=8.10.3}"
+: "${REDIS_PATCH_7:=7.4.12}"
+: "${REDIS_SOURCE_PREFIX:=/usr/local/redis}"
+: "${REDIS_SOURCE_SERVICE:=redis-webstack}"
+: "${REDIS_SOURCE_USER:=redis}"
+: "${REDIS_SOURCE_DATA_DIR:=/var/lib/redis-webstack}"
+: "${REDIS_SOURCE_CONF:=/etc/redis/webstack.conf}"
+: "${REDIS_SOURCE_BASES:=https://download.redis.io/releases https://repo.huaweicloud.com/redis}"
 : "${REDIS_PORT:=6379}"
 : "${REDIS_BIND_ADDRESS:=127.0.0.1}"
+
+# 状态读取：优先 state_get，离线测试可直接覆盖
+_redis_state() {
+    local key=${1:-}
+    if declare -F state_get >/dev/null 2>&1; then
+        state_get "$key" 2>/dev/null || true
+    fi
+}
+
+_redis_state_set() {
+    local key=${1:-} val=${2:-}
+    if declare -F state_set >/dev/null 2>&1; then
+        state_set "$key" "$val"
+    fi
+}
+
+# 当前是否由本脚本以源码方式管理
+redis_source_mode() {
+    [[ $(_redis_state redis-mode) == source ]]
+}
+
+redis_source_version() {
+    local v
+    v=$(_redis_state redis-source-version)
+    [[ -n $v ]] || v=$(_redis_state redis-version)
+    printf '%s' "$v"
+}
+
+redis_source_prefix() {
+    local p
+    p=$(_redis_state redis-source-prefix)
+    [[ -n $p ]] || p=$REDIS_SOURCE_PREFIX
+    printf '%s' "${p%/}"
+}
+
+redis_source_bin() {
+    printf '%s/current/bin/redis-server' "$(redis_source_prefix)"
+}
+
+# 源码模式下的服务名：优先状态记录，其次固定名
+redis_source_service() {
+    local s
+    s=$(_redis_state redis-source-service)
+    [[ -n $s ]] || s=$REDIS_SOURCE_SERVICE
+    printf '%s' "$s"
+}
+
+# 把 8 / 7 解析成配置里的源码补丁基线；auto/完整版本原样返回
+redis_resolve_version() {
+    local ver=${1:-auto}
+    case $ver in
+        auto|'') printf 'auto' ;;
+        8) printf '%s' "${REDIS_PATCH_8:-8.10.3}" ;;
+        7) printf '%s' "${REDIS_PATCH_7:-7.4.12}" ;;
+        *) printf '%s' "$ver" ;;
+    esac
+}
+
+# 源码包 SHA256：只信任配置里内置的版本，未知版本拒绝安装（避免在线取 hash 的 TOFU）
+redis_source_sha256() {
+    local ver=${1:-}
+    case $ver in
+        "${REDIS_PATCH_8:-8.10.3}") printf '%s' "${REDIS_SOURCE_SHA256_8_10_3:-}" ;;
+        "${REDIS_PATCH_7:-7.4.12}") printf '%s' "${REDIS_SOURCE_SHA256_7_4_12:-}" ;;
+        *) printf '' ;;
+    esac
+}
 
 # 包名候选：Debian/Ubuntu 是 redis-server；RHEL 系叫 redis（部分版本 redis-server）。
 redis_pkg_candidates() {
@@ -32,7 +106,6 @@ redis_pkg_candidates() {
     esac
 }
 
-# 已安装的 Redis 服务端包名（用于卸载时精确反装）；找不到返回 1。
 redis_installed_pkg() {
     local c
     for c in $(redis_pkg_candidates); do
@@ -41,17 +114,29 @@ redis_installed_pkg() {
     return 1
 }
 
-# Redis 是否已存在（包、命令行任一即可；客户端存在也说明系统里有 Redis）
 redis_present() {
+    redis_source_mode && [[ -x $(redis_source_bin) ]] && return 0
     redis_installed_pkg >/dev/null 2>&1 && return 0
     command -v redis-server >/dev/null 2>&1 && return 0
     command -v redis-cli >/dev/null 2>&1 && return 0
     return 1
 }
 
-# 已安装版本：优先问 redis-server 二进制，其次读本脚本状态记录。
+# 已安装版本：源码模式优先问源码二进制；否则问发行版二进制 / 状态记录。
 redis_version_installed() {
-    local bin out
+    local bin out f
+    if redis_source_mode; then
+        bin=$(redis_source_bin)
+        if [[ -x $bin ]]; then
+            out=$("$bin" --version 2>/dev/null | head -n1 || true)
+            if [[ $out =~ v=([0-9]+\.[0-9]+\.[0-9]+) ]]; then
+                printf '%s' "${BASH_REMATCH[1]}"
+                return 0
+            fi
+        fi
+        out=$(redis_source_version)
+        [[ -n $out ]] && { printf '%s' "$out"; return 0; }
+    fi
     for bin in "$(command -v redis-server 2>/dev/null)" /usr/bin/redis-server /usr/local/bin/redis-server; do
         [[ -n $bin && -x $bin ]] || continue
         out=$("$bin" --version 2>/dev/null | head -n1 || true)
@@ -65,7 +150,6 @@ redis_version_installed() {
             return 0
         fi
     done
-    local f
     for f in "${STATE_DIR:-}/state"/redis-[0-9]*; do
         [[ -f $f ]] || continue
         printf '%s' "${f##*/redis-}"
@@ -74,9 +158,13 @@ redis_version_installed() {
     return 1
 }
 
-# 发行版服务单元名：Debian/Ubuntu 是 redis-server，RHEL 系是 redis。
+# 服务单元：源码模式用 redis-webstack，否则发行版 redis-server / redis。
 redis_unit() {
     local u
+    if redis_source_mode; then
+        printf '%s' "$(redis_source_service)"
+        return 0
+    fi
     for u in redis-server redis; do
         if [[ -f /etc/systemd/system/$u.service || -f /usr/lib/systemd/system/$u.service \
               || -f /lib/systemd/system/$u.service || -f /etc/init.d/$u ]]; then
@@ -88,7 +176,6 @@ redis_unit() {
         printf '%s' "$REDIS_UNIT_OVERRIDE"
         return 0
     fi
-    # 包刚装完、systemd 还没扫到单元时也能给出预期名字
     case ${OS_FAMILY:-debian} in
         debian) printf 'redis-server' ;;
         *)      printf 'redis' ;;
@@ -97,14 +184,17 @@ redis_unit() {
 
 redis_config_file() {
     local f
-    # REDIS_CONFIG_FILE 仅用于离线测试 / 自定义部署注入，默认走发行版标准位置
+    if redis_source_mode; then
+        local sc; sc=$(_redis_state redis-source-config)
+        [[ -n $sc ]] || sc=$REDIS_SOURCE_CONF
+        [[ -n $sc && -f $sc ]] && { printf '%s' "$sc"; return 0; }
+    fi
     for f in ${REDIS_CONFIG_FILE:-} /etc/redis/redis.conf /etc/redis.conf; do
         [[ -n $f && -f $f ]] && { printf '%s' "$f"; return 0; }
     done
     return 1
 }
 
-# 从发行版配置里读一个指令值（只读，不改文件）；读不到输出默认值。
 redis_config_value() {
     local key=$1 def=${2:-} f line v=''
     f=$(redis_config_file 2>/dev/null) || { printf '%s' "$def"; return 0; }
@@ -118,12 +208,17 @@ redis_config_value() {
 
 redis_datadir() {
     local d
+    if redis_source_mode; then
+        d=$(_redis_state redis-source-data)
+        [[ -n $d ]] || d=$REDIS_SOURCE_DATA_DIR
+        printf '%s' "$d"
+        return 0
+    fi
     d=$(redis_config_value dir '/var/lib/redis')
     [[ -n $d ]] || d='/var/lib/redis'
     printf '%s' "$d"
 }
 
-# 等待 redis-cli ping 通；连不上只告警，不中止（可能是用户自己配了密码/绑定）。
 redis_ping_check() {
     local cli port host out
     cli=$(command -v redis-cli 2>/dev/null || printf '')
@@ -142,8 +237,261 @@ redis_ping_check() {
     return 0
 }
 
-# 组件安装入口：与 PHP / DB 一样，本函数正好占用一格进度。
+# 源码下载候选：国内网络先华为云，再官方；国际网络只官方
+_redis_source_bases() {
+    local first='' second=''
+    if declare -F _rt_mirror_preferred >/dev/null 2>&1 && _rt_mirror_preferred; then
+        first='https://repo.huaweicloud.com/redis'
+        second='https://download.redis.io/releases'
+    else
+        first='https://download.redis.io/releases'
+    fi
+    local b seen=' '
+    for b in $first $second; do
+        [[ -n $b ]] || continue
+        case $seen in *" $b "*) continue ;; esac
+        seen+="$b "
+        printf '%s\n' "$b"
+    done
+}
+
+_redis_source_download() {
+    local ver=${1:-} dest=${2:-} part='' base='' url='' rc=0 got='' want=''
+    [[ -n $ver && -n $dest ]] || return 1
+    want=$(redis_source_sha256 "$ver")
+    if [[ -z $want ]]; then
+        log_error "Redis 源码 ${ver} 没有内置 SHA256：拒绝在线取 hash（TOFU）。请更新 versions.conf 的 REDIS_PATCH_* / REDIS_SOURCE_SHA256_*"
+        return 1
+    fi
+    part="${dest}.part"
+    if ! mkdir -p -- "$(dirname "$dest")" 2>/dev/null; then
+        log_error "无法创建 Redis 源码缓存目录：$(dirname "$dest")"
+        return 1
+    fi
+    while IFS= read -r base; do
+        [[ -n $base ]] || continue
+        url="${base%/}/redis-${ver}.tar.gz"
+        rm -f -- "$part" 2>/dev/null || true
+        log_info "下载 Redis 源码：$url"
+        rc=0
+        if declare -F _ws_run_capture >/dev/null 2>&1; then
+            WS_LIVE_KIND=file WS_LIVE_FILE="$part" WS_CMD_LABEL="下载 Redis ${ver} 源码" \
+                _ws_run_capture curl -fsSL -L --retry 2 --connect-timeout 15 --max-time 900 -o "$part" "$url" || rc=$?
+        else
+            curl -fsSL -L --retry 2 --connect-timeout 15 --max-time 900 -o "$part" "$url" >>"${WS_LOG:-/dev/null}" 2>&1 || rc=$?
+        fi
+        if (( rc == 0 )) && [[ -s $part ]]; then
+            got=$(sha256sum "$part" 2>/dev/null | awk '{print $1}' || true)
+            if [[ ${got,,} == "${want,,}" ]]; then
+                mv -f -- "$part" "$dest" 2>/dev/null || { rm -f -- "$part"; continue; }
+                log_info "Redis 源码 SHA256 校验通过：$(basename "$dest")"
+                return 0
+            fi
+            log_error "Redis 源码 SHA256 不匹配（期望 ${want:0:12}…，实际 ${got:0:12}…）：已删除 $part"
+            rm -f -- "$part" 2>/dev/null || true
+            return 1
+        fi
+        log_warn "源码下载源不可用，尝试下一个：$url"
+        rm -f -- "$part" 2>/dev/null || true
+    done < <(_redis_source_bases)
+    log_error "全部 Redis 源码下载源失败：${ver}"
+    return 1
+}
+
+# 源码编译安装：独占端口；不碰发行版 redis 的包 / 配置 / 数据
+_redis_source_install() {
+    local ver=${1:-} rev='' bin='' service='' port='' host='' build='' src='' jobs='' conf='' unit='' data=''
+    ver=$(redis_resolve_version "$ver")
+    rev=${ver%.*}.${ver##*.}
+    bin=$(redis_source_bin)
+    service=$(redis_source_service)
+    port=$(redis_config_value port "${REDIS_PORT:-6379}")
+    host=${REDIS_BIND_ADDRESS:-127.0.0.1}
+    data=$REDIS_SOURCE_DATA_DIR
+
+    # 升级：停旧服务（同一脚本管理的源码服务），保留旧版本目录
+    if redis_source_mode; then
+        local old; old=$(redis_source_version)
+        if [[ $old == "$ver" && -x $bin ]]; then
+            log_info "Redis ${ver}（源码）已安装 → 跳过编译，仅校验服务"
+            service_start_soft "$service" || log_warn "Redis 服务 $service 启动失败，请查看 systemctl status"
+            redis_ping_check || true
+            return 0
+        fi
+        log_info "Redis 源码升级：${old:-?} → ${ver}（旧目录保留）"
+        if declare -F service_stop_soft >/dev/null 2>&1; then
+            service_stop_soft "$service" || true
+        else
+            systemctl stop "$service" 2>/dev/null || true
+        fi
+    fi
+
+    # 端口必须空闲：源码版与发行版 Redis 不能抢 6379
+    if declare -F ws_port_owner >/dev/null 2>&1; then
+        local owner=''
+        owner=$(ws_port_owner "$port" 2>/dev/null || printf '')
+        if [[ -n $owner ]]; then
+            log_error "源码版 Redis 需要独占 ${host}:${port}，当前端口被占用：${owner}"
+            log_error "  如要继续，请先停止发行版 Redis（数据在 /var/lib/redis，不会被删）："
+            log_error "    systemctl disable --now redis-server   # Debian/Ubuntu"
+            log_error "    systemctl disable --now redis          # RHEL"
+            log_error "  或继续用 --redis-version auto（发行版仓库）"
+            return 1
+        fi
+    fi
+
+    # 编译依赖
+    local miss=''
+    command -v gcc >/dev/null 2>&1 || miss="$miss gcc"
+    command -v make >/dev/null 2>&1 || miss="$miss make"
+    if [[ -n $miss ]]; then
+        log_info "补齐 Redis 编译依赖：${miss# }"
+        pkg_install $miss || { log_error "Redis 编译依赖安装失败：${miss# }"; return 1; }
+    fi
+
+    if ! mkdir -p -- "${REDIS_SOURCE_PREFIX%/}/${ver}" "$data" 2>/dev/null; then
+        log_error "无法创建 Redis 源码安装目录"
+        return 1
+    fi
+    build="${SRC_CACHE_DIR:-/var/cache/webstack/src}/redis-${ver}.build"
+    rm -rf -- "$build" 2>/dev/null || true
+    if ! mkdir -p -- "$build" 2>/dev/null; then
+        log_error "无法创建 Redis 编译目录：$build"
+        return 1
+    fi
+    if ! _redis_source_download "$ver" "${SRC_CACHE_DIR:-/var/cache/webstack/src}/redis-${ver}.tar.gz"; then
+        return 1
+    fi
+    log_info "解压 Redis 源码"
+    tar -xzf "${SRC_CACHE_DIR:-/var/cache/webstack/src}/redis-${ver}.tar.gz" -C "$build" --no-same-owner --no-same-permissions || {
+        log_error "Redis 源码解压失败"; return 1; }
+    src=$(find "$build" -maxdepth 1 -type d -name 'redis-*' | head -n1)
+    [[ -n $src ]] || { log_error "Redis 源码目录结构异常：$build"; return 1; }
+    jobs=${BUILD_JOBS:-$(nproc 2>/dev/null || printf '2')}
+    log_info "编译 Redis ${ver}（make -j${jobs}，日志见 $WS_LOG）"
+    if declare -F _ws_run_capture >/dev/null 2>&1; then
+        ( cd "$src" && _ws_run_capture make -j"$jobs" ) || { log_error "Redis 编译失败"; return 1; }
+        ( cd "$src" && _ws_run_capture make PREFIX="${REDIS_SOURCE_PREFIX%/}/${ver}" install ) || { log_error "Redis 安装失败"; return 1; }
+    else
+        ( cd "$src" && make -j"$jobs" >>"${WS_LOG:-/dev/null}" 2>&1 ) || { log_error "Redis 编译失败"; return 1; }
+        ( cd "$src" && make PREFIX="${REDIS_SOURCE_PREFIX%/}/${ver}" install >>"${WS_LOG:-/dev/null}" 2>&1 ) || { log_error "Redis 安装失败"; return 1; }
+    fi
+    rm -rf -- "$build" 2>/dev/null || true
+
+    # 运行用户（若发行版已建 redis 用户则复用；卸载不删用户，避免影响系统）
+    if ! id -u "$REDIS_SOURCE_USER" >/dev/null 2>&1; then
+        if command -v useradd >/dev/null 2>&1; then
+            useradd --system --user-group --home-dir "$data" --shell "$(command -v nologin || printf /usr/sbin/nologin)" \
+                "$REDIS_SOURCE_USER" 2>/dev/null || true
+            _redis_state_set redis-user-created yes
+        else
+            log_warn "未找到 useradd，Redis 将以 root 运行（不推荐）；请手工创建 redis 用户"
+        fi
+    fi
+    if id -u "$REDIS_SOURCE_USER" >/dev/null 2>&1; then
+        chown -R "$REDIS_SOURCE_USER:$REDIS_SOURCE_USER" "$data" 2>/dev/null || true
+        chmod 750 "$data" 2>/dev/null || true
+    fi
+
+    # 当前版本软链
+    ln -sfn "${REDIS_SOURCE_PREFIX%/}/${ver}" "${REDIS_SOURCE_PREFIX%/}/current" 2>/dev/null || true
+
+    # 托管配置（不改发行版 /etc/redis/redis.conf）
+    local tmp; tmp=$(mktemp)
+    cat > "$tmp" <<CONF
+# ${MANAGED_MARKER:-Managed by webstack.sh} — DO NOT EDIT
+# Redis ${ver}（源码版）；由 webstack.sh 管理，修改请改 versions.conf 后重跑
+bind ${host}
+port ${port}
+protected-mode yes
+daemonize no
+supervised no
+dir ${data}
+logfile ""
+pidfile /run/${service}/redis-server.pid
+save 900 1
+save 300 10
+save 60 10000
+appendonly no
+CONF
+    if ! safe_install "$tmp" "$REDIS_SOURCE_CONF" 0644; then
+        rm -f "$tmp"; return 1
+    fi
+    rm -f "$tmp"
+
+    # 托管 systemd 单元
+    tmp=$(mktemp)
+    cat > "$tmp" <<UNIT
+# ${MANAGED_MARKER:-Managed by webstack.sh} — DO NOT EDIT
+[Unit]
+Description=Redis ${ver} (webstack source build)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${REDIS_SOURCE_USER}
+Group=${REDIS_SOURCE_USER}
+ExecStart=${REDIS_SOURCE_PREFIX%/}/current/bin/redis-server ${REDIS_SOURCE_CONF}
+ExecStop=${REDIS_SOURCE_PREFIX%/}/current/bin/redis-cli -p ${port} shutdown
+Restart=always
+LimitNOFILE=65535
+RuntimeDirectory=${service}
+RuntimeDirectoryMode=0750
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    if ! safe_install "$tmp" "/etc/systemd/system/${service}.service" 0644; then
+        rm -f "$tmp"; return 1
+    fi
+    rm -f "$tmp"
+
+    _redis_state_set redis-mode source
+    _redis_state_set redis-source-version "$ver"
+    _redis_state_set redis-source-prefix "${REDIS_SOURCE_PREFIX%/}"
+    _redis_state_set redis-source-service "$service"
+    _redis_state_set redis-source-config "$REDIS_SOURCE_CONF"
+    _redis_state_set redis-source-data "$data"
+    state_set "redis-${ver}" "$ver" 2>/dev/null || true
+
+    if declare -F service_start_soft >/dev/null 2>&1; then
+        systemctl daemon-reload 2>/dev/null || true
+        if service_start_soft "$service"; then
+            log_info "Redis ${ver}（源码）已启动并设为开机自启（unit=$service，端口 $port）"
+        else
+            log_warn "Redis ${ver} 已安装，但服务 $service 启动失败：请检查 systemctl status $service"
+        fi
+    else
+        log_warn "未加载服务管理模块，无法自动启动 Redis（请手工 systemctl enable --now $service）"
+    fi
+    redis_ping_check || true
+    log_info "Redis ${ver}（源码）安装完成：${REDIS_SOURCE_PREFIX%/}/${ver}，当前软链 ${REDIS_SOURCE_PREFIX%/}/current"
+    return 0
+}
+
 redis_install() {
+    local ver=${2:-auto}
+    ver=$(redis_resolve_version "$ver")
+    if [[ $ver != auto ]]; then
+        progress_step "组件：Redis ${ver}（源码编译）"
+        if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+            if declare -F _rt_mirror_preferred >/dev/null 2>&1 && _rt_mirror_preferred; then
+                log_info "[dry-run] 国内网络：Redis ${ver} 源码优先华为云镜像，失败回落 download.redis.io"
+            else
+                log_info "[dry-run] 国际网络：Redis ${ver} 源码直连 download.redis.io"
+            fi
+            log_info "[dry-run] 将校验 SHA256、编译并安装到 ${REDIS_SOURCE_PREFIX%/}/${ver}，使用独立服务 ${REDIS_SOURCE_SERVICE}"
+            log_info "[dry-run] 源码版需要端口 ${REDIS_PORT} 空闲；若发行版 Redis 正在运行会拒绝"
+            return 0
+        fi
+        _redis_source_install "$ver"
+        return $?
+    fi
+
+    if redis_source_mode; then
+        die "当前 Redis 是源码版（$(redis_source_version)），不能直接切回 auto：先执行 uninstall --with redis（保留数据），再重跑 --redis-version auto 或直接选 8 / 7 升级"
+    fi
     progress_step "组件：Redis（发行版仓库）"
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
         if declare -F mirror_enabled >/dev/null 2>&1 && mirror_enabled && is_true "${MIRROR_OS_REPOS:-yes}"; then
@@ -155,14 +503,12 @@ redis_install() {
         log_info "[dry-run] 不改写 /etc/redis/redis.conf；报表展示发行版默认 port/bind/dir"
         return 0
     fi
-    local pkg='' adopted=0 ver='' unit=''
+    local pkg='' adopted=0 ver_inst='' unit=''
     local -a avail=()
     if redis_present; then
         adopted=1
         log_warn '检测到本机已有 Redis：跳过装包，只确保服务运行；不改发行版配置，也不接管为脚本托管'
     else
-        # Redis 走发行版仓库：国内网络时 apt 源应已被 mirror_setup_os_repos 换成国内镜像，
-        # 这里只做透明提示，不再额外引入 Redis 自建源。
         if declare -F mirror_enabled >/dev/null 2>&1 && mirror_enabled; then
             if is_true "${MIRROR_OS_REPOS:-yes}"; then
                 log_info "国内网络：Redis 将从已切换的国内系统软件源安装"
@@ -183,17 +529,14 @@ redis_install() {
         pkg=${avail[0]}
         log_info "安装 Redis 服务端包：$pkg"
         pkg_install "$pkg" || die "Redis 软件包安装失败：$pkg"
-        if declare -F state_set >/dev/null 2>&1; then
-            state_set redis-pkg "$pkg"
-        fi
+        state_set redis-pkg "$pkg" 2>/dev/null || true
     fi
 
-    ver=$(redis_version_installed 2>/dev/null || printf '')
-    [[ -n $ver ]] || ver=${REDIS_VERSION_DEFAULT:-auto}
-    if (( adopted == 0 )) && declare -F state_set >/dev/null 2>&1; then
-        state_set "redis-${ver}" "$ver"
+    ver_inst=$(redis_version_installed 2>/dev/null || printf '')
+    [[ -n $ver_inst ]] || ver_inst=${REDIS_VERSION_DEFAULT:-auto}
+    if (( adopted == 0 )); then
+        state_set "redis-${ver_inst}" "$ver_inst" 2>/dev/null || true
     fi
-
     unit=$(redis_unit)
     if declare -F service_start_soft >/dev/null 2>&1; then
         if service_start_soft "$unit"; then
@@ -205,24 +548,24 @@ redis_install() {
         log_warn "未加载服务管理模块，无法自动启动 Redis（请手工 systemctl enable --now $unit）"
     fi
     redis_ping_check || true
-    log_info "Redis ${ver} $( ((adopted)) && printf '沿用本机已有' || printf '安装完成' )：端口 $(redis_config_value port "${REDIS_PORT:-6379}") / 绑定 $(redis_config_value bind "${REDIS_BIND_ADDRESS:-127.0.0.1}")"
+    log_info "Redis ${ver_inst} $( ((adopted)) && printf '沿用本机已有' || printf '安装完成' )：端口 $(redis_config_value port "${REDIS_PORT:-6379}") / 绑定 $(redis_config_value bind "${REDIS_BIND_ADDRESS:-127.0.0.1}")"
 }
 
-# 状态 / 报表片段
 redis_status_line() {
     if ! redis_present; then
         printf 'Redis 未安装'
         return 0
     fi
-    local ver unit state
+    local ver unit state mode=''
     ver=$(redis_version_installed 2>/dev/null || printf '未知版本')
     unit=$(redis_unit)
+    redis_source_mode && mode='（源码）'
     if declare -F has_systemd >/dev/null 2>&1 && has_systemd; then
         state=$(systemctl is-active "$unit" 2>/dev/null || printf 'unknown')
     else
         state='non-systemd'
     fi
-    printf 'Redis %s  unit=%s  状态=%s' "$ver" "$unit" "$state"
+    printf 'Redis %s%s  unit=%s  状态=%s' "$ver" "$mode" "$unit" "$state"
 }
 
 redis_report_lines() {
@@ -234,14 +577,19 @@ redis_report_lines() {
     port=$(redis_config_value port "${REDIS_PORT:-6379}")
     bind=$(redis_config_value bind "${REDIS_BIND_ADDRESS:-127.0.0.1}")
     unit=$(redis_unit)
+    if redis_source_mode; then
+        printf '安装方式 源码编译（大版本 %s）\n' "${ver%%.*}"
+        printf '安装前缀 %s/%s，current 软链 %s/current\n' "$(redis_source_prefix)" "$ver" "$(redis_source_prefix)"
+    else
+        printf '安装方式 发行版仓库（auto）\n'
+    fi
     printf '版本 %s\n' "$ver"
-    printf '主配置 %s（发行版配置，脚本不改写）\n' "$cfg"
+    printf '主配置 %s（%s）\n' "$cfg" "$(redis_source_mode && printf '脚本托管，不改发行版配置' || printf '发行版配置，脚本不改写')"
     printf '数据目录 %s\n' "$dir"
     printf '监听 %s:%s\n' "${bind%% *}" "$port"
     printf '服务 %s\n' "$unit"
 }
 
-# 注册为组件：主菜单 / --with 与 LNMP 同级，进度预算自动 +1
 redis_register_components() {
     if declare -F component_register >/dev/null 2>&1; then
         component_register redis 'Redis（缓存 / 消息队列）' service redis_version \
@@ -249,7 +597,6 @@ redis_register_components() {
     fi
 }
 
-# 卸载用：本脚本安装的包名（优先状态记录），非托管返回空
 redis_managed_pkg() {
     local pkg=''
     if declare -F state_get >/dev/null 2>&1; then
@@ -259,7 +606,6 @@ redis_managed_pkg() {
     printf '%s' "$pkg"
 }
 
-# 卸载用：本脚本的 Redis 状态键
 redis_state_keys() {
     local d="${STATE_DIR:-}/state" f
     [[ -n ${STATE_DIR:-} && -d $d ]] || return 0

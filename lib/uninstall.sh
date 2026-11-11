@@ -568,6 +568,23 @@ un_plan_redis() {
         un_keep "Redis：检测到本机既有安装（${ver:-$(redis_version_installed 2>/dev/null || printf '未知版本')}），但不是本脚本安装 → 不停止服务、不卸载软件包、不改发行版配置"
         return 0
     fi
+    if redis_source_mode 2>/dev/null; then
+        # 源码版：停独立服务，删托管 unit / 配置 / 安装前缀；数据保留
+        unit=$(redis_source_service 2>/dev/null || printf '%s' "${REDIS_SOURCE_SERVICE:-redis-webstack}")
+        [[ -n $unit ]] && un_add unit "$scope" "$unit" '停止并禁用源码版 Redis 服务'
+        [[ -f /etc/systemd/system/${unit}.service ]] && \
+            un_add file "$scope" "/etc/systemd/system/${unit}.service" 'Redis 源码版 systemd 单元（脚本托管）'
+        [[ -n ${REDIS_SOURCE_CONF:-} && -f ${REDIS_SOURCE_CONF:-} ]] && \
+            un_add file "$scope" "$REDIS_SOURCE_CONF" 'Redis 源码版配置（脚本托管）'
+        [[ -n ${REDIS_SOURCE_PREFIX:-} && -d ${REDIS_SOURCE_PREFIX:-} ]] && \
+            un_add dir "$scope" "${REDIS_SOURCE_PREFIX%/}" 'Redis 源码版安装目录（删除前打包）'
+        datadir=$(redis_datadir 2>/dev/null) || datadir=''
+        [[ -n $datadir && -d $datadir ]] && un_keep "$datadir（Redis 数据）：默认保留"
+        while IFS= read -r k; do
+            [[ -n $k ]] && UN_STATES+=("$k")
+        done < <(redis_state_keys 2>/dev/null)
+        return 0
+    fi
     unit=$(redis_unit)
     [[ -n $unit ]] && un_add unit "$scope" "$unit" '停止并禁用 Redis 服务'
     if [[ $UN_KEEP_PKGS -eq 0 ]]; then
