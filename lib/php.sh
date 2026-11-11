@@ -95,12 +95,13 @@ php_repo_setup() {
         debian)
             if [[ ${OS_ID:-} == ubuntu && $use_sury_mirror -eq 0 ]]; then
                 if compgen -G '/etc/apt/sources.list.d/*ondrej*' >/dev/null; then
-                    log_info 'ondrej/php PPA 已存在，跳过'
+                    log_info 'ondrej/php PPA 已存在，跳过（强制刷新索引）'
+                    apt_update_once force
                 else
                     log_warn 'sury 镜像不可用：Ubuntu 改用官方 ondrej PPA（launchpad 无可靠国内镜像）'
                     pkg_install software-properties-common ca-certificates
                     run add-apt-repository -y ppa:ondrej/php
-                    apt_update_once
+                    apt_update_once force
                 fi
             else
                 keyring=/usr/share/keyrings/debsuryorg-archive-keyring.gpg
@@ -127,8 +128,9 @@ php_repo_setup() {
                         "$keyring" "$sury_base" "$OS_CODENAME" > "$tmp"
                     safe_install "$tmp" "$src" 0644
                     rm -f "$tmp"
-                    apt_update_once
                 fi
+                # 新建或沿用 PHP 源都强制刷新一次索引：否则 apt 缓存里可能没有 php8.5-*
+                apt_update_once force
             fi ;;
         rhel)
             if [[ ${OS_ID:-} == fedora ]]; then

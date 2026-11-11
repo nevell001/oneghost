@@ -300,7 +300,7 @@ y 确认安装 / e 返回阶段 2 修改 / n 或 q 取消 [n]
 |---|---|---|
 | 必需 `req` | `curl`、`ca-certificates`、`tar`、`gzip` | **中止**（exit 1），给出真实报错与处理建议 |
 | 编译 `build` | `make`、`gcc`、`glibc-devel` / `libc6-dev`、`pcre2-devel`、`zlib-devel`、`openssl-devel` / `libpcre2-dev`、`zlib1g-dev`、`libssl-dev`；**仅在本次要编译 Nginx（或未来有源码编译组件）时才要求** | **中止**，并在提示里甩出 `dnf install -y zlib-devel openssl-devel pcre2-devel` 的现成命令 |
-| 可选 `opt` | `openssl`、`socat`、`cronie`/`cron`、`gnupg2`、`wget`、`pkgconf-pkg-config`、`xz` | 只 WARN，主流程继续 |
+| 可选 `opt` | `openssl`、`socat`、`cronie`/`cron`、`gnupg2`、`wget`、`pkgconf-pkg-config` | 只 WARN，主流程继续 |
 
 > 只装 PHP / 数据库 / Node.js / JDK / Maven 时不再要求 `make` / `gcc`：运行时是官方预编译包，PHP/DB 走仓库包，装一个用不到的编译器只会浪费空间、还可能因为装不上而中止。
 
@@ -756,8 +756,9 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 组件注册表与运行时（`tests/test-runtime-offline.sh`，179 项断言）：注册顺序与字段、`component_selected_ids` / 版本归一化、URL 与架构映射、dry-run 零写入、Node/JDK/Maven 端到端假安装（解压 / current 软链 / profile.d / bin 软链 / 状态）、幂等不重复下载、版本探测、卸载项与状态键、SHA256 不符中止。
 - config 子命令（`tests/test-config-cmd-offline.sh`，129 项断言）：show 文本 / JSON / shell / 来源（default / file / cli）、check 对语法 / 非法行 / 枚举 / 路径 / 权限的判定、init 权限与防覆盖、get / path、全程不写仓库。
 - 审计卫生（`tests/test-audit-hygiene-offline.sh`，24 项规则）：解释器守卫、禁止 `curl | sh`、密码不得拼进命令行 / `log_*`、`rm -rf` 危险展开、禁止 `set -e` 与 bash 4.3+ 特性、usage 覆盖全部动作、README 与目录结构一致、配置只含赋值、测试有效性底线；另有 `tools/selfcheck.sh` 一条命令跑 `bash -n` + 全部离线测试。
-- 入口与危险路径护栏（`tests/test-safety-guards-offline.sh`，81 项断言）：`--domain` / `--config` / `--with` 等 19 个需要值的选项漏写参数时 rc=2 快速失败（不再 `shift 2` 死循环）；`--root /etc|/usr|/var/lib|相对路径|..` 在清单前拒绝且 dry-run 零目录写入；`un_valid_domain` 拒绝 `../` 逃逸；`un_rm_file` 过路径护栏；同目录 `*.local.conf` 真正加载。
-- 当前全量：**39 个文件 `bash -n` 通过、20 个离线测试脚本、1209 项断言、0 失败**（Debian 13 / bash 5.2 容器，`bash tools/selfcheck.sh` 约 9s）。
+- 入口与危险路径护栏（`tests/test-safety-guards-offline.sh`，84 项断言）：`--domain` / `--config` / `--with` 等 19 个需要值的选项漏写参数时 rc=2 快速失败（不再 `shift 2` 死循环）；`--root /etc|/usr|/var/lib|相对路径|..` 在清单前拒绝且 dry-run 零目录写入；`un_valid_domain` 拒绝 `../` 逃逸；`un_rm_file` 过路径护栏；同目录 `*.local.conf` 真正加载。
+- 当前全量：**39 个文件 `bash -n` 通过、20 个离线测试脚本、1212 项断言、0 失败**（Debian 13 / bash 5.2 容器，`bash tools/selfcheck.sh` 约 9s）。
+- 第三轮真机反馈修复（2026-11-11 晚）：新增 PHP/DB 软件源后强制刷新 apt 索引（否则先装依赖置位 APT_UPDATED，新仓库不入索引 → 误报「仓库中找不到 php8.5-cli」）；去掉并不存在的 apt 包 `xz` 伪依赖；卸载 Nginx 后若仍有手工启动的进程占用 80/443，点名 PID 提示；`--set` 白名单、config 注入检测、runtime 归属卸载等回归测试同步。
 - 第二轮审计修复（2026-11-11 晚）：非托管 `/usr/local/node` 不再被 uninstall 删除（状态 + `.webstack-version` 双判定）；`config check` 拦截配置里的命令注入且不执行；`config show/get --config` 位置参数读到正确值；`--set` 只允许覆盖配置文件里定义过的键；运行时校验改为严格模式（清单不可得即失败，可配置放宽）并支持 JDK Adoptium checksum；`config init` 用 `install -m 600` 原子写入。
 - 真机反馈修复（2026-11-11 晚）：`status` / `check` 严格只读（不建目录、不探测 auto 镜像、不写缓存）；卸载按归属执行（非本脚本安装的 MySQL/PHP 不再被停服务 / 卸包 / 删数据，状态里的逗号包清单会被归一化）；向导版本号当场校验（不再拖到阶段 3）、预设后数据库版本不再显示空、root 密码连续失败自动改用随机密码；acme.sh 在官方源不可达时自动尝试 Gitee 备用源（与 `--mirror` 档位无关）。
 - 主入口集成冒烟（Debian 13 / bash 5.2 容器、`--network none`）：`--version` / `--list-versions` / `--help`、`config show|check|get`、`--set` 覆盖、`--dry-run --preset java`（5 格进度、零系统目录）、`uninstall --with runtime --dry-run` 均 RC=0。

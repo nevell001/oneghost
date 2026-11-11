@@ -179,5 +179,21 @@ grep -qF '数据库' "$TMP/out" && ok 'status 输出数据库状态段' || bad '
 grep -qF '未检测到 MySQL / MariaDB 服务端' "$TMP/out" \
     && ok '无数据库时如实说明未检测到服务端' || bad '无数据库时数据库段输出不符'
 
+echo '== 11) 新增软件源后必须强制刷新 apt 索引 =='
+APT_LOG=$TMP/apt.log
+: >"$APT_LOG"
+run() { printf 'run:%s\n' "$*" >>"$APT_LOG"; }
+PKG_MGR=apt
+APT_UPDATED=1
+apt_update_once
+[[ ! -s $APT_LOG ]] && ok '普通调用在已刷新时不再重复 update' || bad '重复执行了 apt-get update'
+apt_update_once force
+grep -qF 'apt-get update' "$APT_LOG" && ok 'force 会刷新索引（新建 PHP/DB 源后必须）' || bad 'force 没有刷新索引'
+APT_UPDATED=0
+unset -f run
+# 不再把并不存在的 apt 包 xz 当依赖（Debian 包名是 xz-utils，且当前无组件需要）
+_ws_dep_spec | grep -qw xz && bad '依赖表仍包含无用的 xz' || ok '依赖表不再包含 xz'
+PKG_MGR=''
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

@@ -924,6 +924,21 @@ un_summary() {
         printf '\n  acme.sh 仍在 %s；如不再需要任何证书：sudo %s/acme.sh --uninstall\n' \
             "$ACME_HOME" "$ACME_HOME" >&2
     fi
+    # 卸载 Nginx 后仍监听 80/443：systemd 单元已停，但「手工启动的 nginx」不会退出。
+    # 旧版日志里出现过「binary 已删、端口仍被 pid 占用」，用户以为卸载失败；这里点名 PID。
+    if (( UN_NGINX_GOING )) && (( DRY_RUN == 0 )); then
+        local p owner pid comm exe
+        for p in 80 443; do
+            owner=$(ws_port_owner "$p" 2>/dev/null) || continue
+            pid=${owner%%|*}; owner=${owner#*|}; exe=${owner%%|*}; comm=${owner#*|}
+            exe=${exe% (deleted)}
+            case $comm:$exe in
+                nginx:*|*:"$NGINX_BIN"|*:*'/nginx')
+                    printf '\n  [WARN] 端口 %s 仍被 nginx 进程占用（pid=%s）：systemd 单元已停止，但手工启动的进程不会自动退出；确认没有业务依赖后 kill %s\n' \
+                        "$p" "$pid" "$pid" >&2 ;;
+            esac
+        done
+    fi
     printf '====================\n' >&2
     return $n
 }

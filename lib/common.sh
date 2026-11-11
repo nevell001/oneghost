@@ -290,9 +290,14 @@ pkg_installed() {
     esac
 }
 
+# apt_update_once [force]：默认整个进程只刷新一次；force 用于「刚新建/改写软件源」之后，
+# 否则前面的依赖安装已经把 APT_UPDATED 置 1，新仓库根本没进索引，
+# pkg_available 会误报「仓库中找不到包」。线上真实踩过：先装可选依赖触发 update，
+# 再配 PHP sury 源 → 不刷新 → php8.5-cli 被判不存在。
 apt_update_once() {
+    local force=${1:-}
     [[ ${PKG_MGR:-} == apt ]] || return 0
-    [[ $APT_UPDATED -eq 1 ]] && return 0
+    [[ $APT_UPDATED -eq 1 && $force != force ]] && return 0
     export DEBIAN_FRONTEND=noninteractive
     run apt-get update -qq
     APT_UPDATED=1
@@ -492,14 +497,12 @@ _ws_dep_spec() {
             'curl req' 'ca-certificates req' 'tar req' 'gzip req' \
             'make build' 'gcc build' 'libc6-dev build' \
             'pcre-devel build' 'zlib-devel build' 'ssl-devel build' \
-            'openssl opt' 'socat opt' 'cron opt' 'gnupg opt' 'wget opt' 'pkgconfig opt' \
-            'xz opt' ;;
+            'openssl opt' 'socat opt' 'cron opt' 'gnupg opt' 'wget opt' 'pkgconfig opt' ;;
         *)   printf '%s\n' \
             'curl req' 'ca-certificates req' 'tar req' 'gzip req' \
             'make build' 'gcc build' 'glibc-devel build' \
             'pcre-devel build' 'zlib-devel build' 'ssl-devel build' \
-            'openssl opt' 'socat opt' 'cron opt' 'gnupg2 opt' 'wget opt' 'pkgconfig opt' \
-            'xz opt' ;;
+            'openssl opt' 'socat opt' 'cron opt' 'gnupg2 opt' 'wget opt' 'pkgconfig opt' ;;
     esac
 }
 
@@ -866,6 +869,10 @@ safe_install() {
         mark_changed "$dst" ""
         log_info "已生成：$dst"
     fi
+    # 新增/更新软件源后必须让下一次 apt 操作重新 refresh 索引（见 apt_update_once 注释）
+    case $dst in
+        /etc/apt/sources.list|/etc/apt/sources.list.d/*) APT_UPDATED=0 ;;
+    esac
 }
 
 state_key() { local k=${1//[^A-Za-z0-9_.-]/_}; printf '%s' "$k"; }

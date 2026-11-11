@@ -405,6 +405,8 @@ db_repo_setup() {
                 db_mariadb_repo_hint "$ver" "$(mirror_pick mariadb_apt)"
                 die "MariaDB ${ver} 官方仓库配置失败：按上面的可用版本改选后重跑"
             fi
+            # setup 脚本刚写的源不在 apt 索引里：下一次 apt 操作必须 refresh
+            APT_UPDATED=0
             # 脚本生成的源文件仍指向官方域名；启用镜像时改写成国内镜像，刷新失败自动还原
             if mirror_enabled; then
                 mirror_apt=$(mirror_pick mariadb_apt)
@@ -432,7 +434,7 @@ db_repo_setup() {
                 if [[ $(db_repo_owner "$repo_file") == foreign ]]; then
                     log_warn "检测到用户自建 MySQL 仓库：$repo_file（不覆盖，只校验它能否提供 mysql-community-server）"
                     DB_REPO_SOURCE='用户自建（脚本未改动）'
-                    apt_update_once
+                    apt_update_once force
                 else
                     # 官方 apt 仓库只发布 amd64/i386 包（trixie 仅 amd64），arm64 写进去也是空仓库
                     case $(uname -m) in
@@ -463,7 +465,7 @@ db_repo_setup() {
                     safe_install "$tmp" "$repo_file" 0644
                     rm -f "$tmp"
                     DB_REPO_SOURCE=$mysql_base
-                    apt_update_once
+                    apt_update_once force
                 fi
             else
                 db_mysql_repo_yum "$ver"
