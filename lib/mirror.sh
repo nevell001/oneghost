@@ -373,7 +373,7 @@ mirror_verify_repos() {
             apt-get update -qq >>"${WS_LOG:-/dev/null}" 2>&1 || ok=0
             ;;
         dnf|yum)
-            "${PKG_MGR:-}" makecache -y >>"${WS_LOG:-/dev/null}" 2>&1 || ok=0
+            "${PKG_MGR:-}" makecache -y --setopt=timeout=60 --setopt=retries=2 >>"${WS_LOG:-/dev/null}" 2>&1 || ok=0
             ;;
         *) return 0 ;;
     esac

@@ -339,6 +339,32 @@ db_rewrite_mariadb_repo_file() {
     return 0
 }
 
+# RHEL 系的 MariaDB 仓库由 repo_setup 写成
+#   https://dlm.mariadb.com/repo/mariadb-server/<ver>/yum/rhel/<el>/<arch>
+# 国内镜像布局是 <mirror>/mariadb/yum/<ver>/rhel/<el>/<arch>（没有第二段 yum），
+# 不能只替换域名，否则会拼出 .../mariadb/yum/12.3/yum/... 404；
+# 线上实测：没改写时 dnf install 从官方 dlm 下载 10 分钟以上还卡在 0/1。
+db_rewrite_mariadb_yum_repo() {
+    local f=$1 mirror=$2 orig tmp
+    [[ -f $f ]] || return 1
+    grep -qE 'dlm\.mariadb\.com|yum\.mariadb\.org' "$f" 2>/dev/null || return 0
+    [[ $mirror == http://yum.mariadb.org || $mirror == https://yum.mariadb.org ]] && return 0
+    orig=$(mirror_backup_repo_file "$f") || { log_warn "无法备份仓库文件：$f"; return 1; }
+    tmp=$(mktemp) || return 1
+    sed -E \
+        -e "s#https?://dlm\.mariadb\.com/repo/mariadb-server/([^/[:space:]]+)/yum/#${mirror}/\1/#g" \
+        -e "s#https?://yum\.mariadb\.org#${mirror}#g" \
+        "$f" >"$tmp"
+    if ! grep -qF "$MANAGED_MARKER" "$tmp"; then
+        { printf '# %s — mirror source; original saved at %s\n' "$MANAGED_MARKER" "$orig"; cat "$tmp"; } >"${tmp}.2"
+        mv -f "${tmp}.2" "$tmp"
+    fi
+    cat "$tmp" > "$f" || { rm -f "$tmp"; log_warn "写入 MariaDB 镜像源失败：$f"; return 1; }
+    rm -f "$tmp"
+    log_info "MariaDB 仓库源已指向国内镜像：$f → $mirror"
+    return 0
+}
+
 # 官方仓库并不覆盖所有发行版（10.11 没有 Debian 13/trixie）。失败时直接列出
 # 这台机器上真正有仓库的版本和系统自带候选，省得用户挨个试。
 db_mariadb_repo_hint() {
@@ -380,7 +406,27 @@ db_repo_setup() {
         mariadb)
             # 官方仓库配置脚本：下载到本地再执行（不管道直跑远端脚本），便于审计与重试
             if [[ -f /etc/apt/sources.list.d/mariadb.list || -f /etc/yum.repos.d/mariadb.repo ]]; then
-                log_info '检测到已有 MariaDB 仓库配置，跳过（不覆盖用户源）'
+                log_info '检测到已有 MariaDB 仓库配置，跳过配置（不覆盖用户源）'
+                # 上次运行可能留下指向官方 dlm/yum.mariadb.org 的源；国内档位下补一次
+                # 纯域名改写（只动官方域名，用户自建源不会命中），否则重跑仍会卡在官方源。
+                if mirror_enabled; then
+                    local _mark _f
+                    _mark=${#WS_MIRROR_ORIG_FILES[@]}
+                    mirror_apt=$(mirror_pick mariadb_apt)
+                    mirror_yum=$(mirror_pick mariadb_yum)
+                    for _f in /etc/apt/sources.list.d/*mariadb* /etc/apt/sources.list.d/*MariaDB*; do
+                        [[ -f $_f ]] || continue
+                        db_rewrite_mariadb_repo_file "$_f" "$mirror_apt"
+                    done
+                    for _f in /etc/yum.repos.d/*mariadb* /etc/yum.repos.d/*MariaDB*; do
+                        [[ -f $_f ]] || continue
+                        db_rewrite_mariadb_yum_repo "$_f" "$mirror_yum"
+                        mirror_rewrite_repo_file "$_f" \
+                            "${MIRROR_MARIADB_YUM_OFFICIAL:-http://yum.mariadb.org}" "$mirror_yum"
+                    done
+                    mirror_verify_repos "$_mark" || \
+                        log_warn 'MariaDB 镜像源刷新失败，已还原官方仓库前缀（不影响后续安装）'
+                fi
                 return 0
             fi
             setup_script="$SRC_CACHE_DIR/mariadb_repo_setup"
@@ -418,6 +464,9 @@ db_repo_setup() {
                 done
                 for f in /etc/yum.repos.d/*mariadb* /etc/yum.repos.d/*MariaDB*; do
                     [[ -f $f ]] || continue
+                    # 新版 repo_setup 写的是 dlm.mariadb.com/.../yum/...，必须按镜像布局改写
+                    db_rewrite_mariadb_yum_repo "$f" "$mirror_yum"
+                    # 兼容旧版 repo_setup 的 yum.mariadb.org 前缀
                     mirror_rewrite_repo_file "$f" \
                         "${MIRROR_MARIADB_YUM_OFFICIAL:-http://yum.mariadb.org}" "$mirror_yum"
                     mirror_rewrite_repo_file "$f" 'https://yum.mariadb.org' "$mirror_yum"

@@ -524,10 +524,11 @@ sudo systemctl daemon-reload
 
 | 级别 | 项 |
 |---|---|
-| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-11 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通 **45 个文件全量 `bash -n`、23 个离线测试脚本、1314 项断言**（`bash tools/selfcheck.sh` 约 9s），并走通 `--version` / `--list-versions` / `--help` / `config show|check|get` / `--set` / `--dry-run --preset java` / `uninstall --with runtime --dry-run`。**但完整安装流程（编译 Nginx / 装包 / 签发证书 / 真实下载运行时）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
+| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-11 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通 **45 个文件全量 `bash -n`、23 个离线测试脚本、1317 项断言**（`bash tools/selfcheck.sh` 约 9s），并走通 `--version` / `--list-versions` / `--help` / `config show|check|get` / `--set` / `--dry-run --preset java` / `uninstall --with runtime --dry-run`。**但完整安装流程（编译 Nginx / 装包 / 签发证书 / 真实下载运行时）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
 | **Mid** | `upgrade` 默认只做同分支补丁，跨 minor / 大版本（PHP 8.4→8.5、MariaDB 12.3→13.0、Maven 3.9→3.10 等）需显式改配置后 `install`；数据库 / Redis 包升级会短暂重启服务，升级前请备份。
 | **Mid** | Node.js / JDK / Maven 仅适配 Linux x64 / aarch64（Node arm64、JDK aarch64、Maven x64 占位）；无 musl / Alpine、armv7 / 32 位适配，不支持的架构会明确报错。运行时下载走 `config/runtimes.conf` 的候选，不参与 `--mirror` 的系统源改写。 |
 | **Mid** | JDK 的 SHA256 校验默认关闭（每次安装多一次 Adoptium assets API 请求）；设 `JDK_VERIFY_CHECKSUM=yes` 后可校验。内网镜像只提供安装包、不提供 SHASUMS/.sha512 时，需要把 `RUNTIME_VERIFY_STRICT` 设为 `no`，否则会按失败中止。 |
+| **Mid** | RHEL 系 MariaDB 12.3 的 repo_setup 写入 `dlm.mariadb.com/.../yum/rhel/...`，脚本已按国内镜像布局改写成 `<mirror>/mariadb/yum/<ver>/rhel/<el>/<arch>`；重跑时也会修正已有源。dnf 增加了 120s 连接超时与 3 次重试，网络慢会失败重试而不是无限挂起。 |
 | **Mid** | sury / ondrej / remi / repo.mysql.com 的 URL 与包名随发行版变化；脚本逐包探测，缺包告警跳过。MySQL 9.7 仓库在部分发行版尚未提供，建议用 8.4。 |
 | **Mid** | acme.sh tarball 默认拉 GitHub，国内不通时开 `--mirror cn`（Gitee 镜像）或设置 `ACME_TARBALL_URL`；首次签发前确认 DNS 已指向本机、80 端口未被占用。 |
 | **Low** | Redis `auto` 走发行版仓库；`8`/`7` 为源码编译（独立服务 `redis-webstack`，需独占 6379、首次编译需 gcc/make，旧目录不自动清理）。两种模式都不改写发行版 `/etc/redis/redis.conf`；源码版数据目录 `/var/lib/redis-webstack` 与发行版 `/var/lib/redis` 相互独立，不做自动迁移。 |

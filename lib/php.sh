@@ -61,8 +61,19 @@ php_ext_pkg() {
         *)
             case $ext in
                 mysql|mysqlnd)  printf 'php-mysqlnd' ;;
-                apcu|redis|memcached|imagick) printf 'php-pecl-%s' "$ext" ;;
-                fileinfo|core|common) printf '' ;;
+                # RHEL / remi 的 php-common、php-cli 已内置这些扩展，没有独立包；
+                # 之前检查 php-curl 等必然「仓库无」，属误报。
+                fileinfo|core|common|json|openssl|zlib|ctype|tokenizer|session|dom|simplexml|xmlreader|xmlwriter|curl|sockets|exif|pcntl) printf '' ;;
+                zip)
+                    local c
+                    for c in php-pecl-zip php-zip; do
+                        pkg_available "$c" && { printf '%s' "$c"; return 0; }
+                    done ;;
+                redis|apcu|memcached|imagick)
+                    local c
+                    for c in "php-pecl-${ext}6" "php-pecl-${ext}5" "php-pecl-${ext}"; do
+                        pkg_available "$c" && { printf '%s' "$c"; return 0; }
+                    done ;;
                 *) printf 'php-%s' "$ext" ;;
             esac ;;
     esac
@@ -73,7 +84,12 @@ php_cache_pkg() {
         opcache) case ${OS_FAMILY:-debian} in debian) printf 'php%s-opcache' "$ver" ;; *) printf 'php-opcache' ;; esac ;;
         apcu|redis|memcached) case ${OS_FAMILY:-debian} in
             debian) printf 'php%s-%s' "$ver" "$c" ;;
-            *)      printf 'php-pecl-%s' "$c" ;; esac ;;
+            *)
+                local cand
+                for cand in "php-pecl-${c}6" "php-pecl-${c}5" "php-pecl-${c}"; do
+                    pkg_available "$cand" && { printf '%s' "$cand"; return 0; }
+                done ;;
+            esac ;;
         *) printf '' ;;
     esac
 }
@@ -179,7 +195,38 @@ php_install() {
     fi
     local key="php-${ver}"
     if php_fpm_present "$ver" && state_has "$key"; then
-        log_info "PHP ${ver} FPM 已安装且状态标记存在 → 跳过安装"
+        log_info "PHP ${ver} FPM 已安装且状态标记存在 → 跳过核心安装"
+        # 已装环境重跑：仍要补齐本次请求的缓存 / 扩展（尤其是后来加了 redis / zip），
+        # 否则「已装 → 整段跳过」会让扩展永远装不上。
+        local c e pkg oldpkgs merged=() x
+        local -a addpkgs=() cache_items=() ext_items=()
+        IFS=',' read -r -a cache_items <<< "$cache_list"
+        IFS=',' read -r -a ext_items <<< "$ext_list"
+        for c in "${cache_items[@]}"; do
+            c=$(printf '%s' "$c" | tr -d '[:space:]'); [[ -n $c ]] || continue
+            pkg=$(php_cache_pkg "$ver" "$c") || pkg=''
+            [[ -n $pkg ]] || continue
+            pkg_installed "$pkg" && continue
+            pkg_available "$pkg" && addpkgs+=("$pkg") || log_warn "仓库无 $pkg，跳过缓存组件 $c"
+        done
+        for e in "${ext_items[@]}"; do
+            e=$(printf '%s' "$e" | tr -d '[:space:]'); [[ -n $e ]] || continue
+            pkg=$(php_ext_pkg "$ver" "$e") || pkg=''
+            [[ -n $pkg ]] || continue
+            pkg_installed "$pkg" && continue
+            pkg_available "$pkg" && addpkgs+=("$pkg") || log_warn "仓库无 $pkg，跳过扩展 $e"
+        done
+        if ((${#addpkgs[@]})); then
+            log_info "补齐 PHP ${ver} 缓存 / 扩展：${addpkgs[*]}"
+            pkg_install "${addpkgs[@]}"
+            oldpkgs=$(state_get "php-${ver}-pkgs" 2>/dev/null || printf '')
+            for x in $oldpkgs "${addpkgs[@]}"; do
+                list_contains "${merged[*]-}" "$x" || merged+=("$x")
+            done
+            state_set "php-${ver}-pkgs" "${merged[*]}"
+        else
+            log_info "PHP ${ver} 的本次缓存 / 扩展均已安装"
+        fi
     else
         php_repo_setup "$ver"
         local pkgs=() mandatory=() p

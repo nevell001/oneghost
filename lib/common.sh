@@ -309,8 +309,8 @@ pkg_install_raw() {
     case ${PKG_MGR:-} in
         apt) env DEBIAN_FRONTEND=noninteractive \
                  apt-get install -y --no-install-recommends "$@" ;;
-        dnf) dnf install -y "$@" ;;
-        yum) yum install -y "$@" ;;
+        dnf) dnf install -y --setopt=timeout=120 --setopt=retries=3 "$@" ;;
+        yum) yum install -y --setopt=timeout=120 --setopt=retries=3 "$@" ;;
         *)   return 1 ;;
     esac
 }

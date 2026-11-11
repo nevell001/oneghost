@@ -192,6 +192,32 @@ out=$(db_repo_setup mysql 8.4 2>&1); rc=$?
 has '用户内容保持不变' 'example.com/mysql/8.4' "$(cat "$DB_REPO_APT_DIR/webstack-mysql.list")"
 unset -f uname
 
+# --- RHEL MariaDB 12.3 repo_setup 的 dlm 布局：必须改写成 CN 镜像布局 ---
+WS_MIRROR_ORIG_FILES=()
+backup_path() { printf '%s' "$1"; }
+mirror_backup_repo_file() {
+    local f=$1 orig="${1}.webstack-orig"
+    cp -a -- "$f" "$orig" 2>/dev/null || return 1
+    WS_MIRROR_ORIG_FILES+=("$f")
+    printf '%s' "$orig"
+}
+MARIA_YUM=$TMP/mariadb.repo
+cat >"$MARIA_YUM" <<'REPO'
+[mariadb-main]
+name=MariaDB
+baseurl = https://dlm.mariadb.com/repo/mariadb-server/12.3/yum/rhel/10/aarch64
+gpgcheck=1
+REPO
+db_rewrite_mariadb_yum_repo "$MARIA_YUM" 'https://mirrors.ustc.edu.cn/mariadb/yum'
+if grep -qF 'dlm.mariadb.com' "$MARIA_YUM"; then bad 'MariaDB yum 仍残留 dlm 域名'; else ok 'MariaDB yum 无 dlm 域名'; fi
+has 'MariaDB yum 镜像路径正确（无双 yum）' 'https://mirrors.ustc.edu.cn/mariadb/yum/12.3/rhel/10/aarch64' "$(cat "$MARIA_YUM")"
+cat >"$MARIA_YUM" <<'REPO'
+[old]
+baseurl = http://yum.mariadb.org/12.3/rhel/10/aarch64
+REPO
+db_rewrite_mariadb_yum_repo "$MARIA_YUM" 'https://mirrors.ustc.edu.cn/mariadb/yum'
+has '旧 yum.mariadb.org 也改写' 'https://mirrors.ustc.edu.cn/mariadb/yum/12.3/rhel/10/aarch64' "$(cat "$MARIA_YUM")"
+
 echo
 printf 'PASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 [[ $FAIL -eq 0 ]]
