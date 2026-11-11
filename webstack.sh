@@ -62,12 +62,12 @@ trap '_ws_ticker_stop 2>/dev/null || true' EXIT
 
 usage() {
     cat <<'EOF'
-webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + 站点 + HTTPS）
+webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.js / JDK / Maven + 站点 + HTTPS）
 
 用法: sudo bash webstack.sh [全局选项] <动作> [动作选项]
 注意: 必须用 bash 执行，不要用 sh；误用 sh 时脚本会自动切换到 bash。
 注意: 安装/修改类动作必须 root；普通用户运行时脚本立即中止并给出可直接复制的 sudo 命令
-      （status / check / preflight / mirror --mirror-check / --list-versions 等只读动作无需 root）。
+      （status / check / preflight / config / mirror --mirror-check / --list-versions 等只读动作无需 root）。
 注意: 交互向导按「阶段 0 环境体检 → 阶段 1 配置确认 → 阶段 2 组件清单 → 阶段 3 清单复核」
       顺序执行；任何提示处输入 q 或按 Ctrl-C 均可取消，确认清单之前零变更。
 
@@ -84,16 +84,23 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + 站�
   backup          仅备份现有配置，不做任何变更
   check           仅做系统前提 / 权限 / 依赖检测
   mirror          镜像加速：状态 / 候选探测 / 切换档位 / 恢复系统源
+  config          配置工具：show 查看有效配置与来源 / check 校验 / init 生成副本 /
+                  get 取单项 / path 查加载顺序（只读，无需 root）
   --list-versions 打印可选版本清单与支持周期提示（无需 root）
   --latest        尝试联网探测上游最新版本（尽力而为，不修改配置）
 
 全局选项:
-  --config FILE       指定自定义版本/通知配置副本（默认 config/versions.conf）
+  --config FILE       指定自定义配置副本（默认 config/versions.conf；同目录的
+                      runtimes.conf / mirrors.conf / notify.conf 会一并优先读取）
+  --set KEY=VALUE     临时覆盖任一已定义配置键（可多次；仅本次生效、不写回文件）
+                      例：--set PHP_MEMORY_LIMIT=512M --set RUN_USER=nginx
   --force             允许覆盖「非脚本托管」的用户配置（覆盖前仍备份，慎用）
-  --dry-run           只打印将要执行的动作，不落盘
+  --dry-run           只打印将要执行的动作，不落盘（日志写临时文件，不建系统目录）
   -y, --yes           跳过所有交互确认
   --no-progress       关闭安装/卸载的进度条与长命令心跳（重定向到文件时自动关闭）
+  --trace             透明模式：把长命令的 stdout/stderr 实时镜像到终端（同时仍写日志）
   --debug             输出 DEBUG 级日志并挂 ERR trap
+  -V, --version       打印代码版本、配置路径与 bash 版本（无需 root）
   -h, --help          显示本帮助
 
 网络环境 / 镜像加速（交互式向导在「阶段 1」的最后一项询问国内 / 国际，与组件清单完全分开）:
@@ -122,16 +129,26 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + 站�
                      输入 - =置空，b=返回上一项，a=采用剩余默认值，q=取消。
   阶段 2  组件清单   展示全部可选组件及当前状态，按序号进入选择 / 修改 / 移除；
                      MariaDB 与 MySQL 二选一，选定后另一种立即灰显且输入被拒绝；
-                     7 解锁数据库，u 撤销，c 清空，d 完成，q 取消。
+                     7 解锁数据库，8 运行时组件（Node.js / JDK / Maven），
+                     f 推荐预设，u 撤销，c 清空，d 完成，q 取消。
   阶段 3  清单复核   统一汇总全部选择；y 确认安装 / e 返回阶段 2 修改 / n 或 q 零变更取消。
   取消约定：任意提示处输入 q、在确认处输入 n/N、或按 Ctrl-C，均立即退出（退出码 130）。
-  依赖自动补齐：站点 / HTTPS 需要 Nginx、PHP 站点需要 PHP-FPM，清单里会标注「自动补齐」。
+  依赖自动补齐：站点 / HTTPS 需要 Nginx、PHP 站点需要 PHP-FPM、Maven 需要 JDK，
+               清单里会标注「自动补齐」。
 
 安装选项:
-  --with, --components LIST   组件组合：nginx,php,mariadb,mysql（也可写 php8.4）
-                              例：nginx,php,mariadb / nginx / php,mysql
+  --with, --components LIST   组件组合：nginx,php,mariadb,mysql,node,jdk,maven
+                              （也可写 php8.4）例：nginx,php,mariadb / nginx,node,jdk
+  --preset NAME               套用预设组合（优先级低于 --with，高于默认值）：
+                              web = nginx,php,mariadb
+                              node = nginx,node,mariadb
+                              java = nginx,jdk,maven,mariadb
+                              full = nginx,php,mariadb,node,jdk,maven
   --nginx-version VER         Nginx 版本，默认取 versions.conf
   --php-version VER           PHP 版本，如 8.4 / 8.5 / 8.3（补丁号自动忽略）
+  --node-version VER          Node.js LTS 主版本，如 24 / 22 / 20
+  --jdk-version VER           JDK LTS 主版本，如 25 / 21 / 17（Adoptium Temurin）
+  --maven-version VER         Maven 版本，如 3.9.11 / 3.9.10 / 3.9.9
   --db TYPE                   mariadb | mysql | none
   --db-version VER            数据库分支版本，如 12.3 / 11.8 / 8.4（补丁号自动忽略）
   --db-root-password PASS     安装时设置 root@localhost 密码；传 - 则交互式隐藏输入
@@ -173,9 +190,29 @@ HTTPS 选项:
   --force-renew       忽略到期判断，强制续签
   --https             在 install 流程末尾顺带启用 HTTPS
 
+运行时组件（Node.js / JDK / Maven，独立于 LNMP，可单选也可组合）:
+  --with node,jdk,maven       装到 ${RUNTIME_PREFIX}/<id>/<ver>，并维护 <id>/current 软链与
+                              /etc/profile.d 环境脚本（PATH / JAVA_HOME）；新登录 shell 生效
+  说明：下载的是官方预编译包（Node.js 官方 / Adoptium Temurin / Apache Maven），
+        不做本地编译，因此不需要 gcc；Maven 会自动补齐 JDK。
+        --mirror cn 时使用国内镜像候选（Node 用 npmmirror、Maven 用清华/Apache 镜像），
+        校验和拉不到只告警、哈希不符则中止；配置在 config/runtimes.conf。
+  查看：bash webstack.sh status（版本 / 路径）；卸载：uninstall --with node,jdk,maven
+
+配置工具（config，无需 root）:
+  bash webstack.sh config show [--sources]   有效配置 + 每一项的来源（default / file / cli）
+  bash webstack.sh config show --json        机器可读 JSON（适合脚本 / 审计）
+  bash webstack.sh config show --shell       输出可 source 的 KEY='value'
+  bash webstack.sh config check [FILE...]    语法 / 只允许变量赋值 / 枚举 / 路径 / 权限校验
+  bash webstack.sh config init [DIR]         生成一份 600 权限的本地配置副本
+  bash webstack.sh config get KEY            取单个配置值
+  bash webstack.sh config path               打印配置加载顺序
+  Tab 补全：source tools/webstack-completion.bash（或放入 /etc/bash_completion.d/）
+
 卸载选项（只能删「脚本托管」的东西；数据默认一律保留）:
-  uninstall --with nginx,php,db,site,https,all,webstack
+  uninstall --with nginx,php,db,site,https,runtime,all,webstack
                      要卸载的范围。db 自动识别 MariaDB / MySQL；all = 全选；
+                     runtime = 全部运行时，也可写 node / jdk / maven 单独卸载；
                      webstack = 脚本自身的日志/备份/状态目录（一般放最后）
                      `uninstall --all` 是 `--with all` 的别名
   --domain NAME      只卸这个站点（可逗号分隔多个）；站点对应的证书会一并移除，
@@ -199,12 +236,14 @@ HTTPS 选项:
 选项逻辑关系（冲突会在动系统之前报错，依赖会在向导里自动补齐并在清单里标注）:
   互斥  mariadb 与 mysql 只能二选一（共用 3306 端口与数据目录；向导里选一个，另一个灰显）
   互斥  --no-php 与 --php-pool yes 不能同时给
-  依赖  --db TYPE 必须与 --with 里的数据库一致；--all 会覆盖 --with
+  依赖  --db TYPE 必须与 --with 里的数据库一致；--all 会覆盖 --with / --preset
   依赖  建站 / HTTPS 需要 Nginx 与 --domain；向导会自动补齐 Nginx，命令行请自行加 --with nginx
+  依赖  maven 需要 jdk：命令行会自动补齐（本机已有 java 时跳过）并在清单里标注
   依赖  --https 隐含建站；--wildcard 必须配 --issue-mode dns + --dns-plugin
   依赖  --dns-plugin 只在 --issue-mode dns 下有效；DNS-01 需事先 export API 凭据
   提示  --php-cache / --php-ext 只在装 PHP 时生效；向导里选 PHP 站点会自动补齐 PHP-FPM，
         命令行未装 PHP 的站点按纯静态创建
+  提示  --node-version / --jdk-version / --maven-version 只在对应组件入选时生效
 
 示例:
   # 只装 Nginx（源码编译），不碰 PHP 和数据库
@@ -213,6 +252,19 @@ HTTPS 选项:
   # 已有 Nginx，只补 PHP 8.5 + 缓存/扩展
   sudo bash webstack.sh install --with php --php-version 8.5 \
       --php-cache opcache,redis --php-ext gd,zip,intl,imagick
+
+  # 预编译运行时：Node.js 24 + JDK 21 + Maven（Maven 会自动补齐 JDK）
+  sudo bash webstack.sh install --preset java --jdk-version 21 --maven-version 3.9.11
+  sudo bash webstack.sh install --with node --node-version 24
+  bash webstack.sh status          # 查看运行时版本与安装位置
+
+  # 临时改配置而不动文件；查看有效配置与来源
+  sudo bash webstack.sh --set PHP_MEMORY_LIMIT=512M --set RUN_USER=nginx install --preset web
+  bash webstack.sh config show --sources
+  bash webstack.sh config check
+
+  # 透明模式：实时看长命令输出（同时仍写日志）；免 TTY 环境建议配合 --no-progress
+  sudo bash webstack.sh --trace install --with nginx
 
   # 单独给已有站点开 HTTPS，并配置每日自动续期 + 失败提醒
   sudo bash webstack.sh https --domain example.com --email admin@example.com
@@ -259,18 +311,38 @@ EOF
 # ---------------------------------------------------------------------------
 declare -A OPT=()
 declare -a WS_ARGV=("$@")   # 保留原始参数：权限不足时拼出可直接复制的 sudo 命令
+declare -a WS_SET_KVS=()    # --set KEY=VALUE（在 ws_init 加载配置后应用，仅本次生效）
+declare -a CONFIG_ARGS=()   # config 子命令的原始参数（由 lib/config_cmd.sh 解析）
 ACTION=""
 CONFIG_FILE="$WS_CONFIG_DIR/versions.conf"
 WANT_HELP=0
 WANT_LIST=0
 WANT_LATEST=0
+WANT_VERSION=0
 
 opt()  { printf '%s' "${OPT[$1]-${2-}}"; }
 flag() { [[ -n ${OPT[$1]-} ]]; }
 
+# 需要取一个值的选项：漏写参数时立刻报错退出。
+# 否则 `shift 2` 在只剩 1 个参数时不会移动，while 会拿同一个参数无限打转（已复现 timeout rc=124）。
+_opt_takes_value() {
+    case $1 in
+        --config|--set|--preset|--mirror|--mirror-provider|--mirror-os-repos|\
+        --with|--components|--nginx-version|--php-version|--node-version|--jdk-version|\
+        --maven-version|--db|--db-version|--db-root-password|--php-cache|--php-ext|\
+        --domain|--root|--php-pool|--email|--issue-mode|--dns-plugin) return 0 ;;
+    esac
+    return 1
+}
+
 while (($#)); do
+    if _opt_takes_value "$1" && (($# < 2)); then
+        printf '[FAIL] 选项 %s 缺少参数值（完整用法见 --help）\n' "$1" >&2
+        exit 2
+    fi
     case $1 in
         -h|--help)        WANT_HELP=1; shift ;;
+        -V|--version)     WANT_VERSION=1; shift ;;
         --list-versions)  WANT_LIST=1; shift ;;
         --latest)         WANT_LATEST=1; shift ;;
         --config)         CONFIG_FILE=${2:-}; shift 2 ;;
@@ -278,7 +350,10 @@ while (($#)); do
         --dry-run)        DRY_RUN=1; shift ;;
         -y|--yes)         ASSUME_YES=1; shift ;;
         --debug)          LOG_LEVEL=DEBUG; shift ;;
+        --trace)          WS_TRACE=1; shift ;;
         --no-progress)    WS_NO_PROGRESS=1; shift ;;
+        --set)            WS_SET_KVS+=("${2:-}"); shift 2 ;;
+        --preset)         OPT[preset]=${2:-}; shift 2 ;;
         --mirror)         OPT[mirror]=${2:-}; shift 2 ;;
         --no-mirror)      OPT[mirror]=off; shift ;;
         --mirror-provider)  OPT[mirror_provider]=${2:-}; shift 2 ;;
@@ -287,9 +362,18 @@ while (($#)); do
         --mirror-restore)   OPT[mirror_restore]=1; shift ;;
         install|vhost|https|renew|status|backup|check|mirror|menu|preflight|uninstall|db-passwd)
                           ACTION=$1; shift ;;
+        config)
+                          # 配置子命令自成一个参数空间：`config show --json` 里的开关
+                          # 由 lib/config_cmd.sh 解析，主入口不再把它们当未知选项。
+                          ACTION=config; shift
+                          CONFIG_ARGS=("$@")
+                          set -- ;;
         --with|--components) OPT[components]=${2:-}; shift 2 ;;
         --nginx-version)  OPT[nginx_version]=${2:-}; shift 2 ;;
         --php-version)    OPT[php_version]=$(version_branch "${2:-}"); shift 2 ;;
+        --node-version)   OPT[node_version]=${2:-}; shift 2 ;;
+        --jdk-version)    OPT[jdk_version]=${2:-}; shift 2 ;;
+        --maven-version)  OPT[maven_version]=${2:-}; shift 2 ;;
         --db)             OPT[db]=${2:-}; shift 2 ;;
         --db-version)     OPT[db_version]=$(version_branch "${2:-}"); shift 2 ;;
         --db-root-password) OPT[db_root_password]=${2:-}; OPT[db_pw_mode]=manual; shift 2 ;;
@@ -324,23 +408,43 @@ done
 
 (( WANT_HELP )) && { usage; exit 0; }
 
+# --version：不需要 root、不读配置，直接给出可复制的版本指纹（服务器上最常见的问题
+# 是「其实在跑旧代码」，这里和启动横幅使用同一套 git 指纹）。
+if (( WANT_VERSION )); then
+    printf 'webstack  %s\n' "$(ws_code_version)"
+    printf '代码目录  %s\n' "$WS_ROOT"
+    printf '默认配置  %s\n' "$WS_CONFIG_DIR/versions.conf"
+    printf '运行时配置 %s\n' "$WS_CONFIG_DIR/runtimes.conf"
+    printf '解释器    bash %s\n' "${BASH_VERSION}"
+    exit 0
+fi
+
 # --list-versions / --latest 不需要 root，在初始化日志目录之前完成
 if (( WANT_LIST || WANT_LATEST )); then
     [[ -f $CONFIG_FILE ]] || { printf '配置文件不存在：%s\n' "$CONFIG_FILE" >&2; exit 1; }
     # shellcheck disable=SC1090
     . "$CONFIG_FILE"
+    # 运行时版本（Node.js / JDK / Maven）独立配置：与 versions.conf 一起展示，
+    # 否则改完 runtimes.conf 的用户会以为 --list-versions 没生效。
+    _lv_dir=$(dirname "$CONFIG_FILE")
+    [[ -f "$_lv_dir/runtimes.conf" ]] && . "$_lv_dir/runtimes.conf"
+    [[ -f "$_lv_dir/mirrors.conf" ]]  && . "$_lv_dir/mirrors.conf"
 fi
 
 list_versions() {
-    printf '版本清单（配置：%s，基线核对日 2026-11-10）\n' "$CONFIG_FILE"
-    printf '%-10s %-10s %s\n' '组件' '默认' '可选版本'
-    printf '%-10s %-10s %s\n' 'Nginx'   "${NGINX_VERSION_DEFAULT:-}"   "${NGINX_VERSION_CHOICES:-}"
-    printf '%-10s %-10s %s\n' 'PHP'     "${PHP_VERSION_DEFAULT:-}"     "${PHP_VERSION_CHOICES:-}"
-    printf '%-10s %-10s %s\n' 'MariaDB' "${MARIADB_VERSION_DEFAULT:-}"  "${MARIADB_VERSION_CHOICES:-}"
-    printf '%-10s %-10s %s\n' 'MySQL'   "${MYSQL_VERSION_DEFAULT:-}"   "${MYSQL_VERSION_CHOICES:-}"
-    printf '%-10s %-10s %s\n' 'DB类型'  "${DB_DEFAULT:-}"              "${DB_CHOICES:-}"
-    printf '%-10s %-10s %s\n' 'PHP缓存' "${PHP_CACHE_DEFAULT:-}"       "${PHP_CACHE_CHOICES:-}"
-    printf '%-10s %-10s %s\n' 'PHP扩展' '-'                            "${PHP_EXT_CHOICES:-}"
+    printf '版本清单（配置：%s，基线核对日 2026-11-11）\n' "$CONFIG_FILE"
+    printf '%-10s %-12s %s\n' '组件' '默认' '可选版本'
+    printf '%-10s %-12s %s\n' 'Nginx'   "${NGINX_VERSION_DEFAULT:-}"   "${NGINX_VERSION_CHOICES:-}"
+    printf '%-10s %-12s %s\n' 'PHP'     "${PHP_VERSION_DEFAULT:-}"     "${PHP_VERSION_CHOICES:-}"
+    printf '%-10s %-12s %s\n' 'MariaDB' "${MARIADB_VERSION_DEFAULT:-}"  "${MARIADB_VERSION_CHOICES:-}"
+    printf '%-10s %-12s %s\n' 'MySQL'   "${MYSQL_VERSION_DEFAULT:-}"   "${MYSQL_VERSION_CHOICES:-}"
+    printf '%-10s %-12s %s\n' 'DB类型'  "${DB_DEFAULT:-}"              "${DB_CHOICES:-}"
+    printf '%-10s %-12s %s\n' 'Node.js' "${NODE_VERSION_DEFAULT:-}"    "${NODE_VERSION_CHOICES:-}"
+    printf '%-10s %-12s %s\n' 'JDK'     "${JDK_VERSION_DEFAULT:-}"     "${JDK_VERSION_CHOICES:-}"
+    printf '%-10s %-12s %s\n' 'Maven'   "${MAVEN_VERSION_DEFAULT:-}"   "${MAVEN_VERSION_CHOICES:-}"
+    printf '%-10s %-12s %s\n' 'PHP缓存' "${PHP_CACHE_DEFAULT:-}"       "${PHP_CACHE_CHOICES:-}"
+    printf '%-10s %-12s %s\n' 'PHP扩展' '-'                            "${PHP_EXT_CHOICES:-}"
+    printf '%-10s %-12s %s\n' '预设'    'web'                          "${PRESET_CHOICES:-}"
     cat <<'EOF'
 
 风险提示（2026-11）：
@@ -348,6 +452,8 @@ list_versions() {
   * MariaDB 10.6 已于 2026-07 EOL；LTS 可选 12.3 / 11.8 / 11.4 / 10.11。
   * MySQL 8.0 已停止标准支持；生产建议 8.4 LTS。
   * Nginx 1.31.x 是 mainline（开发分支），生产建议 1.30.x stable。
+  * Node.js 24 / 22 为 LTS（奇数是 Current 线，不建议生产）；JDK 21 / 25 为 LTS；
+    Maven 3.9.x 兼容性最好，升级前先确认构建插件。
 EOF
     exit 0
 }
@@ -382,16 +488,74 @@ probe_latest() {
 if [[ -z $ACTION ]]; then
     # 带了参数但没写动作 → 直接按 install 处理；完全无参数 → 交互向导
     if flag mirror_check || flag mirror_restore; then ACTION=mirror
-    elif flag components || flag all || flag domain; then ACTION=install
+    elif flag components || flag all || flag domain || [[ -n $(opt preset) ]] \
+         || [[ -n $(opt node_version) || -n $(opt jdk_version) || -n $(opt maven_version) ]]; then ACTION=install
     else ACTION=menu; fi
 fi
 
 # 让阶段 0 的「源码版 Nginx 是否已存在」探测用上 --config 里的自定义前缀。
 # 这里只做只读 source（配置文件按约定只允许变量赋值），不建立任何目录。
+# 运行时配置也一起加载：阶段 0 要展示 Node.js / JDK / Maven 现状。
 if [[ -f $CONFIG_FILE ]]; then
     # shellcheck disable=SC1090
     . "$CONFIG_FILE" 2>/dev/null || true
+    _early_cfg_dir=$(dirname "$CONFIG_FILE")
+    if [[ -f "$_early_cfg_dir/runtimes.conf" ]]; then
+        # shellcheck disable=SC1090
+        . "$_early_cfg_dir/runtimes.conf" 2>/dev/null || true
+    fi
 fi
+# 加载运行时探针模块：阶段 0 的现状体检要用，先于 ws_probe_env / preflight_check。
+if [[ -f "$WS_LIB_DIR/runtime.sh" ]]; then
+    # shellcheck disable=SC1091
+    . "$WS_LIB_DIR/runtime.sh" || true
+fi
+
+# config 子命令：只读配置工具（show/check/init/get/path）。
+# 它不需要 root、不跑阶段 0 体检、不建日志/备份目录，也不进入安装流程。
+if [[ $ACTION == config ]]; then
+    _cfg_files=("$CONFIG_FILE")
+    _cfg_dir=$(dirname "$CONFIG_FILE")
+    # 与 ws_init 的解析顺序一致：优先确认副本目录里的同名文件，其次 <name>.local.conf
+    _cfg_pick=''
+    for _cf in runtimes.conf runtimes.local.conf; do
+        [[ -f "$_cfg_dir/$_cf" ]] && _cfg_pick="$_cfg_dir/$_cf"
+    done
+    [[ -n $_cfg_pick ]] && _cfg_files+=("$_cfg_pick")
+    _cfg_pick=''
+    for _cf in mirrors.conf mirrors.local.conf; do
+        [[ -f "$_cfg_dir/$_cf" ]] && _cfg_pick="$_cfg_dir/$_cf"
+    done
+    [[ -n $_cfg_pick ]] && _cfg_files+=("$_cfg_pick")
+    _cfg_pick=''
+    for _cf in notify.conf notify.local.conf; do
+        [[ -f "$_cfg_dir/$_cf" ]] && _cfg_pick="$_cfg_dir/$_cf"
+    done
+    [[ -n $_cfg_pick ]] && _cfg_files+=("$_cfg_pick")
+    for _cf in "${_cfg_files[@]}"; do
+        if [[ ! -f $_cf ]]; then
+            printf '[FAIL] 配置文件不存在：%s\n' "$_cf" >&2
+            exit 1
+        fi
+        # shellcheck disable=SC1090
+        . "$_cf" 2>/dev/null || { printf '[FAIL] 配置文件加载失败（语法错误？）：%s\n' "$_cf" >&2; exit 1; }
+        WS_LOADED_CONFIGS+=("$_cf")
+    done
+    ws_apply_cli_sets
+    if [[ ! -f "$WS_LIB_DIR/config_cmd.sh" ]]; then
+        printf '[FAIL] 缺少模块：%s/config_cmd.sh\n' "$WS_LIB_DIR" >&2
+        exit 1
+    fi
+    # shellcheck disable=SC1091
+    . "$WS_LIB_DIR/config_cmd.sh"
+    config_cmd_main "${CONFIG_ARGS[@]}"
+    exit $?
+fi
+
+# status / check 是只读动作：连日志/备份/状态目录都不创建（日志写临时文件）。
+case $ACTION in
+    status|check) WS_READONLY_RUN=1 ;;
+esac
 
 # 1) 自动采集（纯只读，不创建任何目录、不产生输出）
 ws_probe_env
@@ -413,7 +577,7 @@ esac
 require_root_or_exit() {
     (( EUID == 0 )) && return 0
     case $ACTION in
-        status|check|preflight) return 0 ;;
+        status|check|preflight|config) return 0 ;;
         mirror)
             # mirror --mirror-check 是纯只读探测，允许普通用户执行
             if flag mirror_check && ! flag mirror_restore && [[ -z $(opt mirror) ]]; then
@@ -468,11 +632,21 @@ fi
 WS_DB_PASSWORD_CONF=${DB_ROOT_PASSWORD:-}
 
 # 加载功能模块（顶层仅定义函数，无副作用）
-for m in notify nginx php db vhost https uninstall; do
+for m in components runtime notify nginx php db vhost https uninstall; do
     [[ -f "$WS_LIB_DIR/$m.sh" ]] || die "缺少模块：$WS_LIB_DIR/$m.sh"
     # shellcheck disable=SC1091
     . "$WS_LIB_DIR/$m.sh" || die "加载模块失败：$m.sh"
 done
+
+# 注册内置组件（Nginx / PHP / MariaDB / MySQL）与运行时组件（Node.js / JDK / Maven）。
+# 注册表让「安装清单 → 进度预算 → 安装循环 → 完成汇总 → 卸载」不再按组件名写死，
+# 以后再新增组件只需注册一个描述符（见 lib/components.sh）。
+if declare -F component_register_builtin >/dev/null 2>&1; then
+    component_register_builtin
+fi
+if declare -F runtime_register_components >/dev/null 2>&1; then
+    runtime_register_components
+fi
 
 # ---------------------------------------------------------------------------
 # 交互向导的全部实现已拆到 lib/wizard.sh（阶段 1 / 2）与 lib/preflight.sh
@@ -573,6 +747,13 @@ validate_install_relations() {
     if flag https && [[ -z $(opt domain) ]]; then
         die '启用 HTTPS 必须提供 --domain（或在交互向导里填写域名）'
     fi
+    # --root 危险路径在清单展示之前就拦（dry-run 同样拦，避免「预演通过、实装翻车」）
+    if [[ -n $(opt domain) ]] && declare -F ws_guard_site_root >/dev/null 2>&1; then
+        local _site_root
+        _site_root=$(opt web_root "${WEB_ROOT_BASE}/$(opt domain)")
+        ws_guard_site_root "$_site_root" "${WEB_ROOT_BASE:-}" \
+            || die "站点根目录不安全：$_site_root（--root 请指向 /data/wwwroot 这类专用目录）"
+    fi
     if [[ -n $(opt domain) ]] && ! list_contains "$comps" nginx \
        && ! command -v nginx >/dev/null 2>&1 \
        && [[ ! -x ${NGINX_BIN:-/usr/sbin/nginx} ]]; then
@@ -588,6 +769,18 @@ validate_install_relations() {
         flag php_ext   && idle="$idle --php-ext"
         flag php_pool  && idle="$idle --php-pool"
         [[ -n $idle ]] && log_warn "组件清单里没有 php，以下选项本次不会生效：$idle"
+    fi
+
+    # 提示：--node-version / --jdk-version / --maven-version 只在对应组件入选时生效
+    if declare -F runtime_ids >/dev/null 2>&1; then
+        local rid rvopt rv
+        for rid in $(runtime_ids); do
+            rvopt=$(runtime_arg_name "$rid" 2>/dev/null || printf '%s_version' "$rid")
+            rv=$(opt "$rvopt")
+            [[ -n $rv ]] || continue
+            list_contains "$comps" "$rid" && continue
+            log_warn "组件清单里没有 $rid，--${rvopt//_/-} $rv 本次不会生效"
+        done
     fi
     return 0
 }
@@ -656,6 +849,31 @@ show_plan() {
             "${WS_ENV_DB_TYPE:-}" "${WS_ENV_DB_VER:-}" "${WS_ENV_DB_SERVER:-no}" "${WS_ENV_DB_CLIENT:-no}")"
     fi
 
+    # 运行时组件（Node.js / JDK / Maven）：按注册表逐项展示版本与处置动作，
+    # 新增运行时不需要再改这里（只在 lib/runtime.sh 注册即可）。
+    local -a rt_lines=()
+    if declare -F runtime_ids >/dev/null 2>&1; then
+        local rid rvopt rver rstate rlabel
+        for rid in $(runtime_ids); do
+            list_contains "$comps" "$rid" || continue
+            rvopt=$(runtime_arg_name "$rid" 2>/dev/null || printf '%s_version' "$rid")
+            rlabel=$(component_label "$rid" 2>/dev/null || printf '%s' "$rid")
+            rver=$(opt "$rvopt" "$(component_default_version "$rid" 2>/dev/null || printf '')")
+            rstate='新装'
+            if declare -F runtime_present >/dev/null 2>&1 && runtime_present "$rid" 2>/dev/null; then
+                local rcur; rcur=$(runtime_detect "$rid" 2>/dev/null || printf '')
+                if [[ -n $rcur && $rcur == "$rver" ]]; then
+                    rstate='已装同版本（跳过下载，仅校验链接）'
+                elif [[ -n $rcur ]]; then
+                    rstate="升级：本机已有 $rcur"
+                else
+                    rstate='本机已存在（保留并校验）'
+                fi
+            fi
+            rt_lines+=("$(printf '%-10s: %s  →  %s' "$rlabel" "$rver" "$rstate")")
+        done
+    fi
+
     domain=$(opt domain)
     site_label='（不创建）'
     if [[ -n $domain ]]; then
@@ -706,6 +924,15 @@ show_plan() {
     if [[ $db_label != '不安装' ]]; then
         printf '  root 密码 : %s\n' "$(db_password_label)" >&2
     fi
+    if ((${#rt_lines[@]})); then
+        local rl
+        for rl in "${rt_lines[@]}"; do printf '  运行时    : %s\n' "$rl" >&2; done
+        printf '  运行时根  : %s（/usr/local/<id>/current；环境脚本写 %s）\n' \
+            "${RUNTIME_PREFIX:-/usr/local}" "${RUNTIME_PROFILE_DIR:-/etc/profile.d}" >&2
+    fi
+    if [[ -n $(opt preset) ]]; then
+        printf '  预设      : %s\n' "$(opt preset)" >&2
+    fi
     printf '  站点      : %s\n' "$site_label" >&2
     printf '  HTTPS     : %s\n' "$cert_label" >&2
     printf '  高级      : %s\n' "强制覆盖=$([[ $FORCE -eq 1 ]] && printf '是' || printf '否')  dry-run=$([[ $DRY_RUN -eq 1 ]] && printf '是' || printf '否')" >&2
@@ -715,10 +942,32 @@ show_plan() {
 
 # 生成清单所需的计算独立成函数：阶段 3 输入 e 返回阶段 2 修改后，
 # 必须重新解析组件、重新推断数据库类型与版本，不能沿用旧值。
+# 组件名不再写死：注册表里注册过的 id（见 lib/components.sh / lib/runtime.sh）都能写进
+# --with / --preset，未注册的名字才会报错。
 plan_compute() {
-    local raw token normalized=""
+    local raw token normalized="" preset pvar pval
     raw=$(opt components)
-    flag all && raw="$DEFAULT_COMPONENTS"
+    preset=$(opt preset)
+    if flag all; then
+        [[ -n $preset ]] && log_warn '同时给出 --all 与 --preset：--all 覆盖预设'
+        raw="$DEFAULT_COMPONENTS"
+    elif [[ -n $preset ]]; then
+        preset=$(printf '%s' "$preset" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+        if ! list_contains "${PRESET_CHOICES:-}" "$preset"; then
+            die "未知预设：$preset（可用：${PRESET_CHOICES:-none}，可在 versions.conf 里扩展 PRESET_*）"
+        fi
+        pvar="PRESET_$(printf '%s' "$preset" | tr '[:lower:]' '[:upper:]')"
+        pval=${!pvar-}
+        if [[ -z $pval ]]; then
+            die "预设 $preset 没有定义组件组合（config/versions.conf 缺少 $pvar）"
+        fi
+        if [[ -n $raw ]]; then
+            log_warn "同时给出 --with 与 --preset：--with 优先（预设 $preset 未套用）"
+        else
+            raw=$pval
+            log_info "套用预设 $preset：$pval"
+        fi
+    fi
 
     # 支持 --with php8.4 这类把版本写在组件名里的写法
     local IFS=', '
@@ -731,11 +980,18 @@ plan_compute() {
                 normalized="$normalized php" ;;
             nginx|php|mysql|mariadb|none)
                 normalized="$normalized $token" ;;
-            *) die "未知组件：$token（可用：nginx php mysql mariadb）" ;;
+            *)
+                # 注册表是唯一事实来源：Node.js / JDK / Maven 等新组件注册后即可使用。
+                if declare -F component_exists >/dev/null 2>&1 && component_exists "$token"; then
+                    normalized="$normalized $token"
+                else
+                    die "未知组件：$token（可用：$(component_available_names)）"
+                fi ;;
         esac
     done
     IFS=$' \t\n'                   # 恢复默认，后续 list_contains 按空格分词
     WS_PLAN_COMPS=$(normalize_list "$normalized")
+    ws_expand_component_deps
     # --db-root-password - 先换成真实密码，再进关系校验（否则 "-" 会被当成过短的密码）
     db_password_prompt_if_dash
     validate_install_relations "$WS_PLAN_COMPS"
@@ -755,6 +1011,40 @@ plan_compute() {
     return 0
 }
 
+# 注册表里的全部组件名（给「未知组件」错误提示用）
+component_available_names() {
+    if declare -F component_ids >/dev/null 2>&1; then
+        printf '%s' "$(component_ids | tr '\n' ' ' | sed 's/ $//')"
+    else
+        printf 'nginx php mysql mariadb'
+    fi
+}
+
+# 自动补齐组件依赖（目前最典型的是 Maven 需要 JDK）：与向导里的「自动补齐」语义一致，
+# 在清单里明确告警，不静默改用户的选择。
+ws_expand_component_deps() {
+    declare -F component_ids >/dev/null 2>&1 || return 0
+    local id dep dlabel add=0
+    for id in $(component_selected_ids "$WS_PLAN_COMPS"); do
+        for dep in $(component_deps "$id" 2>/dev/null); do
+            list_contains "$WS_PLAN_COMPS" "$dep" && continue
+            # 本机已有可用运行时（或 java 命令）时不重复安装
+            case $dep in
+                jdk)
+                    if declare -F runtime_present >/dev/null 2>&1 && runtime_present jdk 2>/dev/null; then continue; fi
+                    command -v java >/dev/null 2>&1 && continue ;;
+                node|maven)
+                    if declare -F runtime_present >/dev/null 2>&1 && runtime_present "$dep" 2>/dev/null; then continue; fi ;;
+            esac
+            dlabel=$(component_label "$dep" 2>/dev/null || printf '%s' "$dep")
+            WS_PLAN_COMPS=$(normalize_list "$WS_PLAN_COMPS $dep")
+            log_warn "组件 $(component_label "$id" 2>/dev/null || printf '%s' "$id") 依赖 $dlabel：已自动补齐 $dep（可加 --with ... 显式选择版本）"
+            add=1
+        done
+    done
+    return 0
+}
+
 plan_validate_versions() {
     validate_choice 'Nginx 版本'   "$WS_PLAN_NGVER" "$NGINX_VERSION_CHOICES"
     validate_choice 'PHP 版本'     "$WS_PLAN_PHPVER" "$PHP_VERSION_CHOICES"
@@ -764,8 +1054,23 @@ plan_validate_versions() {
     elif [[ $WS_PLAN_DBTYPE == mariadb ]]; then
         validate_choice 'MariaDB 版本' "$WS_PLAN_DBVER" "$MARIADB_VERSION_CHOICES"
     fi
+    # 运行时版本：只校验本次真正入选的组件，避免「没装 Node 却报 Node 版本非法」
+    if declare -F runtime_ids >/dev/null 2>&1; then
+        local rid rvopt rver rchoices rlabel
+        for rid in $(runtime_ids); do
+            list_contains "$WS_PLAN_COMPS" "$rid" || continue
+            rvopt=$(runtime_arg_name "$rid" 2>/dev/null || printf '%s_version' "$rid")
+            rver=$(opt "$rvopt" "$(component_default_version "$rid" 2>/dev/null || printf '')")
+            rchoices=$(component_choices "$rid" 2>/dev/null || printf '')
+            rlabel=$(component_label "$rid" 2>/dev/null || printf '%s' "$rid")
+            validate_choice "$rlabel 版本" "$rver" "$rchoices"
+        done
+    fi
     [[ $WS_PLAN_PHPVER == 8.2 || $WS_PLAN_PHPVER == 8.1 ]] && \
         log_warn "PHP $WS_PLAN_PHPVER 已接近或超过 EOL，生产建议 8.4 / 8.5"
+    if [[ -n ${NGINX_MAINLINE:-} && $WS_PLAN_NGVER == "$NGINX_MAINLINE" ]]; then
+        log_warn "Nginx $WS_PLAN_NGVER 是 mainline（开发分支），生产建议 ${NGINX_VERSION_DEFAULT:-stable}"
+    fi
     return 0
 }
 
@@ -775,6 +1080,9 @@ do_install() {
     plan_compute
 
     local ans def=n
+    # 清单已经完整展示过：交互向导里回车=确认安装（取消仍需显式输入 n/q），
+    # 避免用户看完清单顺手回车却把整个安装取消。
+    [[ ${WS_MENU_MODE:-0} -eq 1 ]] && def=y
     (( ASSUME_YES )) && def=y
     while :; do
         validate_option_relations  # 返回阶段 2 修改后重新校验一次
@@ -805,15 +1113,14 @@ do_install() {
     # 仅安装流程允许改写系统软件源；vhost/https/check/status 均保持只读
     WS_APPLY_MIRROR=1
 
-    # 进度条总格数：依赖准备 1 格 + 每个组件 1 格 + 站点 / 证书各 1 格。
+    # 进度条总格数：依赖准备 1 格 + 注册表里每个入选组件 1 格 + 站点 / 证书各 1 格。
     # 编译 Nginx、装 MySQL 动辄几分钟没有输出，不给进度用户会以为卡死。
-    local total=1
-    list_contains "$WS_PLAN_COMPS" nginx && total=$((total + 1))
-    list_contains "$WS_PLAN_COMPS" php   && total=$((total + 1))
-    if [[ $WS_PLAN_DBTYPE != none ]] && \
-       { list_contains "$WS_PLAN_COMPS" mysql || list_contains "$WS_PLAN_COMPS" mariadb || flag all; }; then
-        total=$((total + 1))
+    # 组件数改由注册表计算：新增 Node.js / JDK / Maven 后这里自动适配，不再改预算。
+    local total=1 comp_count=0
+    if declare -F component_selected_count >/dev/null 2>&1; then
+        comp_count=$(component_selected_count "$WS_PLAN_COMPS")
     fi
+    total=$((total + comp_count))
     [[ -n $(opt domain) ]] && total=$((total + 1))
     flag https && total=$((total + 1))
     progress_init "$total"
@@ -821,13 +1128,23 @@ do_install() {
     progress_step '准备依赖与软件源（镜像 / 基础工具）'
     check_prerequisites
 
-    # 组件彼此独立：前一步失败不会重复安装已完成的组件
-    list_contains "$WS_PLAN_COMPS" nginx && nginx_install "$WS_PLAN_NGVER"
-    list_contains "$WS_PLAN_COMPS" php   && php_install "$WS_PLAN_PHPVER" \
-        "$(opt php_cache "$PHP_CACHE_DEFAULT")" "$(opt php_ext "$PHP_EXT_DEFAULT")"
-    if [[ $WS_PLAN_DBTYPE != none ]] && \
-       { list_contains "$WS_PLAN_COMPS" mysql || list_contains "$WS_PLAN_COMPS" mariadb || flag all; }; then
-        db_install "$WS_PLAN_DBTYPE" "$WS_PLAN_DBVER"
+    # 组件彼此独立：前一步失败不会重复安装已完成的组件。
+    # 顺序与注册顺序一致（Nginx → PHP → 数据库 → Node.js → JDK → Maven），
+    # 每个安装函数内部自己打一格进度并挂真实进度心跳。
+    local cid
+    if declare -F component_selected_ids >/dev/null 2>&1; then
+        for cid in $(component_selected_ids "$WS_PLAN_COMPS"); do
+            component_install_one "$cid" || die "组件 $cid 安装失败（详见日志 $WS_LOG）"
+        done
+    else
+        # 兜底：注册表模块缺失时退回旧行为（正常安装不会走到这里）
+        list_contains "$WS_PLAN_COMPS" nginx && nginx_install "$WS_PLAN_NGVER"
+        list_contains "$WS_PLAN_COMPS" php   && php_install "$WS_PLAN_PHPVER" \
+            "$(opt php_cache "$PHP_CACHE_DEFAULT")" "$(opt php_ext "$PHP_EXT_DEFAULT")"
+        if [[ $WS_PLAN_DBTYPE != none ]] && \
+           { list_contains "$WS_PLAN_COMPS" mysql || list_contains "$WS_PLAN_COMPS" mariadb || flag all; }; then
+            db_install "$WS_PLAN_DBTYPE" "$WS_PLAN_DBVER"
+        fi
     fi
 
     if [[ -n $(opt domain) ]]; then
@@ -911,6 +1228,7 @@ do_status() {
     mirror_init
     printf '\n===== webstack 运行状态 =====\n'
     printf '%-12s %s\n' '系统' "$(. /etc/os-release 2>/dev/null; printf '%s %s' "${ID:-?}" "${VERSION_ID:-?}")"
+    printf '%-12s %s\n' '配置' "${WS_LOADED_CONFIGS[*]:-${CONFIG_FILE:-未知}}"
     if [[ -x $NGINX_BIN ]]; then
         printf '%-12s %s\n' 'Nginx' "$("$NGINX_BIN" -v 2>&1 | head -n1)"
     else
@@ -920,6 +1238,20 @@ do_status() {
         printf '%-12s %s\n' 'PHP CLI' "$(php -v 2>/dev/null | head -n1)"
     else
         printf '%-12s %s\n' 'PHP CLI' '未安装'
+    fi
+    # 运行时组件（Node.js / JDK / Maven）：如实展示版本与安装位置
+    if declare -F runtime_ids >/dev/null 2>&1; then
+        local rid rver rhome rlabel
+        for rid in $(runtime_ids); do
+            rlabel=$(component_label "$rid" 2>/dev/null || printf '%s' "$rid")
+            if runtime_present "$rid" 2>/dev/null; then
+                rver=$(runtime_detect "$rid" 2>/dev/null || printf '已安装')
+                rhome=$(runtime_home "$rid" 2>/dev/null || printf '')
+                printf '%-12s %s  %s\n' "$rlabel" "${rver:-已安装}" "$rhome"
+            else
+                printf '%-12s %s\n' "$rlabel" '未安装'
+            fi
+        done
     fi
     local u units=''
     # 先把单元清单收进变量：`systemctl ... | grep -q` 在 pipefail 下会因 SIGPIPE 误判
@@ -931,25 +1263,84 @@ do_status() {
                 "$(systemctl is-active "$u" 2>/dev/null)" "$(systemctl is-enabled "$u" 2>/dev/null)"
         fi
     done
-    printf '\n-- 数据库 root 账号 --\n'
-    local cred_file cred_status
-    cred_file=$(db_cred_file)
-    if [[ -f $cred_file ]]; then
-        cred_status=$(db_cred_status "$cred_file" 2>/dev/null || printf '')
-        if [[ $cred_status == ok* ]]; then
-            printf '  密码：已设置并验证（凭据 %s，600）\n' "$cred_file"
-        else
-            printf '  密码：未生效 / 未验证（凭据 %s）—— 重跑 install 可补齐\n' "$cred_file"
-        fi
-        printf '  连接：mysql -uroot -p"$(sed -n "s/^DB_ROOT_PASSWORD=//p" %s)"\n' "$cred_file"
-    else
-        printf '  未由本脚本托管 root 密码（无凭据文件）\n'
+    # 版本化的 PHP-FPM 单元（php8.4-fpm / php8.5-fpm …）不在固定名单里，单独扫一遍
+    if [[ -n $units ]]; then
+        local pu
+        while IFS= read -r pu; do
+            [[ -n $pu ]] || continue
+            printf '%-12s %s / %s\n' "$pu" \
+                "$(systemctl is-active "$pu" 2>/dev/null)" "$(systemctl is-enabled "$pu" 2>/dev/null)"
+        done < <(printf '%s\n' "$units" | awk '$1 ~ /^php[0-9.]+-fpm\.service$/ { sub(/\.service$/, "", $1); print $1 }' | sort -u)
     fi
+
+    # 数据库：先把「有没有实例 / 是不是本脚本装的」判断清楚，再决定展示什么。
+    # 既有实例（非本脚本安装）绝不显示「密码未生效，重跑 install 可补齐」这种误导话术。
+    printf '\n-- 数据库 --\n'
+    local db_present=0 db_type='' db_ver='' db_unit='' db_managed=0
+    if declare -F db_server_present >/dev/null 2>&1 && db_server_present; then
+        db_present=1
+        db_type=$(db_installed_type 2>/dev/null || printf '')
+        db_ver=$(db_installed_version 2>/dev/null || printf '')
+        # 手装实例没有状态记录/包版本：借用阶段 0 采集到的服务端版本（WS_ENV_DB_*），
+        # 避免 status 显示「未知版本」。
+        [[ -n $db_type ]] || db_type=${WS_ENV_DB_TYPE:-}
+        [[ -n $db_ver ]] || db_ver=${WS_ENV_DB_VER:-}
+        db_unit=$(db_detect_unit "$db_type" 2>/dev/null || printf '')
+        [[ -n $db_unit ]] || db_unit=${WS_ENV_DB_UNIT:-}
+        [[ -n $db_type && -n $db_ver ]] && state_has "db-${db_type}-${db_ver}" && db_managed=1
+        [[ $db_managed -eq 0 ]] && [[ -n $db_type ]] && state_has "db-${db_type}-unit" && db_managed=1
+        printf '  实例    ：%s %s%s\n' \
+            "${db_type:-数据库}" "${db_ver:-未知版本}" "${db_unit:+（unit=$db_unit）}"
+        printf '  来源    ：%s\n' "$([[ $db_managed -eq 1 ]] && printf '本脚本安装/接管' || printf '本机既有实例（脚本未改动其配置与密码）')"
+        # 状态记录可能与实际不符（手工替换过实例 / 先装 MariaDB 后又装了 MySQL）：
+        # 以服务单元名做一次交叉核对，避免 status 报出一个跟 systemd 对不上的类型。
+        if (( db_managed )); then
+            local real_type=''
+            case ${db_unit:-} in
+                mariadb*) real_type=mariadb ;;
+                mysqld*|mysql*) real_type=mysql ;;
+            esac
+            if [[ -n $real_type && -n $db_type && $real_type != "$db_type" ]]; then
+                printf '  注意    ：状态记录为 %s，但服务单元是 %s —— 可能手工替换过实例，请以 systemctl 为准\n' \
+                    "$db_type" "$db_unit"
+            fi
+        fi
+    else
+        printf '  未检测到 MySQL / MariaDB 服务端\n'
+    fi
+    local cred_file='' cred_status=''
+    cred_file=$(db_cred_file 2>/dev/null || printf '')
+    [[ -n $cred_file && -f $cred_file ]] && cred_status=$(db_cred_status "$cred_file" 2>/dev/null || printf '')
+    if (( db_present )); then
+        # 只在本脚本确实装过/接管过该实例时才宣称密码归属；旧凭据文件不能代表当前实例
+        if (( db_managed )); then
+            if [[ $cred_status == ok* ]]; then
+                printf '  root 密码：已设置并回读验证（凭据 %s，600）\n' "$cred_file"
+            else
+                printf '  root 密码：未生效 / 未验证（凭据 %s）—— 重跑 install 可补齐\n' "$cred_file"
+            fi
+            printf '  连接    ：mysql -uroot -p（密码从上方凭据文件读取）\n'
+        else
+            printf '  root 密码：本脚本未管理（既有实例，未重置）\n'
+            printf '  如需接管：sudo bash %s/webstack.sh db-passwd --force-reset\n' "${SCRIPT_DIR:-.}"
+            if [[ -n $cred_file && -f $cred_file ]]; then
+                printf '  提示    ：保留着旧凭据文件 %s（与本机当前实例无对应关系，可手工删除）\n' "$cred_file"
+            fi
+        fi
+    elif [[ -n $cred_file && -f $cred_file ]]; then
+        printf '  提示    ：保留着旧的 root 密码凭据 %s（当前未检测到数据库实例）\n' "$cred_file"
+    fi
+
     printf '\n-- 已安装 PHP-FPM --\n'; php_fpm_list 2>/dev/null || printf '  （无）\n'
     printf '\n-- 站点 --\n';           vhost_list 2>/dev/null  || printf '  （无）\n'
     printf '\n-- 证书 --\n';           https_list 2>/dev/null  || printf '  （无）\n'
     mirror_status
-    printf '\n日志：%s   备份：%s\n' "${LOG_DIR:-}" "${BACKUP_ROOT:-}"
+    printf '\n日志目录：%s   备份目录：%s\n' "${LOG_DIR:-}" "${BACKUP_ROOT:-}"
+    if [[ -n ${WS_BACKUP_DIR:-} ]]; then
+        printf '本次日志：%s   本次备份：%s\n' "${WS_LOG:-}" "$WS_BACKUP_DIR"
+    else
+        printf '本次只读日志（临时文件，退出即丢弃）：%s\n' "${WS_LOG:-}"
+    fi
 }
 
 # ---------------------------------------------------------------------------
@@ -967,7 +1358,13 @@ ensure_os
 
 case $ACTION in
     db-passwd)
-        do_db_passwd ;;
+        # 单独动作也给一格进度 + 长命令心跳：改密前的健康检查 / 重启可能静默几十秒
+        progress_init 1
+        progress_step '重置数据库 root 密码'
+        _pw_rc=0
+        do_db_passwd || _pw_rc=$?
+        progress_finish
+        (( _pw_rc == 0 )) || exit "$_pw_rc" ;;
     status)
         do_status ;;
     mirror)
@@ -1001,32 +1398,44 @@ case $ACTION in
         check_prerequisites; log_info '阶段 0 体检 + 前提检查通过' ;;
     backup)
         check_prerequisites
+        progress_init 1
+        progress_step '仅备份现有配置（不做任何安装 / 修改）'
         log_step '仅备份现有配置（不做任何安装/修改）'
         backup_targets=("$NGINX_CONF" "$NGINX_VHOST_DIR" "/etc/mysql" "/etc/my.cnf" "/etc/php")
         for p in "${backup_targets[@]}"; do
             [[ -e $p ]] && backup_path "$p" >/dev/null || true
         done
+        progress_finish
         log_info "备份清单：$WS_BACKUP_DIR/MANIFEST.txt" ;;
     renew)
         check_prerequisites
+        progress_init 1
+        progress_step '续期证书（acme.sh）'
         renew_args=(--config "$CONFIG_FILE")
         flag force_renew && renew_args+=(--force)
         [[ -n $(opt domain) ]] && renew_args+=(--domain "$(opt domain)")
-        bash "$WS_TOOLS_DIR/renew-all.sh" "${renew_args[@]}" || die '证书续期失败，详见日志' ;;
+        if ! bash "$WS_TOOLS_DIR/renew-all.sh" "${renew_args[@]}"; then
+            die '证书续期失败，详见日志'
+        fi
+        progress_finish ;;
     vhost)
         check_prerequisites
         [[ -n $(opt domain) ]] || die 'vhost 需要 --domain'
+        progress_init 1
         vhost_phpver=$(version_branch "$(opt php_version "$PHP_VERSION_DEFAULT")")
         vhost_no_php=0
         flag no_php && vhost_no_php=1
         vhost_add "$(opt domain)" "$(opt web_root "${WEB_ROOT_BASE}/$(opt domain)")" \
             "$vhost_phpver" "$vhost_no_php" "$(opt php_pool yes)"
+        progress_finish
         ws_summary ;;
     https)
         check_prerequisites
         [[ -n $(opt domain) ]] || die 'https 需要 --domain'
+        progress_init 1
         https_enable "$(opt domain)" "$(opt email "$ACME_EMAIL")" \
             "$(opt issue_mode "$ACME_ISSUE_MODE")" "$(opt dns_plugin "$ACME_DNS_PLUGIN")"
+        progress_finish
         ws_summary ;;
     menu)
         interactive_menu

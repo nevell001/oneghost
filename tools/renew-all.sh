@@ -33,7 +33,13 @@ CONFIG_FILE="$WS_CONFIG_DIR/versions.conf"
 DOMAIN_FILTER=""
 FORCE=0
 QUIET=0
+# 需要取值的选项：漏写参数时立刻退出，避免 shift 2 在只剩一个参数时原地打转
+_rotakes_value() { case $1 in --config|--domain) return 0 ;; esac; return 1; }
 while (($#)); do
+    if _rotakes_value "$1" && (($# < 2)); then
+        printf '[FAIL] 选项 %s 缺少参数值\n' "$1" >&2
+        exit 2
+    fi
     case $1 in
         --config)  CONFIG_FILE=${2:-}; shift 2 ;;
         --domain)  DOMAIN_FILTER=${2:-}; shift 2 ;;
@@ -60,8 +66,29 @@ if command -v flock >/dev/null 2>&1; then
     flock -n 9 || { log_warn '已有续期任务在运行，本次退出'; exit 0; }
 else
     LOCK_DIR="$STATE_DIR/renew.lock.d"
-    mkdir "$LOCK_DIR" 2>/dev/null || { log_warn '已有续期任务在运行，本次退出'; exit 0; }
-    trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+    if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+        # 上次进程被 SIGKILL / 断电杀死时 trap 不会执行，锁目录会永久残留，
+        # 之后的续期全部被跳过（证书静默过期）。检查 pid 与 mtime，确认是陈锁就清掉重试。
+        old_pid=$(cat "$LOCK_DIR/pid" 2>/dev/null || printf '')
+        stale=0
+        if [[ ${old_pid:-} =~ ^[0-9]+$ ]]; then
+            kill -0 "$old_pid" 2>/dev/null || stale=1
+        else
+            stale=1
+        fi
+        if [[ ${stale:-0} -eq 0 ]] && command -v find >/dev/null 2>&1; then
+            # 没有 pid 记录或记录不可信时，用 2 小时 mtime 兜底
+            [[ -n $(find "$LOCK_DIR" -maxdepth 0 -mmin +120 2>/dev/null) ]] && stale=1
+        fi
+        if (( stale )) && rmdir "$LOCK_DIR" 2>/dev/null; then
+            mkdir "$LOCK_DIR" 2>/dev/null || { log_warn '已有续期任务在运行，本次退出'; exit 0; }
+        else
+            log_warn '已有续期任务在运行，本次退出'
+            exit 0
+        fi
+    fi
+    printf '%s\n' "$$" >"$LOCK_DIR/pid" 2>/dev/null || true
+    trap 'rm -rf "$LOCK_DIR" 2>/dev/null || true' EXIT
 fi
 
 [[ -x $ACME_HOME/acme.sh ]] || { log_error "acme.sh 未安装：$ACME_HOME"; exit 1; }

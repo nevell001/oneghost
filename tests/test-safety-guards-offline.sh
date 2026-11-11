@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# ===========================================================================
+# tests/test-safety-guards-offline.sh —— 入口与危险路径护栏（离线、不需要 root）
+# ---------------------------------------------------------------------------
+# 锁死 2026-11-11 审计里几条「会真出事」的护栏：
+#   1) 需要取值的选项漏写参数时必须立刻报错，而不是 shift 2 原地打转（while 死循环）；
+#   2) --root 指向系统目录 / 浅层目录 / 相对路径时，清单展示之前就拒绝（dry-run 同样拒绝）；
+#   3) --dry-run 真的零系统写入（不建日志 / 备份 / 状态 / 源码缓存目录）；
+#   4) 卸载的 --domain 不接受 ../ 路径逃逸；文件删除也过路径护栏；
+#   5) 站点根目录护栏函数的单元行为；
+#   6) 同一副本目录里的 mirrors.local.conf / runtimes.local.conf 会被真正加载。
+#
+# 用法：bash tests/test-safety-guards-offline.sh
+# ===========================================================================
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-guard.XXXXXX")
+trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
+
+PASS=0
+FAIL=0
+ok()  { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1"; }
+eq()  { if [[ $2 == "$3" ]]; then ok "$1"; else bad "$1（期望 '$3'，实际 '$2'）"; fi; }
+
+echo '== 1) 选项漏写参数：快速失败，不能死循环 =='
+run_cli() {
+    # 10s 超时：死循环会被 timeout 杀掉（rc=124），护栏生效应返回 2
+    timeout 10 bash "$ROOT/webstack.sh" "$@" >"$TMP/out" 2>&1
+    printf '%s' "$?"
+}
+for opt in --domain --config --with --nginx-version --php-version --node-version \
+           --jdk-version --maven-version --db --db-version --php-cache --php-ext \
+           --root --email --issue-mode --dns-plugin --set --preset --mirror; do
+    rc=$(run_cli "$opt")
+    if [[ $rc == 2 ]]; then ok "缺值快速失败：$opt（rc=2）"
+    elif [[ $rc == 124 ]]; then bad "缺值死循环：$opt（timeout 10s）"
+    else bad "缺值未按预期失败：$opt（rc=$rc）"; fi
+    grep -qF '缺少参数值' "$TMP/out" && ok "缺值提示明确：$opt" || bad "缺值提示缺失：$opt"
+done
+
+echo '== 2) 站点根目录护栏单元 =='
+# shellcheck disable=SC1091
+. "$ROOT/lib/common.sh"
+guard_rc() { ws_guard_site_root "$1" "${2:-/data/wwwroot}" >/dev/null 2>&1; printf '%s' "$?"; }
+eq '拒绝 /'                    "$(guard_rc /)" '1'
+eq '拒绝 /etc'                 "$(guard_rc /etc)" '1'
+eq '拒绝 /etc/nginx 子目录'    "$(guard_rc /etc/nginx/site)" '1'
+eq '拒绝 /usr/local 子目录'    "$(guard_rc /usr/local/site)" '1'
+eq '拒绝 /var/lib 子目录'      "$(guard_rc /var/lib/site)" '1'
+eq '拒绝相对路径'              "$(guard_rc data/wwwroot/a)" '1'
+eq '拒绝含 .. 的路径'          "$(guard_rc /data/wwwroot/../etc)" '1'
+eq '拒绝含空白的路径'          "$(guard_rc '/data/www root/a')" '1'
+eq '拒绝等于根基址'            "$(guard_rc /data/wwwroot /data/wwwroot)" '1'
+eq '接受正常站点目录'          "$(guard_rc /data/wwwroot/example.com)" '0'
+eq '接受自定义专用目录'        "$(guard_rc /srv/web/example.com)" '0'
+
+echo '== 3) dry-run：危险 --root 在清单前拒绝，且零目录写入 =='
+LOG_T=$TMP/dry/log; BAK_T=$TMP/dry/backup; ST_T=$TMP/dry/state; SRC_T=$TMP/dry/src
+rc=$(run_cli --dry-run -y --no-progress \
+    --set "LOG_DIR=$LOG_T" --set "BACKUP_ROOT=$BAK_T" \
+    --set "STATE_DIR=$ST_T" --set "SRC_CACHE_DIR=$SRC_T" \
+    install --with nginx --domain example.com --root /etc)
+[[ $rc == 1 ]] && ok '危险 --root 令安装中止' || bad "危险 --root 未中止（rc=$rc）"
+grep -qF '站点根目录不安全' "$TMP/out" && ok '给出「站点根目录不安全」原因' || bad '缺少拒绝原因'
+for d in "$LOG_T" "$BAK_T" "$ST_T" "$SRC_T"; do
+    [[ -e $d ]] && bad "dry-run 创建了目录：$d" || ok "dry-run 未创建：$(basename "$d")"
+done
+
+echo '== 4) 卸载域名 / 文件路径护栏 =='
+# shellcheck disable=SC1091
+. "$ROOT/lib/uninstall.sh"
+for d in '../nginx' 'a/b' '..' '.hidden/..'; do
+    un_valid_domain "$d" && bad "非法域名被接受：$d" || ok "拒绝非法域名：$d"
+done
+for d in 'example.com' '*.example.com' 'a-b.example.com'; do
+    un_valid_domain "$d" && ok "接受合法域名：$d" || bad "误拒合法域名：$d"
+done
+DRY_RUN=1
+WS_LOG=$TMP/un.log; : >"$WS_LOG"
+UN_FAILED=()
+un_rm_file /etc/nginx '测试：精确系统目录' >/dev/null 2>&1
+[[ $(printf '%s' "${UN_FAILED[*]-}") == *'/etc/nginx'* ]] \
+    && ok 'un_rm_file 拒绝删除系统目录并记失败' || bad 'un_rm_file 未拦截系统目录'
+UN_FAILED=()
+
+echo '== 5) 副本目录的 *.local.conf 会真正被加载 =='
+CFG=$TMP/cfg
+mkdir -p "$CFG"
+cat >"$CFG/versions.conf" <<'EOS'
+LOG_DIR=/tmp/ws-local-test/log
+BACKUP_ROOT=/tmp/ws-local-test/backup
+STATE_DIR=/tmp/ws-local-test/state
+SRC_CACHE_DIR=/tmp/ws-local-test/src
+EOS
+printf 'MIRROR_PROFILE="cn"\n' >"$CFG/mirrors.local.conf"
+printf 'NODE_VERSION_DEFAULT="22"\n' >"$CFG/runtimes.local.conf"
+out=$(CFG=$CFG DRY_RUN=1 bash -c '
+    . "$1/lib/common.sh"
+    DRY_RUN=1
+    ws_init "$CFG/versions.conf" >/dev/null 2>&1
+    printf "%s|%s" "$MIRROR_PROFILE" "${NODE_VERSION_DEFAULT:-}"
+' _ "$ROOT" 2>/dev/null)
+[[ $out == 'cn|22' ]] && ok "同目录 local.conf 生效（$out）" || bad "local.conf 未生效（实际 $out）"
+
+echo '== 6) status / check 是严格只读：不建日志 / 备份 / 状态目录 =='
+RO=$TMP/readonly
+rc=$(run_cli --set "LOG_DIR=$RO/log" --set "BACKUP_ROOT=$RO/bak" \
+    --set "STATE_DIR=$RO/state" --set "SRC_CACHE_DIR=$RO/src" status)
+[[ $rc == 0 ]] && ok 'status 正常结束（rc=0）' || bad "status 退出码 $rc"
+[[ ! -e $RO ]] && ok 'status 未创建任何运行目录' || bad "status 创建了目录：$(find "$RO" -maxdepth 1 2>/dev/null | tr '\n' ' ')"
+grep -qF '只读动作' "$TMP/out" && ok 'status 明确提示只读动作不建目录' || bad 'status 缺少只读提示'
+grep -qF '数据库' "$TMP/out" && ok 'status 输出数据库状态段' || bad 'status 缺少数据库段'
+# 没有数据库实例时不得展示「密码未生效 / 重跑 install 可补齐」这类误导话术
+grep -qF '未检测到 MySQL / MariaDB 服务端' "$TMP/out" \
+    && ok '无数据库时如实说明未检测到服务端' || bad '无数据库时数据库段输出不符'
+
+printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
+(( FAIL == 0 )) || exit 1

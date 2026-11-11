@@ -1,6 +1,6 @@
 # 启动阶段校验与交互顺序（分阶段说明）
 
-> 适用版本：2026-11-10 之后（`lib/preflight.sh` + `lib/wizard.sh` 拆分完成）。
+> 适用版本：2026-11-11 之后（`lib/preflight.sh` + `lib/wizard.sh` 拆分完成；组件注册表与运行时层见 `lib/components.sh` / `lib/runtime.sh`）。
 > 适用入口：`sudo bash webstack.sh`（不带参数 / `menu`）。命令行模式见最后一节。
 > 设计目标：**先核对环境，再确认配置，最后选组件**；任一步不满足或取消，都不产生系统变更。
 
@@ -62,6 +62,7 @@
 | 11 | 编译依赖（二进制） | `command -v curl wget make gcc openssl` | 允许缺失，确认清单后自动安装 | 缺失 → WARN |
 | 12 | 已有组件现状 | Nginx：`dpkg-query` / `rpm` + `-x ${NGINX_PREFIX}/sbin/nginx` + `nginx -v`；PHP：`/etc/php/*/fpm`、`php -r`；数据库：状态目录 `db-<type>-<ver>` → 服务端包 → 服务单元 → 服务端二进制 `mysqld/mariadbd --version` → 客户端；数据目录读 `my.cnf` 的 `datadir`（外部命令统一 `timeout` 包裹） | 发行版 nginx 包 + 无源码版 Nginx → **FAIL**；数据库单列展示类型 / 版本 / 服务单元 / 运行 / 自启，未运行 → WARN；只有客户端 → WARN；Apache / 宝塔面板 → WARN | — |
 | 13 | 系统时钟 | `timedatectl` 的 `synchronized` | `yes` → OK；`no` / 无 `timedatectl` → WARN | — |
+| 14 | 运行时现状（Node.js / JDK / Maven） | `runtime_detect`：读 `${RUNTIME_PREFIX}/<id>/current/.webstack-version`，再回落执行 `node --version` / `java -version` / `mvn -version`（统一超时） | 未安装 → OK（选择运行时才会下载）；已装 Maven 但没有 JDK / `java` → WARN | Maven 缺 JDK 时提示「--with maven 会自动补齐」 |
 
 **数据库现状为什么单列**：安装阶段对已有实例只做「确保启动」，不重置 root 密码、不改写 `my.cnf`。阶段 0 提前把类型 / 版本 / 运行状态 / 开机自启摆出来，阶段 3 清单再标注「新装 / 跳过沿用 / 已就绪 / 冲突」，避免装到一半才发现 3306 已被占用。探测优先级与 `db_installed_type` 一致：本脚本状态记录 → 服务端包 → 服务单元；只有客户端时只提示，不算服务端。
 
@@ -203,8 +204,8 @@
 
 **进入方式**：自定义安装会进入本阶段；快速部署默认跳过（组件已按 `DEFAULT_COMPONENTS` 填好），阶段 3 输入 `e` 也可回来调整组件（路径仍是阶段 1 的默认值）。
 
-**用户确认方式**：先展示完整清单与当前状态，再按序号进入子对话框；每次修改后重绘清单。
-主提示：`输入序号配置；f 推荐预设；7 解锁数据库；u 撤销；c 清空；d 完成；q 取消 [d] `（无事可选时方括号内显示 `f`）。
+**用户确认方式**：先展示完整清单与当前状态，再按序号进入子对话框；每次修改后重绘清单。版本号在子对话框里**当场校验**：Nginx 必须命中完整补丁号清单，PHP / MariaDB / MySQL 按 `major.minor` 归一化后再校验，Node.js / JDK / Maven 按各自 choices 校验；填错立即提示允许清单并重问（连续 3 次无效回落默认版本），不再拖到阶段 3 才失败。
+主提示：`输入序号配置；f 推荐预设；7 解锁数据库；8 运行时；u 撤销；c 清空；d 完成；q 取消 [d] `（无事可选时方括号内显示 `f`）。
 默认动作随状态变化：**组件为空且没有站点 / HTTPS 需求时回车 = `f`（套用推荐预设），否则回车 = `d`（完成）**，不会拿空清单直接进安装。
 
 | 键 | 组件 / 动作 | 默认状态 | 子对话框默认值 |
@@ -217,6 +218,7 @@
 | `6` | HTTPS 证书 | 不启用 | `1 不启用` / `2 启用` / `3 返回`；邮箱默认 `ACME_EMAIL`、验证方式 `webroot`、www `yes`、HSTS `no` |
 | `f` | 套用推荐预设 | — | 组件恢复为 `DEFAULT_COMPONENTS`（默认 `nginx,php,mariadb`）；站点 / 证书 / 密码策略保持不变；数据库类型变化时清掉旧 `db_version` |
 | `7` | 清除数据库选择 | — | 解锁两种数据库 |
+| `8` | 运行时组件（Node.js / JDK / Maven） | 不装 | 子对话框按序号进入：可添加 / 改版本（`24`/`22`/`20`、`25`/`21`/`17`、`3.9.11`…），`r` 移除全部，`b` 返回；装到 `${RUNTIME_PREFIX}/<id>/current`，环境脚本写 `/etc/profile.d` |
 | `u` | 撤销最近一次修改 | — | 快照式恢复：组件、自动补齐标注、相关选项整体回到那次修改之前（不是删除组件），只能撤一步 |
 | `c` | 清空全部选择 | — | 保留阶段 1 的路径与网络配置 |
 | `d` | 完成，生成清单 | 默认动作（有选择时） | 进入阶段 3 |
@@ -235,10 +237,12 @@
   - 站点 / HTTPS → Nginx（本机已有 Nginx 则不补）
   - PHP 站点 → PHP-FPM
   - 启用 HTTPS → 隐含创建站点
+  - Maven → JDK（本机已有 JDK / `java` 时不补）
+  依赖来自组件注册表的 `COMP_DEPS`，新增运行时组件不需要改向导代码。
 - **域名**：`站点域名（例 example.com；输入 s 跳过站点与 HTTPS，q 取消向导）`。空域名重问最多 3 次，然后 `menu_abort` 以退出码 2 终止；输入 `s` 只跳过站点/HTTPS，不留下「只为证书补的组件」。
 - **站点根目录默认值不写死**：`configure_site` 的根目录提示默认是 `${WEB_ROOT_BASE}/${domain}`；直接回车时**不把它写入 `OPT[web_root]`**，之后改域名根目录会跟着变。只有用户显式填写了不同路径才持久化。
 - **DNS-01**：插件名必填，空值重问 3 次后终止，并提示 `DNS-01 需事先 export 对应 API 凭据`。
-- **无效键**：`无法识别 'x'：可选 1-7 / f / u / c / d / q`；子对话框连续 3 次无效输入 → `[FAIL] 输入无效：只能选 ...` + `向导已终止：未安装组件、未修改配置、未创建运行时目录，系统保持原样。`（退出码 2）。
+- **无效键**：`无法识别 'x'：可选 1-8 / f / u / c / d / q`；子对话框连续 3 次无效输入 → `[FAIL] 输入无效：只能选 ...` + `向导已终止：未安装组件、未修改配置、未创建运行时目录，系统保持原样。`（退出码 2）。
 
 ---
 
@@ -254,7 +258,7 @@ grep 临时密码、手工 `ALTER USER`。所以密码策略是**阶段 2 的子
 | 键 | 选项 | 结果 |
 |---|---|---|
 | `1` | 自动生成 24 位随机密码（默认） | 小写/大写/数字/特殊字符各至少一个，特殊字符只取 `!@#%^+=~-_.`（不需要 SQL / shell 转义），安装结束在终端显示一次 |
-| `2` | 手动指定密码 | 输入隐藏但**每位显示一个 `*`**（退格同步回删、Ctrl-U 清空）；空 / <8 位 / 含换行 / 缺大小写或数字或特殊字符都会被拒绝并说明缺哪一类，3 次不过则终止向导（零变更） |
+| `2` | 手动指定密码 | 输入隐藏但**每位显示一个 `*`**（退格同步回删、Ctrl-U 清空）；空 / <8 位 / 含换行 / 缺大小写或数字或特殊字符都会被拒绝并说明缺哪一类；**连续 3 次不达标自动改用 24 位随机密码继续**（安装结束显示一次），不再作废整轮向导 |
 | `3` | 沿用 `versions.conf` 的 `DB_ROOT_PASSWORD` | 配置为空时等同自动生成；配置里的密码不达标会当场提示，执行期改用自动生成 |
 
 - 清单（阶段 3）只显示策略与位数：`root 密码 : 手动指定（13 位；安装结束显示一次并写入 0600 凭据文件）`，**不回显明文**。
@@ -266,7 +270,7 @@ grep 临时密码、手工 `ALTER USER`。所以密码策略是**阶段 2 的子
   与其装完再报错，不如在动系统之前就按默认策略问清楚；确认实例确实关了策略时可加
   `--allow-weak-db-password` 放行。
 
-清单字段：网络环境（档位/供应商/是否改系统源）、**安装路径**（Nginx 前缀与主配置）、**目录/身份**（站点根、日志、备份、运行用户组）、安装组件（含自动补齐标注）、Nginx/PHP 版本与扩展、数据库（未选的那种画成灰色）、站点类型与根目录、HTTPS（验证方式/邮箱/www/HSTS/泛域名）、高级开关（`--force` / `--dry-run`）。
+清单字段：网络环境（档位/供应商/是否改系统源）、**安装路径**（Nginx 前缀与主配置）、**目录/身份**（站点根、日志、备份、运行用户组）、安装组件（含自动补齐标注）、Nginx/PHP 版本与扩展、数据库（未选的那种画成灰色）、**运行时**（Node.js / JDK / Maven 的版本、处置动作与安装根 / 环境脚本位置）、预设名（用了 `--preset` 时）、站点类型与根目录、HTTPS（验证方式/邮箱/www/HSTS/泛域名）、高级开关（`--force` / `--dry-run`）。
 
 **用户确认方式**：
 
@@ -277,7 +281,7 @@ y 确认安装 / e 返回阶段 2 修改 / n 或 q 取消 [n]
 
 | 输入 | 行为 |
 |---|---|
-| `y` / `yes` | 打印 `阶段 3 已确认：开始安装（此后的每一步才会真正写入系统）`，随后才创建运行目录、准备依赖 |
+| `y` / `yes` / 回车（交互向导） | 打印 `阶段 3 已确认：开始安装（此后的每一步才会真正写入系统）`，随后才创建运行目录、准备依赖；交互向导里回车默认=确认安装，取消需显式 `n` / `q` |
 | `e` | `返回阶段 2：可继续修改组件清单，完成后再次生成清单` → 重绘清单 → 重新 `plan_compute` → 重新展示阶段 3 |
 | `n` / `q` / 回车 | 统一取消出口，零变更退出 130 |
 | `-y` | 默认改为 `y`，自动确认 |
@@ -294,9 +298,11 @@ y 确认安装 / e 返回阶段 2 修改 / n 或 q 取消 [n]
 
 | 等级 | 内容（RHEL 系 / Debian 系） | 装不上的后果 |
 |---|---|---|
-| 必需 `req` | `curl`、`ca-certificates`、`tar`、`gzip`、`make`、`gcc`、`glibc-devel` / `libc6-dev` | **中止**（exit 1），给出真实报错与处理建议 |
-| 编译 `build` | `pcre2-devel`、`zlib-devel`、`openssl-devel` / `libpcre2-dev`、`zlib1g-dev`、`libssl-dev`；**仅在本次要编译 Nginx 时才要求** | **中止**，并在提示里甩出 `dnf install -y zlib-devel openssl-devel pcre2-devel` 的现成命令 |
-| 可选 `opt` | `openssl`、`socat`、`cronie`/`cron`、`gnupg2`、`wget`、`pkgconf-pkg-config` | 只 WARN，主流程继续 |
+| 必需 `req` | `curl`、`ca-certificates`、`tar`、`gzip` | **中止**（exit 1），给出真实报错与处理建议 |
+| 编译 `build` | `make`、`gcc`、`glibc-devel` / `libc6-dev`、`pcre2-devel`、`zlib-devel`、`openssl-devel` / `libpcre2-dev`、`zlib1g-dev`、`libssl-dev`；**仅在本次要编译 Nginx（或未来有源码编译组件）时才要求** | **中止**，并在提示里甩出 `dnf install -y zlib-devel openssl-devel pcre2-devel` 的现成命令 |
+| 可选 `opt` | `openssl`、`socat`、`cronie`/`cron`、`gnupg2`、`wget`、`pkgconf-pkg-config`、`xz` | 只 WARN，主流程继续 |
+
+> 只装 PHP / 数据库 / Node.js / JDK / Maven 时不再要求 `make` / `gcc`：运行时是官方预编译包，PHP/DB 走仓库包，装一个用不到的编译器只会浪费空间、还可能因为装不上而中止。
 
 ### 四个避免「无谓失败」的机制
 
@@ -330,44 +336,56 @@ y 确认安装 / e 返回阶段 2 修改 / n 或 q 取消 [n]
 这些步骤短则几十秒、长则几分钟，中间**一行输出都没有**。没有反馈时用户只能盯着光标，
 分不清「在编译」还是「已经卡死」，于是中途 Ctrl-C，留下装了一半的环境。
 
-因此确认清单后进入两级反馈，命令级再按「真实在做什么」分三种心跳：
+因此确认清单后进入两级反馈，命令级再按「真实在做什么」分多种心跳。进度引擎在
+`lib/progress.sh`（从 `common.sh` 抽出），安装 / 卸载 / 建站 / HTTPS / 续期 / 备份 /
+改密共用同一套：
 
 | 级别 | 显示 | 说明 |
 |---|---|---|
-| 阶段级 | `[3/7] ██████░░░░░░░░░░░░░░  32%  组件：MySQL 8.4（仓库安装 + 初始化）（上一步 1m12s）` | 总格数在确认清单后算好：依赖准备 1 格 + 每个组件 1 格 + 站点 / 证书各 1 格。**百分比只算已完成的阶段**，进入第 N 步不会直接跳到 N/N；阶段内再由下面的真实工作量继续推；运行中封顶 99%，收尾才显示 100%。括号里是上一步耗时，慢在下载还是慢在编译一眼可见 |
+| 阶段级 | `[3/7] ██████░░░░░░  32%  组件：MySQL 8.4（仓库安装 + 初始化）（上一步 1m12s）（预计剩余 ~4m10s）` | 总格数在确认清单后按**组件注册表**计算：依赖准备 1 格 + 注册表里每个入选组件 1 格 + 站点 / 证书各 1 格。新增 Node.js / JDK / Maven 后自动多出对应格数，不再改预算。**百分比只算已完成的阶段**，进入第 N 步不会直接跳到 N/N；阶段内再由下面的真实工作量继续推；运行中封顶 99%，收尾才显示 100%。括号里是上一步耗时；已完成 ≥2 步时按均值估算剩余时间 |
 | 下载心跳 | `  ⋯ 下载 Nginx  ██████████░░░░░░  52%  1.2MB/2.3MB  310KB/s  · 4s` | 直接数 `.part` 文件的真实字节；总大小取远端 `Content-Length`，取不到时退化为「已下载 1.2MB」 |
-| 装包心跳 | `  ⋯ 安装 4 个包  ███████░░░░░░░░░░░░░  66%  2/4 个包 · 下载 2/4  · 1m08s` | 装包清单取自 `apt-get -s install` 的 `Inst` 行（真实待装总数，不含推荐包），下载总数取 `--print-uris` 的 URI 行数、已完成数取输出里的 `Get:` 行数；每秒用 `dpkg-query` / `rpm -q` 数已装数量。apt 按「下载 60% + 安装 40%」加权，能区分「在下包」与「在跑 postinst」 |
-| 编译 / 签发心跳 | `  ⋯ Nginx make -j8  ██████████████░░░░░░  78%  24/31 个目标  · 2m41s  最后输出：objs/ngx_modules.o` | 编译按 `src/**/*.c` 总数与 `objs/**/*.o` 完成数推进；同时显示命令日志末行（截断 72 字符），能看出卡在 configure、make 还是 acme.sh 的哪一步验证 |
+| 装包心跳 | `  ⋯ 安装 4 个包  ███████░░░░░░░░  66%  2/4 个包 · 下载 2/4  · 1m08s` | 装包清单取自 `apt-get -s install` 的 `Inst` 行（真实待装总数，不含推荐包），下载总数取 `--print-uris` 的 URI 行数、已完成数取输出里的 `Get:` 行数；每秒用 `dpkg-query` / `rpm -q` 数已装数量。apt 按「下载 60% + 安装 40%」加权，能区分「在下包」与「在跑 postinst」 |
+| 编译 / 签发心跳 | `  ⋯ Nginx make -j8  ██████████████░░░░  78%  24/31 个目标  · 2m41s  最后输出：objs/ngx_modules.o` | 编译按 `src/**/*.c` 总数与 `objs/**/*.o` 完成数推进；同时显示命令日志末行（截断 72 字符），能看出卡在 configure、make 还是 acme.sh 的哪一步验证 |
 | 普通心跳 | `  ⋯ 运行中 1m20s（dnf install -y mysql-community-server）` | 没有专门进度来源的命令，至少证明进程还活着 |
 | 收尾 | `[done] ██████████████████████  100%  7 个阶段全部完成，总用时 6m42s` | 明确「不是卡住，是自己跑完了」，并给出总耗时 |
 
 心跳每秒刷新一次（命令结束立即清除该行并清空进度来源，避免下一条命令显示上一条的旧数据）。
 外层条在当前阶段内按真实工作量插值：`已完成阶段基准 + 本阶段跨度 × 阶段内完成度`，例如 4 个阶段里第 3 步下载到一半 → `50% + 25% × 50% ≈ 62%`，而不是一进入第 3 步就报 75%。
 
+### 终端适配（「完美适配」的边界）
+
+1. **宽度自适应**：`_ws_term_width` 依次取 `WS_PROGRESS_WIDTH` > `COLUMNS` > `tput cols`；宽度已知时按显示宽度截断标签 / 心跳正文，条宽在 8..22 之间伸缩，绝不折行。宽度未知（非 tty 且无 `COLUMNS`）时保持旧输出，不截断，避免影响日志与测试。
+2. **CJK 宽度**：`_ws_display_width` / `_ws_fit` 按「中文 / 全角 2 列、ASCII 1 列」计算，截断不切断 UTF-8 多字节字符，结尾补 `…`；纯 bash 实现，不依赖 python / perl。
+3. **颜色与字形降级**：`NO_COLOR`、`TERM=dumb` 时不出 ANSI；`LC_ALL` / `LC_CTYPE` 显式为非 UTF-8（如 `LC_ALL=C`）或 `WS_ASCII_BAR=1` 时条用 `#` / `-`、截断符用 `...`。`LANG` 未设置不触发降级。
+4. **心跳不残留**：每次刷新先 `\r\033[K` 清整行再写；ticker 子 shell 在 stderr 已关闭时静默退出；`die` / 取消 / 退出时先收掉心跳行再打印，失败信息不会被 `\r` 覆盖。
+5. **透明模式**：`--trace`（`WS_TRACE=1`）时 `_ws_run_capture` 不挂心跳，边跑边把命令 stdout+stderr 实时镜像到终端（不丢行、不写 `\r`），同时完整写日志；失败仍回显末尾 `WS_CMD_TAIL_LINES` 行。
+6. **单动作也有反馈**：`vhost` / `https` / `renew` / `backup` / `db-passwd` 也走 `progress_init 1` + 心跳，不再出现「只有安装才有进度条」。
+7. `--no-progress`（或 `WS_NO_PROGRESS=1`）可完全关闭进度条与心跳。
+
 约束：
 
-- 进度条与心跳只写 **stderr**，且仅在 stderr 是终端时启用；重定向到文件 / CI 时自动退化为
+- 进度条与心跳只写 **stderr**，且仅在 stderr 是终端时启用进度条；重定向到文件 / CI 时自动退化为
   `[3/7  43%] 组件：MySQL 8.4` 这样的普通行，日志里不出现 `\r` 与 ANSI 转义。
 - 命令本身仍在**前台**执行（stdin、信号、Ctrl-C 行为不变）；心跳只是一个旁挂子 shell，
   收到 `INT/TERM` 或脚本退出时由 trap 收掉，不会留下孤儿进程。
-- 失败 / 取消时先清掉心跳行，再打印 `[FAIL]`，避免报错被 `\r` 覆盖；下载 / 装包 / 编译 / 签发失败时
-  还会回显命令真实输出的末尾几行，而不是只给一句「退出码 1」。
-- `--no-progress`（或 `WS_NO_PROGRESS=1`）可完全关闭。
 - 卸载复用同一套：每个待删条目 1 格（`停止并删除服务单元` / `删除配置文件` / `打包后删除目录` …），
   外加「清理状态记录」「收尾」两格。
 
 ## 执行期：`--dry-run` 的边界
 
-预演只打印「将会做什么」，必须做到**零写入、零联网副作用**。2026-11-10 修掉了四处「假预演」：
+预演只打印「将会做什么」，必须做到**零写入、零联网副作用**。2026-11-10 与 2026-11-11 修掉了多类「假预演」：
 
 | 位置 | 旧行为 | 现状 |
 |---|---|---|
 | `safe_install` | 先 `mkdir -p` 再判断 dry-run，预演会创建备份 / 配置目录 | dry-run 判定提前，直接打印目标路径后返回 |
+| `ws_prepare_runtime_dirs` | 预演仍创建 `/var/log/webstack`、备份目录、状态目录 | dry-run 不创建任何系统目录，日志写 `mktemp` 临时文件 |
 | `nginx_install` | 继续走源码包校验，把尚未下载的包报成「源码包损坏」 | 进入前直接返回，不校验 / 不解包 / 不编译 |
 | `php_install` | 仍会配置 sury / remi 仓库、导入 GPG key | 直接返回，只打印版本 / 缓存 / 扩展 |
 | `vhost_add` / `mirror_setup_os_repos` | 仍要求 Nginx 二进制、仍改写系统源 | 直接返回，只打印将创建 / 将切换的目标 |
+| `ensure_base_deps` | 缺 `curl` / `make` 时 `need_cmd` 直接中止，预演在最小机器上必失败 | dry-run 下缺失命令只 WARN（「实装时会自动补齐」），不中止 |
+| `runtime_install` | 无 | 打印将下载的缓存路径、解压目录、`current` 软链、profile.d 环境脚本与 bin 软链，零下载零写入 |
 
-`--dry-run` 仍会走阶段 0 体检与阶段 3 清单，所以能完整验证「选了什么、会装什么」；但不会下载源码包、不访问 CA、不重启服务。
+`--dry-run` 仍会走阶段 0 体检与阶段 3 清单，所以能完整验证「选了什么、会装什么」；但不会下载源码包、不访问 CA、不重启服务。内置自检可直接跑 `bash tools/selfcheck.sh`（见 README「一键自检」）。
 
 ### 源码编译失败必须回显真实报错
 
@@ -617,6 +635,8 @@ www 记录不存在就只签主域名（CA 对每个 `-d` 单独做 HTTP-01，�
 
 ## 命令行模式的差异
 
+`status` / `check` 为严格只读：不创建日志 / 备份 / 状态目录（日志写临时文件），`auto` 镜像档位也不做上游探测、不写缓存；`status` 会如实区分「本脚本安装/接管」与「本机既有实例（未改动其配置与密码）」，不会把既有实例误报成「密码未生效，重跑 install 可补齐」。
+
 命令行 `install --with ...` / `vhost` / `https` / `renew` / `backup` / `mirror` / `check`：
 
 - 阶段 0 仍**必须执行**，模式为 `quiet`：打印同样的体检报告并做硬性判定，但不额外暂停；最后的 `确认开始执行？` 仍是取消入口。
@@ -633,7 +653,7 @@ www 记录不存在就只签主域名（CA 对每个 `-d` 单独做 HTTP-01，�
 | 阶段 | 内容 | 确认 / 取消方式 |
 |---|---|---|
 | U1 清点 | 只读扫描：Nginx 版本与二进制、PHP 各版本 FPM、数据库 unit、站点列表、证书列表、日志/备份目录 | 无需确认，`q` 取消 |
-| U2 选范围 | `1` Nginx / `2` PHP / `3` 数据库 / `4` 全部站点 / `5` 仅证书 / `p` 附加选项（删站点目录、删数据库数据、保留软件包、删日志备份、删 acme.sh） | 再次输入同一序号=取消该项；`d` 生成清单；`q` 取消（零变更） |
+| U2 选范围 | `1` Nginx / `2` PHP / `3` 数据库 / `4` 全部站点 / `5` 仅证书 / `6` 运行时（Node.js / JDK / Maven）/ `p` 附加选项（删站点目录、删数据库数据、保留软件包、删日志备份、删 acme.sh） | 再次输入同一序号=取消该项；`d` 生成清单；`q` 取消（零变更） |
 | U3 复核 | 分三区展示：**将停止并禁用的服务** / **将删除的文件与目录**（`[配置]` `[目录]` `[数据]` 标注）/ **将卸载的软件包**，外加**将保留**区块 | 输入 `yes` 执行；其他任意键取消 |
 
 **判定规则（决定一项东西删还是留）**
@@ -644,8 +664,9 @@ www 记录不存在就只签主域名（CA 对每个 `-d` 单独做 HTTP-01，�
 | Nginx 编译目录 | `$NGINX_PREFIX` 下存在 `sbin/nginx` 或 `conf/` | 不动 |
 | Nginx 二进制 | `$NGINX_BIN` 存在且不被任何软件包拥有（`dpkg -S` / `rpm -qf`） | 软件包提供时保留并说明；源码编译到 `--sbin-path` 的一并删除 |
 | 站点根目录 | 状态文件 `vhost-<fd>-root`；且不等于 `WEB_ROOT_BASE` / `ACME_WEBROOT` | 默认保留；`--purge-sites` 才删 |
-| 数据库 datadir | `my.cnf` 里的 `datadir`，否则 `/var/lib/mysql`、`/var/lib/mariadb` | 默认保留；`--purge-data` 才删 |
-| 软件包 | 安装时记录在 `state/php-<ver>-pkgs`、`state/db-<type>-<ver>-pkg` | PHP 无记录时 `apt purge` 核心包（连 `/etc/php` 配置）；数据库无记录时按 `mariadb-server` / `mysql-server` / `mysql-community-server` / `default-mysql-server` 中实际已安装的包探测 |
+| 数据库 / PHP 归属 | 状态记录 `db-<type>-<ver>`、`db-<type>-unit`、`php-<ver>`、`php-<ver>-pkgs` | **没有记录 = 本机既有 / 手工安装**：整段跳过，不停服务、不卸包、不删数据，清单里点名说明 |
+| 数据库 datadir | `my.cnf` 里的 `datadir`，否则 `/var/lib/mysql`、`/var/lib/mariadb`；且必须是本脚本装过的实例 | 默认保留；`--purge-data` 也只删本脚本装过的数据目录 |
+| 软件包 | 安装时记录在 `state/php-<ver>-pkgs`、`state/db-<type>-<ver>-pkg`；兼容旧状态里的逗号分隔清单 | 无记录时不动软件包（只删脚本托管配置），避免误删用户自己装的 PHP / 数据库 |
 | PHP apt 源 / 公钥 | `webstack-php.list` 带托管标记；公钥有 `state/php-sury-keyring` 记录 | 源文件按标记删；公钥无导入记录时保留（可能是你自建的 sury 源） |
 | 续期定时器 | 现有证书状态文件减去本次要删的证书，仍有剩余就留 | 证书全清后移除 `webstack-renew.timer` / `/etc/cron.d/webstack-renew` |
 
@@ -699,7 +720,10 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 
 ---
 
-## 验证记录（2026-11-10，开发机 bash 5.3.15）
+## 验证记录（2026-11-11）
+
+> 历史条目（2026-11-10，15 个离线脚本 / 630 项断言）保留在下方；2026-11-11 增补了
+> 进度引擎、组件注册表与运行时、config 子命令、审计卫生四层测试。
 
 - 全量 `bash -n`（主入口 + 全部 `lib/*.sh` + `tools/*.sh`）、`--help`、`--list-versions` 通过。
 - `bash webstack.sh preflight` 在 Windows 开发机上按预期阻断（缺 `/etc/os-release` 与包管理器），退出码 3，输出原因/影响/建议。
@@ -724,3 +748,15 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - deb822 仓库识别：在 Debian 13 容器内运行 `bash webstack.sh preflight`，`repo_count=2`（系统默认 `*.sources` 被正确统计，不再误报「未检测到启用的软件仓库」）。
 - 手装 MySQL 布局（`/usr/local/mysql` + `/etc/my.cnf` 自定义 socket）在容器内模拟通过：客户端从手装目录解析、就绪探测实际带上 `--socket=/usr/local/mysql/data/mysql.sock`；服务 active 且连不上时 5 秒内带诊断中止、全程没有 `systemctl restart`。
 - 2026-11-10 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通全部 15 个离线测试脚本、共 630 项断言；`--dry-run install --all --domain example.com --email … --https` 全流程 RC=0，快速部署与自定义安装的脚本化输入均走到阶段 3 并正常确认。
+
+### 2026-11-11 增补
+
+- 进度引擎（`tests/test-progress-offline.sh`，138 项断言）：宽度截断与显示宽度守恒（`COLUMNS=60` 下每行 ≤60）、CJK 宽度计算、`_ws_fit` / `_ws_display_width`、NO_COLOR / `WS_ASCII_BAR` 降级、`WS_NO_PROGRESS`、`WS_TRACE` 实时输出与退出码 / 尾部回显、ticker 幂等、重复 source 不重置状态、既有输出契约（百分比 / 上一步耗时 / 下载 / 装包 / 编译 / 99% 封顶）。
+- 组件注册表与运行时（`tests/test-runtime-offline.sh`，174 项断言）：注册顺序与字段、`component_selected_ids` / 版本归一化、URL 与架构映射、dry-run 零写入、Node/JDK/Maven 端到端假安装（解压 / current 软链 / profile.d / bin 软链 / 状态）、幂等不重复下载、版本探测、卸载项与状态键、SHA256 不符中止。
+- config 子命令（`tests/test-config-cmd-offline.sh`，129 项断言）：show 文本 / JSON / shell / 来源（default / file / cli）、check 对语法 / 非法行 / 枚举 / 路径 / 权限的判定、init 权限与防覆盖、get / path、全程不写仓库。
+- 审计卫生（`tests/test-audit-hygiene-offline.sh`，24 项规则）：解释器守卫、禁止 `curl | sh`、密码不得拼进命令行 / `log_*`、`rm -rf` 危险展开、禁止 `set -e` 与 bash 4.3+ 特性、usage 覆盖全部动作、README 与目录结构一致、配置只含赋值、测试有效性底线；另有 `tools/selfcheck.sh` 一条命令跑 `bash -n` + 全部离线测试。
+- 入口与危险路径护栏（`tests/test-safety-guards-offline.sh`，69 项断言）：`--domain` / `--config` / `--with` 等 19 个需要值的选项漏写参数时 rc=2 快速失败（不再 `shift 2` 死循环）；`--root /etc|/usr|/var/lib|相对路径|..` 在清单前拒绝且 dry-run 零目录写入；`un_valid_domain` 拒绝 `../` 逃逸；`un_rm_file` 过路径护栏；同目录 `*.local.conf` 真正加载。
+- 当前全量：**39 个文件 `bash -n` 通过、20 个离线测试脚本、1192 项断言、0 失败**（Debian 13 / bash 5.2 容器，`bash tools/selfcheck.sh` 约 9s）。
+- 真机反馈修复（2026-11-11 晚）：`status` / `check` 严格只读（不建目录、不探测 auto 镜像、不写缓存）；卸载按归属执行（非本脚本安装的 MySQL/PHP 不再被停服务 / 卸包 / 删数据，状态里的逗号包清单会被归一化）；向导版本号当场校验（不再拖到阶段 3）、预设后数据库版本不再显示空、root 密码连续失败自动改用随机密码；acme.sh 在官方源不可达时自动尝试 Gitee 备用源（与 `--mirror` 档位无关）。
+- 主入口集成冒烟（Debian 13 / bash 5.2 容器、`--network none`）：`--version` / `--list-versions` / `--help`、`config show|check|get`、`--set` 覆盖、`--dry-run --preset java`（5 格进度、零系统目录）、`uninstall --with runtime --dry-run` 均 RC=0。
+- 完整安装（编译 Nginx / 装包 / 签发证书）仍需在目标 Linux 主机复验。

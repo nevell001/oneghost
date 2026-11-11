@@ -55,6 +55,13 @@ PKG_MGR=""
 
 WS_CHANGED_DST=()
 WS_CHANGED_BAK=()
+# 本次实际加载的配置文件（透明横幅 / config 子命令 / 汇总里都会展示）。
+WS_LOADED_CONFIGS=()
+# --set KEY=VALUE 的输入与生效记录（由主入口解析，ws_init 里在配置加载后应用）。
+WS_SET_KEYS=()
+WS_RUN_START=0
+# 1 = 只读动作（status / check）：不建日志/备份/状态目录，日志写临时文件。
+WS_READONLY_RUN=${WS_READONLY_RUN:-0}
 
 # ---------------------------------------------------------------------------
 # 日志
@@ -169,426 +176,16 @@ text_has_i() {
 }
 
 # ---------------------------------------------------------------------------
-# 进度显示：阶段级进度条 + 长命令心跳
+# 进度显示与命令捕获
 # ---------------------------------------------------------------------------
-# 编译 Nginx、装 MySQL、签证书这些步骤动辄几分钟，中间一行输出都没有，用户会
-# 以为脚本卡死。这里给两级反馈：
-#   1) progress_step "标题" —— [3/7] ███████░░░░░ 43% 标题
-#      百分比 = 已经真正完成的阶段，进入最后一步也不会先显示 100%。
-#   2) 命令运行期间 —— 同一行原地刷新真实进度（下载字节 / 装包数量 / 编译目标），
-#      进度条按阶段内实际完成度推进，而不是按阶段序号一格一格跳。
-# 只在 stderr 是终端时显示进度条与心跳；重定向到文件时只写日志，不污染输出。
-WS_TASK_TOTAL=0
-WS_TASK_IDX=0
-WS_TASK_START=0
-WS_TASK_LAST=0
-WS_PROGRESS_BAR=0
-WS_TICKER_ON=0
-WS_TICKER_PID=''
-WS_TICK_SHOWN=0
-# 当前阶段在整个进度条里的区间：进入时从 base 开始，真正做完才到 base+span
-WS_STAGE_LABEL=''
-WS_STAGE_BASE=0
-WS_STAGE_SPAN=0
-# 心跳里可以显示的真实进度来源（由调用方在命令前设置）：
-#   file —— 正在写入的下载文件（配合 WS_LIVE_TOTAL 显示百分比 / 速度）
-#   pkgs —— 正在安装的包清单（apt 另给出待下包数 WS_LIVE_DL_TOTAL）
-#   make —— 编译产物 .o / 源文件 .c 的真实比例
-#   tail —— 命令日志末尾一行（configure / 这类持续输出的命令）
-#   ''   —— 只有「运行中 Xs」
-WS_LIVE_KIND=''
-WS_LIVE_FILE=''
-WS_LIVE_TOTAL=0
-WS_LIVE_PKGS=()
-WS_LIVE_DL_TOTAL=0
-WS_LIVE_TAIL_FILE=''
-WS_LIVE_LABEL=''
-# 无总量可算的阶段（configure / 编译安装）用显式阶段值推进，0-99
-WS_LIVE_SUB=0
-WS_LIVE_MAKE_SRC=''
-WS_LIVE_MAKE_OBJ=''
-
-progress_supported() {
-    (( ${WS_NO_PROGRESS:-0} == 1 )) && return 1
-    [[ -t 2 ]]
-}
-
-# 把秒数转成人读的时长：95s → 1m35s
-ws_human_time() {
-    local s=${1:-0}
-    if (( s >= 3600 )); then
-        printf '%dh%02dm%02ds' $(( s / 3600 )) $(( s % 3600 / 60 )) $(( s % 60 ))
-    elif (( s >= 60 )); then
-        printf '%dm%02ds' $(( s / 60 )) $(( s % 60 ))
-    else
-        printf '%ds' "$s"
-    fi
-}
-
-# 字节数转人读：1536 → 1KB；1048576 → 1.0MB
-ws_human_bytes() {
-    local b=${1:-0}
-    (( b >= 1073741824 )) && { printf '%d.%dGB' $(( b / 1073741824 )) $(( b % 1073741824 * 10 / 1073741824 )); return 0; }
-    (( b >= 1048576 ))    && { printf '%d.%dMB' $(( b / 1048576 ))    $(( b % 1048576 * 10 / 1048576 )); return 0; }
-    (( b >= 1024 ))       && { printf '%dKB'    $(( b / 1024 )); return 0; }
-    printf '%dB' "$b"
-}
-
-_ws_bar() {
-    local done=$1 total=$2 width=${3:-22} filled i
-    (( total > 0 )) || return 0
-    filled=$(( done * width / total ))
-    (( filled > width )) && filled=$width
-    for (( i = 0; i < filled; i++ )); do printf '█'; done
-    for (( i = filled; i < width; i++ )); do printf '░'; done
-}
-
-# 安装/卸载开始前调用一次，告诉进度条一共几个阶段
-progress_init() {
-    WS_TASK_TOTAL=${1:-0}
-    WS_TASK_IDX=0
-    WS_TASK_START=$SECONDS
-    WS_TASK_LAST=$SECONDS
-    WS_STAGE_LABEL=''
-    WS_STAGE_BASE=0
-    WS_STAGE_SPAN=0
-    WS_LIVE_SUB=0
-    if progress_supported; then
-        WS_PROGRESS_BAR=1; WS_TICKER_ON=1
-    else
-        WS_PROGRESS_BAR=0; WS_TICKER_ON=0
-    fi
-    return 0
-}
-
-progress_step() {
-    local label=$1 pct now=$SECONDS prev=''
-    (( WS_TASK_TOTAL > 0 )) || { log_step "$label"; return 0; }
-    # 上一步用了多久：慢在下载还是慢在编译，用户一眼能看出来
-    if (( WS_TASK_LAST > 0 && now - WS_TASK_LAST > 0 )); then
-        prev="（上一步 $(ws_human_time $(( now - WS_TASK_LAST )))）"
-    fi
-    WS_TASK_LAST=$now
-    # 进入这一步时，只有前面的阶段真正完成了；这里显示的是「已完成工作量」。
-    # 曾经按 WS_TASK_IDX 算，进入第 4 个组件就直接 100%，组件还没装就宣告完成。
-    WS_STAGE_BASE=$(( WS_TASK_IDX * 100 / WS_TASK_TOTAL ))
-    WS_TASK_IDX=$(( WS_TASK_IDX + 1 ))
-    # 步骤数超预算说明调用方算漏了（曾经把站点/证书各算两次，进度条一路 [7/7] [8/8] 往上爬）。
-    # 这里钉死总数，只在日志里留痕，终端不给用户看这种内部错乱。
-    if (( WS_TASK_IDX > WS_TASK_TOTAL )); then
-        [[ -n ${WS_LOG:-} ]] && printf '[%s] [WARN ] 步骤数超出预估总数（%d > %d）：%s\n' \
-            "$(date '+%Y-%m-%d %H:%M:%S')" "$WS_TASK_IDX" "$WS_TASK_TOTAL" "$label" >> "$WS_LOG" 2>/dev/null
-        WS_TASK_IDX=$WS_TASK_TOTAL
-    fi
-    WS_STAGE_SPAN=$(( WS_TASK_IDX * 100 / WS_TASK_TOTAL - WS_STAGE_BASE ))
-    (( WS_STAGE_SPAN < 0 )) && WS_STAGE_SPAN=0
-    WS_STAGE_LABEL=$label
-    WS_LIVE_SUB=0
-    # 阶段没做完最多给到 99%，100% 只留给 progress_finish
-    pct=$WS_STAGE_BASE
-    (( pct > 99 )) && pct=99
-    [[ -n ${WS_LOG:-} ]] && printf '[%s] [STEP ] (%d/%d %d%%) %s\n' \
-        "$(date '+%Y-%m-%d %H:%M:%S')" "$WS_TASK_IDX" "$WS_TASK_TOTAL" "$pct" "$label" >> "$WS_LOG" 2>/dev/null
-    [[ ${WS_QUIET:-0} -eq 1 ]] && return 0
-    if (( WS_PROGRESS_BAR )); then
-        printf '\033[34m[%d/%d]\033[0m %s \033[36m%3d%%\033[0m  %s\033[90m%s\033[0m\n' \
-            "$WS_TASK_IDX" "$WS_TASK_TOTAL" "$(_ws_bar "$pct" 100)" \
-            "$pct" "$label" "$prev" >&2
-    else
-        printf '[%d/%d %3d%%] %s%s\n' "$WS_TASK_IDX" "$WS_TASK_TOTAL" "$pct" "$label" "$prev" >&2
-    fi
-    return 0
-}
-
-# 静默探测某个具体包名是否已装：心跳每秒调用一次，不能走 ensure_os / 日志
-_ws_pkg_installed_quiet() {
-    local st
-    case ${PKG_MGR:-} in
-        # 不用管道 + grep -q：grep 命中即退出会让 dpkg-query 收到 SIGPIPE，
-        # pipefail 下被误判成「没装」（与 systemctl | grep 的老坑同源）
-        apt)
-            st=$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null) || return 1
-            [[ $st == *'install ok installed'* ]] ;;
-        dnf|yum) rpm -q "$1" >/dev/null 2>&1 ;;
-        *) return 1 ;;
-    esac
-}
-
-# 远端文件大小：用于下载进度百分比；取最后一个 Content-Length（重定向后的最终响应）
-_ws_http_size() {
-    local url=$1 len
-    len=$(curl -fsSIL --connect-timeout 5 --max-time 10 "$url" 2>/dev/null \
-          | tr -d '\r' | awk 'tolower($1)=="content-length:" { v=$2 } END { if (v != "") print v }')
-    [[ ${len:-} =~ ^[0-9]+$ ]] && printf '%s' "$len" || printf '0'
-}
-
-# 待装清单只算真正还没装的：整批里多数包已存在时，进度不能一上来就「17/17」
-_ws_live_pkgs() {
-    local p
-    WS_LIVE_PKGS=()
-    for p in "$@"; do
-        _ws_pkg_installed_quiet "$p" || WS_LIVE_PKGS+=("$p")
-    done
-    WS_LIVE_TOTAL=${#WS_LIVE_PKGS[@]}
-}
-
-# apt 的真实工作量：解完依赖后到底要装哪些包、其中多少需要下载。
-# 这两次模拟只读索引、不安装；且只在终端显示进度时跑，非终端保持原路径，
-# 不给 CI / 脚本化调用增加额外耗时。
-_ws_apt_prepare() {
-    local out uris
-    if [[ ${PKG_MGR:-} != apt ]] || ! progress_supported; then
-        _ws_live_pkgs "$@"
-        WS_LIVE_DL_TOTAL=0
-        return 0
-    fi
-    out=$(apt-get -s -y --no-install-recommends install "$@" 2>/dev/null) || out=''
-    WS_LIVE_PKGS=()
-    while read -r tag name _; do
-        [[ $tag == Inst && -n ${name:-} ]] || continue
-        WS_LIVE_PKGS+=("${name%%:*}")
-    done <<< "$out"
-    if (( ${#WS_LIVE_PKGS[@]} == 0 )); then
-        # 模拟失败（索引缺失等）时退回逐包探测，至少还能显示安装阶段
-        _ws_live_pkgs "$@"
-        WS_LIVE_DL_TOTAL=0
-        return 0
-    fi
-    WS_LIVE_TOTAL=${#WS_LIVE_PKGS[@]}
-    uris=$(apt-get --print-uris -y --no-install-recommends install "$@" 2>/dev/null) || uris=''
-    WS_LIVE_DL_TOTAL=$(grep -c "^'" <<< "$uris" 2>/dev/null || true)
-    [[ ${WS_LIVE_DL_TOTAL:-} =~ ^[0-9]+$ ]] || WS_LIVE_DL_TOTAL=0
-    return 0
-}
-
-# 清掉本次命令的实时进度来源，避免下一次心跳显示上一次的旧数据
-_ws_live_reset() {
-    WS_LIVE_KIND=''
-    WS_LIVE_FILE=''
-    WS_LIVE_TOTAL=0
-    WS_LIVE_PKGS=()
-    WS_LIVE_DL_TOTAL=0
-    WS_LIVE_TAIL_FILE=''
-    WS_LIVE_LABEL=''
-    WS_LIVE_SUB=0
-    WS_LIVE_MAKE_SRC=''
-    WS_LIVE_MAKE_OBJ=''
-}
-
-# 已装上的包数：apt 用一次 dpkg-query 批量问，避免几十个包每秒 fork 几十次
-_ws_pkgs_done() {
-    local n=0 p
-    if [[ ${PKG_MGR:-} == apt && ${#WS_LIVE_PKGS[@]} -gt 0 ]]; then
-        n=$(dpkg-query -W -f='${Status}\n' "${WS_LIVE_PKGS[@]}" 2>/dev/null \
-            | grep -c 'install ok installed' || true)
-        if [[ ${n:-} =~ ^[0-9]+$ ]]; then printf '%s' "$n"; return 0; fi
-    fi
-    for p in "${WS_LIVE_PKGS[@]-}"; do
-        [[ -n $p ]] || continue
-        _ws_pkg_installed_quiet "$p" && n=$(( n + 1 ))
-    done
-    printf '%s' "$n"
-}
-
-# 心跳正文：把「真实在做什么」画成一行，同时推进外层进度条。
-# sub = 当前阶段内的真实完成度（0-99），由下载字节 / 包数 / 编译目标数换算。
-_ws_live_render() {
-    local dur=$1 spd=${2:-0} label=${3:-} body='' bytes=0 total=0 pct=0 done=0 last=''
-    local sub=0 overall=0 dl=0 dlt=0 dlf=100 instf=0 srcs=0 objs=0
-    case ${WS_LIVE_KIND:-} in
-        file)
-            if [[ -n ${WS_LIVE_FILE:-} && -f ${WS_LIVE_FILE:-} ]]; then
-                bytes=$(wc -c < "$WS_LIVE_FILE" 2>/dev/null || printf 0)
-            fi
-            [[ ${bytes:-} =~ ^[0-9]+$ ]] || bytes=0
-            total=${WS_LIVE_TOTAL:-0}
-            [[ ${total:-} =~ ^[0-9]+$ ]] || total=0
-            if (( total > 0 )); then
-                pct=$(( bytes * 100 / total )); (( pct > 100 )) && pct=100
-                sub=$pct; (( sub > 99 )) && sub=99
-                body="$(_ws_bar "$bytes" "$total" 12)  ${pct}%  $(ws_human_bytes "$bytes")/$(ws_human_bytes "$total")"
-            else
-                body="已下载 $(ws_human_bytes "$bytes")"
-            fi
-            (( spd > 0 )) && body="$body  $(ws_human_bytes "$spd")/s"
-            body="${WS_LIVE_LABEL:-下载 $label}  $body  · $(ws_human_time "$dur")"
-            ;;
-        pkgs)
-            total=${WS_LIVE_TOTAL:-0}
-            [[ ${total:-} =~ ^[0-9]+$ ]] || total=0
-            done=$(_ws_pkgs_done)
-            [[ ${done:-} =~ ^[0-9]+$ ]] || done=0
-            dlt=${WS_LIVE_DL_TOTAL:-0}
-            [[ ${dlt:-} =~ ^[0-9]+$ ]] || dlt=0
-            # apt 每下完一个包会打印一行 Get:，行数就是真实下载进度
-            if [[ $dlt -gt 0 && -s ${WS_LIVE_TAIL_FILE:-} ]]; then
-                dl=$(grep -c '^Get:' "$WS_LIVE_TAIL_FILE" 2>/dev/null || true)
-                [[ ${dl:-} =~ ^[0-9]+$ ]] || dl=0
-            fi
-            if (( total > 0 )); then
-                instf=$(( done * 100 / total )); (( instf > 100 )) && instf=100
-                if (( dlt > 0 )); then
-                    dlf=$(( dl * 100 / dlt )); (( dlf > 100 )) && dlf=100
-                fi
-                # 下载占 60%、解包安装占 40%，两个比例都来自 apt 的真实状态
-                sub=$(( (60 * dlf + 40 * instf) / 100 ))
-                (( sub > 99 )) && sub=99
-                body="$(_ws_bar "$done" "$total" 12)  ${done}/${total} 个包"
-                (( dlt > 0 )) && body="$body · 下载 ${dl}/${dlt}"
-            else
-                sub=90
-                body="无需新装（已是最新）"
-            fi
-            body="${WS_LIVE_LABEL:-安装软件包}  $body  · $(ws_human_time "$dur")"
-            ;;
-        make)
-            # 编译进度用真实文件数：源文件 .c 是总量，已生成的 .o 是完成量
-            if [[ -n ${WS_LIVE_MAKE_SRC:-} ]]; then
-                srcs=$(find "$WS_LIVE_MAKE_SRC" -type f -name '*.c' 2>/dev/null | wc -l | tr -d ' ')
-            fi
-            if [[ -n ${WS_LIVE_MAKE_OBJ:-} ]]; then
-                objs=$(find "$WS_LIVE_MAKE_OBJ" -type f -name '*.o' 2>/dev/null | wc -l | tr -d ' ')
-            fi
-            [[ ${srcs:-} =~ ^[0-9]+$ ]] || srcs=0
-            [[ ${objs:-} =~ ^[0-9]+$ ]] || objs=0
-            if (( srcs > 0 )); then
-                sub=$(( 40 + objs * 55 / srcs )); (( sub > 95 )) && sub=95
-                body="$(_ws_bar "$objs" "$srcs" 12)  ${objs}/${srcs} 个目标"
-            else
-                sub=40
-                body='编译中'
-            fi
-            if [[ -s ${WS_LIVE_TAIL_FILE:-} ]]; then
-                last=$(tail -n 1 "$WS_LIVE_TAIL_FILE" 2>/dev/null | tr -d '\r')
-                last=${last:0:60}
-                [[ -n $last ]] && body="$body  最后输出：$last"
-            fi
-            body="${WS_LIVE_LABEL:-$label}  $body  · $(ws_human_time "$dur")"
-            ;;
-        tail)
-            sub=${WS_LIVE_SUB:-0}
-            [[ ${sub:-} =~ ^[0-9]+$ ]] || sub=0
-            (( sub > 99 )) && sub=99
-            if [[ -n ${WS_LIVE_TAIL_FILE:-} && -s ${WS_LIVE_TAIL_FILE:-} ]]; then
-                last=$(tail -n 1 "$WS_LIVE_TAIL_FILE" 2>/dev/null | tr -d '\r')
-                last=${last:0:72}
-            fi
-            if [[ -n $last ]]; then
-                body="${WS_LIVE_LABEL:-$label}  $(ws_human_time "$dur")  最后输出：$last"
-            else
-                body="${WS_LIVE_LABEL:-$label}  运行中 $(ws_human_time "$dur")"
-            fi
-            ;;
-        *)
-            body="运行中 $(ws_human_time "$dur")（${WS_LIVE_LABEL:-$label}）"
-            ;;
-    esac
-    # 有总阶段数时，把阶段内真实完成度折算进外层进度条；否则保持单行心跳
-    if (( WS_TASK_TOTAL > 0 && WS_STAGE_SPAN > 0 )); then
-        overall=$(( WS_STAGE_BASE + WS_STAGE_SPAN * sub / 100 ))
-        (( overall > 99 )) && overall=99
-        printf '\r\033[K\033[36m[%d/%d]\033[0m %s \033[36m%3d%%\033[0m  %s' \
-            "$WS_TASK_IDX" "$WS_TASK_TOTAL" "$(_ws_bar "$overall" 100 14)" "$overall" "$body" >&2
-    else
-        printf '\r\033[K  \033[36m⋯\033[0m %s' "$body" >&2
-    fi
-}
-
-_ws_ticker_start() {
-    local label=$1 start=$SECONDS kind=${WS_LIVE_KIND:-}
-    (( WS_TICKER_ON )) || return 1
-    [[ ${WS_QUIET:-0} -eq 1 ]] && return 1
-    (
-        local prev_bytes=0 prev_t=$start cur now spd dur
-        while :; do
-            sleep 1
-            now=$SECONDS
-            dur=$(( now - start ))
-            spd=0
-            if [[ $kind == file ]]; then
-                cur=0
-                [[ -n ${WS_LIVE_FILE:-} && -f ${WS_LIVE_FILE:-} ]] && \
-                    cur=$(wc -c < "$WS_LIVE_FILE" 2>/dev/null || printf 0)
-                [[ ${cur:-} =~ ^[0-9]+$ ]] || cur=0
-                (( now > prev_t )) && spd=$(( (cur - prev_bytes) / (now - prev_t) ))
-                (( spd < 0 )) && spd=0
-                prev_bytes=$cur; prev_t=$now
-            fi
-            _ws_live_render "$dur" "$spd" "$label"
-        done
-    ) &
-    WS_TICKER_PID=$!
-    WS_TICK_SHOWN=1
-    return 0
-}
-
-_ws_ticker_stop() {
-    [[ -n ${WS_TICKER_PID:-} ]] || return 0
-    kill "$WS_TICKER_PID" 2>/dev/null
-    wait "$WS_TICKER_PID" 2>/dev/null
-    WS_TICKER_PID=''
-    if (( WS_TICK_SHOWN )); then
-        WS_TICK_SHOWN=0
-        printf '\r\033[K' >&2
-    fi
-    return 0
-}
-
-# 全部阶段结束：给一行收尾，明确「不是卡住，是自己跑完了」
-progress_finish() {
-    (( WS_TASK_TOTAL > 0 )) || return 0
-    local spent=$(( SECONDS - WS_TASK_START ))
-    [[ -n ${WS_LOG:-} ]] && printf '[%s] [STEP ] 完成 %d 个阶段，总用时 %s\n' \
-        "$(date '+%Y-%m-%d %H:%M:%S')" "$WS_TASK_TOTAL" "$(ws_human_time "$spent")" >> "$WS_LOG" 2>/dev/null
-    [[ ${WS_QUIET:-0} -eq 1 ]] && return 0
-    if (( WS_PROGRESS_BAR )); then
-        printf '\033[32m[done]\033[0m %s \033[32m100%%\033[0m  %d 个阶段全部完成，总用时 %s\n' \
-            "$(_ws_bar 1 1)" "$WS_TASK_TOTAL" "$(ws_human_time "$spent")" >&2
-    else
-        printf '[done 100%%] %d 个阶段全部完成，总用时 %s\n' "$WS_TASK_TOTAL" "$(ws_human_time "$spent")" >&2
-    fi
-    return 0
-}
-
-# ---------------------------------------------------------------------------
-# 命令捕获：完整输出仍写日志，但失败时把末尾若干行回显到终端
-# ---------------------------------------------------------------------------
-# 只写日志不显示的话，用户只能看到「命令失败（退出码 1）」——既不知道是包名
-# 不存在、仓库不可达，还是 GPG/网络问题。这类不可诊断的失败是最难自助排查的。
-WS_CMD_TAIL=''
-_ws_run_capture() {
-    local tmp rc label
-    WS_CMD_TAIL=''
-    tmp=$(mktemp "${TMPDIR:-/tmp}/webstack-cmd.XXXXXX" 2>/dev/null) || tmp=''
-    if [[ -z $tmp ]]; then          # 连临时文件都建不了：退化为只写日志
-        "$@" >>"$WS_LOG" 2>&1
-        local rc0=$?
-        _ws_live_reset
-        return $rc0
-    fi
-    # 命令始终在前台跑（stdin、信号、Ctrl-C 行为与之前一致），
-    # 只是旁边挂一个只负责刷心跳的子 shell，避免长时间静默让用户以为卡死。
-    # 调用方可设 WS_CMD_LABEL 给心跳一个短标签（默认拼接完整命令）；
-    # WS_LIVE_* 则决定心跳里显示哪种真实进度（下载字节 / 已装包数 / 日志末行）。
-    label=${WS_CMD_LABEL:-$*}
-    # 调用方用 `WS_CMD_LABEL=… _ws_run_capture` 传入，函数返回后该变量仍会留在当前 shell；
-    # 不清掉的话，后面没带标签的命令会顶着上一条命令的名字刷心跳。
-    WS_CMD_LABEL=''
-    # 命令输出落到临时文件：tail 直接显示末行，pkgs 靠 Get: 行数算下载进度，
-    # make 靠末行看正在编译哪个文件——都指向同一份捕获结果。
-    WS_LIVE_TAIL_FILE=$tmp
-    _ws_ticker_start "$label" || true
-    "$@" >"$tmp" 2>&1
-    rc=$?
-    _ws_ticker_stop
-    _ws_live_reset
-    [[ -n ${WS_LOG:-} ]] && cat "$tmp" >>"$WS_LOG" 2>/dev/null
-    if (( rc != 0 )); then
-        WS_CMD_TAIL=$(tail -n "${WS_CMD_TAIL_LINES:-12}" -- "$tmp" 2>/dev/null || printf '')
-    fi
-    rm -f -- "$tmp" 2>/dev/null || true
-    return $rc
-}
+# 实现已抽到 lib/progress.sh 并做了增强（终端宽度自适应 / CJK 显示宽度 /
+# 颜色与字形降级 / 透明模式 WS_TRACE / 真实进度心跳）。公共 API 与全局变量
+# 保持不变，调用方（nginx / php / db / https / uninstall / webstack）无需改动。
+if [[ ! -f "$WS_LIB_DIR/progress.sh" ]]; then
+    die "缺少模块：$WS_LIB_DIR/progress.sh（检查文件完整性、行尾是否为 LF、以及是否用 bash 执行）"
+fi
+# shellcheck disable=SC1091
+. "$WS_LIB_DIR/progress.sh" || die "加载进度模块失败：$WS_LIB_DIR/progress.sh"
 
 # 把捕获到的失败输出打到 stderr（与 [FAIL] 前缀对齐，便于直接复制去搜）
 # 用法：ws_show_cmd_tail [文本]；省略参数时用最近一次捕获的 WS_CMD_TAIL
@@ -885,17 +482,24 @@ pkg_install_one() {
 need_cmd() { command -v "$1" >/dev/null 2>&1 || die "缺少必需命令：$1（请先安装或检查 PATH）"; }
 
 # 依赖规格：<逻辑名> <等级>，等级 req=必需 / build=仅编译 Nginx 需要 / opt=可选
+# make / gcc / C 库头文件只服务「源码编译 Nginx」：只装 PHP / 数据库 / Node.js /
+# JDK / Maven（后三者是官方 tarball，不需要本地编译）时不该要求 build-essential，
+# 否则小机器会为一个用不到的编译器多装几百 MB，甚至因为装不上编译器而中止。
 _ws_dep_spec() {
     ensure_os
     case ${PKG_MGR:-} in
         apt) printf '%s\n' \
-            'curl req' 'ca-certificates req' 'tar req' 'gzip req' 'make req' 'gcc req' 'libc6-dev req' \
+            'curl req' 'ca-certificates req' 'tar req' 'gzip req' \
+            'make build' 'gcc build' 'libc6-dev build' \
             'pcre-devel build' 'zlib-devel build' 'ssl-devel build' \
-            'openssl opt' 'socat opt' 'cron opt' 'gnupg opt' 'wget opt' 'pkgconfig opt' ;;
+            'openssl opt' 'socat opt' 'cron opt' 'gnupg opt' 'wget opt' 'pkgconfig opt' \
+            'xz opt' ;;
         *)   printf '%s\n' \
-            'curl req' 'ca-certificates req' 'tar req' 'gzip req' 'make req' 'gcc req' 'glibc-devel req' \
+            'curl req' 'ca-certificates req' 'tar req' 'gzip req' \
+            'make build' 'gcc build' 'glibc-devel build' \
             'pcre-devel build' 'zlib-devel build' 'ssl-devel build' \
-            'openssl opt' 'socat opt' 'cron opt' 'gnupg2 opt' 'wget opt' 'pkgconfig opt' ;;
+            'openssl opt' 'socat opt' 'cron opt' 'gnupg2 opt' 'wget opt' 'pkgconfig opt' \
+            'xz opt' ;;
     esac
 }
 
@@ -1034,9 +638,29 @@ ensure_base_deps() {
         _deps_fail_exit '基础依赖缺失' "${fail_tail:-$batch_tail}" "${bad_req[@]}"
     fi
 
-    # 最后用「命令是否存在」复核一遍：包装上了但二进制没落到 PATH 的情况也拦一下
+    # 最后用「命令是否存在」复核一遍：包装上了但二进制没落到 PATH 的情况也拦一下。
+    # 预演不该因为「还没装的工具」中止：dry-run 不执行安装，缺什么就如实提示。
     local c
-    for c in curl tar make gcc; do need_cmd "$c"; done
+    for c in curl tar; do
+        if ! command -v "$c" >/dev/null 2>&1; then
+            if [[ $DRY_RUN -eq 1 ]]; then
+                log_warn "[dry-run] 缺少必需命令 $c：实装时会由依赖安装补齐"
+            else
+                die "缺少必需命令：$c（请先安装或检查 PATH）"
+            fi
+        fi
+    done
+    if (( need_build == 1 )); then
+        for c in make gcc; do
+            if ! command -v "$c" >/dev/null 2>&1; then
+                if [[ $DRY_RUN -eq 1 ]]; then
+                    log_warn "[dry-run] 缺少编译命令 $c：实装时会安装 build 依赖"
+                else
+                    die "缺少编译 Nginx 所需的命令：$c（请先安装或检查 PATH）"
+                fi
+            fi
+        done
+    fi
     # 编译 Nginx 需要「头文件 + 可链接的库」。只查头文件会漏掉 dev 包不完整 /
     # 装错架构的情况，最后在 ./configure 里以「requires the PCRE library」收场。
     if (( need_build == 1 )) && [[ $DRY_RUN -eq 0 ]]; then
@@ -1220,12 +844,12 @@ safe_install() {
                 log_info "配置无变化，跳过：$dst"
                 return 0
             fi
-            bak=$(backup_path "$dst")
+            bak=$(backup_path "$dst") || die "备份失败，拒绝覆盖：$dst"
             install -m "$mode" -- "$src" "$dst" || die "写入失败：$dst"
             mark_changed "$dst" "$bak"
             log_info "已更新（脚本托管）：$dst"
         else
-            bak=$(backup_path "$dst")
+            bak=$(backup_path "$dst") || die "备份失败，拒绝覆盖：$dst"
             if [[ $FORCE -eq 1 ]]; then
                 install -m "$mode" -- "$src" "$dst" || die "写入失败：$dst"
                 mark_changed "$dst" "$bak"
@@ -1251,6 +875,38 @@ state_set() {
 }
 state_get() { local f="$STATE_DIR/state/$(state_key "$1")"; [[ -f $f ]] && cat "$f" || printf ''; }
 state_has() { [[ -f "$STATE_DIR/state/$(state_key "$1")" ]]; }
+
+# 站点根目录护栏：--root / --domain 在动系统之前先拦「明显危险」的路径。
+# 站点目录会被 mkdir -p + chown -R，指到 /etc 或 / 这类位置后果不可逆。
+ws_guard_site_root() {
+    local p=${1:-} base=${2:-} segs
+    [[ -n $p ]] || return 0
+    case $p in
+        /*) : ;;
+        *) log_error "站点根目录必须是绝对路径：$p"; return 1 ;;
+    esac
+    [[ $p != *[[:space:]]* ]] || { log_error "站点根目录不能包含空白字符：$p"; return 1; }
+    case $p in
+        *'/../'*|*/..|*'/./'*|*/.|*//*) log_error "站点根目录不能包含 . / .. / 连续斜杠：$p"; return 1 ;;
+    esac
+    case $p in
+        /|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var)
+            log_error "拒绝把系统目录当作站点根目录：$p"; return 1 ;;
+        /etc/*|/usr/*|/bin/*|/sbin/*|/boot/*|/dev/*|/proc/*|/sys/*|/lib/*|/lib64/*|/var/lib/*|/var/log/*|/var/cache/*|/var/backups/*)
+            log_error "拒绝在系统目录下创建站点：$p（请用 /data/wwwroot、/var/www 这类专用目录）"; return 1 ;;
+    esac
+    if [[ -n $base && $p == "$base" ]]; then
+        log_error "站点根目录不能等于站点根目录基址（$base）：请用 $base/<域名>"; return 1
+    fi
+    if [[ -n $base && ${p#"$base"/} == "$p" && $p != "$base"/* ]]; then
+        # 不在基址下也允许（用户显式 --root），但要求层级足够深，避免 /data 这类宽目录被递归 chown
+        segs=$(printf '%s' "${p#/}" | awk -F/ '{print NF}')
+        if [[ ${segs:-0} =~ ^[0-9]+$ ]] && (( segs < 2 )); then
+            log_error "站点根目录层级过浅（$p）：拒绝递归 chown / 写入，请指定更具体的目录"; return 1
+        fi
+    fi
+    return 0
+}
 
 # ---------------------------------------------------------------------------
 # 服务 / nginx 校验
@@ -1404,8 +1060,16 @@ confirm() {
 
 # 建立本次运行的日志 / 备份 / 状态目录。交互向导会在阶段 1 里允许修改 LOG_DIR
 # / BACKUP_ROOT 等路径，所以目录创建必须能在「确认清单之后」单独调用一次。
+# dry-run 严格零系统写入：不建安装前缀 / 站点目录 / 备份目录 / 状态目录，
+# 预演日志写到临时文件（仍然可查、可复制），避免「预演本身改机器」。
 ws_prepare_runtime_dirs() {
     local d
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        WS_LOG=$(mktemp "${TMPDIR:-/tmp}/webstack-dryrun.XXXXXX.log" 2>/dev/null) || WS_LOG=/dev/null
+        WS_BACKUP_DIR=''
+        log_info "dry-run：不创建日志 / 备份 / 状态目录（预演日志：$WS_LOG）"
+        return 0
+    fi
     for d in "$LOG_DIR" "$BACKUP_ROOT" "$STATE_DIR" "$SRC_CACHE_DIR"; do
         mkdir -p "$d" 2>/dev/null || log_warn "无法创建 $d（只读动作可忽略）"
     done
@@ -1425,20 +1089,68 @@ ws_prepare_runtime_dirs() {
     return 0
 }
 
+# --set KEY=VALUE：命令行临时覆盖配置（优先级高于 versions.conf / runtimes.conf，
+# 但不落盘）。只允许覆盖「配置文件里已定义过的变量」，避免拼错键名静默无效。
+ws_apply_cli_sets() {
+    local kv key val
+    [[ ${WS_SET_KVS+x} ]] || return 0
+    ((${#WS_SET_KVS[@]})) || return 0
+    for kv in "${WS_SET_KVS[@]}"; do
+        if [[ $kv != *=* ]]; then
+            log_warn "--set 参数缺少 =：$kv（正确写法：--set KEY=VALUE）"
+            continue
+        fi
+        key=${kv%%=*}; val=${kv#*=}
+        if [[ ! $key =~ ^[A-Z][A-Z0-9_]*$ ]]; then
+            log_warn "--set 键名不合法：$key（只允许大写字母、数字与下划线，且以字母开头）"
+            continue
+        fi
+        if ! declare -p "$key" >/dev/null 2>&1; then
+            log_warn "--set 未知配置键：$key（只能覆盖 versions.conf / mirrors.conf / runtimes.conf 等已定义变量）"
+            continue
+        fi
+        if [[ $val == *$'\n'* || $val == *$'\r'* ]]; then
+            log_warn "--set $key 的值不能包含换行符"
+            continue
+        fi
+        printf -v "$key" '%s' "$val"
+        WS_SET_KEYS+=("$key")
+        log_info "--set 覆盖：$key=$val（仅本次运行生效）"
+    done
+    return 0
+}
+
 # ws_init <版本配置文件>：加载配置、（按需）建立运行目录、启用 DEBUG trap
 ws_init() {
     local cfg=${1:-$WS_CONFIG_DIR/versions.conf}
     [[ -f $cfg ]] || die "找不到版本配置文件：$cfg"
     # shellcheck disable=SC1090
     . "$cfg"
-    local cfgdir ncfg mcfg
+    local cfgdir ncfg mcfg rcfg
     cfgdir=$(dirname "$cfg")
     ncfg="$WS_CONFIG_DIR/notify.conf"
     mcfg="$WS_CONFIG_DIR/mirrors.conf"
-    [[ -f "$cfgdir/notify.conf" ]]  && ncfg="$cfgdir/notify.conf"
-    [[ -f "$cfgdir/mirrors.conf" ]] && mcfg="$cfgdir/mirrors.conf"
-    [[ -f $ncfg ]] && . "$ncfg"
-    [[ -f $mcfg ]] && . "$mcfg"
+    rcfg="$WS_CONFIG_DIR/runtimes.conf"
+    # --config 副本所在目录优先；同时接受 <name>.local.conf（README 推荐的本地副本写法），
+    # 否则照文档复制出来的 mirrors.local.conf / notify.local.conf 永远不会被加载。
+    local cand
+    for cand in "$cfgdir/notify.conf" "$cfgdir/notify.local.conf"; do
+        [[ -f $cand ]] && ncfg=$cand
+    done
+    for cand in "$cfgdir/mirrors.conf" "$cfgdir/mirrors.local.conf"; do
+        [[ -f $cand ]] && mcfg=$cand
+    done
+    for cand in "$cfgdir/runtimes.conf" "$cfgdir/runtimes.local.conf"; do
+        [[ -f $cand ]] && rcfg=$cand
+    done
+    WS_LOADED_CONFIGS=("$cfg")
+    # 运行时配置（Node.js / JDK / Maven）独立成文件：与 versions.conf 一起加载，
+    # 默认值全部可被 --set / --config 副本覆盖。
+    if [[ -f $rcfg ]]; then . "$rcfg"; WS_LOADED_CONFIGS+=("$rcfg"); fi
+    if [[ -f $ncfg ]]; then . "$ncfg"; WS_LOADED_CONFIGS+=("$ncfg"); fi
+    if [[ -f $mcfg ]]; then . "$mcfg"; WS_LOADED_CONFIGS+=("$mcfg"); fi
+    # --set 覆盖在配置加载之后、任何路径计算之前应用，保证 LOG_DIR 之类的覆盖真实生效。
+    ws_apply_cli_sets
 
     # 非 root（例如仅查看 status）时回落到工作区，避免直接失败
     if (( EUID != 0 )); then
@@ -1452,7 +1164,13 @@ ws_init() {
     # 所以这里只算出路径、不创建目录；目录在阶段 3 确认后由 ws_prepare_runtime_dirs 建立。
     WS_LOG="$LOG_DIR/webstack-$(date +%Y%m%d).log"
     WS_BACKUP_DIR="$BACKUP_ROOT/run-$WS_TIMESTAMP"
-    if [[ ${WS_DEFER_DIRS:-0} -eq 0 ]]; then
+    WS_RUN_START=$SECONDS
+    if [[ ${WS_READONLY_RUN:-0} -eq 1 ]]; then
+        # status / check 声称只读：连日志目录都不该创建。日志写临时文件，退出即丢弃。
+        WS_LOG=$(mktemp "${TMPDIR:-/tmp}/webstack-readonly.XXXXXX.log" 2>/dev/null) || WS_LOG=/dev/null
+        WS_BACKUP_DIR=''
+        log_info "只读动作：不创建日志 / 备份 / 状态目录（临时日志：$WS_LOG）"
+    elif [[ ${WS_DEFER_DIRS:-0} -eq 0 ]]; then
         ws_prepare_runtime_dirs
     else
         log_debug "运行目录已延迟创建：$LOG_DIR（确认安装清单后才落盘）"
@@ -1467,7 +1185,10 @@ ws_init() {
         . "$WS_LIB_DIR/mirror.sh" || die "加载模块失败：mirror.sh（检查文件完整性、行尾是否为 LF、以及是否用 bash 执行）"
     fi
     WS_STARTED=1                 # 此后 die 才提示"可重复执行同一命令"
-    log_step "webstack 启动（PID $$，代码版本 $(ws_code_version)，配置 $cfg）"
+    log_step "webstack 启动（PID $$，代码版本 $(ws_code_version)，配置 ${WS_LOADED_CONFIGS[*]}）"
+    if ((${#WS_SET_KEYS[@]})); then
+        log_info "--set 生效项：${WS_SET_KEYS[*]}（仅本次运行，不写回配置文件）"
+    fi
     if [[ ${WS_DEFER_DIRS:-0} -eq 1 ]]; then
         log_info "日志/备份目录将在阶段 3 确认清单后创建：$LOG_DIR"
     fi
@@ -1488,10 +1209,22 @@ ws_code_version() {
 }
 
 ws_summary() {
+    local spent=$(( SECONDS - ${WS_RUN_START:-$SECONDS} ))
     log_step "本次执行结束"
     log_info "日志：$WS_LOG"
-    if [[ -f $WS_BACKUP_DIR/MANIFEST.txt ]]; then
+    if [[ -n ${WS_BACKUP_DIR:-} && -f $WS_BACKUP_DIR/MANIFEST.txt ]]; then
         log_info "配置备份清单：$WS_BACKUP_DIR/MANIFEST.txt"
+    fi
+    # 全程透明：列出本次实际写入/更新的文件，而不是只给一句「已完成」。
+    if ((${#WS_CHANGED_DST[@]})); then
+        log_info "本次写入/更新 ${#WS_CHANGED_DST[@]} 个文件："
+        local f
+        for f in "${WS_CHANGED_DST[@]}"; do log_info "  - $f"; done
+    else
+        log_info '本次没有写入或更新任何配置文件'
+    fi
+    if (( spent > 0 )); then
+        log_info "本次运行用时：$(ws_human_time "$spent")"
     fi
     # 数据库 root 密码是本脚本代为设置的产物：结束时必须给一句明确结论，
     # 否则用户只能自己猜「到底设上了没有」。db.sh 未加载时静默跳过。
@@ -1645,6 +1378,36 @@ ws_install_report() {
         printf '    数据库   未安装\n' >&2
     fi
 
+    # 运行时组件（Node.js / JDK / Maven）：只展示「本次计划安装」或「本机已存在」的，
+    # 避免给只装 LNMP 的用户塞一屏无关信息。运行时模块未加载时整段跳过。
+    local rt_id rt_any=0 rt_planned=0 rt_present=0 rt_ver='' rt_home=''
+    if declare -F runtime_ids >/dev/null 2>&1; then
+        local rt_ids; rt_ids=$(runtime_ids)
+        for rt_id in $rt_ids; do
+            rt_planned=0; rt_present=0
+            list_contains "${WS_PLAN_COMPS:-}" "$rt_id" && rt_planned=1
+            declare -F runtime_present >/dev/null 2>&1 && runtime_present "$rt_id" && rt_present=1
+            (( rt_planned || rt_present )) || continue
+            (( rt_any == 0 )) && printf '    运行时\n' >&2
+            rt_any=1
+            rt_ver=''; rt_home=''
+            declare -F runtime_detect >/dev/null 2>&1 && rt_ver=$(runtime_detect "$rt_id" 2>/dev/null || printf '')
+            declare -F runtime_home >/dev/null 2>&1 && rt_home=$(runtime_home "$rt_id" 2>/dev/null || printf '')
+            if (( rt_present )); then
+                printf '    %-9s %s（%s）\n' "$(component_label "$rt_id" 2>/dev/null || printf '%s' "$rt_id")" \
+                    "${rt_ver:-已安装}" "本次已就绪" >&2
+            else
+                printf '    %-9s %s（本次未完成安装，请查看日志）\n' \
+                    "$(component_label "$rt_id" 2>/dev/null || printf '%s' "$rt_id")" \
+                    "${rt_ver:-未安装}" >&2
+            fi
+            [[ -n $rt_home ]] && printf '             目录 %s   bin %s/bin\n' "$rt_home" "$rt_home" >&2
+            declare -F runtime_configured_profile >/dev/null 2>&1 && \
+                printf '             环境脚本 %s（重新登录后生效）\n' \
+                    "$(runtime_configured_profile "$rt_id" 2>/dev/null || printf '')" >&2
+        done
+    fi
+
     # 站点与证书
     printf '  站点\n' >&2
     if [[ -n $domain ]]; then
@@ -1700,6 +1463,7 @@ ws_install_report() {
     # 目录与收尾信息
     printf '  目录\n' >&2
     printf '    站点根目录 %s\n' "$WEB_ROOT_BASE" >&2
+    [[ -n ${RUNTIME_PREFIX:-} ]] && printf '    运行时根   %s（Node.js / JDK / Maven）\n' "$RUNTIME_PREFIX" >&2
     printf '    脚本日志   %s\n' "${LOG_DIR:-}" >&2
     printf '    配置备份   %s\n' "${BACKUP_ROOT:-}" >&2
     printf '    状态目录   %s   SSL %s\n' "${STATE_DIR:-}" "${SSL_DIR:-}" >&2
@@ -1728,8 +1492,21 @@ ws_install_report() {
 
     printf '  日志与备份\n' >&2
     printf '    本次日志 %s\n' "$WS_LOG" >&2
-    if [[ -f $WS_BACKUP_DIR/MANIFEST.txt ]]; then
+    if [[ -n ${WS_BACKUP_DIR:-} && -f $WS_BACKUP_DIR/MANIFEST.txt ]]; then
         printf '    配置备份 %s/MANIFEST.txt\n' "$WS_BACKUP_DIR" >&2
+    fi
+    # 全程透明：把本次实际写入/更新的文件列出来（密码只走终端，不在此列出）
+    printf '  本次写入\n' >&2
+    if ((${#WS_CHANGED_DST[@]})); then
+        printf '    共 %d 个文件（原文件备份在 %s）\n' "${#WS_CHANGED_DST[@]}" "${WS_BACKUP_DIR:-（dry-run 不备份）}" >&2
+        local wf i
+        for ((i=0; i<${#WS_CHANGED_DST[@]}; i++)); do
+            wf=${WS_CHANGED_DST[$i]}
+            printf '    - %s\n' "$wf" >&2
+            (( i >= 11 && ${#WS_CHANGED_DST[@]} > 12 )) && { printf '    … 其余 %d 个见备份清单\n' "$(( ${#WS_CHANGED_DST[@]} - 12 ))" >&2; break; }
+        done
+    else
+        printf '    无（首次安装没写配置，或全部沿用已有文件）\n' >&2
     fi
     printf '==============================\n\n' >&2
     return 0

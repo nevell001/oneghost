@@ -731,6 +731,12 @@ preflight_check() {
         [[ -n $WS_ENV_DB_PKG ]] && dbdesc="$dbdesc  包=$WS_ENV_DB_PKG"
         if [[ $WS_ENV_DB_ACTIVE == active ]]; then
             pf_ok '数据库现状' "$dbdesc"
+            # 运行中但没设自启：常见于「以前执行过卸载 / 手工 start 过」的机器，
+            # 重启后会静默停库，属于安装前就该知道的事。
+            if [[ $WS_ENV_DB_ENABLED == disabled ]]; then
+                pf_warn '数据库自启' "数据库正在运行，但未设置开机自启（unit=$WS_ENV_DB_UNIT）" \
+                    "如需重启后仍可用：sudo systemctl enable ${WS_ENV_DB_UNIT:-mysqld}（或确认这是有意为之）"
+            fi
         else
             pf_warn '数据库现状' "$dbdesc" \
                 '已有实例当前未运行：若本次安装数据库，脚本只会确保它启动，绝不重置 root 密码或改写 my.cnf；若本次不装数据库，请自行启动后再使用。'
@@ -740,6 +746,32 @@ preflight_check() {
             '本次选择数据库时会从官方仓库安装服务端；现有客户端不受影响。'
     else
         pf_ok '数据库现状' '未安装 MySQL / MariaDB（选择数据库时会在安装阶段安装并初始化）'
+    fi
+
+    # 运行时现状（Node.js / JDK / Maven）：只读探测，安装清单据此判断「新装 / 跳过 / 升级」。
+    # 运行时模块只在主入口加载；preflight.sh 单独被测试引用时自动跳过这段。
+    if declare -F runtime_ids >/dev/null 2>&1; then
+        local rid rver rlabel rlist='' rmissing='' rcnt=0
+        for rid in $(runtime_ids); do
+            rlabel=$(component_label "$rid" 2>/dev/null || printf '%s' "$rid")
+            rver=$(runtime_detect "$rid" 2>/dev/null || printf '')
+            if [[ -n $rver ]]; then
+                rlist="$rlist $rlabel $rver"
+                rcnt=$((rcnt + 1))
+            else
+                rmissing="$rmissing $rlabel"
+            fi
+        done
+        if (( rcnt > 0 )); then
+            pf_ok '运行时现状' "${rlist# }${rmissing:+（未装：${rmissing# }）}"
+            if text_has 'Maven' "$rlist" && ! text_has 'JDK' "$rlist" \
+               && ! command -v java >/dev/null 2>&1; then
+                pf_warn '运行时依赖' '已装 Maven，但没有 JDK / java 命令' \
+                    'Maven 运行需要 JDK：请安装 JDK（本脚本 --with maven 会自动补齐）或设置 JAVA_HOME。'
+            fi
+        else
+            pf_ok '运行时现状' '未安装 Node.js / JDK / Maven（选择时会下载官方预编译包到 '"${RUNTIME_PREFIX:-/usr/local}"'）'
+        fi
     fi
 
     if [[ $WS_ENV_APACHE == yes ]]; then

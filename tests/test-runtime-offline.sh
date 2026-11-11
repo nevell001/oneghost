@@ -1,0 +1,487 @@
+#!/usr/bin/env bash
+# ===========================================================================
+# 离线回归：组件注册表 + 运行时安装器（Node.js / JDK / Maven）
+# ---------------------------------------------------------------------------
+# 不联网、不需要 root、不写系统目录：
+#   * curl 用 shell 函数打桩：下载 = 复制本地 tar.gz，校验清单 = 写本地文本；
+#   * RUNTIME_PREFIX / RUNTIME_PROFILE_DIR / RUNTIME_LINK_DIR / SRC_CACHE_DIR /
+#     STATE_DIR 全部指向 mktemp 目录；
+#   * 覆盖：注册表字段 / 版本归一化 / URL 与架构映射 / dry-run 零写入 /
+#     端到端假安装 / 幂等 / 版本探测 / 卸载路径 / 校验失败回滚 / 状态键。
+# 用法：bash tests/test-runtime-offline.sh   （最后打印 PASS/FAIL 汇总）
+# ===========================================================================
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-runtime.XXXXXX")
+trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
+
+PASS=0
+FAIL=0
+ok()  { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1"; }
+eq()  { if [[ "${1:-}" == "${2:-}" ]]; then ok "$3"; else bad "$3（期望：${2:-}，实际：${1:-}）"; fi; }
+has() { if grep -qF -- "$2" <<<"${1:-}"; then ok "$3"; else bad "$3（输出里没有：$2）"; fi; }
+hasnt() { if grep -qF -- "$2" <<<"${1:-}"; then bad "$3（不应出现：$2）"; else ok "$3"; fi; }
+no()  { if [[ -e $2 ]]; then bad "$1（不应存在：$2）"; else ok "$1"; fi; }
+yes_path() { if [[ -e $2 ]]; then ok "$1"; else bad "$1（不存在：$2）"; fi; }
+
+# shellcheck source=/dev/null
+. "$ROOT/lib/common.sh"
+# shellcheck source=/dev/null
+. "$ROOT/lib/components.sh"
+# shellcheck source=/dev/null
+. "$ROOT/lib/runtime.sh"
+# 两个配置都要加载：versions.conf 提供 nginx/php/db 的版本选项，
+# runtimes.conf 提供 Node/JDK/Maven 的版本与下载源。
+# shellcheck source=/dev/null
+. "$ROOT/config/versions.conf"
+# shellcheck source=/dev/null
+. "$ROOT/config/runtimes.conf"
+
+# ===========================================================================
+# 0) 配置文件本身
+# ===========================================================================
+echo '== 0) config/runtimes.conf =='
+eq "$RUNTIME_PREFIX" '/usr/local' 'RUNTIME_PREFIX 来自配置文件'
+eq "$RUNTIME_PROFILE_DIR" '/etc/profile.d' 'RUNTIME_PROFILE_DIR 来自配置文件'
+eq "$RUNTIME_CACHE_SUBDIR" 'runtimes' 'RUNTIME_CACHE_SUBDIR 来自配置文件'
+eq "$NODE_VERSION_DEFAULT" '24' 'Node 默认版本'
+eq "$JDK_VERSION_DEFAULT" '21' 'JDK 默认版本'
+eq "$MAVEN_VERSION_DEFAULT" '3.9.11' 'Maven 默认版本'
+eq "$JDK_VERIFY_CHECKSUM" 'no' 'JDK 默认不做哈希校验'
+has "$NODE_DOWNLOAD_BASES" 'npmmirror' 'Node 下载源含国内镜像候选'
+has "$MAVEN_DOWNLOAD_BASES" 'mirrors.tuna' 'Maven 下载源含清华镜像候选'
+has "$NODE_URL_TEMPLATE" '%ARCH%' 'Node URL 模板含架构占位'
+has "$MAVEN_URL_TEMPLATE" 'apache-maven-%VER%' 'Maven URL 模板含版本占位'
+
+# ===========================================================================
+# 测试环境：全部路径指向临时目录；OPT/opt 模拟主入口的命令行参数表
+# ===========================================================================
+export RUNTIME_PREFIX="$TMP/prefix"
+export RUNTIME_PROFILE_DIR="$TMP/profile.d"
+export RUNTIME_LINK_DIR="$TMP/link-bin"
+export SRC_CACHE_DIR="$TMP/cache"
+export STATE_DIR="$TMP/state"
+export WS_LOG="$TMP/webstack.log"
+: > "$WS_LOG"
+RUNTIME_LINK_BIN=yes
+NODE_VERIFY_CHECKSUM=no
+MAVEN_VERIFY_CHECKSUM=no
+JDK_VERIFY_CHECKSUM=no
+JAVA_HOME=''
+LOG_LEVEL=INFO
+WS_QUIET=0
+DRY_RUN=0
+WS_TASK_TOTAL=0
+
+declare -A OPT=()
+opt() { printf '%s' "${OPT[$1]-${2-}}"; }
+
+# ===========================================================================
+# 1) 组件注册表
+# ===========================================================================
+echo '== 1) 组件注册表 =='
+component_register_builtin
+component_register_builtin       # 幂等：重复注册不应产生重复 id
+eq "$(component_ids | tr '\n' ' ' | sed 's/ $//')" 'nginx php mariadb mysql' \
+    'builtin 注册顺序（重复调用不重复）'
+runtime_register_components
+runtime_register_components
+eq "$(component_ids | tr '\n' ' ' | sed 's/ $//')" 'nginx php mariadb mysql node jdk maven' \
+    'runtime 注册顺序（重复调用不重复）'
+eq "$(component_selected_count 'nginx,php')" '2' 'component_selected_count 基本计数'
+
+eq "$(component_label nginx)" 'Nginx（源码编译）' 'nginx label'
+eq "$(component_kind nginx)" 'service' 'nginx kind'
+eq "$(component_version_opt nginx)" 'nginx_version' 'nginx version_opt'
+eq "$(component_choices nginx)" "$NGINX_VERSION_CHOICES" 'nginx choices 间接展开'
+eq "$(component_default_version nginx)" "$NGINX_VERSION_DEFAULT" 'nginx 默认版本间接展开'
+eq "$(component_weight nginx)" '1' 'nginx weight 缺省 1'
+eq "$(component_deps nginx)" '' 'nginx 无依赖'
+eq "${COMP_INSTALL_FN[nginx]}" 'nginx_install' 'nginx 安装函数登记'
+
+eq "$(component_kind php)" 'service' 'php kind'
+eq "$(component_choices php)" "$PHP_VERSION_CHOICES" 'php choices'
+eq "$(component_kind mariadb)" 'db' 'mariadb kind=db'
+eq "$(component_choices mariadb)" "$MARIADB_VERSION_CHOICES" 'mariadb choices'
+eq "$(component_default_version mariadb)" "$MARIADB_VERSION_DEFAULT" 'mariadb 默认版本'
+eq "${COMP_INSTALL_FN[mariadb]}" 'db_install' 'mariadb 与 mysql 共用 db_install'
+eq "$(component_choices mysql)" "$MYSQL_VERSION_CHOICES" 'mysql choices'
+
+eq "$(component_kind node)" 'runtime' 'node kind=runtime'
+eq "$(component_label node)" 'Node.js' 'node label'
+eq "$(component_version_opt node)" 'node_version' 'node version_opt'
+eq "$(component_default_version node)" "$NODE_VERSION_DEFAULT" 'node 默认版本'
+eq "${COMP_INSTALL_FN[node]}" 'runtime_install' 'node 安装函数登记'
+eq "$(component_deps node)" '' 'node 无依赖'
+eq "$(component_deps maven)" 'jdk' 'maven 依赖 jdk'
+eq "$(component_weight maven)" '1' 'maven weight 缺省 1'
+eq "$(component_version_opt maven)" 'maven_version' 'maven version_opt'
+
+if component_exists nginx; then ok 'component_exists 已注册组件'; else bad 'component_exists 误判未注册'; fi
+if component_exists no-such; then bad 'component_exists 误判未知组件'; else ok 'component_exists 未知组件返回 1'; fi
+eq "$(component_label no-such)" '' '未注册组件 label 输出空'
+eq "$(component_kind no-such)" '' '未注册组件 kind 输出空'
+
+eq "$(component_selected_ids 'php, node maven none unknown' | tr '\n' ' ' | sed 's/ $//')" \
+    'php node maven' 'selected_ids 按注册顺序过滤、忽略 none/未知'
+eq "$(component_selected_ids 'MySQL mariadb')" $'mariadb\nmysql' 'selected_ids 大小写归一且按注册顺序'
+if [[ -z $(component_selected_ids 'none') ]]; then ok '只给 none 时无组件'; else bad 'none 未被忽略'; fi
+eq "$(component_selected_count 'php,node,maven')" '3' 'component_selected_count 过滤后计数'
+
+# 版本解析：opt 优先，php/mariadb/mysql 再做 major.minor 归一化
+OPT[php_version]='8.5.2'
+eq "$(component_version_of php)" '8.5' 'php 版本归一化为 major.minor'
+OPT[db_version]='12.3.0'
+eq "$(component_version_of mariadb)" '12.3' 'mariadb 版本归一化'
+unset 'OPT[php_version]' 'OPT[db_version]'
+eq "$(component_version_of nginx)" "$NGINX_VERSION_DEFAULT" 'nginx 版本回落到默认值'
+eq "$(component_version_of mysql)" "$MYSQL_VERSION_DEFAULT" 'mysql 版本回落到默认值'
+eq "$(component_version_of node)" "$NODE_VERSION_DEFAULT" 'runtime 版本回落到默认值'
+eq "$( ( unset -f opt; component_version_of nginx ) 2>/dev/null )" "$NGINX_VERSION_DEFAULT" \
+    '没有 opt 时回退读配置变量'
+
+# CHOICES_VAR / DEFAULT_VAR 指向不存在的变量：必须输出空且不触发 unbound
+eq "$( ( component_register ghost Ghost runtime ghost_version NO_SUCH_CHOICES NO_SUCH_DEFAULT noop_fn
+           component_choices ghost ) )" '' '未定义的 choices 变量输出空'
+eq "$( ( component_register ghost2 Ghost2 runtime ghost2_version NO_SUCH_CHOICES2 NO_SUCH_DEFAULT2 noop_fn
+           component_default_version ghost2 ) )" '' \
+    '未定义的 default 变量输出空'
+
+eq "$(component_help_rows | wc -l | tr -d ' ')" '7' 'component_help_rows 覆盖全部组件'
+has "$(component_help_rows | head -n 1)" 'nginx|Nginx（源码编译）|' 'component_help_rows 格式 id|label|choices|default'
+
+# 安装分发：签名与参数拼接
+eq "$( ( nginx_install() { printf 'NGINX:%s\n' "$1"; }; component_install_one nginx ) 2>/dev/null )" \
+    "NGINX:$NGINX_VERSION_DEFAULT" 'nginx 分发只传版本'
+eq "$( ( php_install() { printf 'PHP:%s|%s|%s\n' "$1" "$2" "$3"; }
+           OPT[php_cache]='opcache,apcu'; OPT[php_ext]='gd'
+           component_install_one php ) 2>/dev/null )" \
+    "PHP:$PHP_VERSION_DEFAULT|opcache,apcu|gd" 'php 分发传缓存/扩展清单'
+eq "$( ( db_install() { printf 'DB:%s:%s\n' "$1" "$2"; }
+           OPT[db_version]='11.8'
+           component_install_one mariadb ) 2>/dev/null )" \
+    'DB:mariadb:11.8' 'db 分发传类型与版本'
+eq "$( ( runtime_install() { printf 'RT:%s:%s\n' "$1" "$2"; }
+           component_install_one jdk ) 2>/dev/null )" \
+    "RT:jdk:$JDK_VERSION_DEFAULT" 'runtime 分发传 id 与版本'
+out=$( ( component_register broken Broken runtime broken_version '' '' no_such_install_fn
+          component_install_one broken ) 2>&1 ); rc=$?
+if (( rc != 0 )); then ok '安装函数缺失时返回非 0'; else bad '安装函数缺失却返回 0'; fi
+has "$out" '组件安装函数缺失：no_such_install_fn' '错误信息点名缺失的函数'
+
+# ===========================================================================
+# 2) 架构映射与下载 URL
+# ===========================================================================
+echo '== 2) 架构映射 / URL 构造 =='
+eq "$(rt_arch node x86_64)" 'x64' 'node x86_64 → x64'
+eq "$(rt_arch node amd64)" 'x64' 'node amd64 → x64'
+eq "$(rt_arch node aarch64)" 'arm64' 'node aarch64 → arm64'
+eq "$(rt_arch node arm64)" 'arm64' 'node arm64 → arm64'
+eq "$(rt_arch jdk x86_64)" 'x64' 'jdk x86_64 → x64'
+eq "$(rt_arch jdk aarch64)" 'aarch64' 'jdk aarch64 → aarch64'
+eq "$(rt_arch jdk arm64)" 'aarch64' 'jdk arm64 → aarch64'
+eq "$(rt_arch maven aarch64)" 'x64' 'maven 用 x64 占位（模板不含架构）'
+if rt_arch node mips64 >/dev/null 2>&1; then bad '不支持的架构应返回非 0'; else ok '不支持的架构返回非 0'; fi
+
+RT_MACHINE=x86_64
+eq "$(runtime_url node 24.0.0 https://nodejs.org/dist)" \
+    'https://nodejs.org/dist/v24.0.0/node-v24.0.0-linux-x64.tar.gz' 'Node x64 URL'
+eq "$(runtime_url jdk 21 https://api.adoptium.net/v3/binary)" \
+    'https://api.adoptium.net/v3/binary/latest/21/ga/linux/x64/jdk/hotspot/normal/eclipse' 'JDK x64 URL'
+eq "$(runtime_url maven 3.9.11 https://archive.apache.org/dist)" \
+    'https://archive.apache.org/dist/maven-3/3.9.11/binaries/apache-maven-3.9.11-bin.tar.gz' 'Maven URL'
+RT_MACHINE=aarch64
+eq "$(runtime_url node 22.0.0 https://npmmirror.com/mirrors/node/)" \
+    'https://npmmirror.com/mirrors/node/v22.0.0/node-v22.0.0-linux-arm64.tar.gz' \
+    'Node arm64 URL（base 尾部斜杠不重复）'
+eq "$(runtime_url jdk 17 https://api.adoptium.net/v3/binary)" \
+    'https://api.adoptium.net/v3/binary/latest/17/ga/linux/aarch64/jdk/hotspot/normal/eclipse' 'JDK aarch64 URL'
+if [[ -z $(runtime_url node 24.0.0 '') ]]; then ok '空 base 返回空 URL'; else bad '空 base 未返回空'; fi
+
+# ===========================================================================
+# 3) dry-run 零写入
+# ===========================================================================
+echo '== 3) dry-run 零写入 =='
+DRY_RUN=1
+out=$(runtime_install node 24.0.0 2>&1); rc=$?
+eq "$rc" '0' 'dry-run 返回 0'
+has "$out" '[dry-run]' 'dry-run 给出动作预览'
+has "$out" '将下载' 'dry-run 说明将下载'
+has "$out" 'webstack-node.sh' 'dry-run 说明将写环境脚本'
+no 'dry-run 未创建安装前缀' "$RUNTIME_PREFIX"
+no 'dry-run 未创建缓存目录' "$SRC_CACHE_DIR"
+no 'dry-run 未创建 profile 目录' "$RUNTIME_PROFILE_DIR"
+no 'dry-run 未创建软链目录' "$RUNTIME_LINK_DIR"
+# 走完整分发链路：component_install_one node → runtime_install（仍是 dry-run）
+out=$(component_install_one node 2>&1); rc=$?
+eq "$rc" '0' 'component_install_one 分发到 runtime_install 返回 0'
+has "$out" '运行时：Node.js 24' '分发链路带上进度标题与解析后的版本'
+has "$out" '[dry-run]' '分发链路同样不落盘'
+no '分发链路 dry-run 未创建安装前缀' "$RUNTIME_PREFIX"
+DRY_RUN=0
+
+# ===========================================================================
+# 4) 端到端假安装（stub curl 从本地文件复制）
+# ===========================================================================
+CURL_HITS="$TMP/curl-hits"
+: > "$CURL_HITS"
+FIXTURE_TARBALL=''
+CURL_SUMS_MODE=good
+
+# 造一个带 bin/<命令> 的 tar.gz；顶层目录用于验证 --strip-components=1
+make_tarball() {  # <顶层目录名> <输出 tar.gz> <bin 命令...>
+    local top=$1 out=$2; shift 2
+    local dir="$TMP/build-$top"
+    rm -rf "$dir"
+    mkdir -p "$dir/$top/bin"
+    local b
+    for b in "$@"; do
+        case $b in
+            node) printf '#!/bin/sh\necho v24.0.0\n' > "$dir/$top/bin/node" ;;
+            java) printf '#!/bin/sh\necho openjdk version "21.0.1" 2025-10-21 >&2\n' > "$dir/$top/bin/java" ;;
+            *)    printf '#!/bin/sh\nexit 0\n' > "$dir/$top/bin/$b" ;;
+        esac
+        chmod +x "$dir/$top/bin/$b"
+    done
+    tar -czf "$out" -C "$dir" "$top"
+}
+
+# --- curl 桩 ---------------------------------------------------------------
+# 有 -o：下载文件（tar.gz 复制固定样本；SHASUMS256.txt / .sha512 按模式写文本）
+# 无 -o：_ws_http_size 的 HEAD 探测，返回一个 Content-Length
+curl() {
+    local -a args=("$@")
+    local i=0 out='' url='' a=''
+    while (( i < ${#args[@]} )); do
+        a=${args[i]}
+        if [[ $a == -o ]]; then
+            i=$(( i + 1 ))
+            out=${args[i]:-}
+        fi
+        i=$(( i + 1 ))
+    done
+    url=${args[${#args[@]}-1]:-}
+    if [[ -z $out ]]; then
+        printf 'content-length: 4096\r\n'
+        return 0
+    fi
+    case $url in
+        *SHASUMS256.txt)
+            local v='' arch='' h=''
+            arch=$(rt_arch node)
+            if [[ $url =~ latest-v([0-9]+)\.x ]]; then
+                # 主版本解析清单：模拟上游把 24 解析成当前最新补丁版本
+                case ${BASH_REMATCH[1]} in
+                    24) v='24.11.0' ;;
+                    22) v='22.12.0' ;;
+                    20) v='20.19.5' ;;
+                    *)  v="${BASH_REMATCH[1]}.0.0" ;;
+                esac
+            else
+                v=$(printf '%s' "$url" | sed -n 's#.*/v\([0-9][0-9.]*\)/SHASUMS256.txt#\1#p')
+            fi
+            if [[ ${CURL_SUMS_MODE:-good} == bad ]]; then
+                h=$(printf '%064d' 0)
+            else
+                [[ -n ${FIXTURE_TARBALL:-} && -f $FIXTURE_TARBALL ]] && \
+                    h=$(sha256sum -- "$FIXTURE_TARBALL" | awk '{print $1}')
+                h=${h:-$(printf '%064d' 0)}
+            fi
+            printf '%s  node-v%s-linux-%s.tar.gz\n' "$h" "$v" "$arch" > "$out"
+            return 0 ;;
+        *.sha512)
+            local h512=''
+            [[ -n ${FIXTURE_TARBALL:-} && -f $FIXTURE_TARBALL ]] && \
+                h512=$(sha512sum -- "$FIXTURE_TARBALL" | awk '{print $1}')
+            h512=${h512:-$(printf '%0128d' 0)}
+            printf '%s  %s\n' "$h512" "$(basename "$url" .sha512)" > "$out"
+            return 0 ;;
+        *.tar.gz|*adoptium*|*normal/eclipse*)
+            [[ -n ${FIXTURE_TARBALL:-} && -f $FIXTURE_TARBALL ]] || return 22
+            cp -- "$FIXTURE_TARBALL" "$out" || return 1
+            printf 'hit\n' >> "$CURL_HITS"
+            return 0 ;;
+        *)
+            return 22 ;;
+    esac
+}
+
+echo '== 4) 端到端假安装 =='
+FIXTURE_TARBALL="$TMP/node24.tgz"
+make_tarball 'node-v24.0.0-linux-x64' "$FIXTURE_TARBALL" node npm npx
+out=$(runtime_install node 24.0.0 2>&1); rc=$?
+eq "$rc" '0' 'node 假安装返回 0'
+has "$out" '安装完成' 'node 安装完成提示'
+yes_path 'node 版本目录已解压' "$RUNTIME_PREFIX/node/24.0.0/bin/node"
+eq "$(stat -c '%a' "$RUNTIME_PREFIX/node/24.0.0" 2>/dev/null || stat -f '%Lp' "$RUNTIME_PREFIX/node/24.0.0" 2>/dev/null)" '755' \
+    '版本目录权限 0755（普通用户可执行）'
+eq "$(cat "$RUNTIME_PREFIX/node/24.0.0/.webstack-version")" '24.0.0' '写入 .webstack-version'
+if [[ -L "$RUNTIME_PREFIX/node/current" ]]; then ok 'current 是软链'; else bad 'current 不是软链'; fi
+eq "$(readlink -- "$RUNTIME_PREFIX/node/current")" '24.0.0' 'current 指向版本目录'
+if runtime_present node; then ok 'runtime_present 判定已安装'; else bad 'runtime_present 误判未安装'; fi
+yes_path '安装包进入缓存' "$SRC_CACHE_DIR/runtimes/node-24.0.0.tar.gz"
+no '缓存中无 .part 残留' "$SRC_CACHE_DIR/runtimes/node-24.0.0.tar.gz.part"
+
+NODE_PROFILE="$RUNTIME_PROFILE_DIR/webstack-node.sh"
+yes_path '生成 node 环境脚本' "$NODE_PROFILE"
+eq "$(stat -c '%a' "$NODE_PROFILE" 2>/dev/null || stat -f '%Lp' "$NODE_PROFILE" 2>/dev/null)" '644' \
+    '环境脚本权限 0644'
+has "$(head -n 1 "$NODE_PROFILE")" "$MANAGED_MARKER" '环境脚本首行含托管标记'
+pcontent=$(cat "$NODE_PROFILE")
+has "$pcontent" 'NODE_HOME' 'node 环境脚本导出 NODE_HOME'
+has "$pcontent" "$RUNTIME_PREFIX/node/current/bin" 'node 环境脚本把 bin 前置进 PATH'
+has "$pcontent" 'PATH' 'node 环境脚本包含 PATH 去重逻辑'
+
+for b in node npm npx; do
+    if [[ -L "$RUNTIME_LINK_DIR/$b" ]]; then ok "bin 软链已创建：$b"; else bad "bin 软链缺失：$b"; fi
+    has "$(readlink -- "$RUNTIME_LINK_DIR/$b" 2>/dev/null)" "$RUNTIME_PREFIX/node" \
+        "bin 软链指向本安装前缀：$b"
+done
+
+yes_path '状态键 runtime-node-24.0.0' "$STATE_DIR/state/runtime-node-24.0.0"
+eq "$(state_get runtime-node-profile)" "$NODE_PROFILE" '状态键记录环境脚本路径'
+eq "$(runtime_detect node)" '24.0.0' 'detect 从版本标记读到版本'
+out=$(runtime_status_line node); has "$out" '24.0.0' 'status 行含版本'
+out=$(runtime_report_lines node); has "$out" '安装目录' 'report 行含安装目录'
+has "$out" '环境脚本' 'report 行含环境脚本'
+out=$(runtime_status_line maven); has "$out" '未安装' '未安装时 status 行给出提示'
+
+# --- JDK：覆盖 JAVA_HOME 环境脚本；JDK 默认不建 bin 软链 ---
+FIXTURE_TARBALL="$TMP/jdk21.tgz"
+make_tarball 'jdk-21.0.1' "$FIXTURE_TARBALL" java
+out=$(runtime_install jdk 21 2>&1); rc=$?
+eq "$rc" '0' 'jdk 假安装返回 0'
+yes_path 'jdk 版本目录已解压' "$RUNTIME_PREFIX/jdk/21/bin/java"
+JK_PROFILE="$RUNTIME_PROFILE_DIR/webstack-jdk.sh"
+yes_path '生成 jdk 环境脚本' "$JK_PROFILE"
+has "$(cat "$JK_PROFILE")" 'JAVA_HOME' 'JDK 环境脚本导出 JAVA_HOME'
+no 'JDK 默认不建 java 软链' "$RUNTIME_LINK_DIR/java"
+eq "$(runtime_detect jdk)" '21' 'detect 读到 JDK 版本'
+
+# --- Maven：覆盖第三个分支、MAVEN_HOME 与 mvn 软链、.sha512 校验成功 ---
+FIXTURE_TARBALL="$TMP/maven.tgz"
+make_tarball 'apache-maven-3.9.11' "$FIXTURE_TARBALL" mvn
+MAVEN_VERIFY_CHECKSUM=yes
+out=$(runtime_install maven 3.9.11 2>&1); rc=$?
+eq "$rc" '0' 'maven 假安装返回 0'
+has "$out" 'SHA512 校验通过' 'maven .sha512 校验通过'
+has "$(cat "$RUNTIME_PROFILE_DIR/webstack-maven.sh")" 'MAVEN_HOME' 'Maven 环境脚本导出 MAVEN_HOME'
+if [[ -L "$RUNTIME_LINK_DIR/mvn" ]]; then ok 'mvn 软链已创建'; else bad 'mvn 软链缺失'; fi
+MAVEN_VERIFY_CHECKSUM=no
+
+# ===========================================================================
+# 5) 幂等：同版本第二次调用不重新下载
+# ===========================================================================
+echo '== 5) 幂等 =='
+: > "$CURL_HITS"
+FIXTURE_TARBALL="$TMP/node24.tgz"
+out=$(runtime_install node 24.0.0 2>&1); rc=$?
+eq "$rc" '0' '重复安装同版本返回 0'
+has "$out" '跳过' '重复安装明确提示跳过'
+if [[ ! -s $CURL_HITS ]]; then ok '同版本未重新下载（curl 零命中）'; else bad '同版本仍触发了下载'; fi
+eq "$(cat "$RUNTIME_PREFIX/node/current/.webstack-version")" '24.0.0' '幂等后版本不变'
+
+# 同版本重跑还应补齐「上次中断 / 手工删掉」的环境脚本与软链（不重新下载）
+echo '== 5b) 同版本补齐缺失文件 =='
+rm -f -- "$NODE_PROFILE" "$RUNTIME_LINK_DIR/node"
+: > "$CURL_HITS"
+out=$(runtime_install node 24.0.0 2>&1); rc=$?
+eq "$rc" '0' '同版本补齐返回 0'
+yes_path '重跑补齐被删的环境脚本' "$NODE_PROFILE"
+if [[ -L "$RUNTIME_LINK_DIR/node" ]]; then ok '重跑补齐被删的 node 软链'; else bad '重跑未补齐 node 软链'; fi
+if [[ ! -s $CURL_HITS ]]; then ok '补齐缺失文件不重新下载'; else bad '补齐缺失文件触发了下载'; fi
+
+# ===========================================================================
+# 6) 版本探测（标记优先，其次执行 bin 探测）
+# ===========================================================================
+echo '== 6) 版本探测 =='
+eq "$(runtime_detect node)" '24.0.0' 'detect 读到标记版本'
+rm -f -- "$RUNTIME_PREFIX/node/current/.webstack-version"
+eq "$(runtime_detect node)" '24.0.0' '无标记时回落到 node --version'
+printf '24.0.0\n' > "$RUNTIME_PREFIX/node/current/.webstack-version"
+eq "$(runtime_detect jdk)" '21' 'detect 读到 JDK 标记版本'
+eq "$(runtime_detect maven)" '3.9.11' 'detect 读到 Maven 标记版本'
+eq "$(runtime_arg_name node)" 'node_version' 'runtime_arg_name node'
+eq "$(runtime_arg_name jdk)" 'jdk_version' 'runtime_arg_name jdk'
+eq "$(runtime_arg_name maven)" 'maven_version' 'runtime_arg_name maven'
+eq "$(runtime_ids | tr '\n' ' ' | sed 's/ $//')" 'node jdk maven' 'runtime_ids 三个运行时'
+has "$(runtime_help_text)" '--node-version' '帮助片段含 --node-version'
+has "$(runtime_help_text)" '--maven-version' '帮助片段含 --maven-version'
+
+# ===========================================================================
+# 7) 卸载路径 / 状态键
+# ===========================================================================
+echo '== 7) 卸载路径 / 状态键 =='
+out=$(runtime_uninstall_items node)
+has "$out" "dir|$RUNTIME_PREFIX/node|" '卸载项含安装目录'
+has "$out" "file|$NODE_PROFILE|" '卸载项含环境脚本'
+has "$out" "file|$RUNTIME_LINK_DIR/node|" '卸载项含 node 软链'
+has "$out" "file|$RUNTIME_LINK_DIR/npx|" '卸载项含 npx 软链'
+outj=$(runtime_uninstall_items jdk)
+has "$outj" "dir|$RUNTIME_PREFIX/jdk|" 'jdk 卸载项含目录'
+hasnt "$outj" "$RUNTIME_LINK_DIR/java" 'jdk 未管理 java 软链时不输出'
+outm=$(runtime_uninstall_items maven)
+has "$outm" "file|$RUNTIME_LINK_DIR/mvn|" 'maven 卸载项含 mvn 软链'
+
+out=$(runtime_state_keys node)
+has "$out" 'runtime-node-24.0.0' 'state_keys 含版本键'
+has "$out" 'runtime-node-profile' 'state_keys 含环境脚本键'
+out=$(runtime_state_keys jdk)
+has "$out" 'runtime-jdk-21' 'jdk state_keys 含版本键'
+out=$(runtime_state_keys maven)
+has "$out" 'runtime-maven-3.9.11' 'maven state_keys 含版本键'
+
+# ===========================================================================
+# 8) 校验失败：必须失败、不留半成品、不切 current
+# ===========================================================================
+echo '== 8) 校验失败回滚 =='
+NODE_VERIFY_CHECKSUM=yes
+CURL_SUMS_MODE=bad
+FIXTURE_TARBALL="$TMP/node22.tgz"
+make_tarball 'node-v22.0.0-linux-x64' "$FIXTURE_TARBALL" node npm npx
+out=$( (runtime_install node 22.0.0) 2>&1 ); rc=$?
+if (( rc != 0 )); then ok 'SHA256 不符时返回非 0'; else bad 'SHA256 不符却返回 0'; fi
+has "$out" 'SHA256 校验不通过' '错误信息点明 SHA256 校验失败'
+no '校验失败未留下版本目录' "$RUNTIME_PREFIX/node/22.0.0"
+no '校验失败删除了坏包' "$SRC_CACHE_DIR/runtimes/node-22.0.0.tar.gz"
+no '校验失败未留下 .part' "$SRC_CACHE_DIR/runtimes/node-22.0.0.tar.gz.part"
+eq "$(runtime_detect node)" '24.0.0' '校验失败后 current 仍指向旧版本'
+
+CURL_SUMS_MODE=good
+out=$(runtime_install node 22.0.0 2>&1); rc=$?
+eq "$rc" '0' '校验通过后安装成功'
+has "$out" 'SHA256 校验通过' '正常路径输出校验通过'
+eq "$(runtime_detect node)" '22.0.0' '新版本切换成功'
+
+out=$(runtime_state_keys node)
+has "$out" 'runtime-node-22.0.0' '新版本状态键已写入'
+
+# ===========================================================================
+# 9) Node 主版本号解析：配置默认值 24 必须能装成 24.x.y
+# ===========================================================================
+echo '== 9) Node 主版本号解析 =='
+NODE_VERIFY_CHECKSUM=no
+CURL_SUMS_MODE=good
+FIXTURE_TARBALL="$TMP/node24full.tgz"
+make_tarball 'node-v24.11.0-linux-x64' "$FIXTURE_TARBALL" node npm npx
+: > "$CURL_HITS"
+out=$(runtime_install node 24 2>&1); rc=$?
+eq "$rc" '0' '主版本号 24 也能安装（自动解析补丁版本）'
+has "$out" '主版本 24 → 最新补丁版本 24.11.0' '主版本解析结果有明确提示'
+eq "$(runtime_detect node)" '24.11.0' '解析后 current 指向完整补丁版本'
+yes_path '缓存文件名使用解析后的完整版本' "$SRC_CACHE_DIR/runtimes/node-24.11.0.tar.gz"
+: > "$CURL_HITS"
+out=$(runtime_install node 24 2>&1); rc=$?
+eq "$rc" '0' '同主版本重复安装返回 0'
+has "$out" '跳过' '同主版本重复安装明确提示跳过'
+if [[ ! -s $CURL_HITS ]]; then ok '同主版本未重新下载（补丁号匹配）'; else bad '同主版本重复触发了下载'; fi
+
+# ===========================================================================
+# 清理与汇总
+# ===========================================================================
+rm -rf "$TMP" 2>/dev/null || true
+trap - EXIT
+printf '\n===== 汇总：%d passed, %d failed =====\n' "$PASS" "$FAIL"
+(( FAIL == 0 )) || exit 1

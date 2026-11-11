@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+
+# 被非 bash 解释器 source 时尽早给出明确报错（主入口另有自动 re-exec 守卫）。
+if [ -z "${BASH_VERSION:-}" ]; then
+    printf '%s\n' '[FAIL] webstack 卸载模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
+    exit 1
+fi
 # 卸载：停服务 → 打包备份 → 删除脚本托管的内容 → 卸载软件包
 # ---------------------------------------------------------------------------
 # 卸载是唯一会「删东西」的动作，原则与安装相反——宁少删，不多删：
@@ -223,8 +229,18 @@ un_plan_php() {
     fi
     for ver in $vers; do
         [[ $ver == '?' || -z $ver ]] && continue
-        un_add unit "$scope" "$(php_fpm_unit "$ver")" "停止并禁用 PHP ${ver} FPM"
-        # 托管 ini 与站点 pool
+        # 归属判定：只有本脚本装过（状态记录存在）才停服务 / 卸软件包；
+        # 用户自己 apt 装的 PHP 在 uninstall --all 里也不能被顺手清掉（README 承诺）。
+        local php_managed=0
+        state_has "php-${ver}" && php_managed=1
+        state_has "php-${ver}-pkgs" && php_managed=1
+        [[ $ver == unknown ]] && php_managed=0
+        if (( php_managed )); then
+            un_add unit "$scope" "$(php_fpm_unit "$ver")" "停止并禁用 PHP ${ver} FPM"
+        else
+            un_keep "PHP ${ver}：没有本脚本安装记录（本机自带 / 手工安装）→ 不停止服务、不卸载软件包；仅删除脚本托管配置（确认不再需要可手工 apt purge / dnf remove 对应包）"
+        fi
+        # 托管 ini 与站点 pool（这些是脚本写的，无论 PHP 来源都该删）
         local cdir pdir f
         cdir=$(php_conf_dir "$ver")
         pdir=$(php_pool_dir "$ver")
@@ -235,8 +251,9 @@ un_plan_php() {
             [[ -f $f ]] || continue
             is_managed "$f" && un_add file "$scope" "$f" "站点 PHP-FPM pool（$(basename "$f")）"
         done
-        if [[ $UN_KEEP_PKGS -eq 0 ]]; then
+        if [[ $UN_KEEP_PKGS -eq 0 ]] && (( php_managed )); then
             pkgs=$(state_get "php-${ver}-pkgs")
+            pkgs=${pkgs//,/ }          # 兼容旧状态文件里逗号分隔的包清单
             if [[ -z $pkgs && $ver == unknown ]]; then
                 un_keep 'PHP 版本无法识别（找不到 php 二进制且无安装记录）：只停服务、删托管配置，软件包请手工核对'
             else
@@ -251,10 +268,14 @@ un_plan_php() {
                 # 只 stop/remove 会留下 /etc/php/<ver>，status 于是永远显示「PHP-FPM 已安装」
                 un_add purge "$scope" "$pkgs" "PHP ${ver} 软件包（含配置）"
             fi
+        elif [[ $UN_KEEP_PKGS -eq 0 ]]; then
+            : # 非托管 PHP：上面已说明「不卸载软件包」
         else
             un_keep 'PHP 软件包（--keep-packages：只停服务、删托管配置，不动包）'
         fi
-        UN_STATES+=("php-${ver}" "php-${ver}-pkgs")
+        if (( php_managed )); then
+            UN_STATES+=("php-${ver}" "php-${ver}-pkgs")
+        fi
     done
 }
 
@@ -293,6 +314,17 @@ un_plan_db() {
         break
     done
     [[ -z $type ]] && type=$(pkg_installed mariadb-server && printf mariadb || printf mysql)
+    # 归属判定：状态记录（db-<type>-<ver> 或 db-<type>-unit）才是「本脚本装过」。
+    # 手装实例（例如 /usr/local/mysql + 自定义 unit）在上面 db_installed 里会被探测到，
+    # 但 uninstall --all 绝不能因此停它的服务、卸它的包 —— 用户的数据/PHP 应用可能还连着它。
+    local db_managed=0
+    [[ -n ${type:-} && -n ${ver:-} ]] && state_has "db-${type}-${ver}" && db_managed=1
+    [[ $db_managed -eq 0 && -n ${type:-} ]] && state_has "db-${type}-unit" && db_managed=1
+    if (( db_managed == 0 )); then
+        un_keep "数据库 ${type:-未知}：检测到本机既有实例，但不是本脚本安装 → 不停止服务、不卸载软件包、不删除数据目录（确认不再需要请先备份数据再手工处理）"
+        [[ -f $(db_cred_file) ]] && un_keep "$(db_cred_file)（root 密码备份）：保留，卸载数据库后建议手工删除"
+        return 0
+    fi
     unit=$(state_get "db-${type}-unit")
     [[ -n $unit ]] || unit=$(db_detect_unit 2>/dev/null || printf '')
     if [[ -n $unit ]]; then
@@ -340,6 +372,14 @@ un_plan_db() {
     if [[ -f $(db_cred_file) ]] && (( UN_PURGE_ALL == 0 )); then
         un_keep "$(db_cred_file)（root 密码备份）：默认保留，卸载数据库后建议手工删除"
     fi
+}
+
+# --domain / 状态记录里的站点标识：只允许域名合法字符，禁止 ../ 逃逸出 vhost 目录
+un_valid_domain() {
+    local d=$1
+    [[ $d =~ ^[a-zA-Z0-9*]([a-zA-Z0-9.*-]*[a-zA-Z0-9])?$ ]] || return 1
+    [[ $d != *..* && $d != */* && ${#d} -le 253 ]] || return 1
+    return 0
 }
 
 un_plan_site() {
@@ -456,7 +496,7 @@ un_plan_build() {
     UN_ITEMS=(); UN_KEEP=(); UN_ACME=(); UN_STATES=(); UN_CERT_FDS=(); UN_SEEN='|'
 
     if list_contains "${UN_SCOPES[*]-}" all; then
-        UN_SCOPES=(nginx php db site https webstack)
+        UN_SCOPES=(nginx php db site https runtime webstack)
     fi
     # 只给了 --domain 没给 --with：按「卸这个站点」处理
     if ((${#UN_SCOPES[@]} == 0)) && [[ -n $(opt domain) ]]; then
@@ -466,6 +506,13 @@ un_plan_build() {
     list_contains "${UN_SCOPES[*]-}" nginx && un_plan_nginx
     list_contains "${UN_SCOPES[*]-}" php   && un_plan_php
     list_contains "${UN_SCOPES[*]-}" db    && un_plan_db
+    # 运行时（Node.js / JDK / Maven）：runtime 表示全部，也可只写 node / jdk / maven
+    if list_contains "${UN_SCOPES[*]-}" runtime \
+       || list_contains "${UN_SCOPES[*]-}" node \
+       || list_contains "${UN_SCOPES[*]-}" jdk \
+       || list_contains "${UN_SCOPES[*]-}" maven; then
+        un_plan_runtime
+    fi
 
     domains=$(opt domain)
     if [[ -n $domains ]]; then
@@ -473,6 +520,10 @@ un_plan_build() {
         for fd in $domains; do
             fd=$(printf '%s' "$fd" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
             [[ -z $fd ]] && continue
+            if ! un_valid_domain "$fd"; then
+                log_warn "非法域名，已跳过（防止 ../ 路径逃逸）：$fd"
+                continue
+            fi
             un_plan_site "$(vhost_file_domain "$fd")" \
                 || log_warn "站点配置不存在，跳过：$fd（$NGINX_VHOST_DIR）"
         done
@@ -496,6 +547,43 @@ un_plan_build() {
     list_contains "${UN_SCOPES[*]-}" https && un_plan_renew_schedule
     list_contains "${UN_SCOPES[*]-}" webstack && un_plan_storage
     return 0
+}
+
+# 运行时范围：删安装目录 / profile.d 环境脚本 / 指向该目录的 bin 软链 / 状态记录。
+# 具体路径由 lib/runtime.sh 的 runtime_uninstall_items 统一给出，卸载层不重复推导路径。
+un_plan_runtime() {
+    if ! declare -F runtime_ids >/dev/null 2>&1; then
+        un_keep '运行时模块未加载：本次跳过 Node.js / JDK / Maven（不会误删 /usr/local 下的目录）'
+        return 0
+    fi
+    local rid kind path desc scope
+    for rid in $(runtime_scope_ids); do
+        scope=$rid
+        while IFS='|' read -r kind path desc; do
+            [[ -n ${kind:-} && -n ${path:-} ]] || continue
+            # 不存在的路径不进清单：dry-run 打印「将删除一个不存在的文件」会误导用户，
+            # 执行阶段本来也会跳过；状态记录仍然单独清理。
+            [[ -e $path || -L $path ]] || continue
+            un_add "$kind" "$scope" "$path" "${desc:-运行时文件}"
+        done < <(runtime_uninstall_items "$rid" 2>/dev/null)
+        while IFS= read -r path; do
+            [[ -n $path ]] && UN_STATES+=("$path")
+        done < <(runtime_state_keys "$rid" 2>/dev/null)
+    done
+    return 0
+}
+
+# 本次要卸的运行时 id：写了 runtime 就全部，否则只处理名列的 node / jdk / maven。
+runtime_scope_ids() {
+    local rid out=''
+    if list_contains "${UN_SCOPES[*]-}" runtime; then
+        out=$(runtime_ids 2>/dev/null | tr '\n' ' ')
+    else
+        for rid in node jdk maven; do
+            list_contains "${UN_SCOPES[*]-}" "$rid" && out="$out $rid"
+        done
+    fi
+    printf '%s' "${out# }"
 }
 
 un_count_kind() {
@@ -573,15 +661,21 @@ un_archive() {
     base=$(printf '%s' "${p#/}" | tr '/' '_')
     out="$WS_BACKUP_DIR/uninstall-${base}.tar.gz"
     mkdir -p "$WS_BACKUP_DIR" 2>/dev/null || return 1
-    if tar czf "$out" -C "$(dirname "$p")" "$(basename "$p")" >>"${WS_LOG:-/dev/null}" 2>&1; then
-        printf '%s' "$out"
-        return 0
-    fi
-    return 1
+    # 归档里可能含 TLS 私钥、acme.sh 账户密钥、数据库凭据：umask 077 建包并 chmod 600，
+    # 避免默认 0644 让同机其他用户直接读走私钥。
+    ( umask 077; tar czf "$out" -C "$(dirname "$p")" "$(basename "$p")" ) >>"${WS_LOG:-/dev/null}" 2>&1 || return 1
+    chmod 600 "$out" 2>/dev/null || true
+    printf '%s' "$out"
+    return 0
 }
 
 un_rm_file() {
     local p=$1 desc=$2 bak
+    if ! un_path_guard "$p" file; then
+        log_error "拒绝删除 $p：$UN_GUARD_MSG"
+        UN_FAILED+=("$p")
+        return 0
+    fi
     if [[ $DRY_RUN -eq 1 ]]; then
         log_info "[dry-run] 将删除文件：$p（$desc）"
         return 0
@@ -656,6 +750,7 @@ un_stop_unit() {
 un_pkg_remove() {
     local list=$1 desc=$2 verb=${3:-remove} pkgs=() avail=() p rc=0
     local IFS=$' \t\n'
+    list=${list//,/ }
     for p in $list; do
         [[ -z $p ]] && continue
         pkgs+=("$p")
@@ -670,6 +765,9 @@ un_pkg_remove() {
         return 0
     fi
     log_info "卸载软件包：${avail[*]}（$desc）"
+    # apt/dnf 卸载过程可能几十秒：把日志末行显示在心跳里，用户能看出在下包/解包/跑 postrm
+    WS_CMD_LABEL="卸载软件包：${avail[*]}"
+    WS_LIVE_KIND=tail
     case ${PKG_MGR:-} in
         dnf|yum) _ws_run_capture "${PKG_MGR:-}" remove -y "${avail[@]}" || rc=$? ;;
         apt)
@@ -857,6 +955,16 @@ un_inventory() {
     local certs=''
     for fd in $(un_cert_fds); do certs="$certs ${fd}"; done
     un_detect_line '证书' "${certs:-（无）}"
+    if declare -F runtime_ids >/dev/null 2>&1; then
+        local rid rver rlist=''
+        for rid in $(runtime_ids); do
+            if runtime_present "$rid" 2>/dev/null; then
+                rver=$(runtime_detect "$rid" 2>/dev/null || printf '已安装')
+                rlist="$rlist $(component_label "$rid" 2>/dev/null || printf '%s' "$rid") $rver"
+            fi
+        done
+        un_detect_line '运行时' "${rlist:-（无 Node.js / JDK / Maven）}"
+    fi
     un_detect_line '存储' "日志 ${LOG_DIR:-?}  备份 ${BACKUP_ROOT:-?}"
     return 0
 }
@@ -894,20 +1002,22 @@ un_wizard_scopes() {
         menu_item 3 '数据库（服务 + 仓库文件 + 软件包；数据默认保留）' "$(un_scope_state db)"
         menu_item 4 '全部站点（vhost + pool + 对应证书）' "$(un_scope_state site)"
         menu_item 5 '仅证书与自动续期' "$(un_scope_state https)"
+        menu_item 6 '运行时（Node.js / JDK / Maven）' "$(un_scope_state runtime)"
         menu_item p "附加选项：$(un_extra_summary)"
         menu_note 'd) 完成选择，生成卸载清单'
         menu_note 'q) 取消并退出（零变更）'
-        ans=$(menu_pick '输入序号选择 / p 附加选项 / d 完成' d '1 2 3 4 5 p d q')
+        ans=$(menu_pick '输入序号选择 / p 附加选项 / d 完成' d '1 2 3 4 5 6 p d q')
         case $ans in
             1) un_toggle_scope nginx ;;
             2) un_toggle_scope php ;;
             3) un_toggle_scope db ;;
             4) un_toggle_scope site ;;
             5) un_toggle_scope https ;;
+            6) un_toggle_scope runtime ;;
             p) un_wizard_extras ;;
             d)
                 if ((${#UN_SCOPES[@]} == 0)); then
-                    log_warn '还没有选中任何内容：请先输入 1-5 选择，或输入 q 取消'
+                    log_warn '还没有选中任何内容：请先输入 1-6 选择，或输入 q 取消'
                     continue
                 fi
                 return 0 ;;
@@ -972,12 +1082,14 @@ un_init_from_cli() {
             case $token in
                 ''|none) ;;
                 nginx|php|mysql|mariadb) UN_SCOPES+=("$token") ;;
+                node|jdk|maven) UN_SCOPES+=("$token") ;;
+                runtime|runtimes) UN_SCOPES+=(runtime) ;;
                 db)     UN_SCOPES+=(db) ;;
                 site|vhost|sites) UN_SCOPES+=(site) ;;
                 https|cert|certs) UN_SCOPES+=(https) ;;
                 all)    UN_SCOPES+=(all) ;;
                 stack|webstack) UN_SCOPES+=(webstack) ;;
-                *) die "未知卸载范围：$token（可用：nginx php mysql mariadb site https all webstack）" ;;
+                *) die "未知卸载范围：$token（可用：nginx php mysql mariadb node jdk maven runtime site https all webstack）" ;;
             esac
         done
         IFS=$' \t\n'
@@ -1058,7 +1170,7 @@ do_uninstall() {
     if ((${#UN_SCOPES[@]} == 0)); then
         un_inventory
         if (( ASSUME_YES )); then
-            die 'uninstall 需要指定范围：--with nginx,php,mysql,site,https,all（或加 --domain 只卸某个站点）'
+            die 'uninstall 需要指定范围：--with nginx,php,mysql,site,https,node,jdk,maven,runtime,all（或加 --domain 只卸某个站点）'
         fi
         un_wizard_scopes
     fi
@@ -1079,5 +1191,7 @@ do_uninstall() {
     log_step '开始卸载'
     un_execute
     un_summary
+    # 有失败步骤就别静默返回 0：CI / 自动化要靠退出码判断卸载是否干净
+    ((${#UN_FAILED[@]})) && return 1
     return 0
 }

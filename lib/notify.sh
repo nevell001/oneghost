@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
+
+# 被非 bash 解释器 source 时尽早给出明确报错（主入口另有自动 re-exec 守卫）。
+if [ -z "${BASH_VERSION:-}" ]; then
+    printf '%s\n' '[FAIL] webstack 告警模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
+    exit 1
+fi
 # 通知模块：续期失败 / 安装异常时推送。任何通知失败都只告警，绝不中断主流程。
 # 依赖 common.sh 提供的 log_*、STATE_DIR、WS_LOG。
+# NOTIFY_SENT=1 表示「至少有一个通道真的发送成功」——只有成功才写节流时间戳，
+# 否则网络/配置错误会让告警在 12 小时内被永久静音。
+NOTIFY_SENT=0
 
 notify_json_escape() {
     local s=$1
@@ -56,12 +65,17 @@ notify_webhook() {
             payload=$(printf '{"text":"%s"}' "$(notify_json_escape "$text")") ;;
     esac
 
-    local tmp; tmp=$(mktemp)
+    local tmp cfg; tmp=$(mktemp); cfg=$(mktemp)
+    # webhook 地址本身就是凭据：写进 600 的临时 curl 配置，避免出现在 ps 命令行里
+    chmod 600 "$cfg"
+    printf 'url = "%s"\n' "${NOTIFY_WEBHOOK_URL//\"/\\\"}" > "$cfg"
     local code
     code=$(curl -sS -o "$tmp" -w '%{http_code}' --max-time "${NOTIFY_TIMEOUT:-10}" \
         -H 'Content-Type: application/json' -X POST --data "$payload" \
-        "$NOTIFY_WEBHOOK_URL" 2>>"$WS_LOG") || code="000"
+        --config "$cfg" 2>>"$WS_LOG") || code="000"
+    rm -f "$cfg"
     if [[ $code == 2* ]]; then
+        NOTIFY_SENT=1
         log_info "Webhook 提醒已发送 (HTTP $code)"
     else
         log_warn "Webhook 提醒失败 (HTTP $code): $(head -c 200 "$tmp" 2>/dev/null)"
@@ -86,20 +100,21 @@ notify_mail() {
     fi
     case $bin in
         mail)
-            printf '%s\n' "$body" | mail -s "$subject" \
-                -r "${NOTIFY_MAIL_FROM:-webstack@localhost}" "$NOTIFY_MAIL_TO" 2>>"$WS_LOG" \
-                && log_info "邮件提醒已发送至 $NOTIFY_MAIL_TO" \
+            # 注意：Debian 的 bsd-mailx 里 -r 是「read」而非 From，传 From 会被当成收件人。
+            # 这里只用标准 -s；From 由 MTA 或 sendmail/msmtp 分支的头控制。
+            printf '%s\n' "$body" | mail -s "$subject" "$NOTIFY_MAIL_TO" 2>>"$WS_LOG" \
+                && { NOTIFY_SENT=1; log_info "邮件提醒已发送至 $NOTIFY_MAIL_TO"; } \
                 || log_warn "邮件提醒发送失败（检查本机 MTA）" ;;
         sendmail)
             { printf 'To: %s\nFrom: %s\nSubject: %s\n\n' \
                 "$NOTIFY_MAIL_TO" "${NOTIFY_MAIL_FROM:-webstack@localhost}" "$subject"
               printf '%s\n' "$body"; } | sendmail -t 2>>"$WS_LOG" \
-                && log_info "邮件提醒已发送" || log_warn "邮件提醒发送失败" ;;
+                && { NOTIFY_SENT=1; log_info "邮件提醒已发送"; } || log_warn "邮件提醒发送失败" ;;
         msmtp)
             { printf 'To: %s\nFrom: %s\nSubject: %s\n\n' \
                 "$NOTIFY_MAIL_TO" "${NOTIFY_MAIL_FROM:-webstack@localhost}" "$subject"
               printf '%s\n' "$body"; } | msmtp -t 2>>"$WS_LOG" \
-                && log_info "邮件提醒已发送" || log_warn "邮件提醒发送失败" ;;
+                && { NOTIFY_SENT=1; log_info "邮件提醒已发送"; } || log_warn "邮件提醒发送失败" ;;
     esac
 }
 
@@ -117,6 +132,7 @@ notify_send() {
         return 0
     fi
 
+    NOTIFY_SENT=0
     local ch
     local IFS=','
     for ch in ${NOTIFY_CHANNELS:-none}; do
@@ -128,5 +144,10 @@ notify_send() {
             *)       log_warn "未知通知通道: $ch" ;;
         esac
     done
-    [[ -n $key ]] && notify_mark_sent "$key"
+    if [[ -n $key && $NOTIFY_SENT == 1 ]]; then
+        notify_mark_sent "$key"
+    elif [[ -n $key ]]; then
+        log_warn "提醒通道均未发送成功：本次不写节流时间戳，下次失败仍会继续尝试"
+    fi
+    return 0
 }

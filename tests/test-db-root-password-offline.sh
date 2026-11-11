@@ -82,6 +82,9 @@ while (($#)); do
         *)   shift ;;
     esac
 done
+# 客户端也接受 MYSQL_PWD（脚本用环境变量传密码，避免密码出现在 ps 的命令行里）
+[[ -n ${MYSQL_PWD:-} ]] && { has_pass=1; pass_arg=$MYSQL_PWD; }
+printf '%s\n' "$*" >>"${FAKE_DB_DIR:-/tmp}/argv" 2>/dev/null || true
 [[ -z $sql && ! -t 0 ]] && sql=$(cat)
 cur=$(cat "$state/pass" 2>/dev/null || printf '')
 tmp=$(cat "$state/temppass" 2>/dev/null || printf '')
@@ -257,6 +260,10 @@ hasnt '没有写临时免密配置' 'zz-webstack-root-reset.cnf'
 has '说明跳过兜底的原因' '跳过 skip-grant-tables 兜底'
 grep -q 'DB_ROOT_PASSWORD_STATUS=未生效' "$CRED" && ok '凭据记下未生效' || bad '凭据应记未生效'
 grep -q 'ALTER USER' "$LOG" && ok '给出可复制的手工修复命令' || bad '应给出手工修复命令'
+# 审计 P0：失败路径的手工 ALTER USER 命令含明文密码；日志文件（644）里绝不能出现，
+# 只允许打到终端。这里同时检查「日志函数捕获」与真实 WS_LOG 文件。
+if grep -qF 'RootPass-ddd4' "$LOG" 2>/dev/null; then bad '明文密码进了日志函数'; else ok '日志函数里没有明文密码'; fi
+if grep -qF 'RootPass-ddd4' "$WS_LOG" 2>/dev/null; then bad '明文密码进了 WS_LOG'; else ok 'WS_LOG 里没有明文密码'; fi
 
 echo '== 11) 全失败时不 die（已装好的 Nginx/PHP 不该被密码拖下水） =='
 reset_db

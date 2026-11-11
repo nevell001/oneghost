@@ -192,5 +192,60 @@ grep -qF 'WS_PLAN_DBVER=$(version_branch' "$ROOT/webstack.sh" \
 grep -qF -- '--nginx-version)  OPT[nginx_version]=${2:-}' "$ROOT/webstack.sh" \
     && ok 'Nginx 保留完整补丁号' || bad 'Nginx 版本被误截断'
 
+echo '== 7) 版本号即时校验（不再拖到阶段 3 才报错） =='
+NGINX_VERSION_DEFAULT=1.30.6
+NGINX_VERSION_CHOICES='1.30.6 1.28.3 1.31.8'
+PHP_VERSION_CHOICES='8.4 8.5 8.3 8.2'
+ASK_QUEUE=$TMP/ver.queue
+: > "$ASK_QUEUE"
+printf '1.31\n1.30.6\n' > "$ASK_QUEUE"
+ask() {
+    local v=''
+    if [[ -s $ASK_QUEUE ]]; then v=$(sed -n '1p' "$ASK_QUEUE"); sed -i '1d' "$ASK_QUEUE"; fi
+    printf '%s' "${v:-$2}"
+}
+out=$(wizard_pick_version 'Nginx 版本' 1.30.6 "$NGINX_VERSION_CHOICES" Nginx 2>&1)
+[[ $out == *1.30.6* ]] && ok '无效版本被拒后重问并接受合法版本' || bad "版本校验输出不符：$out"
+[[ $out == *'不在允许清单'* ]] && ok '无效版本给出允许清单' || bad '缺少允许清单提示'
+: > "$ASK_QUEUE"; printf '8.4.14\n' > "$ASK_QUEUE"
+out=$(wizard_pick_version 'PHP 版本' 8.4 "$PHP_VERSION_CHOICES" PHP branch 2>&1)
+[[ $out == *8.4* ]] && ok 'PHP 补丁号归一化后通过（8.4.14 → 8.4）' || bad "PHP 版本归一化失败：$out"
+: > "$ASK_QUEUE"; printf 'x\nx\nx\n' > "$ASK_QUEUE"
+out=$(wizard_pick_version 'Nginx 版本' 1.30.6 "$NGINX_VERSION_CHOICES" Nginx 2>&1)
+[[ $out == *1.30.6* ]] && ok '连续 3 次无效后回落默认版本而不是中止' || bad "回落默认值失败：$out"
+
+echo '== 8) 预设后目录里的数据库版本不再显示为空 =='
+# draw_component_catalog 会引用这些配置变量（主入口里由 versions.conf 提供）
+NGINX_VERSION_CHOICES='1.30.6 1.28.3 1.31.8'
+PHP_VERSION_CHOICES='8.4 8.5 8.3 8.2'
+PHP_CACHE_DEFAULT='opcache,apcu,redis'
+PHP_EXT_DEFAULT='curl,gd,zip'
+MARIADB_VERSION_CHOICES='12.3 11.8 11.4 10.11'; MARIADB_VERSION_DEFAULT='12.3'
+MYSQL_VERSION_CHOICES='8.4 9.7'; MYSQL_VERSION_DEFAULT='8.4'
+reset_menu
+MENU_COMPS=(mariadb)
+OPT[db]=mariadb
+out=$(draw_component_catalog 2>&1)
+[[ $out == *'已选版本 12.3'* ]] && ok 'MariaDB 预设后显示默认版本 12.3' || bad "MariaDB 版本显示为空：$(grep 'MariaDB LTS' <<<"$out")"
+reset_menu
+MENU_COMPS=(mysql)
+OPT[db]=mysql
+out=$(draw_component_catalog 2>&1)
+[[ $out == *'已选版本 8.4'* ]] && ok 'MySQL 预设后显示默认版本 8.4' || bad "MySQL 版本显示为空：$(grep 'MySQL LTS' <<<"$out")"
+
+echo '== 9) root 密码连续失败：自动改用随机密码而不是作废整个向导 =='
+reset_menu
+OPT[db_pw_mode]=manual
+tries=0
+menu_pick() { printf '2'; }
+ask_secret() { printf 'badpass%d' "$tries"; }
+db_password_policy_check() { return 1; }
+db_prompt_password mysql >/dev/null 2>&1
+rc=$?
+[[ $rc -eq 0 ]] && ok '密码连续不符时向导继续（rc=0）' || bad "密码失败把向导终止了（rc=$rc）"
+[[ ${OPT[db_pw_mode]-} == auto ]] && ok '自动切换为 auto 随机密码' || bad "模式未切换：${OPT[db_pw_mode]-}"
+[[ -z ${OPT[db_root_password]-} ]] && ok '没有残留不可用的手动密码' || bad '残留了手动密码'
+unset -f menu_pick ask_secret db_password_policy_check 2>/dev/null || true
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

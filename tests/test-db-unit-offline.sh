@@ -127,6 +127,9 @@ while (($#)); do
         *)   shift ;;
     esac
 done
+# 客户端也接受 MYSQL_PWD（脚本用环境变量传密码，避免密码出现在 ps 的命令行里）
+[[ -n ${MYSQL_PWD:-} ]] && { has_pass=1; pass_arg=$MYSQL_PWD; }
+printf '%s\n' "$*" >>"${FAKE_DB_DIR:-/tmp}/argv" 2>/dev/null || true
 [[ -z $sql && ! -t 0 ]] && sql=$(cat)
 cur=$(cat "$state/pass" 2>/dev/null || printf '')
 authed=0

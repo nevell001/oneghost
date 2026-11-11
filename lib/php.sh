@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+
+# 被非 bash 解释器 source 时尽早给出明确报错（主入口另有自动 re-exec 守卫）。
+if [ -z "${BASH_VERSION:-}" ]; then
+    printf '%s\n' '[FAIL] webstack PHP 模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
+    exit 1
+fi
 # PHP-FPM 安装（Debian: sury / Ubuntu: ondrej PPA / RHEL 系: remi）
 # 扩展、缓存组件按包名映射；仓库里不存在的包只告警跳过，不中断整批安装。
 
@@ -200,6 +206,11 @@ php_install() {
             pkg_available "$pkg" && pkgs+=("$pkg") \
                 || log_warn "仓库无 $pkg，跳过扩展 $e"
         done
+        # 必须恢复 IFS：local IFS=',' 会一路传给被调用函数，
+        # 1) log_info "执行: $*" 会把 systemctl 参数用逗号拼起来；
+        # 2) state_set "php-<ver>-pkgs" "${uniq[*]}" 会被写成逗号分隔，
+        #    卸载时整串当成一个包名 → 「软件包未安装，跳过」。线上真实踩过。
+        IFS=$' \t\n'
         # 去重
         local uniq=() x
         for x in "${pkgs[@]}"; do list_contains "${uniq[*]-}" "$x" || uniq+=("$x"); done
@@ -226,6 +237,9 @@ php_configure() {
     cdir=$(php_conf_dir "$ver")
     pdir=$(php_pool_dir "$ver")
     mkdir -p "$cdir" "$pdir" /var/log/php-fpm 2>/dev/null || true
+    # php-fpm 以 RUN_USER 身份写慢日志：目录是 root 755 时会 permission denied，
+    # 表现为「站点能跑但慢日志永远为空」。只调属主，不动内容。
+    [[ -d /var/log/php-fpm ]] && chown -R "$RUN_USER:$RUN_GROUP" /var/log/php-fpm 2>/dev/null || true
 
     tmp=$(mktemp)
     render_tpl "$WS_TPL_DIR/php-overrides.ini.tpl" "$tmp" \

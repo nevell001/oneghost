@@ -1,0 +1,1049 @@
+#!/usr/bin/env bash
+# ===========================================================================
+# webstack 配置透明化子命令：config show / check / init / get / path
+# ---------------------------------------------------------------------------
+# 设计要点：
+#  1) 只读动作（show/check/get/path）不创建任何目录、不写入任何文件；
+#     init 只往显式指定的目标目录复制，已存在同名文件默认拒绝（--force 才覆盖）。
+#  2) stdout 只输出命令结果（表格 / JSON / shell 赋值 / 原始值 / 路径清单），
+#     诊断与告警一律走 stderr，方便管道、命令替换与 `--json` 消费。
+#  3) 本模块顶层只定义函数与默认值，无副作用；不强制依赖 lib/common.sh，
+#     加载顺序（common.sh 先 / 后 / 根本不加载）都能工作：
+#     log_* 存在就复用，否则用最小 _cc_log 兜底。[ OK ]/[WARN]/[FAIL] 前缀语义
+#     与仓库 common.sh 的 log_* 保持一致。
+#  4) bash 4.2 兼容：不使用 declare -n / ${var@Q} / mapfile 关联用法等 4.3+ 特性，
+#     也不用 set -e；所有命令失败都显式判断。
+#  5) 配置文件只允许「变量赋值 / 注释 / 空行」。校验时先做 bash -n 与行格式检查，
+#     通过后才在【子 shell】里 source 取有效值，绝不污染当前 shell。
+#  6) 已知变量清单见 _cc_group_lines()；键不在清单里的配置项忽略。
+# ===========================================================================
+
+# 解释器守卫（POSIX 语法，位于所有 bash 特性之前）：被 sh 误加载时明确报错。
+if [ -z "${BASH_VERSION:-}" ]; then
+    printf '%s\n' '[FAIL] lib/config_cmd.sh 只能在 bash 下加载，请改用 bash 执行 webstack.sh。' >&2
+    return 1 2>/dev/null || exit 1
+fi
+
+# --- 模块级默认值（只赋值，不做任何动作）-----------------------------------
+_CC_CFG_OVERRIDE=''      # config_cmd_main 解析到的 --config
+_CC_PASS=0               # config check 通过的检查项数
+_CC_FAIL=0               # config check 失败的检查项数
+_CC_WARN=0               # config check 警告项数
+_CC_LOOKUP_VALUE=''      # _cc_lookup_key 的输出暂存
+
+# ---------------------------------------------------------------------------
+# 基础设施：定位仓库、日志兜底、变量取值
+# ---------------------------------------------------------------------------
+
+# 当前文件路径。函数体内 BASH_SOURCE[0] 指向「该函数定义所在的文件」。
+_cc_module_file() {
+    printf '%s' "${BASH_SOURCE[0]}"
+}
+
+# 仓库根目录：优先按模块自身位置反推；推不出来再退回 common.sh 已算好的 WS_ROOT。
+_cc_root() {
+    local f root=''
+    f=$(_cc_module_file)
+    if [[ -n $f ]]; then
+        root=$(cd "$(dirname "$f")/.." 2>/dev/null && pwd) || root=''
+    fi
+    if [[ -n $root && -d "$root/lib" ]]; then
+        printf '%s' "$root"
+        return 0
+    fi
+    if [[ -n ${WS_ROOT:-} && -d ${WS_ROOT:-} ]]; then
+        printf '%s' "$WS_ROOT"
+        return 0
+    fi
+    printf '%s' "$root"
+}
+
+# 仓库默认配置目录：common.sh 已定义 WS_CONFIG_DIR 时直接复用。
+_cc_config_dir() {
+    local root
+    if [[ -n ${WS_CONFIG_DIR:-} && -d ${WS_CONFIG_DIR:-} ]]; then
+        printf '%s' "$WS_CONFIG_DIR"
+        return 0
+    fi
+    root=$(_cc_root)
+    [[ -n $root ]] || root=${PWD:-.}
+    printf '%s/config' "$root"
+}
+
+# 当前「主配置」（versions.conf）路径：--config > 全局 CONFIG_FILE > 仓库默认。
+_cc_config_file() {
+    if [[ -n ${_CC_CFG_OVERRIDE:-} ]]; then
+        printf '%s' "$_CC_CFG_OVERRIDE"
+        return 0
+    fi
+    if [[ -n ${CONFIG_FILE:-} ]]; then
+        printf '%s' "$CONFIG_FILE"
+        return 0
+    fi
+    printf '%s/versions.conf' "$(_cc_config_dir)"
+}
+
+# 最小日志兜底：common.sh 的 log_* 已加载时直接复用（输出走 stderr）。
+_cc_log() {
+    local level=$1
+    shift
+    case $level in
+        INFO)
+            if declare -F log_info >/dev/null 2>&1; then
+                log_info "$@"
+            else
+                printf '[ OK ] %s\n' "$*" >&2
+            fi
+            ;;
+        WARN)
+            if declare -F log_warn >/dev/null 2>&1; then
+                log_warn "$@"
+            else
+                printf '[WARN] %s\n' "$*" >&2
+            fi
+            ;;
+        ERROR)
+            if declare -F log_error >/dev/null 2>&1; then
+                log_error "$@"
+            else
+                printf '[FAIL] %s\n' "$*" >&2
+            fi
+            ;;
+        DEBUG)
+            if declare -F log_debug >/dev/null 2>&1; then
+                log_debug "$@"
+            fi
+            ;;
+        *)
+            printf '%s\n' "$*" >&2
+            ;;
+    esac
+}
+
+# 配置文件候选清单（低优先级 → 高优先级，后者覆盖前者）。
+# 顺序：仓库默认目录的 versions/mirrors/notify/runtimes → --config 副本同目录
+#       → 主配置本身 → WS_LOADED_CONFIGS（common.sh 实际加载顺序）
+#       → LOADED_CONFIG_FILES（空格分隔的兼容接口）。
+_cc_config_candidates() {
+    local dir main mdir f seen=' '
+    dir=$(_cc_config_dir)
+    for f in "$dir/versions.conf" "$dir/mirrors.conf" "$dir/notify.conf" "$dir/runtimes.conf"; do
+        [[ -f $f ]] || continue
+        case $seen in *" $f "*) continue ;; esac
+        seen+="$f "
+        printf '%s\n' "$f"
+    done
+
+    main=$(_cc_config_file)
+    mdir=$(dirname "$main" 2>/dev/null || printf '.')
+    if [[ $mdir != "$dir" ]]; then
+        for f in "$mdir/versions.conf" "$mdir/mirrors.conf" "$mdir/notify.conf" "$mdir/runtimes.conf"; do
+            [[ -f $f ]] || continue
+            case $seen in *" $f "*) continue ;; esac
+            seen+="$f "
+            printf '%s\n' "$f"
+        done
+        if [[ -f $main ]]; then
+            case $seen in
+                *" $main "*) ;;
+                *) seen+="$main "; printf '%s\n' "$main" ;;
+            esac
+        fi
+    fi
+
+    # common.sh 新接口：本次真正加载过的配置文件（数组，按加载顺序）。
+    if declare -p WS_LOADED_CONFIGS >/dev/null 2>&1; then
+        if (( ${#WS_LOADED_CONFIGS[@]} )); then
+            local lf
+            for lf in "${WS_LOADED_CONFIGS[@]}"; do
+                [[ -n $lf && -f $lf ]] || continue
+                case $seen in *" $lf "*) continue ;; esac
+                seen+="$lf "
+                printf '%s\n' "$lf"
+            done
+        fi
+    fi
+
+    # 兼容接口：空格分隔的已加载配置文件列表。
+    if [[ -n ${LOADED_CONFIG_FILES:-} ]]; then
+        local lf
+        for lf in ${LOADED_CONFIG_FILES}; do
+            [[ -f $lf ]] || continue
+            case $seen in *" $lf "*) continue ;; esac
+            seen+="$lf "
+            printf '%s\n' "$lf"
+        done
+    fi
+}
+
+# 把仓库内路径显示为相对仓库根的短路径，便于表格展示。
+_cc_display_path() {
+    local p=$1 root
+    root=$(_cc_root)
+    if [[ -n $root && $p == "$root"/* ]]; then
+        printf '%s' "${p#"$root"/}"
+    else
+        printf '%s' "$p"
+    fi
+}
+
+# 本次运行是否被 --set KEY=VALUE 覆盖过（common.sh 的 ws_apply_cli_sets
+# 会把生效键名记录到 WS_SET_KEYS）。
+_cc_is_cli_key() {
+    local key=$1 sk
+    if declare -p WS_SET_KEYS >/dev/null 2>&1 && (( ${#WS_SET_KEYS[@]} )); then
+        for sk in "${WS_SET_KEYS[@]}"; do
+            if [[ $sk == "$key" ]]; then
+                return 0
+            fi
+        done
+    fi
+    return 1
+}
+
+# 判定配置项来源：cli（--set 本次覆盖）/ env（WEBSTACK_<KEY>）/ default（仓库默认
+# 文件或 lib 默认）/ file:<路径>（自定义配置副本）。
+_cc_source_label() {
+    local key=$1 envkey
+    if _cc_is_cli_key "$key"; then
+        printf 'cli'
+        return 0
+    fi
+    envkey="WEBSTACK_$key"
+    if [[ -v $envkey ]]; then
+        printf 'env'
+        return 0
+    fi
+
+    local f found=''
+    while IFS= read -r f; do
+        if grep -qE "^(export[[:space:]]+)?${key}=" "$f" 2>/dev/null; then
+            found=$f
+        fi
+    done < <(_cc_config_candidates)
+
+    if [[ -z $found ]]; then
+        printf 'default'
+        return 0
+    fi
+
+    # 仓库自带的默认配置文件统一标 default；自定义副本标 file:<路径>。
+    local fdir cabs
+    fdir=$(cd "$(dirname "$found")" 2>/dev/null && pwd) || fdir=''
+    cabs=$(cd "$(_cc_root)/config" 2>/dev/null && pwd) || cabs=''
+    if [[ -n $fdir && -n $cabs && $fdir == "$cabs" ]]; then
+        printf 'default'
+    else
+        printf 'file:%s' "$(_cc_display_path "$found")"
+    fi
+}
+
+# 取某个配置项的有效值：WEBSTACK_<KEY> 环境覆盖 > 当前 shell 变量 >
+# 配置文件（子 shell source，只读、不污染当前进程）。
+# 找到返回 0，值放在 _CC_LOOKUP_VALUE；完全找不到返回 1。
+_cc_lookup_key() {
+    local key=$1 envkey
+    envkey="WEBSTACK_$key"
+    _CC_LOOKUP_VALUE=''
+
+    if _cc_is_cli_key "$key"; then
+        # --set 的值已经由 ws_apply_cli_sets 写进当前 shell 变量
+        if [[ -v $key ]]; then
+            _CC_LOOKUP_VALUE=${!key}
+        fi
+        return 0
+    fi
+    if [[ -v $envkey ]]; then
+        _CC_LOOKUP_VALUE=${!envkey}
+        return 0
+    fi
+    if [[ -v $key ]]; then
+        _CC_LOOKUP_VALUE=${!key}
+        return 0
+    fi
+
+    # 兜底：从配置文件读（取候选清单里最后一个命中的文件，与来源展示一致）
+    local f found=''
+    while IFS= read -r f; do
+        if grep -qE "^(export[[:space:]]+)?${key}=" "$f" 2>/dev/null; then
+            found=$f
+        fi
+    done < <(_cc_config_candidates)
+    if [[ -n $found ]]; then
+        _CC_LOOKUP_VALUE=$( (
+            # 子 shell 内 source：只为了拿值，文件里的变量不会影响调用方。
+            . "$found" >/dev/null 2>&1
+            printf '%s' "${!key-}"
+        ) 2>/dev/null )
+        return 0
+    fi
+    return 1
+}
+
+# 敏感值脱敏：密码 / secret / token / webhook URL 一律只显示 ********。
+_cc_mask_value() {
+    local key=$1 val=$2 lc
+    case $key in
+        *PASSWORD* | *SECRET* | *TOKEN* | *WEBHOOK_URL* | *WEBHOOK_KEYWORD* | \
+            *API_KEY* | *PRIVATE_KEY*)
+            [[ -n $val ]] && printf '********'
+            return 0
+            ;;
+    esac
+    lc=${val,,}
+    case $lc in
+        *whsec_* | *'password='* | *'secret='* | *'token='* | *'?key='*)
+            [[ -n $val ]] && printf '********'
+            return 0
+            ;;
+    esac
+    printf '%s' "$val"
+}
+
+# JSON 字符串转义：反斜杠、双引号、换行、回车、制表符与其余控制字符。
+_cc_json_escape() {
+    local s=$1 out='' c esc i
+    for ((i = 0; i < ${#s}; i++)); do
+        c=${s:i:1}
+        case $c in
+            '\') out+='\\' ;;
+            '"') out+='\"' ;;
+            $'\n') out+='\n' ;;
+            $'\r') out+='\r' ;;
+            $'\t') out+='\t' ;;
+            [[:cntrl:]])
+                if printf -v esc '\\u%04x' "'$c" 2>/dev/null; then
+                    out+=$esc
+                else
+                    out+='?'
+                fi
+                ;;
+            *) out+=$c ;;
+        esac
+    done
+    printf '%s' "$out"
+}
+
+# shell 单引号转义：' → '\''，保证 `source` 后能原样还原。
+_cc_shell_escape() {
+    local s=$1 out='' c i
+    for ((i = 0; i < ${#s}; i++)); do
+        c=${s:i:1}
+        if [[ $c == "'" ]]; then
+            out+="'\\''"
+        else
+            out+=$c
+        fi
+    done
+    printf '%s' "$out"
+}
+
+# 当前 locale 下 bash 是否按字节切分字符串（C / POSIX locale）。探测用固定汉字：
+# C locale 下 "网" 是 3 个字节、UTF-8 locale 下是 1 个字符。
+_cc_byte_locale() {
+    local probe='网'
+    ((${#probe} == 3))
+}
+
+# 字符串显示宽度：ASCII=1 列，CJK 等宽字符=2 列。
+# C locale 下需要自行按 UTF-8 字节序列解码，否则中文会被算成 3 列并截出半个字符。
+_cc_display_width() {
+    local s=$1 i=0 n=${#s} val w=0
+    if _cc_byte_locale; then
+        while ((i < n)); do
+            printf -v val '%d' "'${s:i:1}" 2>/dev/null || val=63
+            if ((val < 0x80)); then
+                w=$((w + 1))
+                i=$((i + 1))
+            elif ((val >= 0xC0)); then
+                w=$((w + 2))
+                if ((val >= 0xF0)); then
+                    i=$((i + 4))
+                elif ((val >= 0xE0)); then
+                    i=$((i + 3))
+                else
+                    i=$((i + 2))
+                fi
+            else
+                w=$((w + 1))
+                i=$((i + 1))
+            fi
+        done
+    else
+        while ((i < n)); do
+            printf -v val '%d' "'${s:i:1}" 2>/dev/null || val=63
+            if ((val < 0x80)); then
+                w=$((w + 1))
+            elif ((val >= 0x2E80)); then
+                w=$((w + 2))
+            else
+                w=$((w + 1))
+            fi
+            i=$((i + 1))
+        done
+    fi
+    printf '%s' "$w"
+}
+
+# 按显示宽度截断字符串（不切断多字节字符），不加省略号。
+_cc_truncate_display() {
+    local s=$1 limit=$2 i=0 n=${#s} val used=0 out='' ch cw step
+    if _cc_byte_locale; then
+        while ((i < n)); do
+            ch=${s:i:1}
+            printf -v val '%d' "'$ch" 2>/dev/null || val=63
+            step=1
+            cw=1
+            if ((val >= 0xC0)); then
+                cw=2
+                if ((val >= 0xF0)); then
+                    step=4
+                elif ((val >= 0xE0)); then
+                    step=3
+                else
+                    step=2
+                fi
+            elif ((val >= 0x80)); then
+                step=1
+            fi
+            ((used + cw > limit)) && break
+            out+=${s:i:step}
+            used=$((used + cw))
+            i=$((i + step))
+        done
+    else
+        while ((i < n)); do
+            ch=${s:i:1}
+            printf -v val '%d' "'$ch" 2>/dev/null || val=63
+            if ((val < 0x80)); then
+                cw=1
+            elif ((val >= 0x2E80)); then
+                cw=2
+            else
+                cw=1
+            fi
+            ((used + cw > limit)) && break
+            out+=$ch
+            used=$((used + cw))
+            i=$((i + 1))
+        done
+    fi
+    printf '%s' "$out"
+}
+
+# 表格单元格：按显示宽度补齐；超宽时安全截断并加 "..."。
+_cc_fit() {
+    local s=$1 w=$2 width pad
+    width=$(_cc_display_width "$s")
+    if ((width <= w)); then
+        printf '%s' "$s"
+        pad=$((w - width))
+        if ((pad > 0)); then
+            printf '%*s' "$pad" ''
+        fi
+    else
+        printf '%s...' "$(_cc_truncate_display "$s" $((w - 3)))"
+    fi
+}
+
+# 已知配置项分组：组名<TAB>键列表（空格分隔），顺序即展示顺序。
+_cc_group_lines() {
+    printf '%s\t%s\n' \
+        '网络与镜像' 'MIRROR_PROFILE MIRROR_PROVIDER MIRROR_OS_REPOS MIRROR_AUTO_LATENCY' \
+        '版本' 'NGINX_VERSION_DEFAULT PHP_VERSION_DEFAULT DB_DEFAULT MARIADB_VERSION_DEFAULT MYSQL_VERSION_DEFAULT NODE_VERSION_DEFAULT JDK_VERSION_DEFAULT MAVEN_VERSION_DEFAULT' \
+        '目录' 'NGINX_PREFIX NGINX_CONF WEB_ROOT_BASE LOG_DIR BACKUP_ROOT STATE_DIR SRC_CACHE_DIR SSL_DIR ACME_HOME RUNTIME_PREFIX RUNTIME_PROFILE_DIR' \
+        '运行身份与参数' 'RUN_USER RUN_GROUP CLIENT_MAX_BODY_SIZE PHP_MEMORY_LIMIT PHP_UPLOAD_MAX_FILESIZE DB_BIND_ADDRESS RENEW_CHECK_TIME' \
+        'HTTPS' 'ACME_CA ACME_ISSUE_MODE ACME_EMAIL ACME_WILDCARD' \
+        '通知' 'NOTIFY_CHANNELS NOTIFY_WEBHOOK_TYPE NOTIFY_MAIL_TO'
+}
+
+# ---------------------------------------------------------------------------
+# config show
+# ---------------------------------------------------------------------------
+
+_cc_show_human() {
+    local cfg group keys key val src
+    cfg=$(_cc_config_file)
+    printf '有效配置（主配置：%s）\n' "$cfg"
+    printf '%s  %s  %s  %s\n' \
+        "$(_cc_fit '分组' 16)" \
+        "$(_cc_fit '键' 24)" \
+        "$(_cc_fit '有效值' 26)" \
+        "$(_cc_fit '来源' 26)"
+    printf '%s\n' "$(printf -- '-%.0s' {1..98})"
+    while IFS=$'\t' read -r group keys; do
+        [[ -n $group ]] || continue
+        for key in $keys; do
+            if _cc_lookup_key "$key"; then
+                val=$_CC_LOOKUP_VALUE
+            else
+                val=''
+            fi
+            val=$(_cc_mask_value "$key" "$val")
+            src=$(_cc_source_label "$key")
+            printf '%s  %s  %s  %s\n' \
+                "$(_cc_fit "$group" 16)" \
+                "$(_cc_fit "$key" 24)" \
+                "$(_cc_fit "$val" 26)" \
+                "$(_cc_fit "$src" 26)"
+        done
+    done < <(_cc_group_lines)
+    printf '\n说明：来源 default = 仓库默认配置/lib 默认值；file:<路径> = 自定义配置副本；\n'
+    printf '      cli = 本次 --set 覆盖；env = WEBSTACK_<KEY> 环境覆盖。\n'
+}
+
+_cc_show_json() {
+    local cfg group keys key val src first=1
+    cfg=$(_cc_config_file)
+    printf '{"config_file":"%s","items":[' "$(_cc_json_escape "$cfg")"
+    while IFS=$'\t' read -r group keys; do
+        [[ -n $group ]] || continue
+        for key in $keys; do
+            if _cc_lookup_key "$key"; then
+                val=$_CC_LOOKUP_VALUE
+            else
+                val=''
+            fi
+            val=$(_cc_mask_value "$key" "$val")
+            src=$(_cc_source_label "$key")
+            if ((first)); then
+                first=0
+            else
+                printf ','
+            fi
+            printf '{"group":"%s","key":"%s","value":"%s","source":"%s"}' \
+                "$(_cc_json_escape "$group")" \
+                "$(_cc_json_escape "$key")" \
+                "$(_cc_json_escape "$val")" \
+                "$(_cc_json_escape "$src")"
+        done
+    done < <(_cc_group_lines)
+    printf ']}\n'
+}
+
+_cc_show_shell() {
+    local group keys key val
+    while IFS=$'\t' read -r group keys; do
+        [[ -n $group ]] || continue
+        for key in $keys; do
+            if _cc_lookup_key "$key"; then
+                val=$_CC_LOOKUP_VALUE
+            else
+                val=''
+            fi
+            val=$(_cc_mask_value "$key" "$val")
+            printf "%s='%s'\n" "$key" "$(_cc_shell_escape "$val")"
+        done
+    done < <(_cc_group_lines)
+}
+
+_cc_cmd_show() {
+    local json=${1:-0} shell=${2:-0}
+    if [[ ! -f $(_cc_config_file) ]]; then
+        _cc_log WARN "主配置文件不存在：$(_cc_config_file)（将显示当前进程内的变量；只读）"
+    fi
+    if ((json)); then
+        _cc_show_json
+    elif ((shell)); then
+        _cc_show_shell
+    else
+        _cc_show_human
+    fi
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# config check
+# ---------------------------------------------------------------------------
+
+_cc_check_item() {
+    local st=$1 label=$2 detail=${3:-}
+    case $st in
+        OK)
+            _CC_PASS=$((_CC_PASS + 1))
+            if [[ -n $detail ]]; then
+                printf '  [ OK ] %s：%s\n' "$label" "$detail"
+            else
+                printf '  [ OK ] %s\n' "$label"
+            fi
+            ;;
+        WARN)
+            _CC_WARN=$((_CC_WARN + 1))
+            if [[ -n $detail ]]; then
+                printf '  [WARN] %s：%s\n' "$label" "$detail"
+            else
+                printf '  [WARN] %s\n' "$label"
+            fi
+            ;;
+        FAIL)
+            _CC_FAIL=$((_CC_FAIL + 1))
+            if [[ -n $detail ]]; then
+                printf '  [FAIL] %s：%s\n' "$label" "$detail"
+            else
+                printf '  [FAIL] %s\n' "$label"
+            fi
+            ;;
+    esac
+}
+
+# 文件权限（八进制）。stat 语法 GNU / BSD 都试一遍，取不到返回空。
+_cc_stat_mode() {
+    local mode
+    mode=$(stat -c '%a' "$1" 2>/dev/null) || mode=''
+    if [[ -z $mode ]]; then
+        mode=$(stat -f '%Lp' "$1" 2>/dev/null) || mode=''
+    fi
+    printf '%s' "$mode"
+}
+
+# 路径类配置项：*_DIR / *_CONF / *_ROOT / *_HOME 以及已知的非后缀路径键。
+_cc_is_path_key() {
+    case $1 in
+        NGINX_PREFIX | NGINX_CONF | NGINX_VHOST_DIR | NGINX_SNIPPET_DIR | NGINX_LOG_DIR | NGINX_BIN | \
+            WEB_ROOT_BASE | ACME_WEBROOT | SSL_DIR | ACME_HOME | STATE_DIR | BACKUP_ROOT | LOG_DIR | \
+            SRC_CACHE_DIR | RUNTIME_PREFIX | RUNTIME_PROFILE_DIR | DB_CONFIG_FILE | DB_CONFIG_DIR | DB_DATA_DIR | \
+            *_DIR | *_CONF | *_ROOT | *_HOME)
+            return 0
+            ;;
+    esac
+    return 1
+}
+
+# 校验单个文件；结果直接打印，计数累加到 _CC_PASS/_CC_FAIL/_CC_WARN。
+_cc_check_file() {
+    local file=$1
+    local base=${file##*/}
+    printf '检查配置文件：%s\n' "$file"
+
+    if [[ ! -e $file ]]; then
+        _cc_check_item FAIL '文件存在性' '文件不存在'
+        printf '\n'
+        return 0
+    fi
+    if [[ ! -f $file ]]; then
+        _cc_check_item FAIL '文件类型' '不是普通文件'
+        printf '\n'
+        return 0
+    fi
+    _cc_check_item OK '文件存在性' '存在'
+    if [[ ! -r $file ]]; then
+        _cc_check_item FAIL '可读性' '当前用户不可读'
+        printf '\n'
+        return 0
+    fi
+    _cc_check_item OK '可读性' '可读'
+
+    # 敏感配置文件权限：notify.conf 可能含 webhook 地址，宽于 600 只告警。
+    if [[ $base == 'notify.conf' ]]; then
+        local mode
+        mode=$(_cc_stat_mode "$file")
+        if [[ -n $mode && $mode =~ ^[0-7]+$ ]]; then
+            if (( (8#$mode) & 8#077 )); then
+                _cc_check_item WARN '权限' "当前 $mode，宽于 600（建议 chmod 600 $file）"
+            else
+                _cc_check_item OK '权限' "当前 $mode（仅属主可读写）"
+            fi
+        fi
+    fi
+
+    # 1) bash 语法
+    local syncerr='' rc=0
+    syncerr=$(bash -n "$file" 2>&1) || rc=$?
+    if ((rc != 0)); then
+        syncerr=$(printf '%s' "$syncerr" | head -n 3 | tr '\n' ' ')
+        _cc_check_item FAIL '语法检查（bash -n）' "$syncerr"
+        printf '\n'
+        return 0
+    fi
+    _cc_check_item OK '语法检查（bash -n）' '通过'
+
+    # 2) 行格式：只允许变量赋值 / 注释 / 空行
+    local line lineno=0 bad=0 trimmed
+    local -a badlines=()
+    while IFS= read -r line || [[ -n $line ]]; do
+        lineno=$((lineno + 1))
+        trimmed=${line#"${line%%[![:space:]]*}"}
+        [[ -z $trimmed ]] && continue
+        [[ $trimmed == '#'* ]] && continue
+        if [[ ! $trimmed =~ ^(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*= ]]; then
+            bad=$((bad + 1))
+            badlines+=("第 $lineno 行：$trimmed")
+        fi
+    done < "$file"
+    if ((bad)); then
+        local b
+        for b in "${badlines[@]}"; do
+            _cc_check_item FAIL '行格式' "$b（只允许变量赋值 / 注释 / 空行）"
+        done
+        printf '\n'
+        return 0
+    fi
+    _cc_check_item OK '行格式' "仅变量赋值 / 注释 / 空行（共 $lineno 行）"
+
+    # 3) 取有效值：先收集赋值键名，去重后在子 shell 里 source。
+    local keylist k
+    keylist=$(sed -n -e 's/^[[:space:]]*export[[:space:]]\{1,\}//' \
+        -e 's/^[[:space:]]*\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' "$file" 2>/dev/null)
+    local -a keys=()
+    local seen=' '
+    for k in $keylist; do
+        [[ -n $k ]] || continue
+        case $seen in *" $k "*) continue ;; esac
+        seen+="$k "
+        keys+=("$k")
+    done
+
+    local -A vals=()
+    if (( ${#keys[@]} )); then
+        local dump kk vv
+        dump=$( (
+            # 子 shell 内 source：配置里的 $(...) 只在子进程执行，不污染调用方。
+            . "$file" >/dev/null 2>&1
+            for kk in "${keys[@]}"; do
+                printf '%s\t%s\n' "$kk" "${!kk-}"
+            done
+        ) 2>/dev/null ) || dump=''
+        while IFS=$'\t' read -r kk vv; do
+            [[ -n $kk ]] || continue
+            vals["$kk"]=$vv
+        done <<< "$dump"
+    fi
+
+    # 4) 枚举值
+    local -a enum_keys=(MIRROR_PROFILE DB_DEFAULT ACME_CA ACME_ISSUE_MODE
+        ACME_WILDCARD ACME_INCLUDE_WWW NGINX_HSTS NOTIFY_CHANNELS)
+    local ek ev allowed desc token badtoken
+    for ek in "${enum_keys[@]}"; do
+        [[ -n ${vals[$ek]+x} ]] || continue
+        ev=${vals[$ek]}
+        [[ -z $ev ]] && continue
+        allowed=''
+        desc=''
+        case $ek in
+            MIRROR_PROFILE) allowed='off cn auto'; desc='off|cn|auto' ;;
+            DB_DEFAULT) allowed='mariadb mysql none'; desc='mariadb|mysql|none' ;;
+            ACME_CA) allowed='letsencrypt zerossl buypass'; desc='letsencrypt|zerossl|buypass' ;;
+            ACME_ISSUE_MODE) allowed='webroot standalone dns'; desc='webroot|standalone|dns' ;;
+            ACME_WILDCARD | ACME_INCLUDE_WWW | NGINX_HSTS) allowed='yes no'; desc='yes|no' ;;
+            NOTIFY_CHANNELS)
+                badtoken=''
+                local rest=$ev
+                while [[ -n $rest ]]; do
+                    token=${rest%%,*}
+                    if [[ $rest == *,* ]]; then rest=${rest#*,}; else rest=''; fi
+                    token=${token#"${token%%[![:space:]]*}"}
+                    token=${token%"${token##*[![:space:]]}"}
+                    [[ -z $token ]] && continue
+                    case $token in
+                        webhook | mail | none) ;;
+                        *) badtoken=$token ;;
+                    esac
+                done
+                if [[ -n $badtoken ]]; then
+                    _cc_check_item FAIL "枚举 $ek=$ev" "含非法值 $badtoken（允许 webhook,mail,none 组合）"
+                else
+                    _cc_check_item OK "枚举 $ek=$ev" 'webhook,mail,none 组合'
+                fi
+                continue
+                ;;
+        esac
+        case " $allowed " in
+            *" $ev "*) _cc_check_item OK "枚举 $ek=$ev" "允许 $desc" ;;
+            *) _cc_check_item FAIL "枚举 $ek=$ev" "非法值，允许 $desc" ;;
+        esac
+    done
+
+    # 5) 路径类：必须绝对路径、不能含空格
+    local pk pv
+    if (( ${#keys[@]} )); then
+        for pk in "${keys[@]}"; do
+            _cc_is_path_key "$pk" || continue
+            [[ -n ${vals[$pk]+x} ]] || continue
+            pv=${vals[$pk]}
+            [[ -z $pv ]] && continue
+            case $pv in
+                /*)
+                    case $pv in
+                        *' '*)
+                            _cc_check_item FAIL "路径 $pk=$pv" '不能包含空格'
+                            ;;
+                        *) _cc_check_item OK "路径 $pk=$pv" '绝对路径' ;;
+                    esac
+                    ;;
+                *)
+                    _cc_check_item FAIL "路径 $pk=$pv" '必须是绝对路径（以 / 开头）'
+                    ;;
+            esac
+        done
+    fi
+
+    printf '\n'
+    return 0
+}
+
+_cc_cmd_check() {
+    local -a files=()
+    if (($#)); then
+        files=("$@")
+    else
+        files=("$(_cc_config_file)")
+    fi
+    local file
+    for file in "${files[@]}"; do
+        _cc_check_file "$file"
+    done
+    printf '汇总：通过 %d / 失败 %d（警告 %d）\n' "$_CC_PASS" "$_CC_FAIL" "$_CC_WARN"
+    if ((_CC_FAIL > 0)); then
+        return 1
+    fi
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# config init
+# ---------------------------------------------------------------------------
+
+_cc_cmd_init() {
+    local dest=${1:-} force=${2:-0}
+    local src_dir
+    src_dir=$(_cc_config_dir)
+
+    if [[ -z ${dest:-} ]]; then
+        if [[ -n ${_CC_CFG_OVERRIDE:-} ]]; then
+            dest=$(dirname "$_CC_CFG_OVERRIDE")
+        else
+            dest="$PWD/webstack.local"
+        fi
+    fi
+
+    if [[ ! -f "$src_dir/versions.conf" ]]; then
+        _cc_log ERROR "找不到仓库默认配置：$src_dir/versions.conf（模块可能不完整）"
+        return 1
+    fi
+
+    if ! mkdir -p "$dest" 2>/dev/null; then
+        _cc_log ERROR "无法创建目标目录：$dest"
+        return 1
+    fi
+    if [[ ! -d $dest || ! -w $dest ]]; then
+        _cc_log ERROR "目标目录不可写：$dest"
+        return 1
+    fi
+
+    local name src dst rc=0
+    local -a copied=()
+    for name in versions.conf mirrors.conf notify.conf runtimes.conf; do
+        src="$src_dir/$name"
+        [[ -f $src ]] || continue
+        dst="$dest/$name"
+        if [[ -e $dst ]] && ((force == 0)); then
+            printf '  [FAIL] 目标已存在，未覆盖：%s（如需覆盖请加 --force）\n' "$dst"
+            rc=1
+            continue
+        fi
+        if ! cp "$src" "$dst" 2>/dev/null; then
+            printf '  [FAIL] 复制失败：%s -> %s\n' "$src" "$dst"
+            rc=1
+            continue
+        fi
+        if ! chmod 600 "$dst" 2>/dev/null; then
+            _cc_log WARN "chmod 600 失败：$dst"
+        fi
+        printf '  [ OK ] 已写入：%s（600）\n' "$dst"
+        copied+=("$dst")
+    done
+
+    if (( ${#copied[@]} )); then
+        printf '\n已初始化 %d 个配置文件到：%s\n' "${#copied[@]}" "$dest"
+        printf '下一步：\n  sudo bash webstack.sh --config %s/versions.conf install --with nginx,php,mariadb\n' "$dest"
+        printf '   （修改 %s 下的副本后，用上面的 --config 指定即可；仓库文件不会被改动。）\n' "$dest"
+    fi
+    if ((rc != 0)); then
+        printf '\n提示：目标目录里已有同名文件，确认要覆盖时重跑：bash webstack.sh config init %s --force\n' "$dest"
+    fi
+    return $rc
+}
+
+# ---------------------------------------------------------------------------
+# config get
+# ---------------------------------------------------------------------------
+
+_cc_cmd_get() {
+    local key=${1:-}
+    if [[ -z $key ]]; then
+        _cc_log ERROR 'config get 需要一个配置项名称，例如：config get NGINX_VERSION_DEFAULT'
+        return 2
+    fi
+    if [[ ! $key =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+        _cc_log ERROR "非法配置项名称：$key"
+        return 2
+    fi
+    if _cc_lookup_key "$key"; then
+        # 原始值，不带换行；敏感值同样脱敏，避免 --json/get 泄露密钥。
+        _cc_mask_value "$key" "$_CC_LOOKUP_VALUE"
+        return 0
+    fi
+    _cc_log ERROR "未知或未设置的配置项：$key"
+    return 1
+}
+
+# ---------------------------------------------------------------------------
+# config path
+# ---------------------------------------------------------------------------
+
+_cc_cmd_path() {
+    local dir main f
+    dir=$(_cc_config_dir)
+    main=$(_cc_config_file)
+
+    printf '配置解析顺序（只读，不创建任何目录）：\n'
+    printf '  仓库默认目录：%s\n' "$dir"
+    for f in versions.conf mirrors.conf notify.conf runtimes.conf; do
+        if [[ -f "$dir/$f" ]]; then
+            printf '    [ OK ] %s\n' "$dir/$f"
+        elif [[ $f == 'runtimes.conf' ]]; then
+            printf '    [WARN] %s（不存在，可选；Node.js/JDK/Maven 用内置默认值）\n' "$dir/$f"
+        else
+            printf '    [WARN] %s（不存在）\n' "$dir/$f"
+        fi
+    done
+
+    printf '  当前生效主配置：%s' "$main"
+    if [[ -f $main ]]; then
+        printf '（存在）\n'
+    else
+        printf '（不存在）\n'
+    fi
+    if [[ -n ${_CC_CFG_OVERRIDE:-} || ( -n ${CONFIG_FILE:-} && ${CONFIG_FILE} != "$dir/versions.conf" ) ]]; then
+        printf '    同目录优先：%s 下的 mirrors.conf / notify.conf / runtimes.conf 会覆盖仓库默认\n' "$(dirname "$main")"
+    fi
+
+    if declare -p WS_LOADED_CONFIGS >/dev/null 2>&1 && (( ${#WS_LOADED_CONFIGS[@]} )); then
+        printf '  本次进程已加载：\n'
+        for f in "${WS_LOADED_CONFIGS[@]}"; do
+            [[ -n $f ]] && printf '    %s\n' "$f"
+        done
+    fi
+    printf '\n说明：按 仓库默认 → 自定义副本同目录 → 主配置 的顺序加载，后者覆盖前者。\n'
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# 帮助与入口
+# ---------------------------------------------------------------------------
+
+_cc_cmd_help() {
+    cat <<'EOF'
+用法：bash webstack.sh config <子命令> [选项]
+
+子命令：
+  show                 查看有效配置及各配置项来源（默认子命令）
+  check [FILE...]      校验配置文件（无参数时校验当前主配置）；支持一次校验多个文件
+  init [DEST]          复制仓库默认配置到 DEST（默认 ./webstack.local）；
+                       传 --config FILE 时使用该文件所在目录；已存在同名文件默认拒绝
+  get KEY              打印某个配置项的有效值（原始值，不带换行）
+  path                 打印配置文件解析顺序与是否存在
+
+来源（show 的「来源」列）：default = 仓库默认配置 / lib 默认值；
+file:<路径> = --config 指定的自定义副本；cli = 本次 --set 覆盖；
+env = WEBSTACK_<KEY> 环境变量覆盖。
+
+公共选项：
+  --json               show 输出机器可读 JSON（值正确转义）
+  --shell              show 输出可 source 的 KEY='value' 赋值
+  --sources            显式显示「来源」列（show 默认已显示）
+  --config FILE        show/check 使用指定配置文件；init 取该文件所在目录
+  --force              init 覆盖已存在的同名文件
+  -h, --help           显示本帮助
+
+检查项：文件存在性 / 可读性 / bash -n 语法 / 行格式（只允许变量赋值、注释、空行）/
+枚举值（MIRROR_PROFILE、DB_DEFAULT、ACME_CA、ACME_ISSUE_MODE、ACME_WILDCARD、
+ACME_INCLUDE_WWW、NGINX_HSTS、NOTIFY_CHANNELS）/ 路径类（必须绝对路径、不含空格）/
+notify.conf 权限（宽于 600 告警）。
+
+示例：
+  bash webstack.sh config show
+  bash webstack.sh config show --json
+  bash webstack.sh config show --shell
+  bash webstack.sh config check
+  bash webstack.sh config check /tmp/my-versions.conf
+  bash webstack.sh config init /etc/webstack
+  bash webstack.sh config get NGINX_VERSION_DEFAULT
+  bash webstack.sh config path
+EOF
+}
+
+# 入口：Lead 把 `webstack.sh config` 之后的原始参数整体传进来。
+# 返回 0 成功 / 1 校验或执行失败 / 2 用法错误。
+config_cmd_main() {
+    _CC_CFG_OVERRIDE=''
+    _CC_PASS=0
+    _CC_FAIL=0
+    _CC_WARN=0
+
+    local subcmd='' json=0 shell=0 sources=0 force=0
+    local -a pos=()
+    while (($#)); do
+        case $1 in
+            --json) json=1; shift ;;
+            --shell) shell=1; shift ;;
+            --sources) sources=1; shift ;;
+            --config)
+                _CC_CFG_OVERRIDE=${2:-}
+                shift 2 || shift
+                ;;
+            --config=*) _CC_CFG_OVERRIDE=${1#*=}; shift ;;
+            --force) force=1; shift ;;
+            -h | --help) subcmd='help'; shift ;;
+            --)
+                shift
+                while (($#)); do pos+=("$1"); shift; done
+                ;;
+            -*)
+                printf '[FAIL] 未知选项：%s\n' "$1" >&2
+                _cc_cmd_help >&2
+                return 2
+                ;;
+            *)
+                if [[ -z $subcmd ]]; then
+                    subcmd=$1
+                else
+                    pos+=("$1")
+                fi
+                shift
+                ;;
+        esac
+    done
+
+    case $subcmd in
+        '' | show) _cc_cmd_show "$json" "$shell" "$sources" ;;
+        check)
+            if (( ${#pos[@]} )); then
+                _cc_cmd_check "${pos[@]}"
+            else
+                _cc_cmd_check
+            fi
+            ;;
+        init)
+            if (( ${#pos[@]} )); then
+                _cc_cmd_init "${pos[0]}" "$force"
+            else
+                _cc_cmd_init '' "$force"
+            fi
+            ;;
+        get)
+            if (( ${#pos[@]} )); then
+                _cc_cmd_get "${pos[0]}"
+            else
+                _cc_cmd_get ''
+            fi
+            ;;
+        path) _cc_cmd_path ;;
+        help) _cc_cmd_help; return 0 ;;
+        *)
+            printf '[FAIL] 未知 config 子命令：%s\n' "$subcmd" >&2
+            _cc_cmd_help >&2
+            return 2
+            ;;
+    esac
+}

@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+
+# 被非 bash 解释器 source 时尽早给出明确报错（主入口另有自动 re-exec 守卫）。
+if [ -z "${BASH_VERSION:-}" ]; then
+    printf '%s\n' '[FAIL] webstack 站点模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
+    exit 1
+fi
 # 站点 / 虚拟主机配置：目录、Nginx server 块、独立 PHP-FPM pool
 # 所有写入都登记，nginx -t 或 php-fpm -t 失败时按范围回滚。
 
@@ -107,6 +113,10 @@ vhost_add() {
     local domain=$1 root=$2 phpver=$3 no_php=${4:-0} use_pool=${5:-yes}
     progress_step "创建站点：$domain"
     vhost_validate_domain "$domain"
+    # --root 会被 mkdir -p + chown -R：指到 /etc 或 / 后果不可逆，动系统之前先拦
+    if declare -F ws_guard_site_root >/dev/null 2>&1; then
+        ws_guard_site_root "$root" "${WEB_ROOT_BASE:-}" || die "站点根目录不安全：$root"
+    fi
     # 预演要能在「还没装 Nginx」的机器上跑完：二进制检查放到 dry-run 之后，
     # 并且不创建站点目录、不写 pool / vhost。
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then

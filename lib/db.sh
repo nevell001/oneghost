@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+
+# 被非 bash 解释器 source 时尽早给出明确报错（主入口另有自动 re-exec 守卫）。
+if [ -z "${BASH_VERSION:-}" ]; then
+    printf '%s\n' '[FAIL] webstack 数据库模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
+    exit 1
+fi
 # MySQL / MariaDB 安装（官方仓库）+ 安全初始化 + 调优片段 + 开机自启
 # 重要：检测到已有数据库实例时，只确保服务在跑，绝不重置密码、绝不改写已有 my.cnf。
 
@@ -382,6 +388,14 @@ db_repo_setup() {
                 mirror_download mariadb_setup "$setup_script" 'mariadb_repo_setup' \
                     || die 'mariadb_repo_setup 下载失败（可手工配置官方源后重试，或加 --mirror cn）'
             fi
+            # 这个脚本随后以 root 执行：配置了哈希就必须校验；没配置时明确告警（可追溯性）
+            if [[ -n ${MARIADB_SETUP_SHA256:-} ]]; then
+                printf '%s  %s\n' "$MARIADB_SETUP_SHA256" "$setup_script" | sha256sum -c - >>"$WS_LOG" 2>&1 \
+                    || die "mariadb_repo_setup SHA256 校验不通过（MARIADB_SETUP_SHA256）"
+                log_info 'mariadb_repo_setup SHA256 校验通过'
+            else
+                log_warn 'MARIADB_SETUP_SHA256 未配置：将以 root 执行未校验的 mariadb_repo_setup（生产建议固定哈希）'
+            fi
             log_info "执行: bash $setup_script --mariadb-server-version=mariadb-${ver} --skip-maxscale --skip-tools"
             WS_CMD_LABEL="配置 MariaDB ${ver} 仓库"
             WS_LIVE_KIND=tail
@@ -618,6 +632,7 @@ db_configure() {
     local type=$1 dir tmp pool
     dir=$(db_config_dir)
     mkdir -p "$dir"
+    local _mark=${#WS_CHANGED_DST[@]}
     pool=$(db_buffer_pool)
     tmp=$(mktemp)
     local slow=0
@@ -632,8 +647,8 @@ db_configure() {
     bin=$(command -v mariadbd || command -v mysqld || printf '')
     if [[ -n $bin ]] && "$bin" --validate-config >/dev/null 2>&1; then
         if ! "$bin" --validate-config >>"$WS_LOG" 2>&1; then
-            log_error "数据库配置校验失败，回滚 99-webstack.cnf"
-            rollback
+            log_error "数据库配置校验失败，回滚本次写入的 99-webstack.cnf"
+            rollback_since "$_mark"
             return 1
         fi
         log_debug '数据库配置校验通过'
@@ -875,10 +890,10 @@ db_fetch_pw_policy() {
         out=$(printf '%s\n' "$sql" | "$client" $(db_socket_opt) --protocol=socket -uroot \
               --batch --skip-column-names 2>/dev/null) || rc=$?
     else
-        out=$(printf '%s\n' "$sql" | "$client" $(db_socket_opt) -uroot -p"$auth" --connect-expired-password \
+        out=$(printf '%s\n' "$sql" | MYSQL_PWD=$auth "$client" $(db_socket_opt) -uroot --connect-expired-password \
               --batch --skip-column-names 2>/dev/null) || rc=$?
         if (( rc != 0 )); then
-            out=$(printf '%s\n' "$sql" | "$client" $(db_socket_opt) -uroot -p"$auth" \
+            out=$(printf '%s\n' "$sql" | MYSQL_PWD=$auth "$client" $(db_socket_opt) -uroot \
                   --batch --skip-column-names 2>/dev/null) || rc=$?
         fi
     fi
@@ -1045,7 +1060,7 @@ db_root_login_ok() {
     if [[ -z $pass ]]; then
         "$client" $(db_socket_opt) --protocol=socket -uroot -e 'SELECT 1' >/dev/null 2>&1
     else
-        "$client" $(db_socket_opt) -uroot -p"$pass" -e 'SELECT 1' >/dev/null 2>&1
+        MYSQL_PWD=$pass "$client" $(db_socket_opt) -uroot -e 'SELECT 1' >/dev/null 2>&1
     fi
 }
 
@@ -1063,9 +1078,9 @@ db_apply_root_password() {
     else
         # MySQL 首次安装的临时密码是「过期」状态，必须带 --connect-expired-password；
         # MariaDB 老客户端不认这个参数，所以去掉再试一次。
-        out=$(printf '%s\n' "$sql" | "$client" $(db_socket_opt) -uroot -p"$auth" --connect-expired-password 2>&1) || rc=$?
+        out=$(printf '%s\n' "$sql" | MYSQL_PWD=$auth "$client" $(db_socket_opt) -uroot --connect-expired-password 2>&1) || rc=$?
         if (( rc != 0 )); then
-            out=$(printf '%s\n' "$sql" | "$client" $(db_socket_opt) -uroot -p"$auth" 2>&1) || rc=$?
+            out=$(printf '%s\n' "$sql" | MYSQL_PWD=$auth "$client" $(db_socket_opt) -uroot 2>&1) || rc=$?
         fi
     fi
     # 原始输出留在日志里；同时记到 DB_ALTER_TAIL，失败时据此给定向提示（如 1819）
@@ -1116,7 +1131,7 @@ db_post_secure() {
     local client pass=$1
     client=$(db_client_bin)
     # 只做最小必要清理，不调用交互式 mysql_secure_installation
-    "$client" $(db_socket_opt) -uroot -p"$pass" -e \
+    MYSQL_PWD=$pass "$client" $(db_socket_opt) -uroot -e \
         "DELETE FROM mysql.user WHERE User=''; DROP DATABASE IF EXISTS test; DELETE FROM mysql.db WHERE Db LIKE 'test%'; FLUSH PRIVILEGES;" \
         >>"$WS_LOG" 2>&1 || log_warn '清理匿名用户 / test 库时出现告警（不影响 root 密码，详见日志）'
 }
@@ -1336,7 +1351,13 @@ db_secure_new() {
     log_error '  手工修复（三步，复制即可）：'
     log_error "    1) 取临时密码：grep -i 'temporary password' /var/log/mysqld.log /var/log/mysql/*.log 2>/dev/null | tail -n1"
     log_error '    2) 用它登录：mysql -uroot -p --connect-expired-password'
-    log_error "    3) 改密    ：ALTER USER 'root'@'localhost' IDENTIFIED BY '$(db_sql_escape "$(sed -n 's/^DB_ROOT_PASSWORD=//p' "$cred" | head -n1)")';"
+    # 日志只写「要执行 ALTER USER」的指引，不展开明文；完整可复制命令只打印到终端。
+    log_error '    3) 改密    ：执行 ALTER USER 语句（密码从上面的 600 凭据文件读取，日志不记录明文）'
+    local fixpw
+    fixpw=$(sed -n 's/^DB_ROOT_PASSWORD=//p' "$cred" | head -n1)
+    printf "    （以下命令含明文密码，只显示在终端，未写入日志）\n" >&2
+    printf "    ALTER USER 'root'@'localhost' IDENTIFIED BY '%s';\n" \
+        "$(db_sql_escape "$fixpw")" >&2
     log_error '  也可以设置 DB_ROOT_PASSWORD 后重跑 install：本脚本只补密码，不会重装组件'
     log_warn '站点创建与数据库使用不依赖这一步（新建站点不会用到 root 账号），但请尽快补齐'
     return 1

@@ -148,6 +148,29 @@ menu_pick() {
     done
 }
 
+# 版本号输入：必须命中允许清单，否则原地重问（最多 3 次后回落到默认版本）。
+# 以前向导不校验，用户填 1.31 也能“加入清单”，一路走到阶段 3 才被 validate_choice 拒绝，
+# 白白丢掉前面几分钟的选择。第 5 个参数传 branch 时按 major.minor 归一化后再比较。
+wizard_pick_version() {
+    local prompt=$1 def=$2 choices=$3 label=$4 mode=${5:-} tries=0 ans
+    while :; do
+        ans=$(ask "$prompt" "$def")
+        ans=$(printf '%s' "$ans" | tr -d '[:space:]')
+        [[ -z $ans ]] && ans=$def
+        if [[ $mode == branch ]]; then
+            ans=$(version_branch "$ans")
+        fi
+        if list_contains "$choices" "$ans"; then printf '%s' "$ans"; return 0; fi
+        log_warn "${label}版本 '$ans' 不在允许清单：$choices"
+        (( tries++ ))
+        if (( tries >= 3 )); then
+            log_warn "连续 3 次无效，保留默认版本 $def"
+            printf '%s' "$def"
+            return 0
+        fi
+    done
+}
+
 # ---------------------------------------------------------------------------
 # 组件清单状态维护
 # ---------------------------------------------------------------------------
@@ -208,6 +231,23 @@ menu_reconcile_dependencies() {
            && ! php_fpm_present "$(opt php_version "$PHP_VERSION_DEFAULT")"; then
             menu_add php 'PHP 站点需要 PHP-FPM'
         fi
+    fi
+    # 注册表声明的组件依赖（当前是 Maven → JDK）：只在真正缺的时候补齐，并标注原因。
+    if declare -F component_ids >/dev/null 2>&1; then
+        local id dep dlabel
+        for id in $(component_ids); do
+            list_contains "${MENU_COMPS[*]-}" "$id" || continue
+            for dep in $(component_deps "$id" 2>/dev/null); do
+                list_contains "${MENU_COMPS[*]-}" "$dep" && continue
+                case $dep in
+                    jdk)
+                        if declare -F runtime_present >/dev/null 2>&1 && runtime_present jdk 2>/dev/null; then continue; fi
+                        command -v java >/dev/null 2>&1 && continue ;;
+                esac
+                dlabel=$(component_label "$dep" 2>/dev/null || printf '%s' "$dep")
+                menu_add "$dep" "$(component_label "$id" 2>/dev/null || printf '%s' "$id") 依赖 $dlabel"
+            done
+        done
     fi
 }
 
@@ -544,6 +584,15 @@ cfg_summary() {
     printf '  %-22s %s\n' '日志 / 备份 / 状态' "$LOG_DIR | $BACKUP_ROOT | $STATE_DIR" >&2
     printf '  %-22s %s\n' '运行身份'        "$RUN_USER:$RUN_GROUP" >&2
     printf '  %-22s %s\n' '网络环境'        "$net（镜像档位 ${MIRROR_PROFILE:-off}）" >&2
+    if declare -F runtime_ids >/dev/null 2>&1; then
+        local rid rvopt rsel=''
+        for rid in $(runtime_ids); do
+            rvopt=$(runtime_arg_name "$rid" 2>/dev/null || printf '%s_version' "$rid")
+            [[ -n $(opt "$rvopt") ]] || continue
+            rsel="$rsel $(component_label "$rid" 2>/dev/null || printf '%s' "$rid") $(opt "$rvopt")"
+        done
+        [[ -n $rsel ]] && printf '  %-22s %s\n' '运行时' "${rsel# }" >&2
+    fi
     return 0
 }
 
@@ -651,12 +700,12 @@ draw_component_catalog() {
 
     note="可选版本 $MARIADB_VERSION_CHOICES"
     [[ $s1 == locked ]] && note="已锁定：本次已选 MySQL $(opt db_version)，输入 7 清除数据库选择后解锁"
-    [[ $db == mariadb ]] && { state=active; note="已选版本 $(opt db_version)；root 密码=$(db_pw_short)"; } || state=$s1
+    [[ $db == mariadb ]] && { state=active; note="已选版本 $(opt db_version "$MARIADB_VERSION_DEFAULT")；root 密码=$(db_pw_short)"; } || state=$s1
     menu_item 3 'MariaDB LTS' "$state" "$note"
 
     note="可选版本 $MYSQL_VERSION_CHOICES"
     [[ $s2 == locked ]] && note="已锁定：本次已选 MariaDB $(opt db_version)，输入 7 清除数据库选择后解锁"
-    [[ $db == mysql ]] && { state=active; note="已选版本 $(opt db_version)；root 密码=$(db_pw_short)"; } || state=$s2
+    [[ $db == mysql ]] && { state=active; note="已选版本 $(opt db_version "$MYSQL_VERSION_DEFAULT")；root 密码=$(db_pw_short)"; } || state=$s2
     menu_item 4 'MySQL LTS' "$state" "$note"
     menu_note 'MariaDB 与 MySQL 共用 3306 端口与数据目录：选定一种后另一种立即灰显，输入其序号会被拒绝。'
 
@@ -680,6 +729,22 @@ draw_component_catalog() {
     fi
 
     menu_item 7 '清除数据库选择 / 解锁互斥' normal '把 MariaDB / MySQL 恢复为都可选'
+    if declare -F runtime_ids >/dev/null 2>&1; then
+        local rt_sel='' rid rlabel rvopt rver
+        for rid in $(runtime_ids); do
+            list_contains "${MENU_COMPS[*]-}" "$rid" || continue
+            rvopt=$(runtime_arg_name "$rid" 2>/dev/null || printf '%s_version' "$rid")
+            rlabel=$(component_label "$rid" 2>/dev/null || printf '%s' "$rid")
+            rt_sel="$rt_sel $rlabel $(opt "$rvopt" "$(component_default_version "$rid" 2>/dev/null || printf '')")"
+        done
+        if [[ -n $rt_sel ]]; then
+            menu_item 8 '运行时组件（Node.js / JDK / Maven）' active "已选：${rt_sel# }"
+        else
+            menu_item 8 '运行时组件（Node.js / JDK / Maven）' normal "未选；预编译包，装到 ${RUNTIME_PREFIX:-/usr/local}/<id>/current"
+        fi
+    else
+        menu_item 8 '运行时组件（Node.js / JDK / Maven）' normal '运行时模块未加载（检查 lib/runtime.sh）'
+    fi
     menu_item f '套用推荐预设' normal "组件恢复为默认组合 ${DEFAULT_COMPONENTS:-（未配置）}；站点 / 证书不变"
     menu_item u '撤销最近一次修改' normal '恢复到上一次修改前的状态（不是删除组件）'
     menu_item c '清空全部选择' normal '组件、站点、证书全部恢复未选（阶段 1 配置保留）'
@@ -697,10 +762,14 @@ configure_nginx() {
     ans=$(menu_pick '请选择 1 / 2 / 3' 1 '1 2 3')
     case $ans in
         1)
-            ver=$(ask '  Nginx 版本' "$(opt nginx_version "$NGINX_VERSION_DEFAULT")")
+            ver=$(wizard_pick_version '  Nginx 版本' "$(opt nginx_version "$NGINX_VERSION_DEFAULT")" \
+                "$NGINX_VERSION_CHOICES" 'Nginx')
             OPT[nginx_version]=$ver
             menu_add nginx
             MENU_LAST_KEY=nginx
+            if [[ -n ${NGINX_MAINLINE:-} && $ver == "$NGINX_MAINLINE" ]]; then
+                log_warn "Nginx $ver 是 mainline（开发分支），生产建议 ${NGINX_VERSION_DEFAULT:-stable}"
+            fi
             log_info "Nginx $ver 已加入清单" ;;
         2)
             menu_remove nginx
@@ -721,7 +790,8 @@ configure_php() {
     case $ans in
         1)
             menu_note "可选 PHP 版本：$PHP_VERSION_CHOICES"
-            ver=$(version_branch "$(ask '  PHP 版本' "$(opt php_version "$PHP_VERSION_DEFAULT")")")
+            ver=$(wizard_pick_version '  PHP 版本' "$(opt php_version "$PHP_VERSION_DEFAULT")" \
+                "$PHP_VERSION_CHOICES" 'PHP' branch)
             menu_note "可选缓存组件：$PHP_CACHE_CHOICES"
             cache=$(ask '  缓存组件（逗号分隔，输入 - 置空）' "$(opt php_cache "$PHP_CACHE_DEFAULT")")
             menu_note "可选常用扩展：$PHP_EXT_CHOICES"
@@ -731,6 +801,9 @@ configure_php() {
             OPT[php_version]=$ver; OPT[php_cache]=$cache; OPT[php_ext]=$ext
             menu_add php
             MENU_LAST_KEY=php
+            case $ver in
+                8.2|8.1) log_warn "PHP $ver 已接近或超过 EOL（2026-12-31 后 8.2 不再支持）：生产建议 8.4 / 8.5" ;;
+            esac
             log_info "PHP $ver 已加入清单（缓存=${cache:-无}，扩展=${ext:-无}）" ;;
         2)
             menu_remove php
@@ -808,13 +881,25 @@ db_prompt_password() {
                 fi
                 if ! db_password_policy_check "$p1"; then
                     (( tries++ ))
-                    (( tries >= 3 )) && menu_abort 'root 密码连续 3 次不符合要求：请重新选择并换一个密码'
+                    if (( tries >= 3 )); then
+                        # 别因为一条密码把整套向导（几十分钟的选择）全部作废：
+                        # 自动切换成满足策略的随机密码，并明确告知。
+                        OPT[db_pw_mode]=auto
+                        unset 'OPT[db_root_password]'
+                        log_warn 'root 密码连续 3 次不符合策略：已自动改用 24 位随机密码（安装结束时显示一次并写入 0600 凭据文件）'
+                        return 0
+                    fi
                     continue
                 fi
                 p2=$(ask_secret '  再输入一次确认（同样显示 *）: ')
                 if [[ $p1 != "$p2" ]]; then
                     (( tries++ ))
-                    (( tries >= 3 )) && menu_abort '两次输入连续 3 次不一致：请重新选择并重输'
+                    if (( tries >= 3 )); then
+                        OPT[db_pw_mode]=auto
+                        unset 'OPT[db_root_password]'
+                        log_warn '两次输入连续 3 次不一致：已自动改用 24 位随机密码（安装结束时显示一次）'
+                        return 0
+                    fi
                     log_warn '两次输入不一致，请重新输入'
                     continue
                 fi
@@ -854,13 +939,16 @@ configure_db() {
     ans=$(menu_pick '请选择 1 / 2 / 3' 1 '1 2 3')
     case $ans in
         1)
+            local vlabel vchoices vdef vname
             if [[ $type == mysql ]]; then
+                vname='MySQL'; vlabel='MySQL'; vchoices=$MYSQL_VERSION_CHOICES; vdef=$MYSQL_VERSION_DEFAULT
                 menu_note "可选 MySQL LTS：$MYSQL_VERSION_CHOICES"
-                ver=$(version_branch "$(ask '  MySQL 版本' "$(opt db_version "$MYSQL_VERSION_DEFAULT")")")
             else
+                vname='MariaDB'; vlabel='MariaDB'; vchoices=$MARIADB_VERSION_CHOICES; vdef=$MARIADB_VERSION_DEFAULT
                 menu_note "可选 MariaDB LTS：$MARIADB_VERSION_CHOICES"
-                ver=$(version_branch "$(ask '  MariaDB 版本' "$(opt db_version "$MARIADB_VERSION_DEFAULT")")")
             fi
+            ver=$(wizard_pick_version "  $vname 版本" "$(opt db_version "$vdef")" \
+                "$vchoices" "$vlabel" branch)
             OPT[db]=$type
             OPT[db_version]=$ver
             db_prompt_password "$type"
@@ -869,6 +957,66 @@ configure_db() {
             MENU_LAST_KEY=$type
             log_info "已选 $type $ver，$other 已锁定（灰显不可选）" ;;
         2) configure_clear_db ;;
+    esac
+    return 0
+}
+
+# 运行时组件（Node.js / JDK / Maven）：预编译包，装到 ${RUNTIME_PREFIX}/<id>/<ver>。
+# 按序号进入即可添加 / 改版本；已选项再进入可改版本；r 移除全部。
+configure_runtime() {
+    menu_sub '运行时组件（Node.js / JDK / Maven）'
+    if ! declare -F runtime_ids >/dev/null 2>&1; then
+        log_warn '运行时模块未加载（lib/runtime.sh）：无法配置 Node.js / JDK / Maven'
+        return 0
+    fi
+    local -a ids=()
+    local id i=0 label vopt ver valid='' ans
+    mapfile -t ids < <(runtime_ids)
+    for id in "${ids[@]}"; do
+        ((i++))
+        label=$(component_label "$id" 2>/dev/null || printf '%s' "$id")
+        vopt=$(runtime_arg_name "$id" 2>/dev/null || printf '%s_version' "$id")
+        ver=$(opt "$vopt" "$(component_default_version "$id" 2>/dev/null || printf '')")
+        valid="$valid $i"
+        if list_contains "${MENU_COMPS[*]-}" "$id"; then
+            menu_item "$i" "$label" active "版本 $ver（已选）"
+        else
+            menu_item "$i" "$label" normal "可选版本 $(component_choices "$id" 2>/dev/null || printf '-')"
+        fi
+    done
+    menu_item r '移除全部运行时组件' normal '不影响 LNMP 组件与站点'
+    menu_item b '返回组件清单' normal
+    menu_note 'Maven 依赖 JDK：选 Maven 会自动补齐 JDK（本机已有 java 时跳过）。'
+    menu_note "安装位置：${RUNTIME_PREFIX:-/usr/local}/<id>/current；环境脚本写入 ${RUNTIME_PROFILE_DIR:-/etc/profile.d}，重新登录后生效。"
+    ans=$(menu_pick '请选择序号（r 移除全部 / b 返回）' 'b' "$valid r b")
+    case ${ans,,} in
+        b|back) return 0 ;;
+        r|remove)
+            for id in "${ids[@]}"; do menu_remove "$id"; done
+            unset 'OPT[node_version]' 'OPT[jdk_version]' 'OPT[maven_version]'
+            MENU_LAST_KEY=runtime
+            log_info '已移除全部运行时组件' ;;
+        *)
+            [[ $ans =~ ^[0-9]+$ ]] || { log_warn "无效输入：$ans"; return 0; }
+            (( ans >= 1 && ans <= ${#ids[@]} )) || { log_warn "序号超出范围：$ans"; return 0; }
+            id=${ids[$((ans-1))]}
+            label=$(component_label "$id" 2>/dev/null || printf '%s' "$id")
+            vopt=$(runtime_arg_name "$id" 2>/dev/null || printf '%s_version' "$id")
+            local rchoices rdef
+            rchoices=$(component_choices "$id" 2>/dev/null || printf '')
+            rdef=$(component_default_version "$id" 2>/dev/null || printf '')
+            menu_note "可选版本：${rchoices:--}"
+            if [[ -n $rchoices ]]; then
+                ver=$(wizard_pick_version "  $label 版本" "$(opt "$vopt" "$rdef")" "$rchoices" "$label")
+            else
+                ver=$(ask "  $label 版本" "$(opt "$vopt" "$rdef")")
+                ver=$(printf '%s' "$ver" | tr -d '[:space:]')
+                [[ -n $ver ]] || { log_warn '版本不能为空'; return 0; }
+            fi
+            OPT[$vopt]=$ver
+            menu_add "$id"
+            MENU_LAST_KEY=$id
+            log_info "已选 $label $ver" ;;
     esac
     return 0
 }
@@ -919,7 +1067,13 @@ configure_site() {
                 # 采用派生默认值时不写死：之后改域名，根目录会跟着变
                 unset 'OPT[web_root]'
             elif [[ -n $root ]]; then
-                if cfg_validate path "$root"; then OPT[web_root]=$root; else unset 'OPT[web_root]'; fi
+                if cfg_validate path "$root" \
+                   && { ! declare -F ws_guard_site_root >/dev/null 2>&1 \
+                        || ws_guard_site_root "$root" "${WEB_ROOT_BASE:-}"; }; then
+                    OPT[web_root]=$root
+                else
+                    unset 'OPT[web_root]'
+                fi
             else
                 unset 'OPT[web_root]'
             fi
@@ -1029,6 +1183,11 @@ menu_load_default_components() {
         case $c in
             nginx|php)        menu_add "$c" ;;
             mariadb|mysql)    OPT[db]=$c; menu_add "$c" ;;
+            *)
+                # 注册表里的其它组件（例如将来把 Node.js 放进 DEFAULT_COMPONENTS）
+                if declare -F component_exists >/dev/null 2>&1 && component_exists "$c"; then
+                    menu_add "$c"
+                fi ;;
         esac
     done
 }
@@ -1075,7 +1234,7 @@ component_catalog() {
         # 什么都没选时，回车/直接结束会得到一个空清单；此时默认套用推荐预设，
         # 已经是「至少选了 Nginx + 数据库」时按回车才表示完成。
         def=$(catalog_default_action)
-        ans=$(ask '输入序号配置；f 推荐预设；7 解锁数据库；u 撤销；c 清空；d 完成；q 取消' "$def")
+        ans=$(ask '输入序号配置；f 推荐预设；7 解锁数据库；8 运行时；u 撤销；c 清空；d 完成；q 取消' "$def")
         case ${ans,,} in
             d|done|'') break ;;
             1) menu_snapshot 'Nginx';            configure_nginx ;;
@@ -1085,13 +1244,14 @@ component_catalog() {
             5) menu_snapshot '站点 / 虚拟主机';  configure_site ;;
             6) menu_snapshot 'HTTPS 证书';       configure_https ;;
             7) menu_snapshot '数据库选择';       configure_clear_db ;;
+            8) menu_snapshot '运行时组件';       configure_runtime ;;
             f|preset|默认|推荐)
                 menu_snapshot '套用推荐预设'; menu_apply_preset ;;
             u|undo)
                 menu_undo_last ;;
             c|clear)
                 menu_snapshot '清空全部选择'; menu_clear_all ;;
-            *) log_warn "无法识别 '$ans'：可选 1-7 / f / u / c / d / q" ;;
+            *) log_warn "无法识别 '$ans'：可选 1-8 / f / u / c / d / q" ;;
         esac
     done
     menu_reconcile_dependencies
@@ -1164,7 +1324,7 @@ interactive_menu() {
     menu_note '任意提示处输入 q 或按 Ctrl-C 均可取消。'
     menu_note '要卸载已装组件请用独立入口：sudo bash webstack.sh uninstall（默认不删任何数据）'
     menu_item 1 '快速部署（推荐）' normal "默认 ${DEFAULT_COMPONENTS:-（未配置）}；只问网络 / 域名，直接生成清单"
-    menu_item 2 '自定义安装' normal '逐项确认 21 项路径，再按需挑选组件'
+    menu_item 2 '自定义安装' normal '逐项确认 21 项路径，再按需挑选组件（含 Node.js / JDK / Maven）'
     local mode
     mode=$(menu_pick '请选择部署方式' 1 '1 2')
     if [[ $mode == 1 ]]; then

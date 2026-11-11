@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+
+# 被非 bash 解释器 source 时尽早给出明确报错（主入口另有自动 re-exec 守卫）。
+if [ -z "${BASH_VERSION:-}" ]; then
+    printf '%s\n' '[FAIL] webstack 镜像加速模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
+    exit 1
+fi
 # ===========================================================================
 # webstack 国内镜像加速层（可选）
 # ---------------------------------------------------------------------------
@@ -60,7 +66,10 @@ mirror_resolve_auto() {
     fi
     [[ -n $t ]] || t=999
     if awk -v t="$t" -v th="${MIRROR_AUTO_LATENCY}" 'BEGIN{exit !(t+0 > th+0)}'; then res=cn; fi
-    state_set mirror-auto "$now $res"
+    # 只读动作 / dry-run 不写探测缓存：status 不能因为「跑了一次」就改了系统或状态目录
+    if [[ ${DRY_RUN:-0} -eq 0 && ${WS_READONLY_RUN:-0} -eq 0 ]]; then
+        state_set mirror-auto "$now $res"
+    fi
     printf '%s' "$res"
 }
 
@@ -103,16 +112,27 @@ mirror_init() {
     local saved
     if [[ -n ${WS_MIRROR_CLI:-} ]]; then
         MIRROR_PROFILE=$WS_MIRROR_CLI
-        state_set mirror-profile "$MIRROR_PROFILE"
-        log_info "镜像档位已设置并持久化：$MIRROR_PROFILE"
+        # dry-run 不落盘：预演把档位持久化了，正式运行时用户会莫名沿用「预演时选过」的设置
+        if [[ ${DRY_RUN:-0} -eq 1 || ${WS_READONLY_RUN:-0} -eq 1 ]]; then
+            log_info "镜像档位 ${MIRROR_PROFILE} 仅本次生效，不写状态文件（dry-run / 只读动作）"
+        else
+            state_set mirror-profile "$MIRROR_PROFILE"
+            log_info "镜像档位已设置并持久化：$MIRROR_PROFILE"
+        fi
     else
         saved=$(state_get mirror-profile)
         [[ -n $saved ]] && MIRROR_PROFILE=$saved
     fi
     case ${MIRROR_PROFILE,,} in
         off|none|no|0|disable*) MIRROR_PROFILE=off ;;
-        auto) MIRROR_PROFILE=$(mirror_resolve_auto)
-              log_info "auto 探测官方上游后的档位：$MIRROR_PROFILE" ;;
+        auto)
+            if [[ ${WS_READONLY_RUN:-0} -eq 1 ]]; then
+                # status / check 只读：不做上游延迟探测（既慢又可能在弱网下卡 8 秒）
+                log_info '只读动作：跳过 auto 延迟探测（档位保持 auto）'
+            else
+                MIRROR_PROFILE=$(mirror_resolve_auto)
+                log_info "auto 探测官方上游后的档位：$MIRROR_PROFILE"
+            fi ;;
         cn|china|on|yes|custom) MIRROR_PROFILE=cn ;;
         *) log_warn "未知镜像档位 '$MIRROR_PROFILE'，按 off 处理"; MIRROR_PROFILE=off ;;
     esac
@@ -473,7 +493,7 @@ mirror_status() {
     fi
     (( found > 0 )) || printf '    （本次尚未触发下载/仓库择优）\n'
     printf '  最近下载来源: %s\n' "${MIRROR_USED_URL:-（无）}"
-    printf '  恢复命令    : sudo bash webstack.sh mirror --restore\n'
+    printf '  恢复命令    : sudo bash webstack.sh mirror --mirror-restore\n'
 }
 
 # --mirror-check 只列当前系统真正会用到的候选：Debian 不探 remi/yum，

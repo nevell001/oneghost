@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+
+# 被非 bash 解释器 source 时尽早给出明确报错（主入口另有自动 re-exec 守卫）。
+if [ -z "${BASH_VERSION:-}" ]; then
+    printf '%s\n' '[FAIL] webstack Nginx 模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
+    exit 1
+fi
 # Nginx 源码编译安装 / 主配置 / systemd 开机自启
 # 关键安全点：configure 把 conf-path 指向 $NGINX_PREFIX/conf，
 # 这样 make install 永远不会碰 /etc/nginx 里可能存在的用户配置。
@@ -96,6 +102,11 @@ nginx_compile() {
     if [[ -n ${NGINX_SHA256:-} ]]; then
         printf '%s  %s\n' "$NGINX_SHA256" "$tarball" | sha256sum -c - >>"$WS_LOG" 2>&1 \
             || die "Nginx 源码包 SHA256 校验不通过，请核对 NGINX_SHA256"
+        log_info 'Nginx 源码包 SHA256 校验通过'
+    elif is_true "${NGINX_DOWNLOAD_CHECKSUM_REQUIRED:-no}"; then
+        die 'NGINX_DOWNLOAD_CHECKSUM_REQUIRED=yes 但 NGINX_SHA256 为空：拒绝编译来源不可验证的源码包'
+    else
+        log_warn "未配置 NGINX_SHA256：$tarball 仅做 tar 完整性校验。生产建议在 config/versions.conf 填入官方 sha256"
     fi
 
     rm -rf "$src"

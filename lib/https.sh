@@ -1,10 +1,43 @@
 #!/usr/bin/env bash
+
+# 被非 bash 解释器 source 时尽早给出明确报错（主入口另有自动 re-exec 守卫）。
+if [ -z "${BASH_VERSION:-}" ]; then
+    printf '%s\n' '[FAIL] webstack HTTPS 模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
+    exit 1
+fi
 # HTTPS：acme.sh 申请 / 部署证书 / SSL 虚拟主机 / 自动续期 / 续期失败提醒
 # 续期统一由 tools/renew-all.sh 托管（systemd timer 或 cron），
 # 不启用 acme.sh 自带 cron，避免两条定时任务重复续期。
 
 ACME_TARBALL_URL=${ACME_TARBALL_URL:-https://github.com/acmesh-official/acme.sh/archive/refs/heads/master.tar.gz}
 acme() { "$ACME_HOME/acme.sh" "$@"; }
+
+# 备用下载源：官方候选全失败后，再逐个试 mirrors.conf 里的备用地址。
+# 典型场景：国际线路访问 github.com 超时，但 gitee 镜像可达 —— 以前只在 --mirror cn
+# 时才会尝试 Gitee，用户选「国际」就直接卡死在证书这一步。
+# 用法：_https_try_urls <目标文件> <描述> <是否 tarball(1/0)> <url...>
+_https_try_urls() {
+    local dest=$1 desc=$2 is_tar=$3; shift 3
+    local u
+    for u in "$@"; do
+        [[ -n $u ]] || continue
+        log_warn "主下载源不可用，尝试备用源：$u"
+        if curl -fsSL --retry 2 --retry-delay 1 --connect-timeout 10 \
+                --max-time "${MIRROR_DOWNLOAD_TIMEOUT:-300}" -o "${dest}.part" "$u" 2>>"${WS_LOG:-/dev/null}"; then
+            if [[ $is_tar == 1 ]] && ! tar tzf "${dest}.part" >/dev/null 2>&1; then
+                log_warn "备用源返回的不是有效 tarball，跳过：$u"
+                rm -f "${dest}.part"
+                continue
+            fi
+            mv -f "${dest}.part" "$dest" || continue
+            MIRROR_USED_URL=$u
+            log_info "备用下载成功：$desc（来源 $u）"
+            return 0
+        fi
+        rm -f "${dest}.part"
+    done
+    return 1
+}
 
 https_install_acme() {
     local email=${1:-} tarball src="" d fallback_dir single
@@ -15,19 +48,21 @@ https_install_acme() {
     log_step '安装 acme.sh（下载到本地后执行，不使用 curl|sh 管道）'
     tarball="$SRC_CACHE_DIR/acme.sh.tar.gz"
     if [[ ! -f $tarball ]]; then
-        # --mirror cn 时优先 Gitee 镜像仓库，失败自动回落 ACME_TARBALL_URL（GitHub）
+        # 先走镜像/官方候选；仍失败则无条件尝试 mirrors.conf 的备用 Gitee 地址
         if ! mirror_download acme "$tarball" 'acme.sh 源码包'; then
-            if mirror_enabled; then
-                log_warn 'tarball 候选均不可用，尝试 Gitee 单文件版（不含 dnsapi 插件，DNS-01 需另行补装）'
+            # 先试备用 tarball（Gitee 镜像），与 --mirror 档位无关
+            if ! _https_try_urls "$tarball" 'acme.sh 源码包' 1 ${MIRROR_ACME_URLS:-}; then
+                # 单文件兜底（webroot / standalone 可用；DNS-01 需要完整 tarball 的 dnsapi）
+                log_warn 'tarball 全部不可用，尝试 Gitee 单文件版（不含 dnsapi 插件；DNS-01 泛域名需完整 tarball）'
                 fallback_dir="$SRC_CACHE_DIR/acme.sh-single"
                 mkdir -p "$fallback_dir/dnsapi" "$fallback_dir/deploy" "$fallback_dir/notify" 2>/dev/null
                 single="$fallback_dir/acme.sh"
-                if mirror_download acme_single "$single" 'acme.sh 单文件'; then
+                if _https_try_urls "$single" 'acme.sh 单文件' 0 ${MIRROR_ACME_SINGLE_URLS:-}; then
                     chmod +x "$single"
                     src=$fallback_dir
                 fi
+                [[ -n $src ]] || die "acme.sh 下载失败：未联网 / GitHub 与 Gitee 均不可达。可设置 ACME_TARBALL_URL 指向内网镜像，或手工把源码包放到 $tarball 后重跑"
             fi
-            [[ -n $src ]] || die "acme.sh 下载失败：可加 --mirror cn、设置 ACME_TARBALL_URL，或手工把源码包放到 $tarball"
         fi
     fi
 
@@ -37,6 +72,13 @@ https_install_acme() {
             [[ -d $d ]] && rm -rf -- "$d"
         done
         tar tzf "$tarball" >/dev/null 2>&1 || { rm -f "$tarball"; die 'acme.sh 源码包损坏，已删除缓存以便下次重新下载'; }
+        if [[ -n ${ACME_TARBALL_SHA256:-} ]]; then
+            printf '%s  %s\n' "$ACME_TARBALL_SHA256" "$tarball" | sha256sum -c - >>"$WS_LOG" 2>&1 \
+                || die 'acme.sh 源码包 SHA256 校验不通过（ACME_TARBALL_SHA256）'
+            log_info 'acme.sh 源码包 SHA256 校验通过'
+        else
+            log_warn 'ACME_TARBALL_SHA256 未配置：acme.sh 源码包仅做 tar 完整性校验（生产建议固定哈希）'
+        fi
         run tar -xzf "$tarball" -C "$SRC_CACHE_DIR"
         # Gitee 归档解压目录可能是 acme.sh 或 acme.sh-master，按「内含 acme.sh 文件」判定
         for d in "$SRC_CACHE_DIR"/acme.sh*; do
@@ -343,9 +385,15 @@ EOF
         run systemctl enable --now webstack-renew.timer
         log_info "已启用 systemd timer：$(systemctl list-timers webstack-renew.timer --no-pager 2>/dev/null | tail -n1)"
     else
+        # cron 不支持 systemd 的 OnCalendar 表达式：从 RENEW_CHECK_TIME 里取 HH:MM，
+        # 解析不到才回落 03:17（以前写死 03:17，用户改了配置也不生效）。
+        local rh=3 rmin=17
+        if [[ ${RENEW_CHECK_TIME:-} =~ ([0-9]{1,2}):([0-9]{2}) ]]; then
+            rh=$((10#${BASH_REMATCH[1]})); rmin=$((10#${BASH_REMATCH[2]}))
+        fi
         tmp=$(mktemp)
-        printf '# Managed by webstack.sh — DO NOT EDIT\n17 3 * * * root /bin/bash %s/renew-all.sh --config %s --quiet\n' \
-            "$WS_TOOLS_DIR" "$cfg" > "$tmp"
+        printf '# Managed by webstack.sh — DO NOT EDIT\n%d %d * * * root /bin/bash %s/renew-all.sh --config %s --quiet\n' \
+            "$rmin" "$rh" "$WS_TOOLS_DIR" "$cfg" > "$tmp"
         safe_install "$tmp" /etc/cron.d/webstack-renew 0644
         rm -f "$tmp"
         log_info '非 systemd 环境：已写入 /etc/cron.d/webstack-renew（每日 03:17）'

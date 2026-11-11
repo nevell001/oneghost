@@ -1,6 +1,6 @@
 # webstack
 
-类 oneinstack 的 Web 运行环境部署脚本。把 **Nginx + PHP-FPM + MySQL/MariaDB + 站点/虚拟主机 + HTTPS 证书与自动续期**，做成一套可单装、可组合、可重复执行的 Bash 工具。
+类 oneinstack 的 Web 运行环境部署脚本。把 **Nginx + PHP-FPM + MySQL/MariaDB + Node.js / JDK / Maven + 站点/虚拟主机 + HTTPS 证书与自动续期**，做成一套可单装、可组合、可重复执行、且每一步都说清楚在做什么的 Bash 工具。
 
 > 定位：面向全新或半全新的 Linux 服务器，用「配置文件 + 模板」描述目标状态。它不是配置管理平台，**不接管你已有的手工配置**。
 
@@ -9,6 +9,10 @@
 ## 特性
 
 - **自由组合**：`nginx` / `php` / `mariadb` / `mysql` 单独装或任意组合，也可 `--all` 一键装
+- **运行时一等公民**：Node.js / JDK / Maven 与 LNMP 同一套安装、清单、进度、状态、汇总与卸载；下载官方预编译包（Node.js 官方 / Adoptium Temurin / Apache Maven），装到 `/usr/local/<id>/<ver>` 并维护 `<id>/current` 软链与 `/etc/profile.d` 环境脚本；Maven 自动补齐 JDK；`--preset node|java|full` 一条命令切换组合
+- **组件注册表**：组件的版本键、清单名、安装函数、依赖与进度权重集中注册在 `lib/components.sh` / `lib/runtime.sh`；新增组件（或将来更多运行时）只注册描述符，安装清单、进度预算、状态与卸载自动适配
+- **配置工具**：`config show` 列出有效配置与来源（default / file / cli）、`config show --json` 机器可读、`config check` 校验语法/枚举/路径/权限、`config init` 生成 600 权限副本、`config get` / `config path`；`--set KEY=VALUE` 临时覆盖，不写回文件；`bash tools/webstack-completion.bash` 提供 Tab 补全
+- **透明**：`--trace` 把长命令输出实时镜像到终端（同时仍写日志）；安装结束列出「本次写入的每个文件」与备份位置；`--dry-run` 严格零系统写入（日志写临时文件）；`--version` 打印代码指纹与配置路径；配置加载了哪几个文件、用了哪些 `--set` 都打在启动横幅里
 - **版本可选**：Nginx 精确到补丁号（源码编译），PHP 与数据库按分支选（官方/第三方仓库）
 - **缓存与扩展**：opcache / apcu / redis / memcached，以及 11 项常用 PHP 扩展
 - **站点**：独立 PHP-FPM pool、fastcgi 片段、纯静态站点、HTTP→HTTPS 跳转、独立日志
@@ -26,12 +30,13 @@
 - **不覆盖用户配置**：托管标记 + 时间戳备份 + `nginx -t` / `php-fpm -t` 校验通过才 reload + 按阶段回滚
 - **可卸载**：`uninstall` 按组件 / 站点 / 证书分项卸载，只删带托管标记的内容，站点目录与数据库数据默认保留；系统目录有路径护栏，删前打包，支持 `--dry-run` 预演
 - **依赖分级治理**：必需 / 仅编译 Nginx 需要 / 可选三档，装不上时可选项只告警不中止；包名按发行版多候选回落（`pkgconfig → pkgconf-pkg-config`、`pcre2-devel → pcre-devel`），先整批再逐个降级；失败时把 **dnf/apt 的真实报错**回显到终端并给出下一步，而不是只丢一句「退出码 1」
-- **进度可见**：进度条按**实际工作量**推进 —— 阶段百分比只算已完成的阶段，阶段内再用下载字节、已装包数、已编译目标数继续推外层条，运行中封顶 99%，收尾才显示 100%；每一步标注上一步耗时；下载显示**真实字节 / 百分比 / 速度**（拿不到总大小时至少显示已下载量），装包显示「已装包数 / 总数 · 下载 x/y」，源码编译显示「已生成目标数 / 源文件数」，证书签发 / 长命令每秒刷新日志末行，结束打印总用时；重定向到文件时自动退化为普通行，`--no-progress` 可关闭
-- **可观测**：全量日志、`status` 只读视图、`--dry-run` 真正零写入的预演（不改系统源、不建目录、不触发下载 / 编译 / 签发）、`--debug`
+- **进度可见且自适应**：进度条按**实际工作量**推进 —— 阶段百分比只算已完成的阶段，阶段内再用下载字节、已装包数、已编译目标数继续推外层条，运行中封顶 99%，收尾才显示 100%；每一步标注上一步耗时并估算剩余；下载显示**真实字节 / 百分比 / 速度**（拿不到总大小时至少显示已下载量），装包显示「已装包数 / 总数 · 下载 x/y」，源码编译显示「已生成目标数 / 源文件数」，证书签发 / 长命令每秒刷新日志末行，结束打印总用时；**按终端宽度伸缩条宽、按 CJK 显示宽度截断标签、`NO_COLOR` / 非 UTF-8 时降级字形**，重定向到文件时自动退化为普通行，`--no-progress` 可关闭；vhost / https / renew / backup / db-passwd 等单动作也有心跳
+- **可观测**：全量日志、`status` 严格只读视图（不建任何运行目录；含运行时版本 / 路径、数据库实例归属）、`--dry-run` 真正零写入的预演（不改系统源、不建目录、不触发下载 / 编译 / 签发、缺失命令只告警）、`--debug`、`--trace`
+- **一键自检**：`bash tools/selfcheck.sh` 先 `bash -n` 全部脚本，再顺序跑全部离线测试并汇总；`--list` 列检查项、`--fast` 跳过长测试、`--stop-on-fail` 首个失败即停
 
 ## 版本基线
 
-版本于 **2026-11-10** 联网核对，集中定义在 [`config/versions.conf`](config/versions.conf)，可直接改或用 `--config` 指定副本。
+版本于 **2026-11-11** 联网核对：LNMP 版本在 [`config/versions.conf`](config/versions.conf)，运行时版本在 [`config/runtimes.conf`](config/runtimes.conf)；均可直接改或用 `--config` 指定副本。
 
 | 组件 | 默认 | 可选 | 说明 |
 |---|---|---|---|
@@ -39,6 +44,9 @@
 | PHP | **8.4** | 8.4 / 8.5 / 8.3 / 8.2 | 8.5、8.4 Active；8.2 于 2026-12-31 EOL，8.1 已 EOL |
 | MariaDB | **12.3** | 12.3 / 11.8 / 11.4 / 10.11 | 10.6 已于 2026-07 EOL |
 | MySQL | **8.4** | 8.4 / 9.7 | 8.0 已停止标准支持；9.7 仓库尚不普及 |
+| Node.js | **24** | 24 / 22 / 20 | 仅 LTS 主版本；实际补丁号在安装时联网解析（`latest-v24.x/SHASUMS256.txt`） |
+| JDK | **21** | 25 / 21 / 17 | Adoptium Temurin LTS；只下载预编译包，不本地编译 |
+| Maven | **3.9.11** | 3.9.11 / 3.9.10 / 3.9.9 | 需 JDK；`--with maven` 会自动补齐 |
 | PHP 缓存 | opcache,apcu,redis | + memcached | 仓库缺包时只告警跳过，不中断安装 |
 
 命令行与向导里的 PHP / MariaDB / MySQL 版本只按 `major.minor` 解析（写 `12.3.3` 等同 `12.3`，DEBUG 日志会留一行记录）；Nginx 必须写完整补丁号，源码按该版本编译。
@@ -61,29 +69,28 @@
 # 0) 上传整个目录到服务器（保持 *.sh 为 LF 行尾）
 scp -r webstack/ root@server:/opt/
 
-# 1) 语法自检 + 离线回归 —— 上生产前务必在目标机跑一次
+# 1) 一键自检：bash -n 全部脚本 + 顺序跑全部离线测试并汇总（不需要 root、不联网）
 cd /opt/webstack
-bash -n webstack.sh && for f in lib/*.sh tools/*.sh; do bash -n "$f"; done
-bash tests/test-deps-offline.sh        # 22 项断言，不需要 root、不联网
-bash tests/test-db-repo-offline.sh     # 42 项断言，MySQL/MariaDB 仓库选择 / 镜像改写 / 自愈 / apt 组件名与架构守卫 / 模板渲染
-bash tests/test-menu-flow-offline.sh   # 33 项断言，快速部署 / 推荐预设 / 快照撤销 / 版本号归一化
-bash tests/test-dry-run-offline.sh     # 23 项断言，预演不建目录、不改源、不误报、镜像探测按系统过滤
-bash tests/test-nginx-configure-fail-offline.sh  # 19 项断言，编译失败回显真实报错 + 链接探测
-bash tests/test-install-report-offline.sh        # 47 项断言，安装完成汇总 / 密码只进终端 / 失败场景不误导
-bash tests/test-preflight-db-offline.sh          # 59 项断言，阶段 0 组件现状：数据库类型 / 版本 / 运行状态 / 手装实例 / 清单处置动作
+bash tools/selfcheck.sh            # --list 看检查项；--fast 跳过最慢的几项；--stop-on-fail 首个失败即停
 
 # 2) 只读环境体检（无需 root；打印阶段 0 报告，零变更）
 bash webstack.sh preflight
+bash webstack.sh config check      # 配置文件语法 / 枚举 / 路径 / 权限校验
 
 # 3) 只读前提检查（权限 / OS / 依赖 / 端口）
 sudo bash webstack.sh check
 
-# 4) 预演，不落盘
+# 4) 预演，不落盘（日志写临时文件，不建 /var 下目录）
 sudo bash webstack.sh --dry-run install --all
+sudo bash webstack.sh --dry-run install --preset java    # 看看 Node/JDK/Maven 会装什么
 
 # 5) 实装：一键全套 + 建站 + HTTPS（国内机器加 --mirror cn）
 sudo bash webstack.sh --mirror cn install --all \
     --domain example.com --email you@example.com --https
+
+# 6) 只装运行时组合（不碰 LNMP）
+sudo bash webstack.sh install --preset java --jdk-version 21
+sudo bash webstack.sh install --with node --node-version 24
 ```
 
 若上传后出现 `bash: ^M: bad interpreter` 之类报错，说明行尾被改成了 CRLF，执行：
@@ -96,7 +103,7 @@ sed -i 's/\r$//' webstack.sh lib/*.sh tools/*.sh tests/*.sh
 
 ### 预演（`--dry-run`）的边界
 
-`--dry-run` 只打印「将会做什么」：不下载源码包、不建安装前缀 / 站点目录、不改系统软件源、不编译、不重启服务、不访问 CA。2026-11-10 修复了预演仍会创建备份目录、切换镜像源、把尚未下载的源码包误报成「源码包损坏」等问题；现在可以先用它完整走一遍向导与安装清单。
+`--dry-run` 只打印「将会做什么」：不下载源码包、不建安装前缀 / 站点目录、不改系统软件源、不编译、不重启服务、不访问 CA、**不创建日志 / 备份 / 状态目录**（预演日志写 `mktemp` 临时文件）。2026-11-10 修复了预演仍会创建备份目录、切换镜像源、把尚未下载的源码包误报成「源码包损坏」等问题；2026-11-11 又修掉了「预演在缺 `curl` / `make` 的最小机器上直接中止」和「预演仍创建 `/var/log/webstack`」；现在可以先用它完整走一遍向导与安装清单，包括 Node.js / JDK / Maven 的下载 / 解压 / 环境脚本计划。
 
 ## 常用命令
 
@@ -111,6 +118,22 @@ sudo bash webstack.sh
 
 # 只读环境体检（无需 root，零变更）
 bash webstack.sh preflight
+
+# 配置工具（无需 root）：看有效配置与来源 / 校验 / 机器可读 / 临时覆盖
+bash webstack.sh config show --sources
+bash webstack.sh config show --json
+bash webstack.sh config check
+bash webstack.sh config init /etc/webstack-conf
+sudo bash webstack.sh --set PHP_MEMORY_LIMIT=512M install --preset web
+
+# 运行时组合（预编译包，不本地编译）
+sudo bash webstack.sh install --preset java --jdk-version 21 --maven-version 3.9.11
+sudo bash webstack.sh install --with node --node-version 24
+sudo bash webstack.sh install --preset full
+
+# 透明模式：实时看长命令输出（同时仍写日志）；脚本指纹
+sudo bash webstack.sh --trace install --with nginx
+bash webstack.sh --version
 
 # 只装 Nginx，指定版本
 sudo bash webstack.sh install --with nginx --nginx-version 1.30.6
@@ -142,6 +165,7 @@ sudo bash webstack.sh backup
 # 卸载（先预演，再动手）
 sudo bash webstack.sh uninstall --with all --dry-run
 sudo bash webstack.sh uninstall --with site --domain old.example.com
+sudo bash webstack.sh uninstall --with runtime --dry-run     # 运行时（node/jdk/maven 任一或全部）
 ```
 
 ## 卸载
@@ -151,10 +175,11 @@ sudo bash webstack.sh uninstall --with site --domain old.example.com
 | 范围 | 会做什么 | 默认保留 |
 |---|---|---|
 | `nginx` | 停并禁用服务、删托管主配置 / systemd 单元 / 轮转规则 / acme 片段、删源码编译目录与 `--sbin-path` 安装的二进制（先打包），并清掉 `nginx-<ver>` 状态 | 无托管标记的配置、软件包提供的 nginx 二进制、`/var/log/nginx` |
-| `php` | 停 FPM、删托管 ini 与站点 pool、删脚本写的 PHP 源文件、按安装记录卸载软件包（apt 走 `purge`，连 `/etc/php` 配置一起清） | 发行版自带 `www.conf`、未记录来源的扩展包、无导入记录的公钥 |
-| `db`（含 `mysql`/`mariadb`） | 停服务、删脚本写的仓库文件、卸载服务端包（无安装记录时按 `mariadb-server` / `mysql-server` / `mysql-community-server` / `default-mysql-server` 中实际已安装的包探测） | **数据目录**（要 `--purge-data`）、`/root/.webstack_db_credentials` |
+| `php` | 删脚本托管的 ini / 站点 pool / 源文件；**只有本脚本安装过的版本**（有状态记录）才停 FPM 并 `purge` 软件包；本机自带 / 手工安装的 PHP 只删托管配置，不动服务和包 | 发行版自带 `www.conf`、未记录来源的扩展包、无导入记录的公钥、非托管 PHP 的服务与包 |
+| `db`（含 `mysql`/`mariadb`） | **只有本脚本安装过的实例**（状态记录 `db-<type>-<ver>`）才停服务、删脚本写的仓库文件、卸载服务端包；检测到本机既有实例（如手装 `/usr/local/mysql`）时整段跳过并在清单点名「不停止服务、不卸载软件包、不删除数据目录」 | **数据目录**（要 `--purge-data`）、`/root/.webstack_db_credentials`、非托管实例的服务与包 |
 | `site` / `--domain` | 删 vhost 与站点独立 pool；连带该站点的证书 | **站点根目录**（要 `--purge-sites`） |
 | `https` | 删证书目录、从 acme.sh 续期表摘除域名；证书全清后移除续期定时器 | acme.sh 本体（要 `--purge-acme`） |
+| `runtime`（或 `node` / `jdk` / `maven`） | 删 `/usr/local/<id>`（先打包）、`/etc/profile.d/webstack-<id>.sh`、指向该目录的 `/usr/local/bin` 软链与状态记录 | 源码下载缓存（默认保留，随 `webstack` 范围清理） |
 | `webstack` | 脚本自身的状态记录 | 日志与备份（要 `--purge-backup`） |
 
 安全约束（都有离线测试锁定）：
@@ -180,7 +205,7 @@ sudo bash webstack.sh uninstall --purge-all               # 一键清空（现�
 
 ## 交互式向导（不带参数运行）
 
-`sudo bash webstack.sh` 第一屏先选部署方式，再按固定阶段执行；**阶段 0 不过就不进入后面的配置或组件选择**，阶段 3 确认之前不安装组件、不修改配置、甚至不创建运行时目录：
+`sudo bash webstack.sh` 第一屏先选部署方式，再按固定阶段执行；**阶段 0 不过就不进入后面的配置或组件选择**，阶段 3 确认之前不安装组件、不修改配置、甚至不创建运行时目录（交互向导里「确认清单」的回车默认是**确认安装**；取消需显式输入 `n` / `q`）：
 
 | 首屏 | 内容 |
 |---|---|
@@ -191,14 +216,14 @@ sudo bash webstack.sh uninstall --purge-all               # 一键清空（现�
 |---|---|---|
 | 0 | 环境体检：自动采集并核对发行版、架构、当前用户身份与权限、内核、包管理器、init、目录写权限、磁盘、内存、80/443 端口、组件现状（Nginx 来源与版本、PHP-FPM 版本、数据库类型 / 版本 / 运行 / 自启）、系统时钟、必需命令 | 无需逐项确认；无提醒时「回车继续 / `q` 取消」，有提醒时 `[Y/n]`（回车默认继续，输入 `n` 才取消）；硬性不满足自动终止（退出码 3） |
 | 1 | 仅自定义安装进入：安装路径与全局配置 21 项，最后选「国内 / 国际」 | `1` 全部采用默认 / `2` 逐项确认；逐项模式回车=默认、输入新值=修改、`-`=置空、`b`=返回、`a`=采用剩余默认、`q`=取消 |
-| 2 | 可选组件清单：Nginx、PHP-FPM、MariaDB/MySQL、站点、HTTPS 一次性展示，按序号进入子对话框选择或修改；选完数据库的**类型 + 版本后紧接着问 root 密码策略**（自动生成 / 手动指定 / 沿用 `versions.conf`） | `1`–`6` 配置、`f` 套用推荐预设、`7` 解锁数据库、`u` 撤销上一步、`c` 清空、`d` 完成、`q` 取消 |
+| 2 | 可选组件清单：Nginx、PHP-FPM、MariaDB/MySQL、站点、HTTPS、**运行时（Node.js / JDK / Maven）** 一次性展示，按序号进入子对话框选择或修改；选完数据库的**类型 + 版本后紧接着问 root 密码策略**（自动生成 / 手动指定 / 沿用 `versions.conf`） | `1`–`8` 配置（`8` = 运行时子菜单）、`f` 套用推荐预设、`7` 解锁数据库、`u` 撤销上一步、`c` 清空、`d` 完成、`q` 取消 |
 | 3 | 安装清单复核：快速部署与自定义安装都要在这里确认 | `y` 确认 / `e` 返回阶段 2 修改 / `n`·`q` 零变更取消 |
 
-阶段 2 的默认动作随状态变化：**什么都没选时回车 = `f`（套用推荐预设），已有选择时回车 = `d`（完成）**，避免空清单直接进安装。`u` 不是「删掉上一次选的组件」，而是把组件、自动补齐标注和相关选项整体**恢复到那次修改之前**（快照式撤销，连续按也只能撤回一步）；要清空请用 `c`。快速部署生成清单后若想换组件，可在阶段 3 输入 `e` 回到阶段 2 调整；但路径仍是默认值，要改路径请重新运行并选自定义安装。
+阶段 2 的默认动作随状态变化：**什么都没选时回车 = `f`（套用推荐预设），已有选择时回车 = `d`（完成）**，避免空清单直接进安装。版本号在子对话框里**当场校验**（Nginx 必须完整补丁号，PHP / 数据库只取 `major.minor`），填错会立即提示允许清单并重问，不再等到阶段 3 才失败；root 密码连续 3 次不达标会**自动改用随机密码继续**，不会作废整轮向导。`u` 不是「删掉上一次选的组件」，而是把组件、自动补齐标注和相关选项整体**恢复到那次修改之前**（快照式撤销，连续按也只能撤回一步）；要清空请用 `c`。快速部署生成清单后若想换组件，可在阶段 3 输入 `e` 回到阶段 2 调整；但路径仍是默认值，要改路径请重新运行并选自定义安装。
 
 灰显在交互终端用 ANSI 灰色显示，非终端环境降级为 `[灰显·不可选]` 纯文本标记；它不只是显示效果 —— 输入被锁定的序号会被明确拒绝并提示先输入 `7` 清除数据库选择。阶段 3 清单里也会把未选的那种数据库画成灰色。
 
-依赖会在按 `d`（或快速部署收尾）时统一重算并自动补齐，清单里用 `→ 自动补齐` 标注：站点 / HTTPS 需要 Nginx、PHP 站点需要 PHP-FPM、启用 HTTPS 隐含创建站点。非交互 `-y` 采用默认组合 `nginx,php,mariadb`，不建站、不开证书、镜像档位默认 `off`。
+依赖会在按 `d`（或快速部署收尾）时统一重算并自动补齐，清单里用 `→ 自动补齐` 标注：站点 / HTTPS 需要 Nginx、PHP 站点需要 PHP-FPM、启用 HTTPS 隐含创建站点、**Maven 需要 JDK**（本机已有 JDK / `java` 时跳过）。依赖来自组件注册表（`COMP_DEPS`），不是写死的 if。非交互 `-y` 采用默认组合 `nginx,php,mariadb`，不建站、不开证书、镜像档位默认 `off`。
 
 > 各阶段的**检测项、默认值、确认方式、异常处理与精确提示文案**见 [`docs/startup-flow.md`](docs/startup-flow.md)。
 
@@ -216,7 +241,10 @@ sudo bash webstack.sh uninstall --purge-all               # 一键清空（现�
 | 校验 | `--db-root-password` / `DB_ROOT_PASSWORD` | 动系统之前校验：空值、少于 8 位、含换行/制表符直接报错；清单里只显示「手动指定（N 位）」，不回显明文 |
 | 依赖 | `--wildcard` → `--issue-mode dns` + `--dns-plugin` | 泛域名证书只能走 DNS-01，且需事先 `export` 对应 API 凭据 |
 | 依赖 | `--dns-plugin` → `--issue-mode dns` | 给了插件却不是 dns 模式会直接报错 |
-| 覆盖 | `--all` 与 `--with` | `--all` 覆盖 `--with` 的组件清单（给出告警） |
+| 覆盖 | `--all` / `--with` / `--preset` | 优先级 `--all` > `--with` > `--preset`；被覆盖的一方会给告警 |
+| 依赖 | `maven` → `jdk` | 命令行自动补齐（本机已有 `java` 时跳过）并在清单标注；向导里同样自动补齐 |
+| 冗余 | `--node-version` / `--jdk-version` / `--maven-version` 但没选对应组件 | 只告警，本次不生效 |
+| 覆盖 | `--set KEY=VALUE` | 优先级高于所有配置文件，仅本次运行生效、不写回；未知键 / 非法键名 / 含换行会告警并忽略 |
 | 冗余 | `--php-cache` / `--php-ext` / `--php-pool` 但没装 PHP | 只告警不阻断；向导里选 PHP 站点会自动补齐 PHP-FPM，命令行未装 PHP 的站点按纯静态创建 |
 | 冗余 | `--hsts` / `--no-www` / `--email` 等但没启用 HTTPS | 只告警，本次不生效 |
 
@@ -247,45 +275,111 @@ MySQL 的 yum 镜像还多一层**版本化探针**：镜像站普遍镜像了 `
 ## 目录结构
 
 ```
-webstack.sh                 主入口：参数解析、阶段 0 调度、动作分发、阶段 3 清单复核
+webstack.sh                 主入口：参数解析、阶段 0 调度、动作分发、阶段 3 清单复核、config 子命令入口
 config/
-  versions.conf             版本基线、路径、组件默认组合
+  versions.conf             版本基线、路径、组件默认组合、--preset 预设
+  runtimes.conf             运行时（Node.js / JDK / Maven）版本、下载源（含国内镜像候选）、安装前缀、校验开关
   mirrors.conf              国内镜像档位 / 供应商 / URL 候选
   notify.conf               续期失败告警（webhook / 邮件）
 docs/
-  startup-flow.md           启动阶段分阶段说明（检测项 / 默认值 / 确认方式 / 异常 / 文案）
+  startup-flow.md           启动阶段分阶段说明（检测项 / 默认值 / 确认方式 / 异常 / 文案 / 进度适配）
+  audit-2026-11-11.md       全项目审计报告（P0–P3 分级 + file:line + 复现 + 修复建议）
 lib/
   common.sh                 日志、取消出口、备份、模板渲染、幂等状态、按阶段回滚、依赖准备
+  progress.sh               进度引擎：终端宽度 / CJK 自适应、颜色与字形降级、真实工作量心跳、--trace 透明模式
+  components.sh             组件注册表：版本键 / 清单名 / 安装分发 / 依赖 / 进度权重
+  runtime.sh                Node.js / JDK / Maven：下载、校验、解压、current 软链、profile.d、探测、卸载项
+  config_cmd.sh             config 子命令：show（含 JSON / shell / 来源）/ check / init / get / path
   preflight.sh              阶段 0：基础信息采集 + 体检报告 + 前置条件判定
   wizard.sh                 阶段 1 配置确认、阶段 2 组件清单、取消/撤销/互斥交互
   mirror.sh                 镜像探活、候选回落、下载、系统源替换与恢复
   nginx.sh php.sh db.sh     三个组件的安装与调优
   vhost.sh                  虚拟主机 + 独立 PHP-FPM pool
   https.sh                  证书签发/部署/SSL vhost/续期定时任务
-  uninstall.sh              卸载：路径护栏、托管判定、计划生成、打包备份、按序执行
+  uninstall.sh              卸载：路径护栏、托管判定、计划生成、打包备份、按序执行（含运行时）
   notify.sh                 告警推送（12 小时节流）
 tools/
   renew-all.sh              每日续期任务（flock 防并发 + 双层失败判定）
   reset-db-password.sh      重置数据库 root 密码（等价于 webstack.sh db-passwd）
-tests/
-  test-deps-offline.sh      依赖层离线回归（桩模拟 RHEL，22 项断言，不需要 root；含逗号分隔组件清单）
-  test-db-repo-offline.sh   MySQL/MariaDB 仓库选择/自愈 + MariaDB 官方源镜像改写 + MySQL apt 组件名与 arm64 拦截 + nginx 出厂配置 + 模板渲染（42 项断言）
-  test-cfg-validate-offline.sh 阶段 1 路径校验：目录填进文件项 / 非 .conf / 交叉冲突 / 手误路径（20 项断言）
-  test-nginx-start-order-offline.sh  安装期顺序契约：nginx -t 失败不启动、端口被占不启动、失败必回滚（17 项断言）
-  test-uninstall-plan-offline.sh     卸载护栏：系统目录拒删、无标记不删、数据默认保留、清单去重、Nginx 二进制 / PHP purge / 数据库包探测 / --purge-all 收尾（52 项断言）
-  test-uninstall-cli-offline.sh      卸载入口全流程：未探测系统时包函数自愈 + --with all 的规划与 dry-run + --all / --purge-all 解析（31 项断言）
-  test-db-unit-offline.sh    数据库单元探测（按类型选 mysqld/mariadb，无单元不凭空兜底）+ 既有实例三类软失败不中止 + 安装前停止残留库进程 + 启动→就绪→设密码顺序 + 重入不轮换密码 + 手装实例的客户端目录 / my.cnf socket + 改密不重启运行中实例 + systemd 惰性探测 + 真实进度条（104 项断言）
-  test-db-root-password-offline.sh  root 密码：SQL 转义 / 策略优先级 / 三条改密策略 / 兜底护栏 / 回读验证 / 重置动作（改密前健康检查、交互重输）/ 密码不进日志（104 项断言）
-  test-db-password-policy-offline.sh  密码 vs 实例策略：逐条判定 / 生成器四类齐备 / 对齐三策略 / ERROR 1819 定向提示（34 项断言）
-  test-https-fail-offline.sh 证书失败不得生成 443 配置 + die 不被 $( ) 吞掉 + 进度条不超预算（23 项断言）
-  test-menu-flow-offline.sh  首屏快速部署 / 推荐预设 / 快照式撤销 / 站点根目录默认值 / PHP·数据库版本只取 major.minor（33 项断言）
-  test-dry-run-offline.sh    --dry-run 不建目录、不改系统源、不误报源码包损坏；--mirror-check 按系统过滤候选（23 项断言）
-  test-nginx-configure-fail-offline.sh  configure / make 失败时回显真实报错、autoconf.err 与常见原因；链接探测（19 项断言）
-  test-install-report-offline.sh      安装完成汇总：组件版本 / 配置与数据目录 / 站点证书 / root 账号 / 日志备份；密码只进终端不进日志；失败与未装场景不误导（47 项断言）
-  test-preflight-db-offline.sh        阶段 0 组件现状：数据库按「状态记录 → 包名 → 服务单元 → 服务端二进制 → 客户端」探测类型 / 版本 / 运行 / 自启，手装 MySQL 的版本与 datadir 也能识别，只有客户端不冒充服务端；清单处置动作区分新装 / 跳过沿用 / 已就绪 / 冲突（59 项断言）
-templates/                  14 个配置模板：nginx 主配置、systemd unit、日志轮转、HTTP/HTTPS vhost、
-                            SSL 参数、ACME 片段、FPM pool、PHP ini、DB 调优、续期 service
+  selfcheck.sh              一键自检：bash -n + 顺序跑全部离线测试 + 汇总（--list / --fast / --stop-on-fail）
+  webstack-completion.bash  bash Tab 补全（动作 / 全局选项 / config 子命令 / --with / preset）
+tests/                      离线测试（不需要 root、不联网），由 tools/selfcheck.sh 统一调度
+  test-progress-offline.sh  进度引擎：宽度 / CJK / 颜色降级 / 透明模式 / 既有输出契约（148 项断言）
+  test-runtime-offline.sh   组件注册表 + Node/JDK/Maven 端到端假安装 / 幂等 / 卸载项（174 项断言）
+  test-config-cmd-offline.sh config show/check/init/get/path + JSON / shell / 来源（129 项断言）
+  test-audit-hygiene-offline.sh 静态卫生回归：解释器守卫 / 危险模式 / 文档一致 / 测试有效性（24 项规则）
+  test-safety-guards-offline.sh  入口 / 危险路径护栏：缺值死循环 / --root / 卸载逃逸 / local.conf / status 只读（69 项断言）
+  test-deps-offline.sh、test-db-repo-offline.sh、test-db-unit-offline.sh …（其余 15 个既有脚本）
+templates/                  15 个配置模板：nginx 主配置、systemd unit、日志轮转、HTTP/HTTPS vhost、
+                            SSL 参数、ACME 片段、FPM pool、PHP ini、DB 调优、续期 service、profile.d
 ```
+
+## 运行时组件（Node.js / JDK / Maven）
+
+运行时与 LNMP 走同一套「清单 → 确认 → 进度 → 汇总 → 卸载」流程，可单选、可组合、可 `--preset`：
+
+```bash
+sudo bash webstack.sh install --with node --node-version 24
+sudo bash webstack.sh install --with jdk,maven --jdk-version 21
+sudo bash webstack.sh install --preset java            # nginx,jdk,maven,mariadb
+sudo bash webstack.sh install --preset full            # LNMP + 三种运行时
+bash webstack.sh status                                # 版本 / 安装位置
+sudo bash webstack.sh uninstall --with runtime --dry-run
+```
+
+| 项目 | 说明 |
+|---|---|
+| 下载源 | Node.js 官方 + npmmirror；Adoptium Temurin；Apache 归档 + 清华镜像。候选顺序与 URL 模板在 [`config/runtimes.conf`](config/runtimes.conf)；运行时自带候选逐个回落，`--mirror cn` 主要影响系统源与 LNMP 仓库 |
+| 安装布局 | `${RUNTIME_PREFIX}/<id>/<ver>`（默认 `/usr/local/node/24.11.0`），`<id>/current` 软链指向当前版本；`RUNTIME_LINK_BIN=yes` 时在 `/usr/local/bin` 维护 `node` / `npm` / `npx` / `mvn` 软链 |
+| 环境脚本 | `${RUNTIME_PROFILE_DIR}/webstack-<id>.sh`（默认 `/etc/profile.d`）：Node 前置 `PATH`，JDK 设 `JAVA_HOME` + `PATH`，Maven 设 `MAVEN_HOME` + `PATH`；**重新登录后生效** |
+| 校验 | Node 校验 `SHASUMS256.txt`、Maven 校验 `.sha512`；清单拉不到只告警，**哈希不符直接中止**。JDK（Adoptium）暂不做哈希校验（见已知限制） |
+| 幂等 | 同版本已装则跳过下载；升级只替换目标版本目录与 `current`；失败清理临时目录，不留半个版本 |
+| 依赖 | Maven 自动补齐 JDK；Node / JDK / Maven 都是预编译包，不需要 `make` / `gcc` / C 库 |
+| 卸载 | `uninstall --with runtime`（或 `node` / `jdk` / `maven`）：删安装目录（先打包）、profile.d 脚本、指向该目录的 bin 软链与状态记录 |
+
+## 配置工具（config / --set / Tab 补全）
+
+「配置在哪、当前生效值是什么、从哪来的」不用再翻文件：
+
+```bash
+bash webstack.sh config show --sources     # 分组表格：有效值 + 来源（default / file:<路径> / cli）
+bash webstack.sh config show --json        # 机器可读，适合审计 / 提交 CMDB
+bash webstack.sh config show --shell       # 输出可 source 的 KEY='value'
+bash webstack.sh config check              # 语法 / 只允许变量赋值 / 枚举 / 路径 / notify.conf 权限
+bash webstack.sh config init /etc/webstack-conf   # 复制一份 600 权限的本地配置
+bash webstack.sh config get NGINX_VERSION_DEFAULT
+bash webstack.sh config path               # 配置加载顺序
+sudo bash webstack.sh --set PHP_MEMORY_LIMIT=512M --set RUN_USER=nginx install --preset web
+source tools/webstack-completion.bash      # Tab 补全（或放进 /etc/bash_completion.d/）
+```
+
+- `--set` 只允许覆盖**已定义**的配置键（拼错会告警而不是静默无效），仅本次生效、不写回文件；
+- 启动横幅会列出本次实际加载的配置文件与生效的 `--set` 项；
+- `config check` 不需要 root，也不写任何文件，适合放进 CI 或部署前检查。
+
+## 透明与进度
+
+- **每一步看得见**：启动横幅带代码指纹（git 短哈希 + 未提交标记）与配置文件列表；阶段级进度 + 命令级心跳；
+  每步标注上一步耗时并估算剩余；安装结束汇总列出本次写入的每个文件与备份位置。
+- **进度条自适应**：按终端宽度伸缩条宽、按显示宽度（CJK 算 2 列）截断标签、`NO_COLOR` / 非 UTF-8 时
+  不出 ANSI / 降级为 ASCII 条；重定向到文件或 `--no-progress` 时退化为普通行，日志里没有 `\r` 与转义。
+- **`--trace`**：把长命令的 stdout / stderr 实时镜像到终端（不丢行），同时完整写入日志；失败仍回显末尾若干行。
+- **`--dry-run` 零系统写入**：不建日志 / 备份 / 状态目录（日志写临时文件），缺失命令只告警。
+- **失败不猜**：命令失败时回显真实输出末尾、`nginx -t` 逐行、端口占用者 PID / 进程名、数据库临时密码位置与手工修复命令；
+  数据库密码只显示在终端、不进日志，命令行传密码改用 `MYSQL_PWD`（`ps` 不可见）。
+
+## 一键自检
+
+```bash
+bash tools/selfcheck.sh               # bash -n 全部脚本 + 顺序跑全部离线测试 + 汇总
+bash tools/selfcheck.sh --list        # 只列检查项
+bash tools/selfcheck.sh --fast        # 跳过最慢的几项（会说明跳过项）
+bash tools/selfcheck.sh --stop-on-fail
+```
+
+自检不联网、不需要 root、不写系统目录，适合在目标机首次部署前、升级后或 CI 里跑一遍。
+另外 `tests/test-audit-hygiene-offline.sh` 把「以后别再犯」的规则固化成了静态检查（`set -e`、
+`curl | sh`、密码进命令行 / 日志、`rm -rf` 危险展开、bash 4.3+ 特性、README 与目录结构一致等）。
 
 ## 安全约定（重复执行时）
 
@@ -295,10 +389,17 @@ templates/                  14 个配置模板：nginx 主配置、systemd unit�
 - `nginx -t` / `php-fpm -t` 失败时 `rollback_since` 只回滚**本阶段**写入，不误伤前面已装好的组件
 - 日志全部走 stderr，stdout 只留给函数返回值，避免命令替换被日志文本污染
 - 所有配置写入前备份到 `${BACKUP_ROOT}/<时间戳>/`，并生成变更清单
+- 数据库 root 密码通过 `MYSQL_PWD` 环境变量传给客户端，**不拼进命令行**（`ps` 不可见）；失败路径的手工 `ALTER USER` 命令只打印到终端，不写日志
+- 卸载打包的 `uninstall-*.tar.gz` 用 `umask 077` 生成并 `chmod 600`（里面可能含 TLS 私钥、acme 账户密钥、数据库凭据）；凭据文件与私钥始终 600
+- 删除文件 / 目录前统一过 `un_path_guard`；`--domain` 拒绝 `../` 等路径逃逸；站点根目录拒绝 `/etc`、`/usr`、`/var/lib` 等系统目录
+- 卸载按**归属**执行：没有本脚本状态记录的数据库 / PHP 只删托管配置，绝不停服务、卸软件包或删数据；`--purge-data` 也只对本脚本装过的数据目录生效
+- `status` / `check` 是严格只读：不创建日志 / 备份 / 状态目录（日志写临时文件），`auto` 镜像档位也不做联网探测/写缓存
+- `--dry-run` 严格零系统写入：不建日志 / 备份 / 状态 / 源码缓存目录，日志写 `mktemp` 临时文件；镜像档位也不落盘
+- 下载后以 root 执行的组件（Nginx 源码、mariadb_repo_setup、acme.sh）支持 SHA256 固定并在校验失败时中止；未配置哈希会明确告警（可追溯性优先于静默）
 
 ## HTTPS 与续期
 
-使用 acme.sh（下载到本地后执行，不使用 `curl | sh`，安装时 `--nocron` 禁用其自带定时任务）。续期统一由 `tools/renew-all.sh` 承担：**systemd timer 优先、cron 兜底**。
+使用 acme.sh（下载到本地后执行，不使用 `curl | sh`，安装时 `--nocron` 禁用其自带定时任务）。下载源先走 `config/mirrors.conf` 的候选与官方 GitHub；**官方不可达时会自动再试备用 Gitee 镜像（与 `--mirror` 档位无关）**，最后退回单文件版（DNS-01 需完整 tarball）。续期统一由 `tools/renew-all.sh` 承担：**systemd timer 优先、cron 兜底**。
 
 失败判定为两层：`acme.sh --renew` 退出码 **和** 续期后证书剩余天数是否仍低于 30 天——能抓到「返回 0 但证书没换上」的假成功。告警支持企微/钉钉/飞书/Slack webhook 与邮件，带 12 小时节流防刷屏。
 
@@ -307,19 +408,30 @@ templates/                  14 个配置模板：nginx 主配置、systemd unit�
 复制配置文件再改，不要直接改仓库内的默认值（避免升级时被覆盖）：
 
 ```bash
+# 一条命令生成 600 权限的本地配置副本（versions / runtimes / mirrors / notify）
+bash webstack.sh config init /etc/webstack-conf
+sudo bash webstack.sh --config /etc/webstack-conf/versions.conf install --all
+
+# 也可以手工复制（仓库默认值升级时不会被覆盖）
 cp config/versions.conf config/versions.local.conf
-cp config/mirrors.conf  config/mirrors.local.conf
-cp config/notify.conf   config/notify.local.conf
+cp config/runtimes.conf config/runtimes.local.conf
 sudo bash webstack.sh --config /path/to/versions.local.conf install --all
+
+# 临时覆盖，不落盘（优先级最高）
+sudo bash webstack.sh --set NGINX_MAKE_JOBS=2 --set PHP_MEMORY_LIMIT=512M install --preset web
+
+# 改完先校验：语法 / 枚举 / 路径 / 权限
+bash webstack.sh config check /etc/webstack-conf/versions.conf
+bash webstack.sh config show --sources
 ```
 
-`--config` 指定副本时，会优先读取**该副本所在目录**的 `mirrors.conf` / `notify.conf`。配置文件只允许变量赋值与注释，不要写命令。
+`--config` 指定副本时，会优先读取**该副本所在目录**的 `runtimes.conf` / `mirrors.conf` / `notify.conf`。配置文件只允许变量赋值与注释，不要写命令；`config check` 会拦下非法行、非法枚举与相对路径。
 
 > ⚠️ `notify.conf` 里的 webhook 地址属于凭据，**不要提交到公开仓库**；`.gitignore` 已排除 `*.local.conf`。
 
 ## 依赖与软件源排错
 
-清单确认后，脚本才会安装编译依赖。依赖分三档：**必需**（`curl tar gzip make gcc` + C 库头文件）、**仅编译 Nginx 需要**（`pcre2-devel zlib-devel openssl-devel` / `libpcre2-dev zlib1g-dev libssl-dev`）、**可选**（`socat cronie gnupg2 wget pkgconf-pkg-config openssl`）。可选项装不上只告警，不会中止。
+清单确认后，脚本才会安装编译依赖。依赖分三档：**必需**（`curl ca-certificates tar gzip`）、**仅编译 Nginx 需要**（`make gcc` + C 库头文件 + `pcre2-devel zlib-devel openssl-devel` / `libpcre2-dev zlib1g-dev libssl-dev`）、**可选**（`socat cronie gnupg2 wget pkgconf-pkg-config openssl xz`）。只装 PHP / 数据库 / Node.js / JDK / Maven 时不会要求 `make` / `gcc`：运行时是官方预编译包，PHP/DB 走仓库包，装一个用不到的编译器只会浪费空间。可选项装不上只告警，不会中止。
 
 编译类依赖不再只看「头文件在不在」：装完会用 `cc` **真编译链接**一个小程序（`-lpcre2-8` / `-lz` / `-lssl -lcrypto`），和 `./configure` 的判定口径一致。dev 包不完整、装错架构、`.so` 缺失都会在这里提前拦住并给出 `--reinstall` 命令，而不是等到编译阶段才失败。
 
@@ -369,11 +481,15 @@ sudo systemctl daemon-reload
 
 | 级别 | 项 |
 |---|---|
-| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-10 又在开发机用 bash 5.3 跑通**全量 `bash -n`**（主入口 + 全部 12 个 lib/tools 脚本）、`--help` / `--list-versions` / `preflight` 实跑；随后在 Debian 13 / bash 5.2 容器（`--network none`）中跑通全部 15 个离线测试脚本（共 630 项断言），并实际走通「快速部署 / 自定义安装 / `--dry-run install --all`」三条向导路径。**但完整安装流程（编译 Nginx / 装包 / 签发证书）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
+| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-11 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通 **39 个文件全量 `bash -n`、20 个离线测试脚本、1192 项断言**（`bash tools/selfcheck.sh` 约 9s），并走通 `--version` / `--list-versions` / `--help` / `config show|check|get` / `--set` / `--dry-run --preset java` / `uninstall --with runtime --dry-run`。**但完整安装流程（编译 Nginx / 装包 / 签发证书 / 真实下载运行时）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
+| **Mid** | Node.js / JDK / Maven 仅适配 Linux x64 / aarch64（Node arm64、JDK aarch64、Maven x64 占位）；无 musl / Alpine、armv7 / 32 位适配，不支持的架构会明确报错。运行时下载走 `config/runtimes.conf` 的候选，不参与 `--mirror` 的系统源改写。 |
+| **Mid** | JDK（Adoptium）暂不做 SHA256 校验（API 302 到 GitHub Release，没有稳定的同名清单）；Node 校验 `SHASUMS256.txt`、Maven 校验 `.sha512`，清单拉不到只告警、哈希不符中止。生产内网建议把官方包放到内网镜像并配置固定版本。 |
 | **Mid** | sury / ondrej / remi / repo.mysql.com 的 URL 与包名随发行版变化；脚本逐包探测，缺包告警跳过。MySQL 9.7 仓库在部分发行版尚未提供，建议用 8.4。 |
 | **Mid** | acme.sh tarball 默认拉 GitHub，国内不通时开 `--mirror cn`（Gitee 镜像）或设置 `ACME_TARBALL_URL`；首次签发前确认 DNS 已指向本机、80 端口未被占用。 |
+| **Low** | 运行时升级只替换目标版本目录与 `current` 软链，旧版本目录不自动清理（需要时手工删）；`/etc/profile.d` 环境脚本要**重新登录**（或 `source`）才生效。 |
 | **Low** | `--force` 会覆盖无托管标记的用户配置（仍先备份）；`http2 on;` 要求 Nginx ≥ 1.25.1，清单内版本均满足。 |
 | **Low** | Ubuntu 的 launchpad PPA 无可靠国内镜像，启用 `cn` 时改用 sury；Gitee 单文件兜底不含 `dnsapi` 插件，DNS-01 泛域名签发需完整 tarball。 |
+| **Low** | `config check` 的「只允许变量赋值」按行首模式判定；枚举 / 路径校验以 source 后的有效值为准。`config show` 只展示内置的 37 个已知键，其它变量用 `config get KEY` 取。 |
 
 ## 许可证
 

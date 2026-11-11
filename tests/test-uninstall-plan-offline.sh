@@ -247,9 +247,26 @@ reset_plan
 un_plan_php
 [[ $(item_kind "$UN_APT_SOURCES_D/webstack-php.list") == file ]] \
     && ok '托管 PHP 源文件进入删除清单' || bad 'PHP 源文件没进清单'
+# 无本脚本安装记录的 PHP（用户自己 apt 装的）：只删托管配置，不 stop / 不 purge
+has_item unit && bad '非托管 PHP 仍计划停止服务' || ok '非托管 PHP 不停服务'
 [[ $(item_kind 'php8.4-cli php8.4-fpm php8.4-common php8.4-mysql') == purge ]] \
-    && ok 'PHP 包按 purge 处理（连 /etc/php 一起清）' || bad 'PHP 包没有走 purge'
-kept '没有安装记录' && ok '无安装记录时提示扩展需人工核对' || bad '缺少扩展核对提示'
+    && bad '非托管 PHP 仍计划卸载软件包' || ok '非托管 PHP 不卸载软件包'
+kept '没有本脚本安装记录' && ok '明确说明非托管 PHP 不卸包' || bad '缺少非托管 PHP 说明'
+# 本脚本装过的 PHP（有状态记录）才走 purge
+printf '8.4\n' > "$STATE_DIR/state/php-8.4"
+printf 'php8.4-cli php8.4-fpm\n' > "$STATE_DIR/state/php-8.4-pkgs"
+reset_plan
+un_plan_php
+[[ $(item_kind 'php8.4-cli php8.4-fpm') == purge ]] \
+    && ok '托管 PHP 按记录的包清单 purge' || bad '托管 PHP 没有走 purge'
+has_item 'php8.4-fpm' && ok '托管 PHP 停止服务' || bad '托管 PHP 没停服务'
+# 历史状态文件里的逗号分隔（旧版 IFS 泄漏写出来的）也要能正确拆包
+printf 'php8.4-cli,php8.4-fpm,php8.4-gd\n' > "$STATE_DIR/state/php-8.4-pkgs"
+reset_plan
+un_plan_php
+[[ $(item_kind 'php8.4-cli php8.4-fpm php8.4-gd') == purge ]] \
+    && ok '旧状态里的逗号包清单被归一化' || bad '逗号包清单没有被拆分'
+rm -f "$STATE_DIR/state/php-8.4" "$STATE_DIR/state/php-8.4-pkgs"
 : > "$UN_PHP_KEYRING"
 printf '8.4\n' > "$STATE_DIR/state/php-sury-keyring"
 reset_plan
@@ -270,16 +287,26 @@ has_item "$STATE_DIR" && ok '脚本状态目录进入删除清单' || bad '状�
 has_item "$SRC_CACHE_DIR" && ok '源码缓存进入删除清单' || bad '源码缓存没进清单'
 UN_PURGE_ALL=0; UN_PURGE_BACKUP=0; UN_PURGE_ACME=0
 
-echo '== 13) 数据库：没有安装记录时按已安装包探测 =='
+echo '== 13) 数据库：非托管实例不停止 / 不卸包；托管实例才处理 =='
 db_installed()   { return 0; }
 db_detect_unit() { printf 'mysqld'; }
 pkg_installed()  { [[ $1 == mysql-server ]]; }
 UN_KEEP_PKGS=0
 reset_plan
 un_plan_db
-[[ $(item_kind mysql-server) == pkg ]] && ok '探测到实际安装的 mysql-server' \
+has_item unit && bad '非托管数据库仍计划停止服务' || ok '非托管数据库不停服务'
+[[ $(item_kind mysql-server) == pkg ]] && bad '非托管数据库仍计划卸载软件包' \
+    || ok '非托管数据库不卸载软件包'
+kept '不停止服务、不卸载软件包、不删除数据目录' && ok '明确说明非托管数据库整段跳过' || bad '缺少非托管数据库说明'
+# 本脚本装过（状态记录存在）才允许停服务 / 卸包
+printf '8.4\n' > "$STATE_DIR/state/db-mysql-8.4"
+printf 'mysql-server\n' > "$STATE_DIR/state/db-mysql-8.4-pkg"
+reset_plan
+un_plan_db
+[[ $(item_kind mysql-server) == pkg ]] && ok '托管数据库按记录卸载软件包' \
     || bad "清单里没有 mysql-server：$(printf '%s ' "${UN_ITEMS[@]-}")"
-has_item mysql-community-server && bad '仍按猜测的包名登记' || ok '不再盲猜 mysql-community-server'
+[[ $(item_kind mysqld) == unit ]] && ok '托管数据库停止服务' || bad '托管数据库没停服务'
+rm -f "$STATE_DIR/state/db-mysql-8.4" "$STATE_DIR/state/db-mysql-8.4-pkg"
 pkg_installed()  { return 1; }
 
 echo
