@@ -146,6 +146,11 @@ redis_ping_check() {
 redis_install() {
     progress_step "组件：Redis（发行版仓库）"
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        if declare -F mirror_enabled >/dev/null 2>&1 && mirror_enabled && is_true "${MIRROR_OS_REPOS:-yes}"; then
+            log_info "[dry-run] 国内网络：Redis 将从已切换的国内系统软件源安装"
+        else
+            log_info "[dry-run] Redis 将从发行版官方软件源安装"
+        fi
         log_info "[dry-run] 将从发行版仓库安装 Redis（版本自动），启动服务并设为开机自启"
         log_info "[dry-run] 不改写 /etc/redis/redis.conf；报表展示发行版默认 port/bind/dir"
         return 0
@@ -156,6 +161,17 @@ redis_install() {
         adopted=1
         log_warn '检测到本机已有 Redis：跳过装包，只确保服务运行；不改发行版配置，也不接管为脚本托管'
     else
+        # Redis 走发行版仓库：国内网络时 apt 源应已被 mirror_setup_os_repos 换成国内镜像，
+        # 这里只做透明提示，不再额外引入 Redis 自建源。
+        if declare -F mirror_enabled >/dev/null 2>&1 && mirror_enabled; then
+            if is_true "${MIRROR_OS_REPOS:-yes}"; then
+                log_info "国内网络：Redis 将从已切换的国内系统软件源安装"
+            else
+                log_warn "国内网络但 MIRROR_OS_REPOS=no：系统源仍是官方，Redis 下载可能较慢"
+            fi
+        else
+            log_info "国际网络：Redis 从发行版官方软件源安装"
+        fi
         [[ ${PKG_MGR:-} == apt ]] && apt_update_once
         local c
         for c in $(redis_pkg_candidates); do

@@ -31,15 +31,18 @@ fi
 : "${RUNTIME_BIN_LINKS_JDK:=}"
 : "${RUNTIME_BIN_LINKS_MAVEN:=mvn}"
 
-: "${NODE_VERSION_CHOICES:=24 22 20}"
+: "${NODE_VERSION_CHOICES:=26 24 22}"
 : "${NODE_VERSION_DEFAULT:=24}"
-: "${NODE_DOWNLOAD_BASES:=https://nodejs.org/dist https://npmmirror.com/mirrors/node}"
+: "${NODE_DOWNLOAD_BASES:=https://nodejs.org/dist}"
+: "${NODE_MIRROR_BASES:=https://npmmirror.com/mirrors/node https://repo.huaweicloud.com/nodejs https://mirrors.tuna.tsinghua.edu.cn/nodejs-release}"
 : "${NODE_URL_TEMPLATE:=v%VER%/node-v%VER%-linux-%ARCH%.tar.gz}"
 : "${NODE_VERIFY_CHECKSUM:=yes}"
 
 : "${JDK_VERSION_CHOICES:=25 21 17}"
 : "${JDK_VERSION_DEFAULT:=21}"
 : "${JDK_DOWNLOAD_BASES:=https://api.adoptium.net/v3/binary}"
+: "${JDK_MIRROR_BASES:=https://mirrors.tuna.tsinghua.edu.cn/Adoptium}"
+: "${JDK_MIRROR_URL_TEMPLATE:=%VER%/jdk/%ARCH%/linux/%FILE%}"
 : "${JDK_URL_TEMPLATE:=latest/%VER%/ga/linux/%ARCH%/jdk/hotspot/normal/eclipse}"
 : "${JDK_VERIFY_CHECKSUM:=no}"
 : "${JDK_ASSETS_BASE:=https://api.adoptium.net/v3/assets}"
@@ -47,7 +50,8 @@ fi
 
 : "${MAVEN_VERSION_CHOICES:=3.9.16 3.9.11 3.9.10 3.9.9}"
 : "${MAVEN_VERSION_DEFAULT:=3.9.16}"
-: "${MAVEN_DOWNLOAD_BASES:=https://archive.apache.org/dist https://mirrors.tuna.tsinghua.edu.cn/apache}"
+: "${MAVEN_DOWNLOAD_BASES:=https://archive.apache.org/dist}"
+: "${MAVEN_MIRROR_BASES:=https://mirrors.tuna.tsinghua.edu.cn/apache https://repo.huaweicloud.com/apache https://mirrors.aliyun.com/apache}"
 : "${MAVEN_URL_TEMPLATE:=maven-3/%VER%/binaries/apache-maven-%VER%-bin.tar.gz}"
 : "${MAVEN_VERIFY_CHECKSUM:=yes}"
 
@@ -129,7 +133,7 @@ _rt_machine() {
 # ---------------------------------------------------------------------------
 # 版本解析
 # ---------------------------------------------------------------------------
-# Node 的版本清单用的是主版本号（24 / 22 / 20），但 nodejs.org/dist 下只有
+# Node 的版本清单用的是 LTS 主版本号（26 / 24 / 22），但 nodejs.org/dist 下只有
 # v24.x.y 目录，没有 v24。安装前需要把主版本解析成当前最新补丁版本。
 # 其它运行时（Adoptium latest/<主要版本>/…、Maven 完整版本）不需要解析。
 _rt_normalize_version() {
@@ -157,7 +161,7 @@ _rt_resolve_version() {
             fetched=1
             break
         fi
-    done < <(_rt_bases node)
+    done < <(_rt_bases_resolve node)
     if (( fetched )); then
         full=$(awk -v arch="$arch" '
             { f = $2; sub(/^\*/, "", f)
@@ -305,20 +309,123 @@ rt_arch() {
     return 0
 }
 
-# 候选下载源，每行一个
+# 是否优先使用国内镜像：--mirror cn / 向导选「国内」后 mirror_init 会把
+# MIRROR_PROFILE 定为 cn；auto 未解析时也按优先处理（失败自动回落官方）。
+_rt_mirror_preferred() {
+    if declare -F mirror_enabled >/dev/null 2>&1; then
+        mirror_enabled && return 0
+    fi
+    case ${MIRROR_PROFILE:-off} in
+        cn|china|on|yes|custom) return 0 ;;
+    esac
+    return 1
+}
+
+# 下载候选源：镜像优先则 CN 在前，否则官方在前；两段都保留，失败自动回落。
 _rt_bases() {
-    local id=${1:-} list=''
-    local IFS=$' \t\n'
-    local b
+    local id=${1:-} primary='' mirror=''
     case $id in
-        node)  list=${NODE_DOWNLOAD_BASES:-} ;;
-        jdk)   list=${JDK_DOWNLOAD_BASES:-} ;;
-        maven) list=${MAVEN_DOWNLOAD_BASES:-} ;;
+        node)  primary=${NODE_DOWNLOAD_BASES:-};  mirror=${NODE_MIRROR_BASES:-} ;;
+        jdk)   primary=${JDK_DOWNLOAD_BASES:-};   mirror=${JDK_MIRROR_BASES:-} ;;
+        maven) primary=${MAVEN_DOWNLOAD_BASES:-}; mirror=${MAVEN_MIRROR_BASES:-} ;;
         *)     return 1 ;;
     esac
-    for b in $list; do
-        [[ -n $b ]] && printf '%s\n' "$b"
+    local first=$primary second=''
+    if _rt_mirror_preferred; then first=$mirror; second=$primary; fi
+    local b seen=' '
+    for b in $first $second; do
+        [[ -n $b ]] || continue
+        case $seen in *" $b "*) continue ;; esac
+        seen+="$b "
+        printf '%s\n' "$b"
     done
+    return 0
+}
+
+# 版本解析顺序：官方在前（能拿到最新补丁号），官方不可达再回落镜像。
+_rt_bases_resolve() {
+    local id=${1:-} primary='' mirror=''
+    case $id in
+        node)  primary=${NODE_DOWNLOAD_BASES:-};  mirror=${NODE_MIRROR_BASES:-} ;;
+        jdk)   primary=${JDK_DOWNLOAD_BASES:-};   mirror=${JDK_MIRROR_BASES:-} ;;
+        maven) primary=${MAVEN_DOWNLOAD_BASES:-}; mirror=${MAVEN_MIRROR_BASES:-} ;;
+        *)     return 1 ;;
+    esac
+    local first=$primary second=''
+    if _rt_mirror_preferred; then second=$mirror; fi
+    local b seen=' '
+    for b in $first $second; do
+        [[ -n $b ]] || continue
+        case $seen in *" $b "*) continue ;; esac
+        seen+="$b "
+        printf '%s\n' "$b"
+    done
+    return 0
+}
+
+# Adoptium 资产文件名（如 OpenJDK21U-jdk_aarch64_linux_hotspot_21.0.13_9.tar.gz）。
+# 国内镜像按「文件名」组织，必须先从官方 API 解析出来。
+_rt_jdk_asset_name() {
+    local ver=${1:-} arch=${2:-} tmp='' url='' name=''
+    [[ -n $ver && -n $arch ]] || return 1
+    tmp=$(mktemp "${TMPDIR:-/tmp}/webstack-jdk-asset.XXXXXX" 2>/dev/null) || return 1
+    url="${JDK_ASSETS_BASE%/}/latest/${ver}/hotspot?architecture=${arch}&image_type=jdk&os=linux"
+    if _rt_fetch_text "$url" "$tmp"; then
+        name=$(grep -oE 'OpenJDK[^"]*\.tar\.gz' "$tmp" 2>/dev/null | head -n1 || true)
+    fi
+    rm -f -- "$tmp" 2>/dev/null || true
+    # API 不可达时（例如只开放了镜像站），直接读国内镜像的目录列表挑最新文件。
+    if [[ -z $name ]]; then
+        local base
+        for base in ${JDK_MIRROR_BASES:-}; do
+            [[ -n $base ]] || continue
+            tmp=$(mktemp "${TMPDIR:-/tmp}/webstack-jdk-list.XXXXXX" 2>/dev/null) || continue
+            if _rt_fetch_text "${base%/}/${ver}/jdk/${arch}/linux/" "$tmp"; then
+                name=$(grep -oE 'OpenJDK[^"<>]*\.tar\.gz' "$tmp" 2>/dev/null | sort -V | tail -n1 || true)
+            fi
+            rm -f -- "$tmp" 2>/dev/null || true
+            [[ -n $name ]] && break
+        done
+    fi
+    [[ -n $name ]] || return 1
+    printf '%s' "$name"
+}
+
+# 候选下载 URL：镜像启用时优先国内镜像；JDK 需要先解出资产文件名。
+# 最后一个参数 no_network=1 时不发网络请求（dry-run），JDK 只给官方 URL。
+_rt_urls_for() {
+    local id=${1:-} ver=${2:-} no_network=${3:-0}
+    local base url name='' arch=''
+    local mirror_pref=0
+    _rt_mirror_preferred && mirror_pref=1
+    case $id in
+        jdk)
+            arch=$(rt_arch jdk) || arch=''
+            if (( mirror_pref )) && [[ $no_network != 1 ]] && [[ -n $arch ]]; then
+                name=$(_rt_jdk_asset_name "$ver" "$arch") || name=''
+                if [[ -n $name ]]; then
+                    for base in ${JDK_MIRROR_BASES:-}; do
+                        [[ -n $base ]] || continue
+                        url=$(printf '%s' "${JDK_MIRROR_URL_TEMPLATE:-%VER%/jdk/%ARCH%/linux/%FILE%}" \
+                            | sed -e "s|%VER%|$ver|g" -e "s|%ARCH%|$arch|g" -e "s|%FILE%|$name|g")
+                        printf '%s/%s\n' "${base%/}" "$url"
+                    done
+                fi
+            elif (( mirror_pref )) && [[ $no_network == 1 ]]; then
+                _rt_log_warn "预演不联网：JDK 国内镜像需要先解析文件名，实装时会先尝试 ${JDK_MIRROR_BASES%% *}，失败回落官方"
+            fi
+            for base in ${JDK_DOWNLOAD_BASES:-}; do
+                url=$(runtime_url jdk "$ver" "$base") || url=''
+                [[ -n $url ]] && printf '%s\n' "$url"
+            done
+            ;;
+        *)
+            for base in $(_rt_bases "$id"); do
+                url=$(runtime_url "$id" "$ver" "$base") || url=''
+                [[ -n $url ]] && printf '%s\n' "$url"
+            done
+            ;;
+    esac
     return 0
 }
 
@@ -347,29 +454,36 @@ runtime_url() {
 # 候选源逐个尝试，成功 mv 到 dest；全部失败返回 1。dry-run 只打印不联网。
 rt_download() {
     local id=${1:-} ver=${2:-} dest=${3:-} desc=${4:-}
-    local part='' base='' url='' size=0 rc=0 bytes=0
+    local part='' url='' size=0 rc=0 bytes=0 u=''
     [[ -n $id && -n $ver && -n $dest ]] || return 1
     [[ -n $desc ]] || desc="$id $ver"
     part="${dest}.part"
-    local bases=()
-    while IFS= read -r base; do
-        [[ -n $base ]] && bases+=("$base")
-    done < <(_rt_bases "$id")
-    if (( ${#bases[@]} == 0 )); then
+    local -a urls=()
+
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        while IFS= read -r u; do [[ -n $u ]] && urls+=("$u"); done < <(_rt_urls_for "$id" "$ver" 1)
+        url=${urls[0]:-}
+        if _rt_mirror_preferred; then
+            log_info "[dry-run] 国内网络：${desc} 优先使用国内镜像（预演不联网）：${url:-（安装时解析镜像文件名）}"
+        else
+            log_info "[dry-run] 将下载 ${desc}：${url:-（官方源，预演不联网）}"
+        fi
+        return 0
+    fi
+
+    while IFS= read -r u; do [[ -n $u ]] && urls+=("$u"); done < <(_rt_urls_for "$id" "$ver" 0)
+    if (( ${#urls[@]} == 0 )); then
         _rt_log_warn "运行时下载源为空：$id"
         return 1
-    fi
-    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
-        url=$(runtime_url "$id" "$ver" "${bases[0]}") || url=''
-        log_info "[dry-run] 将下载 ${desc}：${url:-（无可用下载地址）}（预演不联网）"
-        return 0
     fi
     if ! mkdir -p -- "$(dirname "$dest")" 2>/dev/null; then
         _rt_log_warn "无法创建运行时缓存目录：$(dirname "$dest")"
         return 1
     fi
-    for base in "${bases[@]}"; do
-        url=$(runtime_url "$id" "$ver" "$base") || url=''
+    if _rt_mirror_preferred; then
+        log_info "国内网络：${desc} 优先使用国内镜像下载，失败自动回落官方"
+    fi
+    for url in "${urls[@]}"; do
         [[ -n $url ]] || continue
         rm -f -- "$part" 2>/dev/null || true
         size=0
@@ -477,11 +591,12 @@ _rt_verify_node() {
     while IFS= read -r base; do
         [[ -n $base ]] || continue
         url="${base%/}/v${ver}/SHASUMS256.txt"
-        if _rt_fetch_text "$url" "$tmp"; then
-            fetched=1
-            break
-        fi
-    done < <(_rt_bases node)
+        _rt_fetch_text "$url" "$tmp" || continue
+        fetched=1
+        want=$(awk -v n="$name" '{ f=$2; sub(/^\*/, "", f); if (f == n) { print $1; exit } }' "$tmp" 2>/dev/null)
+        # 镜像清单可能滞后、不含刚发布的版本：继续试下一个源，而不是直接判失败
+        [[ -n $want ]] && break
+    done < <(_rt_bases_resolve node)
     if (( fetched == 0 )); then
         rm -f -- "$tmp" 2>/dev/null || true
         if ! _rt_verify_unavailable '拉取 Node.js SHASUMS256.txt 失败（网络 / 镜像不可用）'; then
@@ -489,7 +604,6 @@ _rt_verify_node() {
         fi
         return 0
     fi
-    want=$(awk -v n="$name" '{ f=$2; sub(/^\*/, "", f); if (f == n) { print $1; exit } }' "$tmp" 2>/dev/null)
     if [[ -z $want ]]; then
         rm -f -- "$tmp" 2>/dev/null || true
         if ! _rt_verify_unavailable "SHASUMS256.txt 中找不到 $name"; then
@@ -526,10 +640,13 @@ _rt_verify_maven() {
         [[ -n $base ]] || continue
         url=$(runtime_url maven "$ver" "$base") || url=''
         [[ -n $url ]] || continue
-        if _rt_fetch_text "${url}.sha512" "$tmp"; then
-            fetched=1
-            break
-        fi
+        _rt_fetch_text "${url}.sha512" "$tmp" || continue
+        fetched=1
+        want=$(tr -d '\r' < "$tmp" 2>/dev/null \
+            | awk '{print $1}' \
+            | grep -oiE '^[0-9a-f]{128}$' | head -n 1 || true)
+        # 国内镜像可能返回 HTML / 缺文件：继续尝试下一个源（含官方）
+        [[ -n $want ]] && break
     done < <(_rt_bases maven)
     if (( fetched == 0 )); then
         rm -f -- "$tmp" 2>/dev/null || true
@@ -538,9 +655,6 @@ _rt_verify_maven() {
         fi
         return 0
     fi
-    want=$(tr -d '\r' < "$tmp" 2>/dev/null \
-        | awk '{print $1}' \
-        | grep -oiE '^[0-9a-f]{128}$' | head -n 1 || true)
     if [[ -z $want ]]; then
         rm -f -- "$tmp" 2>/dev/null || true
         if ! _rt_verify_unavailable 'Maven .sha512 内容无法解析（可能是镜像返回了 HTML）'; then
@@ -777,6 +891,11 @@ runtime_install() {
     fi
 
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        if _rt_mirror_preferred; then
+            log_info "[dry-run] 国内网络：${label} ${ver} 将优先使用国内镜像，失败回落官方"
+        else
+            log_info "[dry-run] 国际网络：${label} ${ver} 直连官方源"
+        fi
         log_info "[dry-run] 将下载 ${label} ${ver} 到缓存：${SRC_CACHE_DIR}/${RUNTIME_CACHE_SUBDIR}/${id}-${ver}.tar.gz"
         log_info "[dry-run] 将解压到 ${RUNTIME_PREFIX%/}/${id}/${ver}，并把 ${home} 软链切到该版本"
         log_info "[dry-run] 将写入登录环境脚本：$profile"
@@ -797,7 +916,7 @@ runtime_install() {
         return 0
     fi
 
-    # Node 的清单里写的是主版本（24 / 22 / 20），下载目录却是 v24.x.y：
+    # Node 的清单里写的是 LTS 主版本（26 / 24 / 22），下载目录却是 v24.x.y：
     # 真正下载前先解析成最新补丁版本；解析失败给出「联网或指定完整版本」的指引。
     if [[ $id == node && $ver =~ ^[0-9]+$ ]]; then
         local resolved=''

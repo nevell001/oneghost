@@ -45,10 +45,10 @@
 | PHP | **8.4** | 8.4 / 8.5 / 8.3 / 8.2 | 8.5、8.4 Active；8.2 于 2026-12-31 EOL，8.1 已 EOL |
 | MariaDB | **12.3** | 12.3 / 11.8 / 11.4 / 10.11 | 10.6 已于 2026-07 EOL |
 | MySQL | **8.4** | 8.4 / 9.7 | 8.0 已停止标准支持；9.7 仓库尚不普及 |
-| Node.js | **24** | 24 / 22 / 20 | 仅 LTS 主版本；实际补丁号在安装时联网解析（`latest-v24.x/SHASUMS256.txt`）；20 已于 2026-04 EOL，仅兼容旧项目 |
+| Node.js | **24** | 26 / 24 / 22 | 仅 LTS 主版本（20 已于 2026-04 EOL，不再列入）；实际补丁号在安装时联网解析（`latest-v24.x/SHASUMS256.txt`） |
 | JDK | **21** | 25 / 21 / 17 | Adoptium Temurin LTS；只下载预编译包，不本地编译 |
 | Maven | **3.9.16** | 3.9.16 / 3.9.11 / 3.9.10 / 3.9.9 | 需 JDK；`--with maven` 会自动补齐 |
-| Redis | **auto** | 发行版仓库自动 | 装 `redis-server`（RHEL 系 `redis`），不改写 `/etc/redis/redis.conf`；端口/绑定报表值来自 `REDIS_PORT` / `REDIS_BIND_ADDRESS` |
+| Redis | **auto**（发行版稳定版） | 发行版仓库自动 | Redis 无官方 LTS 命名，使用 Debian/Ubuntu/RHEL 仓库的稳定版；国内网络随系统 apt 源切换镜像；装 `redis-server`（RHEL 系 `redis`），不改写 `/etc/redis/redis.conf` |
 | PHP 缓存 | opcache,apcu,redis | + memcached | 仓库缺包时只告警跳过，不中断安装 |
 
 命令行与向导里的 PHP / MariaDB / MySQL 版本只按 `major.minor` 解析（写 `12.3.3` 等同 `12.3`，DEBUG 日志会留一行记录）；Nginx 必须写完整补丁号，源码按该版本编译。
@@ -272,7 +272,7 @@ sudo bash webstack.sh mirror --mirror-restore          # 恢复被替换过的�
 sudo bash webstack.sh --no-mirror install --all        # 关闭
 ```
 
-配置文件见 [`config/mirrors.conf`](config/mirrors.conf)。加速覆盖 Nginx 源码包、sury / remi / MariaDB / MySQL 仓库、acme.sh 以及系统 apt 源。三条硬约定：
+配置文件见 [`config/mirrors.conf`](config/mirrors.conf)。加速覆盖 Nginx 源码包、sury / remi / MariaDB / MySQL 仓库、acme.sh、系统 apt 源，以及扩展组件：Node.js（npmmirror / 华为云 / 清华）、JDK（清华 Adoptium 镜像）、Maven（清华 / 华为 / 阿里 Apache 镜像）、Redis（随系统 apt 源）。**选「国际 / 海外」时全部直连官方上游，不尝试国内镜像**。三条硬约定：
 
 1. 镜像只是**加速候选**，探活、下载失败（含 `tar` 完整性校验失败）自动回落官方上游；
 2. 系统源只做**白名单域名替换**，改前留 `*.webstack-orig`，改完立即刷新索引，失败按阶段自动还原；私有源与已换过的国内源一律跳过；
@@ -315,7 +315,7 @@ tools/
   webstack-completion.bash  bash Tab 补全（动作 / 全局选项 / config 子命令 / --with / preset）
 tests/                      离线测试（不需要 root、不联网），由 tools/selfcheck.sh 统一调度
   test-progress-offline.sh  进度引擎：宽度 / CJK / 颜色降级 / 透明模式 / 既有输出契约（148 项断言）
-  test-runtime-offline.sh   组件注册表 + Node/JDK/Maven 端到端假安装 / 幂等 / 卸载项（179 项断言）
+  test-runtime-offline.sh   组件注册表 + Node/JDK/Maven 端到端假安装 / 幂等 / 国内镜像顺序 / 卸载项（192 项断言）
   test-config-cmd-offline.sh config show/check/init/get/path + JSON / shell / 来源（129 项断言）
   test-audit-hygiene-offline.sh 静态卫生回归：解释器守卫 / 危险模式 / 文档一致 / 测试有效性（24 项规则）
   test-redis-offline.sh     Redis 组件：注册 / 版本与配置解析 / dry-run / 假安装 / 卸载归属（28 项断言）
@@ -327,7 +327,8 @@ templates/                  15 个配置模板：nginx 主配置、systemd unit�
 
 ## 扩展组件（Node.js / JDK / Maven / Redis）
 
-运行时与 LNMP 走同一套「清单 → 确认 → 进度 → 汇总 → 卸载」流程，可单选、可组合、可 `--preset`：
+运行时与 LNMP 走同一套「清单 → 确认 → 进度 → 汇总 → 卸载」流程，可单选、可组合、可 `--preset`。
+**版本选择只列 LTS / 稳定线**：Node.js 26 / 24 / 22（20 已 EOL 不列入）、JDK 25 / 21 / 17、Maven 3.9.x（无 LTS 概念）、Redis 发行版稳定版：
 
 ```bash
 sudo bash webstack.sh install --with node --node-version 24
@@ -340,14 +341,14 @@ sudo bash webstack.sh uninstall --with runtime --dry-run
 
 | 项目 | 说明 |
 |---|---|
-| 下载源 | Node.js 官方 + npmmirror；Adoptium Temurin；Apache 归档 + 清华镜像。候选顺序与 URL 模板在 [`config/runtimes.conf`](config/runtimes.conf)；运行时自带候选逐个回落，`--mirror cn` 主要影响系统源与 LNMP 仓库 |
+| 下载源 | **国内网络（`--mirror cn` / 向导选国内）**：Node → npmmirror / 华为云 / 清华 nodejs-release；JDK → 清华 Adoptium 镜像；Maven → 清华 / 华为 / 阿里 Apache 镜像；全部失败自动回落官方。**国际网络**：直连 nodejs.org / Adoptium API / archive.apache.org，不尝试国内镜像。Redis 走系统 apt 源（国内档位时随系统源一起切换）。候选与 URL 模板在 [`config/runtimes.conf`](config/runtimes.conf) |
 | 安装布局 | `${RUNTIME_PREFIX}/<id>/<ver>`（默认 `/usr/local/node/24.11.0`），`<id>/current` 软链指向当前版本；`RUNTIME_LINK_BIN=yes` 时在 `/usr/local/bin` 维护 `node` / `npm` / `npx` / `mvn` 软链 |
 | 环境脚本 | `${RUNTIME_PROFILE_DIR}/webstack-<id>.sh`（默认 `/etc/profile.d`）：Node 前置 `PATH`，JDK 设 `JAVA_HOME` + `PATH`，Maven 设 `MAVEN_HOME` + `PATH`；**重新登录后生效** |
 | 校验 | Node 校验 `SHASUMS256.txt`、Maven 校验 `.sha512`、JDK（开关打开时）通过 Adoptium assets API 校验 sha256；**哈希不符直接中止**。`RUNTIME_VERIFY_STRICT=yes`（默认）时，清单拉不到/缺条目也中止；内网镜像只有包没有清单时可设为 `no` 降级为告警 |
 | 幂等 | 同版本已装则跳过下载；升级只替换目标版本目录与 `current`；失败清理临时目录，不留半个版本 |
 | 依赖 | Maven 自动补齐 JDK；Node / JDK / Maven 都是预编译包，不需要 `make` / `gcc` / C 库 |
 | 卸载 | `uninstall --with runtime`（或 `node` / `jdk` / `maven`）或 `--with redis`：仅删除本脚本安装过的实例；非托管安装保留 |
-| Redis | 从发行版仓库安装包并启动/开机自启；**不改写** `/etc/redis/redis.conf`（默认仅监听 127.0.0.1），报表展示实际端口/绑定/数据目录；卸载只停托管服务、卸脚本装的包，配置与数据保留 |
+| Redis | 从发行版仓库安装包并启动/开机自启；**不改写** `/etc/redis/redis.conf`（默认仅监听 127.0.0.1），报表展示实际端口/绑定/数据目录；国内网络随系统 apt 源使用国内镜像；卸载只停托管服务、卸脚本装的包，配置与数据保留 |
 
 ## 配置工具（config / --set / Tab 补全）
 
@@ -494,12 +495,12 @@ sudo systemctl daemon-reload
 
 | 级别 | 项 |
 |---|---|
-| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-11 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通 **41 个文件全量 `bash -n`、21 个离线测试脚本、1240 项断言**（`bash tools/selfcheck.sh` 约 9s），并走通 `--version` / `--list-versions` / `--help` / `config show|check|get` / `--set` / `--dry-run --preset java` / `uninstall --with runtime --dry-run`。**但完整安装流程（编译 Nginx / 装包 / 签发证书 / 真实下载运行时）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
+| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-11 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通 **41 个文件全量 `bash -n`、21 个离线测试脚本、1253 项断言**（`bash tools/selfcheck.sh` 约 9s），并走通 `--version` / `--list-versions` / `--help` / `config show|check|get` / `--set` / `--dry-run --preset java` / `uninstall --with runtime --dry-run`。**但完整安装流程（编译 Nginx / 装包 / 签发证书 / 真实下载运行时）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
 | **Mid** | Node.js / JDK / Maven 仅适配 Linux x64 / aarch64（Node arm64、JDK aarch64、Maven x64 占位）；无 musl / Alpine、armv7 / 32 位适配，不支持的架构会明确报错。运行时下载走 `config/runtimes.conf` 的候选，不参与 `--mirror` 的系统源改写。 |
 | **Mid** | JDK 的 SHA256 校验默认关闭（每次安装多一次 Adoptium assets API 请求）；设 `JDK_VERIFY_CHECKSUM=yes` 后可校验。内网镜像只提供安装包、不提供 SHASUMS/.sha512 时，需要把 `RUNTIME_VERIFY_STRICT` 设为 `no`，否则会按失败中止。 |
 | **Mid** | sury / ondrej / remi / repo.mysql.com 的 URL 与包名随发行版变化；脚本逐包探测，缺包告警跳过。MySQL 9.7 仓库在部分发行版尚未提供，建议用 8.4。 |
 | **Mid** | acme.sh tarball 默认拉 GitHub，国内不通时开 `--mirror cn`（Gitee 镜像）或设置 `ACME_TARBALL_URL`；首次签发前确认 DNS 已指向本机、80 端口未被占用。 |
-| **Low** | Redis 走发行版仓库（版本随系统安全更新，`--redis-version` 目前只有 `auto`），脚本不改写 `/etc/redis/redis.conf`；需要端口 / 绑定 / 密码请改发行版配置后重启。 |
+| **Low** | Redis 走发行版仓库（版本随系统安全更新，`--redis-version` 目前只有 `auto`；Redis 无 LTS 命名，不提供跨发行版的版本选择），脚本不改写 `/etc/redis/redis.conf`；需要端口 / 绑定 / 密码请改发行版配置后重启。 |
 | **Low** | 运行时升级只替换目标版本目录与 `current` 软链，旧版本目录不自动清理（需要时手工删）；`/etc/profile.d` 环境脚本要**重新登录**（或 `source`）才生效。 |
 | **Low** | `--force` 会覆盖无托管标记的用户配置（仍先备份）；`http2 on;` 要求 Nginx ≥ 1.25.1，清单内版本均满足。 |
 | **Low** | Ubuntu 的 launchpad PPA 无可靠国内镜像，启用 `cn` 时改用 sury；Gitee 单文件兜底不含 `dnsapi` 插件，DNS-01 泛域名签发需完整 tarball。 |

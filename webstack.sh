@@ -147,7 +147,7 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
                               full = nginx,php,mariadb,node,jdk,maven,redis
   --nginx-version VER         Nginx 版本，默认取 versions.conf
   --php-version VER           PHP 版本，如 8.4 / 8.5 / 8.3（补丁号自动忽略）
-  --node-version VER          Node.js LTS 主版本，如 24 / 22 / 20
+  --node-version VER          Node.js LTS 主版本，如 26 / 24 / 22（不含 EOL 的 20）
   --jdk-version VER           JDK LTS 主版本，如 25 / 21 / 17（Adoptium Temurin）
   --maven-version VER         Maven 版本，如 3.9.16 / 3.9.11 / 3.9.10 / 3.9.9
   --redis-version VER         Redis 版本；目前固定 auto（发行版仓库，随系统安全更新）
@@ -464,7 +464,7 @@ list_versions() {
   * MariaDB 10.6 已于 2026-07 EOL；LTS 可选 12.3 / 11.8 / 11.4 / 10.11。
   * MySQL 8.0 已停止标准支持；生产建议 8.4 LTS。
   * Nginx 1.31.x 是 mainline（开发分支），生产建议 1.30.x stable。
-  * Node.js 24 / 22 为 LTS（奇数是 Current 线，不建议生产）；JDK 21 / 25 为 LTS；
+  * Node.js 26 / 24 / 22 为 LTS（20 已于 2026-04 EOL；奇数版本是 Current，不列入选择）；JDK 25 / 21 / 17 为 LTS；
     Maven 3.9.x 兼容性最好，升级前先确认构建插件。
 EOF
     exit 0
@@ -1125,9 +1125,6 @@ plan_validate_versions() {
             list_contains "$WS_PLAN_COMPS" "$_rid" || continue
             _rvo=$(runtime_arg_name "$_rid" 2>/dev/null || printf '%s_version' "$_rid")
             _rv=$(opt "$_rvo" "$(component_default_version "$_rid" 2>/dev/null || printf '')")
-            case ${_rid}:${_rv} in
-                node:20) log_warn 'Node.js 20 已于 2026-04 EOL：生产建议 24 / 22，保留 20 仅为兼容旧项目' ;;
-            esac
         done
     fi
     if [[ -n ${NGINX_MAINLINE:-} && $WS_PLAN_NGVER == "$NGINX_MAINLINE" ]]; then

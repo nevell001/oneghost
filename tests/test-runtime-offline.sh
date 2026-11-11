@@ -50,8 +50,11 @@ eq "$NODE_VERSION_DEFAULT" '24' 'Node 默认版本'
 eq "$JDK_VERSION_DEFAULT" '21' 'JDK 默认版本'
 eq "$MAVEN_VERSION_DEFAULT" '3.9.16' 'Maven 默认版本'
 eq "$JDK_VERIFY_CHECKSUM" 'no' 'JDK 默认不做哈希校验'
-has "$NODE_DOWNLOAD_BASES" 'npmmirror' 'Node 下载源含国内镜像候选'
-has "$MAVEN_DOWNLOAD_BASES" 'mirrors.tuna' 'Maven 下载源含清华镜像候选'
+has "$NODE_MIRROR_BASES" 'npmmirror' 'Node 国内镜像候选含 npmmirror'
+has "$MAVEN_MIRROR_BASES" 'mirrors.tuna' 'Maven 国内镜像候选含清华'
+has "$JDK_MIRROR_BASES" 'Adoptium' 'JDK 国内镜像候选含清华 Adoptium'
+has "$NODE_VERSION_CHOICES" '26 24 22' 'Node 版本只列 LTS（26/24/22）'
+hasnt "$NODE_VERSION_CHOICES" '20' 'Node 20（EOL）不再列入选择'
 has "$NODE_URL_TEMPLATE" '%ARCH%' 'Node URL 模板含架构占位'
 has "$MAVEN_URL_TEMPLATE" 'apache-maven-%VER%' 'Maven URL 模板含版本占位'
 
@@ -199,6 +202,38 @@ eq "$(runtime_url node 22.0.0 https://npmmirror.com/mirrors/node/)" \
 eq "$(runtime_url jdk 17 https://api.adoptium.net/v3/binary)" \
     'https://api.adoptium.net/v3/binary/latest/17/ga/linux/aarch64/jdk/hotspot/normal/eclipse' 'JDK aarch64 URL'
 if [[ -z $(runtime_url node 24.0.0 '') ]]; then ok '空 base 返回空 URL'; else bad '空 base 未返回空'; fi
+
+echo '== 2.1) 国内 / 国际网络：镜像顺序 =='
+MIRROR_PROFILE=off
+eq "$(_rt_bases node | head -n1)" 'https://nodejs.org/dist' '国际：下载源首项是官方 Node'
+if _rt_bases node | grep -q npmmirror; then bad '国际网络仍混入国内镜像'; else ok '国际网络不使用国内镜像'; fi
+MIRROR_PROFILE=cn
+eq "$(_rt_bases node | head -n1)" 'https://npmmirror.com/mirrors/node' '国内：下载源首项是 npmmirror'
+_rt_bases node | grep -qx 'https://nodejs.org/dist' && ok '国内网络保留官方源兜底' || bad '国内网络缺少官方回落'
+eq "$(_rt_bases_resolve node | head -n1)" 'https://nodejs.org/dist' '国内：版本解析仍先读官方（拿最新补丁）'
+MIRROR_PROFILE=off
+eq "$(_rt_bases maven | head -n1)" 'https://archive.apache.org/dist' '国际：Maven 只用官方'
+if _rt_bases maven | grep -q mirrors.tuna; then bad '国际网络 Maven 混入镜像'; else ok '国际网络 Maven 不使用镜像'; fi
+# JDK 国内镜像：由 Adoptium API 解析文件名后拼 TUNA 路径
+_rt_jdk_asset_name() { printf 'OpenJDK21U-jdk_aarch64_linux_hotspot_21.0.13_9.tar.gz'; }
+RT_MACHINE=aarch64
+MIRROR_PROFILE=cn
+out=$(_rt_urls_for jdk 21 0 | head -n1)
+eq "$out" \
+    'https://mirrors.tuna.tsinghua.edu.cn/Adoptium/21/jdk/aarch64/linux/OpenJDK21U-jdk_aarch64_linux_hotspot_21.0.13_9.tar.gz' \
+    'JDK 国内镜像 URL'
+out=$(_rt_urls_for jdk 21 0 | grep -c 'api.adoptium.net')
+(( out >= 1 )) && ok 'JDK 国内镜像保留官方回落' || bad 'JDK 国内镜像缺官方回落'
+MIRROR_PROFILE=off
+out=$(_rt_urls_for jdk 21 0)
+case $out in
+    *'mirrors.tuna'*) bad '国际网络 JDK 仍走国内镜像' ;;
+    *'api.adoptium.net'*) ok '国际网络 JDK 只走官方' ;;
+    *) bad "国际网络 JDK URL 异常：$out" ;;
+esac
+unset -f _rt_jdk_asset_name
+MIRROR_PROFILE=off
+RT_MACHINE=x86_64
 
 # ===========================================================================
 # 3) dry-run 零写入
