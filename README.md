@@ -215,11 +215,11 @@ sudo bash webstack.sh uninstall --with nginx,php,db       # 拆组件，留数�
 sudo bash webstack.sh uninstall --with all                # 全拆（数据仍保留）
 sudo bash webstack.sh uninstall --with all --purge-sites --purge-data   # 连数据清空
 
-sudo bash webstack.sh uninstall --purge-all --dry-run     # 一键清空：先看完整清单
-sudo bash webstack.sh uninstall --purge-all               # 一键清空（现场输入 yes）
+sudo bash webstack.sh uninstall --purge-all --dry-run     # 只读预览：不确认、不停止服务、不删任何东西
+sudo bash webstack.sh uninstall --purge-all               # 一键清空（现场输入 yes 才执行）
 ```
 
-`--purge-all` 等价于「全部范围 + 四个 purge 开关 + 源码缓存 / 状态目录」，会删除本脚本安装的软件包、托管配置、全部站点与证书、数据库数据、acme.sh、脚本日志 / 备份 / 状态，并先还原被镜像加速改写的系统软件源、再删掉 `*.webstack-orig` 与数据库凭据文件；不能再和 `--with`、`--domain`、`--keep-packages` 同用。`-y` 不足以跳过确认，要静默需同时给 `--force`。
+`--purge-all` 等价于「全部范围 + 四个 purge 开关 + 源码缓存 / 状态目录」，会删除本脚本安装的软件包、托管配置、全部站点与证书、数据库数据、acme.sh、脚本日志 / 备份 / 状态，并先还原被镜像加速改写的系统软件源、再删掉 `*.webstack-orig` 与数据库凭据文件；不能再和 `--with`、`--domain`、`--keep-packages` 同用。`-y` 不足以跳过确认，要静默需同时给 `--force`。`--dry-run` 是纯预览：不需要确认，也不会进入执行阶段（不删文件、不卸载包、不写状态）。
 
 ## 交互式向导（不带参数运行）
 

@@ -1281,6 +1281,13 @@ do_uninstall() {
     un_render_plan
     un_ask_confirm
 
+    if [[ $DRY_RUN -eq 1 ]]; then
+        # 预览就是预览：连 un_execute 都不进入，彻底避免任何停止服务/删除/卸载包。
+        un_summary
+        log_info '[dry-run] 仅打印计划：未停止服务、未删除文件、未卸载软件包；去掉 --dry-run 后需输入 yes 才执行'
+        return 0
+    fi
+
     log_step '开始卸载'
     un_execute
     un_summary
