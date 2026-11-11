@@ -1111,7 +1111,9 @@ db_root_login_ok() {
     if [[ -z $pass ]]; then
         "$client" $(db_socket_opt) --protocol=socket -uroot -e 'SELECT 1' >/dev/null 2>&1
     else
-        MYSQL_PWD=$pass "$client" $(db_socket_opt) -uroot -e 'SELECT 1' >/dev/null 2>&1
+        # 必须走 TCP：MariaDB root 默认 unix_socket / Debian auth_socket 时，
+        # socket 连接会忽略密码，用 socket 做“密码回读”必然假成功。
+        MYSQL_PWD=$pass "$client" --protocol=tcp -h127.0.0.1 -P "${DB_PORT:-3306}" -uroot             -e 'SELECT 1' >/dev/null 2>&1
     fi
 }
 
@@ -1119,11 +1121,24 @@ db_root_socket_ok() { db_root_login_ok ''; }
 
 # 认证方式：socket = 免密走本地 socket（MariaDB unix_socket / Debian auth_socket）
 #           其它值 = 当作现有密码登录
+# MariaDB root 默认 unix_socket：只执行 IDENTIFIED BY 后插件可能仍是 unix_socket，
+# 密码登录仍不通。改成多认证：unix_socket（sudo 免密）+ mysql_native_password（密码）。
+db_root_password_sql() {
+    local pass=$1 flavor=${2:-mysql} esc
+    esc=$(db_sql_escape "$pass")
+    case ${flavor,,} in
+        mariadb)
+            printf "ALTER USER 'root'@'localhost' IDENTIFIED VIA unix_socket OR mysql_native_password USING PASSWORD('%s');" "$esc" ;;
+        *)
+            printf "ALTER USER 'root'@'localhost' IDENTIFIED BY '%s';" "$esc" ;;
+    esac
+}
+
 db_apply_root_password() {
-    local pass=$1 auth=${2:-socket} client sql out='' rc=0
+    local pass=$1 auth=${2:-socket} flavor=${3:-mysql} client sql out='' rc=0
     client=$(db_client_bin)
     [[ -n $client ]] || return 1
-    sql="ALTER USER 'root'@'localhost' IDENTIFIED BY '$(db_sql_escape "$pass")';"
+    sql=$(db_root_password_sql "$pass" "$flavor")
     if [[ $auth == socket ]]; then
         out=$(printf '%s\n' "$sql" | "$client" $(db_socket_opt) --protocol=socket -uroot 2>&1) || rc=$?
     else
@@ -1261,8 +1276,8 @@ EOF
         fi
     fi
     # 免密模式下也要先 FLUSH PRIVILEGES 才能改账号（MySQL 8 起的行为）
-    if printf "FLUSH PRIVILEGES;\nALTER USER 'root'@'localhost' IDENTIFIED BY '%s';\n" \
-        "$(db_sql_escape "$pass")" | "$client" $(db_socket_opt) --protocol=socket -uroot >>"$WS_LOG" 2>&1; then
+    if { printf 'FLUSH PRIVILEGES;\n'; db_root_password_sql "$pass" "$type"; printf '\n'; } \
+        | "$client" $(db_socket_opt) --protocol=socket -uroot >>"$WS_LOG" 2>&1; then
         rc=0
     fi
     db_reset_cleanup "$unit" "$cnf" || return 1
@@ -1329,7 +1344,7 @@ db_secure_new() {
     # 策略 1：本地 socket 免密（MariaDB unix_socket / Debian/Ubuntu auth_socket）
     if db_root_socket_ok; then
         align_pw socket
-        if db_apply_root_password "$pass" socket; then strategy='socket 免密（unix_socket / auth_socket）'; fi
+        if db_apply_root_password "$pass" socket "$type"; then strategy='socket 免密（unix_socket / auth_socket）'; fi
     else
         log_debug 'root 不能免密走 socket 登录，跳过该策略'
     fi
@@ -1340,7 +1355,7 @@ db_secure_new() {
         if [[ -n $tmp_pass ]]; then
             log_info '检测到首次安装的临时密码，用它登录并改密'
             align_pw "$tmp_pass"
-            if db_apply_root_password "$pass" "$tmp_pass"; then strategy='首次安装临时密码'; fi
+            if db_apply_root_password "$pass" "$tmp_pass" "$type"; then strategy='首次安装临时密码'; fi
         else
             log_debug '未在任何候选错误日志中找到 temporary password 行'
         fi

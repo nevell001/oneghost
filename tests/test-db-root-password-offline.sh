@@ -74,7 +74,7 @@ mkdir -p "$FAKE_BIN" "$FAKE_DB"
 cat >"$FAKE_BIN/mysql" <<'EOS'
 #!/usr/bin/env bash
 state=${FAKE_DB_DIR:?}
-pass_arg=''; has_pass=0; sql=''
+pass_arg=''; has_pass=0; sql=''; orig="$*"
 while (($#)); do
     case $1 in
         -p*) has_pass=1; pass_arg=${1#-p}; shift ;;
@@ -84,7 +84,7 @@ while (($#)); do
 done
 # 客户端也接受 MYSQL_PWD（脚本用环境变量传密码，避免密码出现在 ps 的命令行里）
 [[ -n ${MYSQL_PWD:-} ]] && { has_pass=1; pass_arg=$MYSQL_PWD; }
-printf '%s\n' "$*" >>"${FAKE_DB_DIR:-/tmp}/argv" 2>/dev/null || true
+printf '%s\n' "$orig" >>"${FAKE_DB_DIR:-/tmp}/argv" 2>/dev/null || true
 [[ -z $sql && ! -t 0 ]] && sql=$(cat)
 cur=$(cat "$state/pass" 2>/dev/null || printf '')
 tmp=$(cat "$state/temppass" 2>/dev/null || printf '')
@@ -156,6 +156,18 @@ DB_PW_ALLOW_WEAK=1 db_password_policy_check '12345678' && ok '--allow-weak-db-pa
     || bad '放行开关无效'
 unset DB_PW_ALLOW_WEAK
 
+# MariaDB root 默认 unix_socket：改密 SQL 必须同时保留 socket 并设置密码认证，
+# 否则“密码已设置”仍是假成功（线上 Mac / Rocky 都踩过）
+eq 'MariaDB 多认证 SQL 保留 unix_socket' \
+    "$(db_root_password_sql 'Passw0rd!' mariadb)" \
+    "ALTER USER 'root'@'localhost' IDENTIFIED VIA unix_socket OR mysql_native_password USING PASSWORD('Passw0rd!');"
+eq 'MariaDB 多认证 SQL 转义密码' \
+    "$(db_root_password_sql "a'b" mariadb)" \
+    "ALTER USER 'root'@'localhost' IDENTIFIED VIA unix_socket OR mysql_native_password USING PASSWORD('a''b');"
+eq 'MySQL 仍用标准 IDENTIFIED BY' \
+    "$(db_root_password_sql 'Passw0rd!' mysql)" \
+    "ALTER USER 'root'@'localhost' IDENTIFIED BY 'Passw0rd!';"
+
 echo '== 4) 策略选择：auto / manual / config 三种落法 =='
 declare -A OPT=()
 WS_DB_PASSWORD_CONF='conf-pass-1234'
@@ -212,6 +224,9 @@ grep -q 'DB_ROOT_PASSWORD_STATUS=ok' "$CRED" && ok '凭据 STATUS=ok' || bad '�
 has '日志写明回读验证通过' '回读验证通过'
 [[ $(grep -c . "$FAKE_DB/calls" 2>/dev/null || printf 0) -ge 1 ]] && ok '执行了 ALTER USER' || bad '未执行 ALTER USER'
 grep -qF 'RootPass-aaa1' "$WS_LOG" && bad '密码被写进了日志文件' || ok '密码没有写进日志文件'
+
+grep -q -- '--protocol=tcp' "$FAKE_DB/argv" && ok '密码回读走 TCP（不依赖 socket 免密）' \
+    || bad '密码回读没有走 TCP，可能被 unix_socket 假成功'
 
 echo '== 8) 策略 2：socket 不可用，但错误日志里有首次临时密码 =='
 reset_db
