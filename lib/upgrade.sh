@@ -1,0 +1,314 @@
+#!/usr/bin/env bash
+# ===========================================================================
+# upgrade.sh —— 已部署组件的「同分支补丁升级」（半年 / 一年后重跑用）
+# ---------------------------------------------------------------------------
+# 原则：
+#  1) 只升级本脚本安装 / 托管、且本机确实存在的组件，不安装缺失组件；
+#  2) 默认只做「同一分支内的补丁升级」（Nginx 1.30.x、PHP 8.4.x、MariaDB 12.3.x、
+#     MySQL 8.4.x、Node 24.x、JDK 21.x、Maven 3.9.x、Redis 源码 8.x / 7.x）；
+#     跨 minor / 大版本（如 PHP 8.4→8.5、MariaDB 12.3→13.0、Maven 3.9→3.10）
+#     必须显式改配置或命令行，upgrade 不会擅自做；
+#  3) 默认先打印计划；`-y` 直接执行；`--dry-run` 只打印、零写入；
+#  4) 数据库 / 缓存升级前提示先备份；升级只走发行版包管理或源码重编译，
+#     不重置密码、不改写配置、不动数据目录。
+# ===========================================================================
+
+if [ -z "${BASH_VERSION:-}" ]; then
+    printf '%s\n' '[FAIL] webstack 升级模块只能在 bash 下加载。' >&2
+    exit 1
+fi
+
+UP_ACTIONS=()      # id|current|target|说明
+UP_ROWS=()         # 展示行
+
+_up_vgt() {
+    local a=${1:-} b=${2:-}
+    [[ -n $a && -n $b && $a != "$b" ]] || return 1
+    [[ $(printf '%s\n%s\n' "$a" "$b" | sort -V | tail -n1) == "$a" ]]
+}
+
+# 去掉 apt epoch / 发行版后缀，只留上游版本号：6:7.2.11-1~deb13 => 7.2.11
+_up_clean_ver() {
+    printf '%s' "${1:-}" | sed -E 's/^[0-9]+://; s/[-+~].*$//'
+}
+
+_up_has_state() {
+    compgen -G "${STATE_DIR:-}/state/$1" >/dev/null 2>&1
+}
+
+# 包管理器里的候选版本；拿不到输出空
+_up_pkg_candidate() {
+    local pkg=${1:-} out=''
+    [[ -n $pkg ]] || return 1
+    case ${PKG_MGR:-} in
+        apt) out=$(apt-cache policy "$pkg" 2>/dev/null | awk '/Candidate:/ {print $2; exit}') ;;
+        dnf|yum)
+            out=$("${PKG_MGR:-}" -q list --available "$pkg" 2>/dev/null \
+                | awk 'NF >= 3 {print $2; exit}') ;;
+    esac
+    [[ -n $out && $out != '(none)' ]] || return 1
+    _up_clean_ver "$out"
+}
+
+_up_pkg_upgrade() {
+    (($#)) || return 0
+    [[ -n ${1:-} ]] || return 0
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        log_info "[dry-run] 将升级软件包：$*"
+        return 0
+    fi
+    export DEBIAN_FRONTEND=noninteractive
+    case ${PKG_MGR:-} in
+        apt) run apt-get install -y --only-upgrade "$@" ;;
+        dnf|yum) run "${PKG_MGR:-}" -y upgrade "$@" ;;
+        *) log_warn "不支持的包管理器：${PKG_MGR:-未知}"; return 1 ;;
+    esac
+}
+
+_up_restart_unit() {
+    local unit=${1:-}
+    [[ -n $unit ]] || return 0
+    if declare -F service_ctl >/dev/null 2>&1; then
+        service_ctl restart "$unit" 2>/dev/null || service_start_soft "$unit" || true
+    fi
+}
+
+# 当前已安装的 PHP 分支（从 state/php-<branch> 读取，排除 -pkgs 等）
+_up_php_branches() {
+    local f b
+    for f in "${STATE_DIR:-}/state"/php-*; do
+        [[ -f $f ]] || continue
+        b=${f##*/php-}
+        [[ $b =~ ^[0-9]+\.[0-9]+$ ]] && printf '%s\n' "$b"
+    done | sort -u
+}
+
+_up_installed_db() {
+    local f base
+    for f in "${STATE_DIR:-}/state"/db-*-*; do
+        [[ -f $f ]] || continue
+        base=${f##*/db-}
+        [[ $base == *-pkg || $base == *-unit ]] && continue
+        printf '%s\n' "$base"
+        return 0
+    done
+    return 1
+}
+
+_up_collect_plan() {
+    local want=${1:-} cur='' tgt='' desc=''
+    local -a want_ids=()
+    UP_ACTIONS=(); UP_ROWS=()
+    if [[ -n $want ]]; then
+        IFS=',' read -r -a want_ids <<< "$want"
+    fi
+    _up_wanted() {
+        ((${#want_ids[@]} == 0)) && return 0
+        local w
+        for w in "${want_ids[@]}"; do
+            [[ $w == all || $w == "$1" ]] && return 0
+        done
+        return 1
+    }
+
+    # ---- Nginx：同 minor 的最新补丁；跨 minor / mainline 不自动做 ----
+    if _up_wanted nginx && _up_has_state 'nginx-*'; then
+        cur=$(nginx_version_installed 2>/dev/null || printf '')
+        if [[ -n $cur ]]; then
+            tgt=$(version_check_latest nginx "${cur%.*}" 2>/dev/null || printf '')
+            if [[ -n $tgt ]] && _up_vgt "$tgt" "$cur"; then
+                UP_ACTIONS+=("nginx|$cur|$tgt|源码编译同分支补丁 ${cur} → ${tgt}")
+                UP_ROWS+=("Nginx      $cur → $tgt（源码重编译）")
+            elif [[ -n $tgt ]]; then
+                UP_ROWS+=("Nginx      $cur 已是 ${cur%.*}.x 最新（$tgt）")
+            else
+                UP_ROWS+=("Nginx      $cur（上游查询失败，跳过）")
+            fi
+        fi
+    fi
+
+    # ---- PHP：按已安装分支升级仓库包 ----
+    if _up_wanted php; then
+        local b pkgs unit
+        while IFS= read -r b; do
+            [[ -n $b ]] || continue
+            cur=$(command -v "php${b}" >/dev/null 2>&1 && "php${b}" -v 2>/dev/null | head -n1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)
+            pkgs=$(state_get "php-${b}-pkgs" 2>/dev/null || printf '')
+            [[ -n $pkgs ]] || pkgs="php${b}-cli php${b}-fpm php${b}-common"
+            tgt=$(_up_pkg_candidate "php${b}-cli" 2>/dev/null || printf '')
+            if [[ -n $tgt ]] && { [[ -z $cur ]] || _up_vgt "$tgt" "$cur"; }; then
+                UP_ACTIONS+=("php|$b|$tgt|升级 PHP ${b} 软件包到 ${tgt}（仓库最新补丁）")
+                UP_ROWS+=("PHP ${b}    ${cur:-?} → $tgt（apt/dnf 包升级）")
+            else
+                UP_ROWS+=("PHP ${b}    ${cur:-?} 已是仓库最新")
+            fi
+        done < <(_up_php_branches)
+    fi
+
+    # ---- 数据库：按已安装类型 / 分支升级服务端包 ----
+    if _up_wanted db; then
+        local dbinfo type ver pkg
+        dbinfo=$(_up_installed_db 2>/dev/null || printf '')
+        if [[ -n $dbinfo ]]; then
+            type=${dbinfo%%-*}; ver=${dbinfo#*-}
+            cur=$(db_installed_version 2>/dev/null || printf '')
+            pkg=$(state_get "db-${type}-${ver}-pkg" 2>/dev/null || printf '')
+            [[ -n $pkg ]] || pkg=$(db_server_pkg "${type:-mysql}" 2>/dev/null || printf '')
+            tgt=$( [[ -n $pkg ]] && _up_pkg_candidate "$pkg" 2>/dev/null || printf '')
+            if [[ -n $tgt ]] && { [[ -z $cur ]] || _up_vgt "$tgt" "$cur"; }; then
+                UP_ACTIONS+=("db|$type|$cur|$tgt|$pkg")
+                UP_ROWS+=("$type    $cur → $tgt（服务端包升级；数据目录不动，建议先备份）")
+            else
+                UP_ROWS+=("$type    ${cur:-?} 已是仓库最新")
+            fi
+        fi
+    fi
+
+    # ---- Node.js / JDK / Maven：同 LTS 分支最新补丁 ----
+    local id major tgt2 cur2 unit
+    for id in node jdk maven; do
+        _up_wanted "$id" || continue
+        _up_has_state "runtime-${id}-*" || continue
+        cur2=$(runtime_detect "$id" 2>/dev/null || printf '')
+        [[ -n $cur2 ]] || continue
+        case $id in
+            node)
+                major=${cur2%%.*}
+                tgt2=$(_rt_resolve_version node "$major" 2>/dev/null || printf '') ;;
+            jdk)
+                major=${cur2%%+*}; major=${major%%.*}
+                tgt2=$(_rt_jdk_latest_version "$major" 2>/dev/null || printf '') ;;
+            maven)
+                tgt2=$(version_check_latest maven "${cur2%.*}" 2>/dev/null || printf '') ;;
+        esac
+        if [[ -n $tgt2 ]] && _up_vgt "$tgt2" "${cur2%%+*}"; then
+            UP_ACTIONS+=("$id|$cur2|$tgt2|同分支补丁 ${cur2} → ${tgt2}")
+            UP_ROWS+=("$id      $cur2 → $tgt2（同分支补丁）")
+        else
+            UP_ROWS+=("$id      ${cur2} 已是同分支最新")
+        fi
+    done
+
+    # ---- Redis：auto 走包管理器；源码按大版本基线 ----
+    if _up_wanted redis; then
+        if declare -F redis_present >/dev/null 2>&1 && redis_present 2>/dev/null; then
+            cur=$(redis_version_installed 2>/dev/null || printf '')
+            if redis_source_mode 2>/dev/null; then
+                local rv; rv=$(redis_source_version 2>/dev/null || printf '')
+                tgt=$(redis_resolve_version "${rv%%.*}" 2>/dev/null || printf '')
+                if [[ -n $tgt ]] && _up_vgt "$tgt" "$cur"; then
+                    UP_ACTIONS+=("redis-source|$cur|$tgt|源码版同大版本补丁 ${cur} → ${tgt}")
+                    UP_ROWS+=("Redis(源码) $cur → $tgt（重新编译，旧目录保留）")
+                else
+                    UP_ROWS+=("Redis(源码) ${cur} 已是当前大版本基线")
+                fi
+            else
+                local rpkg tgt3
+                rpkg=$(state_get redis-pkg 2>/dev/null || printf 'redis-server')
+                tgt3=$(_up_pkg_candidate "$rpkg" 2>/dev/null || printf '')
+                if [[ -n $tgt3 ]] && _up_vgt "$tgt3" "$cur"; then
+                    UP_ACTIONS+=("redis-pkg|$cur|$tgt3|$rpkg")
+                    UP_ROWS+=("Redis       $cur → $tgt3（发行版包升级）")
+                else
+                    UP_ROWS+=("Redis       ${cur:-?} 已是仓库最新")
+                fi
+            fi
+        fi
+    fi
+    return 0
+}
+
+upgrade_plan() {
+    local want=${1:-}
+    printf '\n===== 升级计划（只升级已安装、由本脚本托管的组件） =====\n'
+    printf '  策略：只做同一分支内的补丁升级；跨 minor / 大版本请显式改配置后重新 install。\n'
+    printf '  范围：%s\n\n' "${want:-全部已装组件}"
+    _up_collect_plan "$want"
+    if ((${#UP_ROWS[@]} == 0)); then
+        printf '  没有发现本脚本托管且可升级的组件。\n'
+        return 0
+    fi
+    local r
+    for r in "${UP_ROWS[@]}"; do printf '  - %s\n' "$r"; done
+    if ((${#UP_ACTIONS[@]} == 0)); then
+        printf '\n  结论：全部已是当前分支最新，无需升级。\n'
+        return 0
+    fi
+    printf '\n  将执行 %d 项升级：\n' "${#UP_ACTIONS[@]}"
+    local a
+    for a in "${UP_ACTIONS[@]}"; do printf '    * %s\n' "${a##*|}" ; done
+    return 0
+}
+
+upgrade_apply() {
+    local a id f2 f3 f4 f5 branch target unit pkg type major rc=0 failed=0
+    for a in "${UP_ACTIONS[@]}"; do
+        IFS='|' read -r id f2 f3 f4 f5 <<< "$a"
+        log_step "升级：$id ${f2} → ${f3}"
+        rc=0
+        case $id in
+            nginx)
+                nginx_install "$f3" || rc=$? ;;
+            php)
+                branch=$f2; target=$f3
+                local list='' p
+                list=$(state_get "php-${branch}-pkgs" 2>/dev/null || printf '')
+                if [[ -n $list ]]; then
+                    # shellcheck disable=SC2086
+                    _up_pkg_upgrade $list || rc=$?
+                else
+                    _up_pkg_upgrade "php${branch}-cli" "php${branch}-fpm" "php${branch}-common" || rc=$?
+                fi
+                unit=$(php_fpm_unit "$branch" 2>/dev/null || printf '')
+                _up_restart_unit "$unit" ;;
+            db)
+                type=$f2; target=$f3; pkg=$f5
+                _up_pkg_upgrade "${pkg:-}" || rc=$?
+                local _dbver _dbunit
+                _dbver=${target%.*}
+                _dbunit=$(state_get "db-${type}-${_dbver}-unit" 2>/dev/null || state_get "db-${type}-unit" 2>/dev/null || printf '')
+                _up_restart_unit "$_dbunit" ;;
+            redis-source)
+                redis_install redis "$f3" || rc=$? ;;
+            redis-pkg)
+                _up_pkg_upgrade "${f4:-redis-server}" || rc=$?
+                _up_restart_unit "$(redis_unit 2>/dev/null || printf '')" ;;
+            node|jdk)
+                major=${f2%%+*}; major=${major%%.*}
+                runtime_install "$id" "$major" || rc=$? ;;
+            maven)
+                runtime_install maven "$f3" || rc=$? ;;
+        esac
+        if (( rc != 0 )); then
+            log_warn "升级步骤失败：$id ${f2} → ${f3}（继续处理其余组件）"
+            ((failed += 1))
+        else
+            log_info "升级步骤完成：$id → ${f3}"
+        fi
+    done
+    return "$failed"
+}
+
+do_upgrade() {
+    local want=${OPT[components]:-} rc=0
+    upgrade_plan "$want"
+    ((${#UP_ACTIONS[@]} == 0)) && { log_info '无需升级'; return 0; }
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        log_info '[dry-run] 以上升级未执行，系统保持不变'
+        return 0
+    fi
+    if [[ ${PKG_MGR:-} == apt ]]; then
+        apt_update_once force || log_warn 'apt 索引刷新失败，继续使用现有索引'
+    fi
+    if (( ! ASSUME_YES )); then
+        confirm '确认执行以上补丁升级？（数据库 / Redis 包升级可能短暂重启服务）' || {
+            log_info '已取消，未做任何变更'; ws_cancel; }
+    fi
+    upgrade_apply || rc=$?
+    if (( rc == 0 )); then
+        log_info '升级完成：补丁已更新，数据目录与服务配置未改动'
+        return 0
+    fi
+    log_error "升级过程中有 ${rc} 个步骤失败，请按上面的日志逐项处理"
+    return 1
+}

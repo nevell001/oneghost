@@ -82,6 +82,7 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   db-passwd       重置已安装数据库的 root 密码（默认交互输入；-y 时自动生成）
   status          查看组件版本、服务状态、站点与证书到期日（只读）
   version-check   只读版本体检：配置基线 / 本机已装 / 上游最新 / EOL（无需 root）
+  upgrade         同分支补丁升级：Nginx/PHP/DB/Node/JDK/Maven/Redis（先打印计划）
   backup          仅备份现有配置，不做任何变更
   check           仅做系统前提 / 权限 / 依赖检测
   mirror          镜像加速：状态 / 候选探测 / 切换档位 / 恢复系统源
@@ -367,7 +368,7 @@ while (($#)); do
         --mirror-os-repos)  OPT[mirror_os_repos]=${2:-yes}; shift 2 ;;
         --mirror-check)     OPT[mirror_check]=1; shift ;;
         --mirror-restore)   OPT[mirror_restore]=1; shift ;;
-        install|vhost|https|renew|status|backup|check|mirror|menu|preflight|uninstall|db-passwd|version-check)
+        install|vhost|https|renew|status|backup|check|mirror|menu|preflight|uninstall|db-passwd|version-check|upgrade)
                           ACTION=$1; shift ;;
         config)
                           # 配置子命令自成一个参数空间：`config show --json` 里的开关
@@ -637,7 +638,7 @@ case $ACTION in
     menu)
         WS_PREFLIGHT_INTERACTIVE=1
         preflight_check normal ;;
-    install|vhost|https|renew|backup|mirror|check)
+    install|vhost|https|renew|backup|mirror|check|upgrade)
         WS_PREFLIGHT_INTERACTIVE=0
         preflight_check quiet ;;
 esac
@@ -665,7 +666,7 @@ fi
 WS_DB_PASSWORD_CONF=${DB_ROOT_PASSWORD:-}
 
 # 加载功能模块（顶层仅定义函数，无副作用）
-for m in components runtime redis notify nginx php db vhost https uninstall version_check; do
+for m in components runtime redis notify nginx php db vhost https uninstall upgrade version_check; do
     [[ -f "$WS_LIB_DIR/$m.sh" ]] || die "缺少模块：$WS_LIB_DIR/$m.sh"
     # shellcheck disable=SC1091
     . "$WS_LIB_DIR/$m.sh" || die "加载模块失败：$m.sh"
@@ -1458,6 +1459,8 @@ case $ACTION in
         do_status ;;
     version-check)
         version_check_report ;;
+    upgrade)
+        do_upgrade ;;
     mirror)
         # 镜像管理：状态 / 只读探测 / 切换档位 / 恢复源文件
         detect_os
