@@ -47,6 +47,7 @@ fi
 : "${JDK_VERIFY_CHECKSUM:=no}"
 : "${JDK_ASSETS_BASE:=https://api.adoptium.net/v3/assets}"
 : "${RUNTIME_VERIFY_STRICT:=yes}"
+: "${RUNTIME_PATCH_POLICY:=latest}"
 
 : "${MAVEN_VERSION_CHOICES:=3.9.16 3.9.11 3.9.10 3.9.9}"
 : "${MAVEN_VERSION_DEFAULT:=3.9.16}"
@@ -361,6 +362,28 @@ _rt_bases_resolve() {
         printf '%s\n' "$b"
     done
     return 0
+}
+
+# Adoptium 某 LTS 主版本当前最新补丁版本，如 21.0.13；API 不可达返回空。
+_rt_jdk_latest_version() {
+    local ver=${1:-} arch='' tmp='' url='' rec='' out=''
+    [[ -n $ver ]] || return 1
+    arch=$(rt_arch jdk) || return 1
+    tmp=$(mktemp "${TMPDIR:-/tmp}/webstack-jdk-latest.XXXXXX" 2>/dev/null) || return 1
+    url="${JDK_ASSETS_BASE%/}/latest/${ver}/hotspot?architecture=${arch}&image_type=jdk&os=linux"
+    if _rt_fetch_text "$url" "$tmp"; then
+        rec=$(grep -oE '"semver":"[^"]+"' "$tmp" 2>/dev/null | head -n1 || true)
+        if [[ -n $rec ]]; then
+            out=$(printf '%s' "$rec" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)
+        fi
+        if [[ -z $out ]]; then
+            rec=$(grep -oE '"release_name":"[^"]+"' "$tmp" 2>/dev/null | head -n1 || true)
+            out=$(printf '%s' "$rec" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)
+        fi
+    fi
+    rm -f -- "$tmp" 2>/dev/null || true
+    [[ -n $out ]] || return 1
+    printf '%s' "$out"
 }
 
 # Adoptium 资产文件名（如 OpenJDK21U-jdk_aarch64_linux_hotspot_21.0.13_9.tar.gz）。
@@ -906,14 +929,49 @@ runtime_install() {
         return 0
     fi
 
+    # 补丁策略 latest：同一 LTS 主版本先向上游解析最新补丁；Node.js 直接把 ver
+    # 换成完整补丁版本下载，JDK 仍用主版本拼 API URL，但用 latest_patch 做比较。
+    local latest_patch='' orig_ver=$ver
+    if [[ ${RUNTIME_PATCH_POLICY:-latest} == latest && $ver =~ ^[0-9]+$ ]]; then
+        case $id in
+            node)
+                local resolved=''
+                if resolved=$(_rt_resolve_version node "$ver"); then
+                    latest_patch=$resolved
+                    ver=$resolved
+                    log_info "补丁策略 latest：Node.js 主版本 ${orig_ver} → 最新补丁 ${ver}"
+                else
+                    log_warn "补丁策略 latest：无法解析 Node.js ${ver} 最新补丁（网络 / 镜像不可用），按已装版本判断"
+                fi ;;
+            jdk)
+                if latest_patch=$(_rt_jdk_latest_version "$ver"); then
+                    log_info "补丁策略 latest：JDK ${orig_ver} 上游最新补丁 ${latest_patch}"
+                else
+                    latest_patch=''
+                    log_warn "补丁策略 latest：无法解析 JDK ${ver} 最新补丁（Adoptium API 不可用），按已装版本判断"
+                fi ;;
+        esac
+    fi
+
     cur=''
     if runtime_present "$id"; then
         cur=$(runtime_detect "$id")
     fi
-    if [[ -n $cur ]] && _rt_version_matches "$ver" "$cur"; then
-        log_info "${label} ${ver} 已安装（$home，实际 ${cur}）→ 跳过（重复执行安全）"
-        _rt_repair_install "$id" "$cur" "$home" "$profile"
-        return 0
+    local cur_base='' latest_base=''
+    cur_base=${cur%%+*}; latest_base=${latest_patch%%+*}
+    if [[ -n $cur ]]; then
+        if [[ $id == jdk && -n $latest_patch ]]; then
+            if [[ $cur_base == "$latest_base" ]]; then
+                log_info "${label} ${ver} 已安装（$home，实际 ${cur}，已是最新补丁）→ 跳过"
+                _rt_repair_install "$id" "$cur" "$home" "$profile"
+                return 0
+            fi
+            log_info "补丁升级：本机 JDK ${cur}，上游最新补丁 ${latest_patch} → 安装新补丁"
+        elif _rt_version_matches "$ver" "$cur"; then
+            log_info "${label} ${ver} 已安装（$home，实际 ${cur}）→ 跳过（重复执行安全）"
+            _rt_repair_install "$id" "$cur" "$home" "$profile"
+            return 0
+        fi
     fi
 
     # Node 的清单里写的是 LTS 主版本（26 / 24 / 22），下载目录却是 v24.x.y：

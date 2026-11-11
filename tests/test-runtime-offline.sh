@@ -517,7 +517,7 @@ make_tarball 'node-v24.11.0-linux-x64' "$FIXTURE_TARBALL" node npm npx
 : > "$CURL_HITS"
 out=$(runtime_install node 24 2>&1); rc=$?
 eq "$rc" '0' '主版本号 24 也能安装（自动解析补丁版本）'
-has "$out" '主版本 24 → 最新补丁版本 24.11.0' '主版本解析结果有明确提示'
+has "$out" '主版本 24 → 最新补丁 24.11.0' '主版本解析结果有明确提示'
 eq "$(runtime_detect node)" '24.11.0' '解析后 current 指向完整补丁版本'
 yes_path '缓存文件名使用解析后的完整版本' "$SRC_CACHE_DIR/runtimes/node-24.11.0.tar.gz"
 : > "$CURL_HITS"

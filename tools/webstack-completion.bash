@@ -26,7 +26,7 @@ if [ -z "${BASH_VERSION:-}" ]; then
 fi
 
 # 一级动作与常用选项（与 webstack.sh 的参数解析保持一致）
-_WEBSTACK_ACTIONS="install vhost https renew uninstall db-passwd status backup check mirror preflight config menu --help --list-versions"
+_WEBSTACK_ACTIONS="install vhost https renew uninstall db-passwd status backup check mirror preflight config version-check menu --help --list-versions"
 _WEBSTACK_GLOBAL_OPTS="--config --force --dry-run -y --no-progress --debug --trace --set --mirror --no-mirror --mirror-provider --mirror-os-repos --mirror-check --mirror-restore -V --version --list-versions --latest"
 _WEBSTACK_INSTALL_OPTS="--with --nginx-version --php-version --db --db-version --php-cache --php-ext --domain --root --email --issue-mode --dns-plugin --wildcard --no-www --hsts --https --all --node-version --jdk-version --maven-version --preset --set"
 _WEBSTACK_UNINSTALL_OPTS="--with --domain --purge-sites --purge-data --keep-packages --purge-acme --purge-backup --purge-all"

@@ -194,7 +194,7 @@ grep -qF -- '--nginx-version)  OPT[nginx_version]=${2:-}' "$ROOT/webstack.sh" \
 
 echo '== 7) 版本号即时校验（不再拖到阶段 3 才报错） =='
 NGINX_VERSION_DEFAULT=1.30.6
-NGINX_VERSION_CHOICES='1.30.6 1.28.3 1.31.8'
+NGINX_VERSION_CHOICES='1.30.6 1.31.8'
 PHP_VERSION_CHOICES='8.4 8.5 8.3 8.2'
 ASK_QUEUE=$TMP/ver.queue
 : > "$ASK_QUEUE"
@@ -216,7 +216,7 @@ out=$(wizard_pick_version 'Nginx 版本' 1.30.6 "$NGINX_VERSION_CHOICES" Nginx 2
 
 echo '== 8) 预设后目录里的数据库版本不再显示为空 =='
 # draw_component_catalog 会引用这些配置变量（主入口里由 versions.conf 提供）
-NGINX_VERSION_CHOICES='1.30.6 1.28.3 1.31.8'
+NGINX_VERSION_CHOICES='1.30.6 1.31.8'
 PHP_VERSION_CHOICES='8.4 8.5 8.3 8.2'
 PHP_CACHE_DEFAULT='opcache,apcu,redis'
 PHP_EXT_DEFAULT='curl,gd,zip'

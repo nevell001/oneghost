@@ -14,7 +14,8 @@
 - **组件注册表**：组件的版本键、清单名、安装函数、依赖与进度权重集中注册在 `lib/components.sh` / `lib/runtime.sh`；新增组件（或将来更多运行时）只注册描述符，安装清单、进度预算、状态与卸载自动适配
 - **配置工具**：`config show` 列出有效配置与来源（default / file / cli）、`config show --json` 机器可读、`config check` 校验语法/枚举/路径/权限、`config init` 生成 600 权限副本、`config get` / `config path`；`--set KEY=VALUE` 临时覆盖，不写回文件；`bash tools/webstack-completion.bash` 提供 Tab 补全
 - **透明**：`--trace` 把长命令输出实时镜像到终端（同时仍写日志）；安装结束列出「本次写入的每个文件」与备份位置；`--dry-run` 严格零系统写入（日志写临时文件）；`--version` 打印代码指纹与配置路径；配置加载了哪几个文件、用了哪些 `--set` 都打在启动横幅里
-- **版本可选**：Nginx 精确到补丁号（源码编译），PHP 与数据库按分支选（官方/第三方仓库）
+- **版本可选**：Nginx 精确到补丁号（源码编译），PHP 与数据库按分支选（官方/第三方仓库），Node/JDK 按 LTS 主版本自动取最新补丁
+- **版本体检 / 补丁策略**：`version-check` 只读对比「配置基线 / 本机已装 / 上游最新 / EOL」；`RUNTIME_PATCH_POLICY=latest` 让重跑 install 时同一 LTS 主版本的 Node/JDK 补丁自动跟上（`keep` 可锁定）
 - **缓存与扩展**：opcache / apcu / redis / memcached，以及 11 项常用 PHP 扩展
 - **站点**：独立 PHP-FPM pool、fastcgi 片段、纯静态站点、HTTP→HTTPS 跳转、独立日志
 - **HTTPS**：acme.sh 签发（webroot / standalone / DNS-01 泛域名）、部署、每日自动续期、续期失败告警（企微/钉钉/飞书/Slack webhook 或邮件）
@@ -41,7 +42,7 @@
 
 | 组件 | 默认 | 可选 | 说明 |
 |---|---|---|---|
-| Nginx | **1.30.6** | 1.30.6 / 1.28.3 / 1.31.8 | stable 分支；1.31.8 为 mainline |
+| Nginx | **1.30.6** | 1.30.6 / 1.31.8 | stable 分支；1.31.8 为 mainline；1.28 已于 2026-04-14 EOL |
 | PHP | **8.4** | 8.4 / 8.5 / 8.3 / 8.2 | 8.5、8.4 Active；8.2 于 2026-12-31 EOL，8.1 已 EOL |
 | MariaDB | **12.3** | 12.3 / 11.8 / 11.4 / 10.11 | 10.6 已于 2026-07 EOL |
 | MySQL | **8.4** | 8.4 / 9.7 | 8.0 已停止标准支持；9.7 仓库尚不普及 |
@@ -138,6 +139,9 @@ sudo bash webstack.sh install --preset full
 sudo bash webstack.sh install --with redis
 # 扩展组件一起装（含 Redis）
 sudo bash webstack.sh install --preset full
+
+# 版本体检：配置基线 / 本机已装 / 上游最新 / EOL（只读，无需 root）
+bash webstack.sh version-check
 
 # 透明模式：实时看长命令输出（同时仍写日志）；脚本指纹
 sudo bash webstack.sh --trace install --with nginx
@@ -299,6 +303,7 @@ lib/
   components.sh             组件注册表：版本键 / 清单名 / 安装分发 / 依赖 / 进度权重
   runtime.sh                Node.js / JDK / Maven：下载、校验、解压、current 软链、profile.d、探测、卸载项
   redis.sh                  Redis：发行版仓库安装、服务启停、配置/数据只读探测、状态 / 报表 / 卸载信息
+  version_check.sh          只读版本体检：配置 / 本机 / 上游最新 / EOL（endoflife.date，无 jq 依赖）
   config_cmd.sh             config 子命令：show（含 JSON / shell / 来源）/ check / init / get / path
   preflight.sh              阶段 0：基础信息采集 + 体检报告 + 前置条件判定
   wizard.sh                 阶段 1 配置确认、阶段 2 组件清单、取消/撤销/互斥交互
@@ -315,10 +320,11 @@ tools/
   webstack-completion.bash  bash Tab 补全（动作 / 全局选项 / config 子命令 / --with / preset）
 tests/                      离线测试（不需要 root、不联网），由 tools/selfcheck.sh 统一调度
   test-progress-offline.sh  进度引擎：宽度 / CJK / 颜色降级 / 透明模式 / 既有输出契约（148 项断言）
-  test-runtime-offline.sh   组件注册表 + Node/JDK/Maven 端到端假安装 / 幂等 / 国内镜像顺序 / 卸载项（195 项断言）
+  test-runtime-offline.sh   组件注册表 + Node/JDK/Maven 端到端假安装 / 幂等 / 国内镜像顺序 / 补丁策略 / 卸载项（195 项断言）
   test-config-cmd-offline.sh config show/check/init/get/path + JSON / shell / 来源（129 项断言）
   test-audit-hygiene-offline.sh 静态卫生回归：解释器守卫 / 危险模式 / 文档一致 / 测试有效性（24 项规则）
   test-redis-offline.sh     Redis 组件：注册 / 版本与配置解析 / dry-run / 假安装 / 卸载归属（28 项断言）
+  test-version-check-offline.sh 版本体检：JSON 解析 / 最新版 / EOL / LTS / 报告降级（15 项断言）
   test-safety-guards-offline.sh  入口 / 危险路径护栏：缺值死循环 / --root / 卸载逃逸 / local.conf / status 只读（84 项断言）
   test-deps-offline.sh、test-db-repo-offline.sh、test-db-unit-offline.sh …（其余 15 个既有脚本）
 templates/                  15 个配置模板：nginx 主配置、systemd unit、日志轮转、HTTP/HTTPS vhost、
@@ -328,7 +334,7 @@ templates/                  15 个配置模板：nginx 主配置、systemd unit�
 ## 扩展组件（Node.js / JDK / Maven / Redis）
 
 运行时与 LNMP 走同一套「清单 → 确认 → 进度 → 汇总 → 卸载」流程，可单选、可组合、可 `--preset`。
-**版本选择只列 LTS / 稳定线**：Node.js 26 / 24 / 22（20 已 EOL 不列入）、JDK 25 / 21 / 17、Maven 3.9.x（无 LTS 概念）、Redis 发行版稳定版：
+**版本选择只列 LTS / 稳定线**：Node.js 26 / 24 / 22（20 已 EOL 不列入）、JDK 25 / 21 / 17、Maven 3.10.0 / 3.9.16（无 LTS 概念）、Redis 发行版稳定版：
 
 ```bash
 sudo bash webstack.sh install --with node --node-version 24
@@ -345,10 +351,25 @@ sudo bash webstack.sh uninstall --with runtime --dry-run
 | 安装布局 | `${RUNTIME_PREFIX}/<id>/<ver>`（默认 `/usr/local/node/24.11.0`），`<id>/current` 软链指向当前版本；`RUNTIME_LINK_BIN=yes` 时在 `/usr/local/bin` 维护 `node` / `npm` / `npx` / `mvn` 软链 |
 | 环境脚本 | `${RUNTIME_PROFILE_DIR}/webstack-<id>.sh`（默认 `/etc/profile.d`）：Node 前置 `PATH`，JDK 设 `JAVA_HOME` + `PATH`，Maven 设 `MAVEN_HOME` + `PATH`；**重新登录后生效** |
 | 校验 | Node 校验 `SHASUMS256.txt`、Maven 校验 `.sha512`、JDK（开关打开时）通过 Adoptium assets API 校验 sha256；**哈希不符直接中止**。`RUNTIME_VERIFY_STRICT=yes`（默认）时，清单拉不到/缺条目也中止；内网镜像只有包没有清单时可设为 `no` 降级为告警 |
+| 补丁策略 | `RUNTIME_PATCH_POLICY=latest`（默认）：重跑 install 时 Node.js / JDK 同一 LTS 主版本若上游有更新补丁则自动升级；`keep` 则已装同主版本即跳过。Nginx / Maven 为完整版本号，需改配置后重跑 |
 | 幂等 | 同版本已装则跳过下载；升级只替换目标版本目录与 `current`；失败清理临时目录，不留半个版本 |
 | 依赖 | Maven 自动补齐 JDK；Node / JDK / Maven 都是预编译包，不需要 `make` / `gcc` / C 库 |
 | 卸载 | `uninstall --with runtime`（或 `node` / `jdk` / `maven`）或 `--with redis`：仅删除本脚本安装过的实例；非托管安装保留 |
 | Redis | 从发行版仓库安装包并启动/开机自启；**不改写** `/etc/redis/redis.conf`（默认仅监听 127.0.0.1），报表展示实际端口/绑定/数据目录；国内网络随系统 apt 源使用国内镜像；卸载只停托管服务、卸脚本装的包，配置与数据保留 |
+
+## 版本更新策略（补丁升级怎么跟）
+
+`version-check` 会拉取 endoflife.date 的上游发布 / EOL 数据，和「配置基线 / 本机已装」逐项对比；网络不可达时只显示本机信息，退出 0，不改任何东西。
+
+| 组件 | 版本怎么跟 | 补丁升级动作 |
+|---|---|---|
+| Node.js / JDK | 配置里是 **LTS 主版本**（Node 26/24/22，JDK 25/21/17），安装时联网解析最新补丁 | `RUNTIME_PATCH_POLICY=latest`（默认）下重跑 `install --with node` / `--with jdk`：主版本相同但补丁落后会自动装新补丁；设 `keep` 可锁定 |
+| Nginx | 完整版本号（如 1.30.6 / 1.31.8），源码编译 | 上游发新补丁后改 `NGINX_VERSION_DEFAULT` 或 `--nginx-version`，重跑 `install --with nginx`；旧前缀会按新版本目录处理 |
+| Maven | 完整版本号（3.10.0 / 3.9.16…） | 改 `MAVEN_VERSION_DEFAULT` 或 `--maven-version` 重跑；Maven 无 LTS，3.10.0 为 2026-09 新稳定线 |
+| PHP / MariaDB / MySQL | 分支（如 8.4 / 12.3 / 8.4），走发行版仓库 | 分支内补丁随 apt 仓库更新：`apt-get --only-upgrade install <包>` 或系统常规升级后重启服务；`version-check` 会显示本机 / 上游最新 |
+| Redis | 发行版稳定版（无版本选择） | 随系统 apt 升级；Redis 没有官方 LTS 命名，脚本不提供跨发行版的版本选择（避免源码编译版与系统 Redis 抢 6379 / 生命周期不一致） |
+
+EOL 数据（2026-11 核对）：Nginx 1.28 已于 2026-04-14 EOL；PHP 8.2 于 2026-12-31 EOL、8.3/8.4 仅安全维护；MariaDB 10.11/11.4/11.8/12.3 均为 LTS；MySQL 8.4/9.7 为 LTS；Node 26/24/22 为 LTS。`version-check` 的分支明细会实时显示这些日期。
 
 ## 配置工具（config / --set / Tab 补全）
 
@@ -495,7 +516,7 @@ sudo systemctl daemon-reload
 
 | 级别 | 项 |
 |---|---|
-| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-11 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通 **41 个文件全量 `bash -n`、21 个离线测试脚本、1256 项断言**（`bash tools/selfcheck.sh` 约 9s），并走通 `--version` / `--list-versions` / `--help` / `config show|check|get` / `--set` / `--dry-run --preset java` / `uninstall --with runtime --dry-run`。**但完整安装流程（编译 Nginx / 装包 / 签发证书 / 真实下载运行时）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
+| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-11 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通 **43 个文件全量 `bash -n`、22 个离线测试脚本、1271 项断言**（`bash tools/selfcheck.sh` 约 9s），并走通 `--version` / `--list-versions` / `--help` / `config show|check|get` / `--set` / `--dry-run --preset java` / `uninstall --with runtime --dry-run`。**但完整安装流程（编译 Nginx / 装包 / 签发证书 / 真实下载运行时）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
 | **Mid** | Node.js / JDK / Maven 仅适配 Linux x64 / aarch64（Node arm64、JDK aarch64、Maven x64 占位）；无 musl / Alpine、armv7 / 32 位适配，不支持的架构会明确报错。运行时下载走 `config/runtimes.conf` 的候选，不参与 `--mirror` 的系统源改写。 |
 | **Mid** | JDK 的 SHA256 校验默认关闭（每次安装多一次 Adoptium assets API 请求）；设 `JDK_VERIFY_CHECKSUM=yes` 后可校验。内网镜像只提供安装包、不提供 SHASUMS/.sha512 时，需要把 `RUNTIME_VERIFY_STRICT` 设为 `no`，否则会按失败中止。 |
 | **Mid** | sury / ondrej / remi / repo.mysql.com 的 URL 与包名随发行版变化；脚本逐包探测，缺包告警跳过。MySQL 9.7 仓库在部分发行版尚未提供，建议用 8.4。 |

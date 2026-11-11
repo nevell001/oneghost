@@ -81,6 +81,7 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   uninstall       卸载：不带参数进入卸载向导；带 --with 直接指定范围（默认不删任何数据）
   db-passwd       重置已安装数据库的 root 密码（默认交互输入；-y 时自动生成）
   status          查看组件版本、服务状态、站点与证书到期日（只读）
+  version-check   只读版本体检：配置基线 / 本机已装 / 上游最新 / EOL（无需 root）
   backup          仅备份现有配置，不做任何变更
   check           仅做系统前提 / 权限 / 依赖检测
   mirror          镜像加速：状态 / 候选探测 / 切换档位 / 恢复系统源
@@ -146,7 +147,7 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
                               java = nginx,jdk,maven,mariadb
                               full = nginx,php,mariadb,node,jdk,maven,redis
   --nginx-version VER         Nginx 版本，默认取 versions.conf
-  --php-version VER           PHP 版本，如 8.4 / 8.5 / 8.3（补丁号自动忽略）
+  --php-version VER           PHP 版本，如 8.5 / 8.4 / 8.3 / 8.2（补丁号自动忽略）
   --node-version VER          Node.js LTS 主版本，如 26 / 24 / 22（不含 EOL 的 20）
   --jdk-version VER           JDK LTS 主版本，如 25 / 21 / 17（Adoptium Temurin）
   --maven-version VER         Maven 版本，如 3.9.16 / 3.9.11 / 3.9.10 / 3.9.9
@@ -366,7 +367,7 @@ while (($#)); do
         --mirror-os-repos)  OPT[mirror_os_repos]=${2:-yes}; shift 2 ;;
         --mirror-check)     OPT[mirror_check]=1; shift ;;
         --mirror-restore)   OPT[mirror_restore]=1; shift ;;
-        install|vhost|https|renew|status|backup|check|mirror|menu|preflight|uninstall|db-passwd)
+        install|vhost|https|renew|status|backup|check|mirror|menu|preflight|uninstall|db-passwd|version-check)
                           ACTION=$1; shift ;;
         config)
                           # 配置子命令自成一个参数空间：`config show --json` 里的开关
@@ -460,12 +461,13 @@ list_versions() {
     cat <<'EOF'
 
 风险提示（2026-11）：
-  * PHP 8.5 / 8.4 为 Active 支持；8.3、8.2 仅安全修复；8.2 于 2026-12-31 EOL；8.1 已 EOL。
-  * MariaDB 10.6 已于 2026-07 EOL；LTS 可选 12.3 / 11.8 / 11.4 / 10.11。
-  * MySQL 8.0 已停止标准支持；生产建议 8.4 LTS。
-  * Nginx 1.31.x 是 mainline（开发分支），生产建议 1.30.x stable。
+  * PHP 8.5 Active（EOL 2029-12）、8.4 安全维护（EOL 2028-12）、8.3 安全维护（EOL 2027-12）、
+    8.2 仅安全修复且 2026-12-31 EOL；8.1 已 EOL。PHP 无官方 LTS 命名。
+  * MariaDB LTS：12.3（EOL 2029-06）/ 11.8（2028-06）/ 11.4（2029-05）/ 10.11（2028-02）；10.6 已于 2026-07 EOL。
+  * MySQL LTS：8.4（EOL 2032-04）、9.7（EOL 2034-04）；8.0 已于 2026-04 EOL。
+  * Nginx 1.30.6 stable（2026-10-14）、1.31.8 mainline（2026-10-21）；1.28 已于 2026-04-14 EOL。
   * Node.js 26 / 24 / 22 为 LTS（20 已于 2026-04 EOL；奇数版本是 Current，不列入选择）；JDK 25 / 21 / 17 为 LTS；
-    Maven 3.9.x 兼容性最好，升级前先确认构建插件。
+    Maven 3.10.0（2026-09 新稳定线）/ 3.9.16（兼容性最好）；Maven 无 LTS 概念。
 EOF
     exit 0
 }
@@ -585,7 +587,7 @@ fi
 
 # status / check 是只读动作：连日志/备份/状态目录都不创建（日志写临时文件）。
 case $ACTION in
-    status|check) WS_READONLY_RUN=1 ;;
+    status|check|version-check) WS_READONLY_RUN=1 ;;
 esac
 
 # 1) 自动采集（纯只读，不创建任何目录、不产生输出）
@@ -593,7 +595,7 @@ ws_probe_env
 
 # 只读动作是否允许普通用户：决定阶段 0 报告里「用户与权限」是 OK 还是 WARN
 case $ACTION in
-    status|check|preflight) WS_PREFLIGHT_NEED_ROOT=0 ;;
+    status|check|preflight|version-check) WS_PREFLIGHT_NEED_ROOT=0 ;;
     mirror)
         if flag mirror_check && ! flag mirror_restore && [[ -z $(opt mirror) ]]; then
             WS_PREFLIGHT_NEED_ROOT=0
@@ -608,7 +610,7 @@ esac
 require_root_or_exit() {
     (( EUID == 0 )) && return 0
     case $ACTION in
-        status|check|preflight|config) return 0 ;;
+        status|check|preflight|config|version-check) return 0 ;;
         mirror)
             # mirror --mirror-check 是纯只读探测，允许普通用户执行
             if flag mirror_check && ! flag mirror_restore && [[ -z $(opt mirror) ]]; then
@@ -620,7 +622,7 @@ require_root_or_exit() {
     printf '%s\n' \
         "[FAIL] 权限不足：当前用户 ${WS_ENV_USER:-?}（uid=${WS_ENV_UID:-$EUID}, gid=${WS_ENV_GID:-?}, ${WS_ENV_SUDO:-unknown}），动作 $ACTION 需要 root，脚本已中止，未对系统做任何变更。" \
         "       请改用 root 运行：$cmd" \
-        '       只读动作无需 root：bash webstack.sh status | check | preflight | --list-versions' >&2
+        '       只读动作无需 root：bash webstack.sh status | check | preflight | version-check | --list-versions' >&2
     exit 1
 }
 require_root_or_exit
@@ -663,7 +665,7 @@ fi
 WS_DB_PASSWORD_CONF=${DB_ROOT_PASSWORD:-}
 
 # 加载功能模块（顶层仅定义函数，无副作用）
-for m in components runtime redis notify nginx php db vhost https uninstall; do
+for m in components runtime redis notify nginx php db vhost https uninstall version_check; do
     [[ -f "$WS_LIB_DIR/$m.sh" ]] || die "缺少模块：$WS_LIB_DIR/$m.sh"
     # shellcheck disable=SC1091
     . "$WS_LIB_DIR/$m.sh" || die "加载模块失败：$m.sh"
@@ -695,7 +697,7 @@ require_root_for_install() { require_root_or_exit; }
 # ---------------------------------------------------------------------------
 validate_choice() {
     # 版本清单按空格分隔；显式固定 IFS，防止调用方的 local IFS=',' 沿动态作用域
-    # 传进来，把 "1.30.6 1.28.3 1.31.8" 当成一个词而误报「不在允许清单内」。
+    # 传进来，把 "1.30.6 1.31.8" 当成一个词而误报「不在允许清单内」。
     local IFS=$' \t\n'
     local label=$1 value=$2 list=$3
     [[ -z $value ]] && return 0
@@ -1117,8 +1119,11 @@ plan_validate_versions() {
     if list_contains "$WS_PLAN_COMPS" redis; then
         validate_choice 'Redis 版本' "$(opt redis_version "$REDIS_VERSION_DEFAULT")" "$REDIS_VERSION_CHOICES"
     fi
-    [[ $WS_PLAN_PHPVER == 8.2 || $WS_PLAN_PHPVER == 8.1 ]] && \
-        log_warn "PHP $WS_PLAN_PHPVER 已接近或超过 EOL，生产建议 8.4 / 8.5"
+    case $WS_PLAN_PHPVER in
+        8.2) log_warn 'PHP 8.2 仅安全修复，2026-12-31 EOL：短期可用，生产建议 8.4 / 8.5' ;;
+        8.3) log_warn 'PHP 8.3 已进入仅安全维护（EOL 2027-12-31）：新项目建议 8.4 / 8.5' ;;
+        8.1) log_warn 'PHP 8.1 已 EOL：生产请升级到 8.4 / 8.5' ;;
+    esac
     if declare -F runtime_ids >/dev/null 2>&1; then
         local _rid _rvo _rv
         for _rid in $(runtime_ids); do
@@ -1429,6 +1434,8 @@ case $ACTION in
         (( _pw_rc == 0 )) || exit "$_pw_rc" ;;
     status)
         do_status ;;
+    version-check)
+        version_check_report ;;
     mirror)
         # 镜像管理：状态 / 只读探测 / 切换档位 / 恢复源文件
         detect_os
