@@ -48,7 +48,7 @@ eq "$RUNTIME_PROFILE_DIR" '/etc/profile.d' 'RUNTIME_PROFILE_DIR 来自配置文�
 eq "$RUNTIME_CACHE_SUBDIR" 'runtimes' 'RUNTIME_CACHE_SUBDIR 来自配置文件'
 eq "$NODE_VERSION_DEFAULT" '24' 'Node 默认版本'
 eq "$JDK_VERSION_DEFAULT" '21' 'JDK 默认版本'
-eq "$MAVEN_VERSION_DEFAULT" '3.9.11' 'Maven 默认版本'
+eq "$MAVEN_VERSION_DEFAULT" '3.9.16' 'Maven 默认版本'
 eq "$JDK_VERIFY_CHECKSUM" 'no' 'JDK 默认不做哈希校验'
 has "$NODE_DOWNLOAD_BASES" 'npmmirror' 'Node 下载源含国内镜像候选'
 has "$MAVEN_DOWNLOAD_BASES" 'mirrors.tuna' 'Maven 下载源含清华镜像候选'
@@ -477,6 +477,46 @@ out=$(runtime_install node 24 2>&1); rc=$?
 eq "$rc" '0' '同主版本重复安装返回 0'
 has "$out" '跳过' '同主版本重复安装明确提示跳过'
 if [[ ! -s $CURL_HITS ]]; then ok '同主版本未重新下载（补丁号匹配）'; else bad '同主版本重复触发了下载'; fi
+
+# ===========================================================================
+# 10) 校验严格模式 / JDK checksum
+# ===========================================================================
+echo '== 10) 校验严格模式 / JDK checksum =='
+FAKE_PKG="$TMP/fake.pkg"
+printf 'payload\n' >"$FAKE_PKG"
+_rt_fetch_text() { return 1; }
+RUNTIME_VERIFY_STRICT=yes
+if ( _rt_verify_node 24.1.0 "$FAKE_PKG" ) >/dev/null 2>&1; then
+    bad '严格模式下拿不到 SHASUMS 却放行'
+else
+    ok '严格模式下拿不到 SHASUMS 直接失败'
+fi
+RUNTIME_VERIFY_STRICT=no
+if ( _rt_verify_node 24.1.0 "$FAKE_PKG" ) >/dev/null 2>&1; then
+    ok '宽松模式下拿不到 SHASUMS 只告警继续'
+else
+    bad '宽松模式下仍被中止'
+fi
+# JDK：Adoptium assets API 的 checksum 命中
+FAKE_SHA=$(sha256sum "$FAKE_PKG" | awk '{print $1}')
+_rt_fetch_text() {
+    local url=${1:-} out=${2:-}
+    [[ -n $out ]] || return 1
+    printf '{"binary":{"package":{"checksum":"%s"}}}\n' "$FAKE_SHA" >"$out"
+    return 0
+}
+RUNTIME_VERIFY_STRICT=yes JDK_VERIFY_CHECKSUM=yes _rt_verify_jdk 21 "$FAKE_PKG" >/dev/null 2>&1
+eq "$?" '0' 'JDK checksum 命中时校验通过'
+# 校验和不符：删除坏包并失败
+FAKE_SHA=0000000000000000000000000000000000000000000000000000000000000000
+printf 'payload\n' >"$FAKE_PKG"
+( RUNTIME_VERIFY_STRICT=yes JDK_VERIFY_CHECKSUM=yes _rt_verify_jdk 21 "$FAKE_PKG" ) >/dev/null 2>&1
+[[ $? -ne 0 ]] && ok 'JDK checksum 不符时失败' || bad 'JDK checksum 不符却通过'
+[[ ! -e $FAKE_PKG ]] && ok 'JDK 坏包被删除' || bad 'JDK 坏包未被删除'
+unset -f _rt_fetch_text
+RUNTIME_VERIFY_STRICT=yes
+NODE_VERIFY_CHECKSUM=yes
+JDK_VERIFY_CHECKSUM=no
 
 # ===========================================================================
 # 清理与汇总

@@ -104,7 +104,70 @@ out=$(CFG=$CFG DRY_RUN=1 bash -c '
 ' _ "$ROOT" 2>/dev/null)
 [[ $out == 'cn|22' ]] && ok "同目录 local.conf 生效（$out）" || bad "local.conf 未生效（实际 $out）"
 
-echo '== 6) status / check 是严格只读：不建日志 / 备份 / 状态目录 =='
+echo '== 6) 非托管运行时不会被 uninstall 删除 =='
+# 模拟：用户自己解压的 /usr/local/node，脚本从未装过（无状态记录）
+RT_DIR=$TMP/rt
+mkdir -p "$RT_DIR/node/current/bin" "$RT_DIR/profile"
+: >"$RT_DIR/node/current/bin/node"
+RUNTIME_PREFIX=$TMP/rt
+runtime_ids() { printf 'node\n'; }
+component_label() { printf 'Node.js'; }
+runtime_state_keys() { :; }
+runtime_uninstall_items() {
+    printf 'dir|%s|Node.js 运行时安装目录\n' "$RT_DIR/node"
+    printf 'file|%s|Node.js 登录环境脚本\n' "$RT_DIR/profile/webstack-node.sh"
+}
+UN_ITEMS=(); UN_KEEP=(); UN_FAILED=(); UN_SCOPES=(runtime)
+un_plan_runtime >/dev/null 2>&1
+((${#UN_ITEMS[@]} == 0)) && ok '非托管运行时没有进入删除清单' \
+    || bad "非托管运行时被登记删除：${UN_ITEMS[*]-}"
+[[ $(printf '%s' "${UN_KEEP[*]-}") == *'不是本脚本安装'* ]] && ok '明确说明非托管运行时保留' \
+    || bad '缺少非托管运行时保留说明'
+# 有状态记录 + current 下有本脚本版本标记，才进入删除清单
+runtime_state_keys() { printf 'runtime-node-24.11.0\n'; }
+mkdir -p "$RT_DIR/node/current"
+printf '24.11.0\n' >"$RT_DIR/node/current/.webstack-version"
+UN_ITEMS=(); UN_KEEP=()
+un_plan_runtime >/dev/null 2>&1
+((${#UN_ITEMS[@]} > 0)) && ok '托管运行时进入删除清单' || bad '托管运行时没有进入清单'
+unset -f runtime_ids component_label runtime_state_keys runtime_uninstall_items 2>/dev/null || true
+UN_SCOPES=(); UN_ITEMS=()
+
+echo '== 7) config check 拦截配置文件里的命令注入（且不执行） =='
+INJ=$TMP/bad.conf
+MARK=$TMP/injected.marker
+cat >"$INJ" <<EOF
+OK_KEY="value"
+BAD_KEY="x"; touch $MARK
+EOF
+bash "$ROOT/webstack.sh" config check "$INJ" >"$TMP/cc.out" 2>&1
+[[ $? -eq 1 ]] && ok '夹带命令的配置校验失败（rc=1）' || bad '夹带命令的配置未被拒绝'
+grep -qF '疑似夹带命令' "$TMP/cc.out" && ok '点名疑似命令注入的行' || bad '缺少命令注入提示'
+[[ ! -e $MARK ]] && ok '校验过程没有执行配置里的命令' || bad 'config check 执行了配置文件里的命令'
+# 正常行（含注释里的分号、单引号内的分号）不应误报
+cat >"$TMP/good.conf" <<EOF
+A="1"   # 注释里可以有 ; 和括号
+B='semi;colon'
+EOF
+bash "$ROOT/webstack.sh" config check "$TMP/good.conf" >/dev/null 2>&1
+[[ $? -eq 0 ]] && ok '正常注释/单引号内容不误报' || bad '正常配置被误报'
+
+echo '== 8) --set 只允许覆盖配置文件里定义过的键 =='
+bash "$ROOT/webstack.sh" --set PATH=/nonexistent status >"$TMP/set.out" 2>&1
+[[ $? -eq 0 ]] && ok '--set PATH 被忽略后命令仍能运行' || bad '--set PATH 破坏了运行环境'
+grep -qF '不是配置文件里定义的键' "$TMP/set.out" && ok '明确告警并忽略非法 --set 键' || bad '缺少非法 --set 告警'
+bash "$ROOT/webstack.sh" --dry-run -y --no-progress --set PHP_MEMORY_LIMIT=512M install --with php >"$TMP/set2.out" 2>&1
+grep -qF 'PHP_MEMORY_LIMIT=512M' "$TMP/set2.out" && ok '合法 --set 仍生效' || bad '合法 --set 未生效'
+
+echo '== 9) config show/get 的 --config 位置参数生效 =='
+CUSTOM=$TMP/custom.conf
+printf 'PHP_MEMORY_LIMIT="512M"\n' >"$CUSTOM"
+out=$(bash "$ROOT/webstack.sh" config show --shell --config "$CUSTOM" 2>/dev/null | grep '^PHP_MEMORY_LIMIT=')
+[[ $out == *512M* ]] && ok 'config show --config（子命令后置）读到自定义值' || bad "config show --config 值错误：$out"
+out=$(bash "$ROOT/webstack.sh" config get PHP_MEMORY_LIMIT --config "$CUSTOM" 2>/dev/null)
+[[ $out == '512M' ]] && ok 'config get --config 读到自定义值' || bad "config get --config 值错误：$out"
+
+echo '== 10) status / check 是严格只读：不建日志 / 备份 / 状态目录 =='
 RO=$TMP/readonly
 rc=$(run_cli --set "LOG_DIR=$RO/log" --set "BACKUP_ROOT=$RO/bak" \
     --set "STATE_DIR=$RO/state" --set "SRC_CACHE_DIR=$RO/src" status)

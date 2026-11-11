@@ -42,9 +42,11 @@ fi
 : "${JDK_DOWNLOAD_BASES:=https://api.adoptium.net/v3/binary}"
 : "${JDK_URL_TEMPLATE:=latest/%VER%/ga/linux/%ARCH%/jdk/hotspot/normal/eclipse}"
 : "${JDK_VERIFY_CHECKSUM:=no}"
+: "${JDK_ASSETS_BASE:=https://api.adoptium.net/v3/assets}"
+: "${RUNTIME_VERIFY_STRICT:=yes}"
 
-: "${MAVEN_VERSION_CHOICES:=3.9.11 3.9.10 3.9.9}"
-: "${MAVEN_VERSION_DEFAULT:=3.9.11}"
+: "${MAVEN_VERSION_CHOICES:=3.9.16 3.9.11 3.9.10 3.9.9}"
+: "${MAVEN_VERSION_DEFAULT:=3.9.16}"
 : "${MAVEN_DOWNLOAD_BASES:=https://archive.apache.org/dist https://mirrors.tuna.tsinghua.edu.cn/apache}"
 : "${MAVEN_URL_TEMPLATE:=maven-3/%VER%/binaries/apache-maven-%VER%-bin.tar.gz}"
 : "${MAVEN_VERIFY_CHECKSUM:=yes}"
@@ -446,6 +448,18 @@ _rt_sha512() {
     fi
 }
 
+# 校验清单不可用时的出口：严格模式（默认）直接失败，避免「带校验开关却静默跳过」。
+# 返回 0 = 允许继续（宽松），1 = 应当中止。
+_rt_verify_unavailable() {
+    local msg=${1:-校验信息不可用}
+    if _rt_is_true "${RUNTIME_VERIFY_STRICT:-yes}"; then
+        _rt_log_warn "$msg；RUNTIME_VERIFY_STRICT=yes，按失败处理（可在 config/runtimes.conf 关闭严格模式）"
+        return 1
+    fi
+    _rt_log_warn "$msg；严格模式关闭，跳过校验"
+    return 0
+}
+
 # 校验 Node.js：拉同版本的 SHASUMS256.txt 比对；拉不到 → 告警跳过；不符 → 失败。
 _rt_verify_node() {
     local ver=${1:-} file=${2:-} arch='' name='' tmp='' base='' url='' fetched=0
@@ -470,18 +484,24 @@ _rt_verify_node() {
     done < <(_rt_bases node)
     if (( fetched == 0 )); then
         rm -f -- "$tmp" 2>/dev/null || true
-        _rt_log_warn '拉取 Node.js SHASUMS256.txt 失败（网络 / 镜像不可用），跳过校验'
+        if ! _rt_verify_unavailable '拉取 Node.js SHASUMS256.txt 失败（网络 / 镜像不可用）'; then
+            return 1
+        fi
         return 0
     fi
     want=$(awk -v n="$name" '{ f=$2; sub(/^\*/, "", f); if (f == n) { print $1; exit } }' "$tmp" 2>/dev/null)
     if [[ -z $want ]]; then
         rm -f -- "$tmp" 2>/dev/null || true
-        _rt_log_warn "SHASUMS256.txt 中找不到 $name，跳过校验"
+        if ! _rt_verify_unavailable "SHASUMS256.txt 中找不到 $name"; then
+            return 1
+        fi
         return 0
     fi
     if ! got=$(_rt_sha256 "$file"); then
         rm -f -- "$tmp" 2>/dev/null || true
-        _rt_log_warn '本机缺少 sha256 校验工具（sha256sum / shasum），跳过校验'
+        if ! _rt_verify_unavailable '本机缺少 sha256 校验工具（sha256sum / shasum）'; then
+            return 1
+        fi
         return 0
     fi
     if [[ ${got,,} != "${want,,}" ]]; then
@@ -513,7 +533,9 @@ _rt_verify_maven() {
     done < <(_rt_bases maven)
     if (( fetched == 0 )); then
         rm -f -- "$tmp" 2>/dev/null || true
-        _rt_log_warn '拉取 Maven .sha512 失败（网络 / 镜像不可用），跳过校验'
+        if ! _rt_verify_unavailable '拉取 Maven .sha512 失败（网络 / 镜像不可用）'; then
+            return 1
+        fi
         return 0
     fi
     want=$(tr -d '\r' < "$tmp" 2>/dev/null \
@@ -521,12 +543,16 @@ _rt_verify_maven() {
         | grep -oiE '^[0-9a-f]{128}$' | head -n 1 || true)
     if [[ -z $want ]]; then
         rm -f -- "$tmp" 2>/dev/null || true
-        _rt_log_warn 'Maven .sha512 内容无法解析（可能是镜像返回了 HTML），跳过校验'
+        if ! _rt_verify_unavailable 'Maven .sha512 内容无法解析（可能是镜像返回了 HTML）'; then
+            return 1
+        fi
         return 0
     fi
     if ! got=$(_rt_sha512 "$file"); then
         rm -f -- "$tmp" 2>/dev/null || true
-        _rt_log_warn '本机缺少 sha512 校验工具（sha512sum / shasum），跳过校验'
+        if ! _rt_verify_unavailable '本机缺少 sha512 校验工具（sha512sum / shasum）'; then
+            return 1
+        fi
         return 0
     fi
     if [[ ${got,,} != "${want,,}" ]]; then
@@ -536,6 +562,50 @@ _rt_verify_maven() {
     fi
     rm -f -- "$tmp" 2>/dev/null || true
     log_info "SHA512 校验通过：$(basename "$file")"
+    return 0
+}
+
+# 校验 JDK：Adoptium assets API 返回 binary.package.checksum（sha256）。
+_rt_verify_jdk() {
+    local ver=${1:-} file=${2:-} arch='' tmp='' want='' got='' url='' base=''
+    arch=$(rt_arch jdk) || arch=''
+    if [[ -z $arch ]]; then
+        _rt_verify_unavailable '无法识别 CPU 架构，无法查 JDK 校验和' && return 0
+        return 1
+    fi
+    base=${JDK_ASSETS_BASE:-https://api.adoptium.net/v3/assets}
+    url="${base%/}/latest/${ver}/hotspot?architecture=${arch}&image_type=jdk&os=linux"
+    tmp=$(mktemp "${TMPDIR:-/tmp}/webstack-jdk-sums.XXXXXX" 2>/dev/null) || {
+        _rt_verify_unavailable '无法创建临时文件，无法查 JDK 校验和' && return 0
+        return 1
+    }
+    if ! _rt_fetch_text "$url" "$tmp"; then
+        rm -f -- "$tmp" 2>/dev/null || true
+        if ! _rt_verify_unavailable "拉取 Adoptium checksum 失败：$url"; then
+            return 1
+        fi
+        return 0
+    fi
+    want=$(sed -n 's/.*"checksum"[[:space:]]*:[[:space:]]*"\([0-9a-fA-F]\{64\}\)".*/\1/p' "$tmp" 2>/dev/null | head -n1)
+    rm -f -- "$tmp" 2>/dev/null || true
+    if [[ -z $want ]]; then
+        if ! _rt_verify_unavailable 'Adoptium 响应里没有可解析的 checksum'; then
+            return 1
+        fi
+        return 0
+    fi
+    if ! got=$(_rt_sha256 "$file"); then
+        if ! _rt_verify_unavailable '本机缺少 sha256 校验工具（sha256sum / shasum）'; then
+            return 1
+        fi
+        return 0
+    fi
+    if [[ ${got,,} != "${want,,}" ]]; then
+        rm -f -- "$file" 2>/dev/null || true
+        _rt_die "JDK 安装包 SHA256 校验不通过（期望 ${want:0:12}…，实际 ${got:0:12}…）：已删除坏包 $file"
+        return 1
+    fi
+    log_info "SHA256 校验通过：$(basename "$file")"
     return 0
 }
 
@@ -552,14 +622,8 @@ rt_verify() {
             _rt_is_true "${MAVEN_VERIFY_CHECKSUM:-yes}" || { _rt_log_debug 'Maven 校验已关闭，跳过'; return 0; }
             _rt_verify_maven "$ver" "$file" ;;
         jdk)
-            # Adoptium 的下载会 302 到 GitHub Release，没有稳定的同名哈希清单；
-            # 即使打开开关也只告警跳过（明确告知用户当前限制）。
-            if _rt_is_true "${JDK_VERIFY_CHECKSUM:-no}"; then
-                _rt_log_warn 'JDK 校验开关为 yes，但上游未提供稳定哈希清单：本次跳过校验'
-            else
-                _rt_log_debug 'JDK 校验默认关闭，跳过'
-            fi
-            return 0 ;;
+            _rt_is_true "${JDK_VERIFY_CHECKSUM:-no}" || { _rt_log_debug 'JDK 校验默认关闭，跳过'; return 0; }
+            _rt_verify_jdk "$ver" "$file" ;;
         *) return 0 ;;
     esac
 }
@@ -655,6 +719,13 @@ _rt_render_profile() {
         return 1
     fi
     rm -f -- "$tmp" 2>/dev/null || true
+    # safe_install 对「无托管标记的用户文件」只写 .webstack.dist、不覆盖：此时
+    # 运行时装好了但 PATH/JAVA_HOME 不会生效。必须明确告警，不能假装成功。
+    if [[ -f $profile ]] && ! grep -qF "${MANAGED_MARKER:-Managed by webstack.sh}" "$profile" 2>/dev/null; then
+        _rt_log_warn "环境脚本未被接管（已存在且无托管标记）：$profile"
+        _rt_log_warn "  参考模板在 ${profile}.webstack.dist；手工合并后重新登录，或加 --force 覆盖用户文件"
+        return 0
+    fi
     log_info "已写入登录环境脚本：$profile"
     return 0
 }
@@ -667,6 +738,8 @@ _rt_repair_install() {
     if [[ ! -f $profile ]]; then
         _rt_render_profile "$id" "$home" "$profile" \
             || _rt_log_warn "环境脚本仍缺失：$profile（检查 ${RUNTIME_PROFILE_DIR} 是否可写后重跑）"
+    elif ! grep -qF "${MANAGED_MARKER:-Managed by webstack.sh}" "$profile" 2>/dev/null; then
+        _rt_log_warn "环境脚本 $profile 是用户文件（无托管标记）：未覆盖，PATH / JAVA_HOME 需手工配置"
     fi
     if declare -F state_set >/dev/null 2>&1; then
         state_set "runtime-${id}-${ver}" "$ver"
@@ -697,6 +770,11 @@ runtime_install() {
     esac
     home=$(runtime_home "$id")
     profile=$(runtime_configured_profile "$id")
+    # 先做架构校验：预演也要能拦住「当前 CPU 没有对应官方包」，不能等实装才失败。
+    if [[ -z $(rt_arch "$id" 2>/dev/null) ]]; then
+        _rt_die "不支持的 CPU 架构：$(_rt_machine)（${label} 暂无对应安装包）"
+        return 1
+    fi
 
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
         log_info "[dry-run] 将下载 ${label} ${ver} 到缓存：${SRC_CACHE_DIR}/${RUNTIME_CACHE_SUBDIR}/${id}-${ver}.tar.gz"
@@ -717,11 +795,6 @@ runtime_install() {
         log_info "${label} ${ver} 已安装（$home，实际 ${cur}）→ 跳过（重复执行安全）"
         _rt_repair_install "$id" "$cur" "$home" "$profile"
         return 0
-    fi
-
-    if [[ -z $(rt_arch "$id" 2>/dev/null) ]]; then
-        _rt_die "不支持的 CPU 架构：$(_rt_machine)（${label} 暂无对应安装包）"
-        return 1
     fi
 
     # Node 的清单里写的是主版本（24 / 22 / 20），下载目录却是 v24.x.y：
@@ -778,9 +851,11 @@ runtime_install() {
     rc=0
     if declare -F _ws_run_capture >/dev/null 2>&1; then
         WS_CMD_LABEL="解压 ${label} ${ver}" WS_LIVE_KIND=tail \
-            _ws_run_capture tar -xzf "$cache" -C "$tmpdir" --strip-components=1 || rc=$?
+            _ws_run_capture tar -xzf "$cache" -C "$tmpdir" --strip-components=1 \
+                --no-same-owner --no-same-permissions || rc=$?
     else
         tar -xzf "$cache" -C "$tmpdir" --strip-components=1 \
+            --no-same-owner --no-same-permissions \
             >>"${WS_LOG:-/dev/null}" 2>&1 || rc=$?
     fi
     if (( rc != 0 )); then
@@ -845,7 +920,11 @@ runtime_install() {
         state_set "runtime-${id}-${ver}" "$ver"
         state_set "runtime-${id}-profile" "$profile"
     fi
-    log_info "${label} ${ver} 安装完成：$home"
+    if [[ -f $profile ]] && ! grep -qF "${MANAGED_MARKER:-Managed by webstack.sh}" "$profile" 2>/dev/null; then
+        log_warn "${label} ${ver} 已安装：$home（但环境脚本未接管，PATH / JAVA_HOME 需手工配置）"
+    else
+        log_info "${label} ${ver} 安装完成：$home"
+    fi
     return 0
 }
 
@@ -891,7 +970,10 @@ runtime_uninstall_items() {
     dir="${RUNTIME_PREFIX%/}/${id}"
     printf 'dir|%s|%s 运行时安装目录（含 current 软链与已安装版本）\n' "$dir" "$label"
     profile=$(runtime_configured_profile "$id")
-    printf 'file|%s|%s 登录环境脚本（脚本托管）\n' "$profile" "$label"
+    # 只登记本脚本托管的环境脚本：同名用户文件（无托管标记）绝不进入删除清单
+    if [[ ! -f $profile ]] || grep -qF "${MANAGED_MARKER:-Managed by webstack.sh}" "$profile" 2>/dev/null; then
+        printf 'file|%s|%s 登录环境脚本（脚本托管）\n' "$profile" "$label"
+    fi
     var=$(_rt_links_var "$id")
     if [[ -n $var && -v $var ]]; then
         names=${!var}

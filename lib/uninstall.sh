@@ -559,6 +559,28 @@ un_plan_runtime() {
     local rid kind path desc scope
     for rid in $(runtime_scope_ids); do
         scope=$rid
+        # 归属判定：有 runtime-<id>-* 状态记录才是本脚本装的。
+        # 否则 /usr/local/node 这类目录可能是用户自己解的，绝不能因为
+        # uninstall --all/--purge-all 包含 runtime 就被删掉。
+        local rt_managed=0 rt_key='' rt_marker=''
+        while IFS= read -r rt_key; do
+            [[ -n $rt_key ]] && rt_managed=1
+        done < <(runtime_state_keys "$rid" 2>/dev/null)
+        # 双重判定：状态记录可能陈旧（装过之后用户又手工替换成自己的安装）。
+        # 只有 current 下存在本脚本写入的版本标记，才认为是托管安装。
+        rt_marker="${RUNTIME_PREFIX:-/usr/local}/${rid}/current/.webstack-version"
+        if (( rt_managed )) && [[ ! -f $rt_marker ]]; then
+            log_warn "运行时 ${rid}：有状态记录但缺少 ${rt_marker}（可能已手工替换安装）→ 按非托管处理，保留"
+            rt_managed=0
+        fi
+        if (( rt_managed == 0 )); then
+            # 只有真的存在路径时才提示「保留」；干净机器上不要为三个没装的运行时刷屏
+            local rt_any=0
+            [[ -e "${RUNTIME_PREFIX:-/usr/local}/${rid}" || -L "${RUNTIME_PREFIX:-/usr/local}/${rid}" ]] && rt_any=1
+            [[ -e "${RUNTIME_PROFILE_DIR:-/etc/profile.d}/webstack-${rid}.sh" ]] && rt_any=1
+            (( rt_any )) && un_keep "运行时 $(component_label "$rid" 2>/dev/null || printf '%s' "$rid")：检测到 ${RUNTIME_PREFIX:-/usr/local}/${rid} 等路径，但不是本脚本安装 → 保留（不删目录 / 环境脚本 / 命令软链）"
+            continue
+        fi
         while IFS='|' read -r kind path desc; do
             [[ -n ${kind:-} && -n ${path:-} ]] || continue
             # 不存在的路径不进清单：dry-run 打印「将删除一个不存在的文件」会误导用户，

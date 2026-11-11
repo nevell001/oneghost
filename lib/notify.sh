@@ -89,6 +89,10 @@ notify_mail() {
         return 0
     }
     local subject="$1" body="$2" bin=${NOTIFY_MAIL_BIN:-auto}
+    # 发件地址留空时在发送期计算，避免把 $(hostname) 写进 config/*.conf
+    # （配置文件只允许变量赋值；带命令替换的配置会被 config check 判失败）
+    local from_addr=${NOTIFY_MAIL_FROM:-}
+    [[ -n $from_addr ]] || from_addr="webstack@$(hostname -f 2>/dev/null || hostname 2>/dev/null || printf localhost)"
     if [[ $bin == auto ]]; then
         for c in mail sendmail msmtp; do
             if command -v "$c" >/dev/null 2>&1; then bin=$c; break; fi
@@ -107,12 +111,12 @@ notify_mail() {
                 || log_warn "邮件提醒发送失败（检查本机 MTA）" ;;
         sendmail)
             { printf 'To: %s\nFrom: %s\nSubject: %s\n\n' \
-                "$NOTIFY_MAIL_TO" "${NOTIFY_MAIL_FROM:-webstack@localhost}" "$subject"
+                "$NOTIFY_MAIL_TO" "$from_addr" "$subject"
               printf '%s\n' "$body"; } | sendmail -t 2>>"$WS_LOG" \
                 && { NOTIFY_SENT=1; log_info "邮件提醒已发送"; } || log_warn "邮件提醒发送失败" ;;
         msmtp)
             { printf 'To: %s\nFrom: %s\nSubject: %s\n\n' \
-                "$NOTIFY_MAIL_TO" "${NOTIFY_MAIL_FROM:-webstack@localhost}" "$subject"
+                "$NOTIFY_MAIL_TO" "$from_addr" "$subject"
               printf '%s\n' "$body"; } | msmtp -t 2>>"$WS_LOG" \
                 && { NOTIFY_SENT=1; log_info "邮件提醒已发送"; } || log_warn "邮件提醒发送失败" ;;
     esac

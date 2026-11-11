@@ -610,6 +610,41 @@ _cc_is_path_key() {
 }
 
 # 校验单个文件；结果直接打印，计数累加到 _CC_PASS/_CC_FAIL/_CC_WARN。
+# 配置行是否夹带「会被 source 执行的命令」。
+# 配置文件必须是纯变量赋值，但 bash 里 `A=1; rm -rf /` 也是合法语法；仅在子 shell
+# source 取值的 check 会真的执行它。这里做引号感知扫描：单引号内一律安全；双引号内
+# 仍会执行 $(...) 与反引号；注释在未加引号的 # 处截止。
+_cc_line_has_command() {
+    local line=${1-} i ch next q='' prev=''
+    for ((i = 0; i < ${#line}; i++)); do
+        ch=${line:i:1}
+        if [[ $q == "'" ]]; then
+            [[ $ch == "'" ]] && q=''
+            prev=$ch
+            continue
+        fi
+        if [[ $q == '"' ]]; then
+            case $ch in
+                '"') q='' ;;
+                '\\') i=$((i + 1)) ;;
+                '`') return 0 ;;
+                '$') next=${line:i+1:1}; [[ $next == '(' ]] && return 0 ;;
+            esac
+            prev=$ch
+            continue
+        fi
+        case $ch in
+            "'"|'"') q=$ch ;;
+            '#' ) [[ -z $prev || $prev == ' ' || $prev == $'\t' ]] && return 1 ;;
+            '`' ) return 0 ;;
+            ';'|'&'|'|'|'<'|'>') return 0 ;;
+            '$' ) next=${line:i+1:1}; [[ $next == '(' ]] && return 0 ;;
+        esac
+        prev=$ch
+    done
+    return 1
+}
+
 _cc_check_file() {
     local file=$1
     local base=${file##*/}
@@ -668,6 +703,9 @@ _cc_check_file() {
         if [[ ! $trimmed =~ ^(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*= ]]; then
             bad=$((bad + 1))
             badlines+=("第 $lineno 行：$trimmed")
+        elif _cc_line_has_command "$trimmed"; then
+            bad=$((bad + 1))
+            badlines+=("第 $lineno 行疑似夹带命令（禁止 ; & | < > 反引号 \$( )）：$trimmed")
         fi
     done < "$file"
     if ((bad)); then
@@ -841,13 +879,11 @@ _cc_cmd_init() {
             rc=1
             continue
         fi
-        if ! cp "$src" "$dst" 2>/dev/null; then
+        # install -m 600 原子写入：不要先 cp（默认 644）再 chmod，中间存在密钥可读窗口
+        if ! install -m 600 -- "$src" "$dst" 2>/dev/null; then
             printf '  [FAIL] 复制失败：%s -> %s\n' "$src" "$dst"
             rc=1
             continue
-        fi
-        if ! chmod 600 "$dst" 2>/dev/null; then
-            _cc_log WARN "chmod 600 失败：$dst"
         fi
         printf '  [ OK ] 已写入：%s（600）\n' "$dst"
         copied+=("$dst")
@@ -941,7 +977,7 @@ _cc_cmd_help() {
   check [FILE...]      校验配置文件（无参数时校验当前主配置）；支持一次校验多个文件
   init [DEST]          复制仓库默认配置到 DEST（默认 ./webstack.local）；
                        传 --config FILE 时使用该文件所在目录；已存在同名文件默认拒绝
-  get KEY              打印某个配置项的有效值（原始值，不带换行）
+  get KEY              打印某个配置项的有效值（不带换行；敏感键脱敏为 ********）
   path                 打印配置文件解析顺序与是否存在
 
 来源（show 的「来源」列）：default = 仓库默认配置 / lib 默认值；
@@ -956,7 +992,7 @@ env = WEBSTACK_<KEY> 环境变量覆盖。
   --force              init 覆盖已存在的同名文件
   -h, --help           显示本帮助
 
-检查项：文件存在性 / 可读性 / bash -n 语法 / 行格式（只允许变量赋值、注释、空行）/
+检查项：文件存在性 / 可读性 / bash -n 语法 / 行格式（只允许变量赋值、注释、空行；拦截 ; & | < > 反引号 $() 命令注入）/
 枚举值（MIRROR_PROFILE、DB_DEFAULT、ACME_CA、ACME_ISSUE_MODE、ACME_WILDCARD、
 ACME_INCLUDE_WWW、NGINX_HSTS、NOTIFY_CHANNELS）/ 路径类（必须绝对路径、不含空格）/
 notify.conf 权限（宽于 600 告警）。

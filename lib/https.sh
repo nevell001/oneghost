@@ -396,7 +396,7 @@ EOF
             "$rmin" "$rh" "$WS_TOOLS_DIR" "$cfg" > "$tmp"
         safe_install "$tmp" /etc/cron.d/webstack-renew 0644
         rm -f "$tmp"
-        log_info '非 systemd 环境：已写入 /etc/cron.d/webstack-renew（每日 03:17）'
+        log_info "非 systemd 环境：已写入 /etc/cron.d/webstack-renew（每日 ${rh}:$(printf '%02d' "$rmin")，来自 RENEW_CHECK_TIME）"
     fi
 
     # 没配提醒通道就明确提示，避免"续期失败但没人知道"

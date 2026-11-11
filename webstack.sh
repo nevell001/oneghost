@@ -148,7 +148,7 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   --php-version VER           PHP 版本，如 8.4 / 8.5 / 8.3（补丁号自动忽略）
   --node-version VER          Node.js LTS 主版本，如 24 / 22 / 20
   --jdk-version VER           JDK LTS 主版本，如 25 / 21 / 17（Adoptium Temurin）
-  --maven-version VER         Maven 版本，如 3.9.11 / 3.9.10 / 3.9.9
+  --maven-version VER         Maven 版本，如 3.9.16 / 3.9.11 / 3.9.10 / 3.9.9
   --db TYPE                   mariadb | mysql | none
   --db-version VER            数据库分支版本，如 12.3 / 11.8 / 8.4（补丁号自动忽略）
   --db-root-password PASS     安装时设置 root@localhost 密码；传 - 则交互式隐藏输入
@@ -195,15 +195,17 @@ HTTPS 选项:
                               /etc/profile.d 环境脚本（PATH / JAVA_HOME）；新登录 shell 生效
   说明：下载的是官方预编译包（Node.js 官方 / Adoptium Temurin / Apache Maven），
         不做本地编译，因此不需要 gcc；Maven 会自动补齐 JDK。
-        --mirror cn 时使用国内镜像候选（Node 用 npmmirror、Maven 用清华/Apache 镜像），
-        校验和拉不到只告警、哈希不符则中止；配置在 config/runtimes.conf。
+        运行时的下载候选（Node 官方/npmmirror、Adoptium、Apache/清华）始终生效，
+        与 --mirror 档位无关；校验和拉不到只告警、哈希不符则中止。
+        版本、下载源、安装前缀与环境脚本目录都在 config/runtimes.conf。
   查看：bash webstack.sh status（版本 / 路径）；卸载：uninstall --with node,jdk,maven
 
 配置工具（config，无需 root）:
   bash webstack.sh config show [--sources]   有效配置 + 每一项的来源（default / file / cli）
   bash webstack.sh config show --json        机器可读 JSON（适合脚本 / 审计）
   bash webstack.sh config show --shell       输出可 source 的 KEY='value'
-  bash webstack.sh config check [FILE...]    语法 / 只允许变量赋值 / 枚举 / 路径 / 权限校验
+  bash webstack.sh config check [FILE...]    语法 / 只允许变量赋值 / 枚举 / 路径 / 权限校验，
+                                             并拦截 ; & | < > 反引号 $() 命令注入
   bash webstack.sh config init [DIR]         生成一份 600 权限的本地配置副本
   bash webstack.sh config get KEY            取单个配置值
   bash webstack.sh config path               打印配置加载顺序
@@ -254,7 +256,7 @@ HTTPS 选项:
       --php-cache opcache,redis --php-ext gd,zip,intl,imagick
 
   # 预编译运行时：Node.js 24 + JDK 21 + Maven（Maven 会自动补齐 JDK）
-  sudo bash webstack.sh install --preset java --jdk-version 21 --maven-version 3.9.11
+  sudo bash webstack.sh install --preset java --jdk-version 21 --maven-version 3.9.16
   sudo bash webstack.sh install --with node --node-version 24
   bash webstack.sh status          # 查看运行时版本与安装位置
 
@@ -428,6 +430,10 @@ if (( WANT_LIST || WANT_LATEST )); then
     # 否则改完 runtimes.conf 的用户会以为 --list-versions 没生效。
     _lv_dir=$(dirname "$CONFIG_FILE")
     [[ -f "$_lv_dir/runtimes.conf" ]] && . "$_lv_dir/runtimes.conf"
+    # 自定义配置目录只放了 versions.conf 时，运行时版本回落到仓库默认
+    if [[ -z ${NODE_VERSION_CHOICES:-} && -f "$WS_CONFIG_DIR/runtimes.conf" ]]; then
+        . "$WS_CONFIG_DIR/runtimes.conf"
+    fi
     [[ -f "$_lv_dir/mirrors.conf" ]]  && . "$_lv_dir/mirrors.conf"
 fi
 
@@ -514,6 +520,20 @@ fi
 # config 子命令：只读配置工具（show/check/init/get/path）。
 # 它不需要 root、不跑阶段 0 体检、不建日志/备份目录，也不进入安装流程。
 if [[ $ACTION == config ]]; then
+    # `config show --config FILE` 里的 --config 属于 config 子命令参数空间：
+    # 必须在加载配置之前解析，否则会先用仓库默认值、再报 override 来源，值/来源自相矛盾。
+    _cfg_arg_override=''
+    if ((${#CONFIG_ARGS[@]})); then
+        _cai=0
+        while ((_cai < ${#CONFIG_ARGS[@]})); do
+            case ${CONFIG_ARGS[$_cai]} in
+                --config) _cfg_arg_override=${CONFIG_ARGS[$((_cai + 1))]:-} ;;
+                --config=*) _cfg_arg_override=${CONFIG_ARGS[$_cai]#*=} ;;
+            esac
+            _cai=$((_cai + 1))
+        done
+    fi
+    [[ -n $_cfg_arg_override ]] && CONFIG_FILE=$_cfg_arg_override
     _cfg_files=("$CONFIG_FILE")
     _cfg_dir=$(dirname "$CONFIG_FILE")
     # 与 ws_init 的解析顺序一致：优先确认副本目录里的同名文件，其次 <name>.local.conf
@@ -949,7 +969,10 @@ plan_compute() {
     raw=$(opt components)
     preset=$(opt preset)
     if flag all; then
-        [[ -n $preset ]] && log_warn '同时给出 --all 与 --preset：--all 覆盖预设'
+        if [[ -n $preset ]]; then
+            log_warn '同时给出 --all 与 --preset：--all 覆盖预设'
+            unset 'OPT[preset]'      # 清单里别再显示一个没被采用的预设名
+        fi
         raw="$DEFAULT_COMPONENTS"
     elif [[ -n $preset ]]; then
         preset=$(printf '%s' "$preset" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
@@ -963,6 +986,7 @@ plan_compute() {
         fi
         if [[ -n $raw ]]; then
             log_warn "同时给出 --with 与 --preset：--with 优先（预设 $preset 未套用）"
+            unset 'OPT[preset]'
         else
             raw=$pval
             log_info "套用预设 $preset：$pval"
@@ -1068,6 +1092,17 @@ plan_validate_versions() {
     fi
     [[ $WS_PLAN_PHPVER == 8.2 || $WS_PLAN_PHPVER == 8.1 ]] && \
         log_warn "PHP $WS_PLAN_PHPVER 已接近或超过 EOL，生产建议 8.4 / 8.5"
+    if declare -F runtime_ids >/dev/null 2>&1; then
+        local _rid _rvo _rv
+        for _rid in $(runtime_ids); do
+            list_contains "$WS_PLAN_COMPS" "$_rid" || continue
+            _rvo=$(runtime_arg_name "$_rid" 2>/dev/null || printf '%s_version' "$_rid")
+            _rv=$(opt "$_rvo" "$(component_default_version "$_rid" 2>/dev/null || printf '')")
+            case ${_rid}:${_rv} in
+                node:20) log_warn 'Node.js 20 已于 2026-04 EOL：生产建议 24 / 22，保留 20 仅为兼容旧项目' ;;
+            esac
+        done
+    fi
     if [[ -n ${NGINX_MAINLINE:-} && $WS_PLAN_NGVER == "$NGINX_MAINLINE" ]]; then
         log_warn "Nginx $WS_PLAN_NGVER 是 mainline（开发分支），生产建议 ${NGINX_VERSION_DEFAULT:-stable}"
     fi

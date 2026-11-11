@@ -44,9 +44,9 @@
 | PHP | **8.4** | 8.4 / 8.5 / 8.3 / 8.2 | 8.5、8.4 Active；8.2 于 2026-12-31 EOL，8.1 已 EOL |
 | MariaDB | **12.3** | 12.3 / 11.8 / 11.4 / 10.11 | 10.6 已于 2026-07 EOL |
 | MySQL | **8.4** | 8.4 / 9.7 | 8.0 已停止标准支持；9.7 仓库尚不普及 |
-| Node.js | **24** | 24 / 22 / 20 | 仅 LTS 主版本；实际补丁号在安装时联网解析（`latest-v24.x/SHASUMS256.txt`） |
+| Node.js | **24** | 24 / 22 / 20 | 仅 LTS 主版本；实际补丁号在安装时联网解析（`latest-v24.x/SHASUMS256.txt`）；20 已于 2026-04 EOL，仅兼容旧项目 |
 | JDK | **21** | 25 / 21 / 17 | Adoptium Temurin LTS；只下载预编译包，不本地编译 |
-| Maven | **3.9.11** | 3.9.11 / 3.9.10 / 3.9.9 | 需 JDK；`--with maven` 会自动补齐 |
+| Maven | **3.9.16** | 3.9.16 / 3.9.11 / 3.9.10 / 3.9.9 | 需 JDK；`--with maven` 会自动补齐 |
 | PHP 缓存 | opcache,apcu,redis | + memcached | 仓库缺包时只告警跳过，不中断安装 |
 
 命令行与向导里的 PHP / MariaDB / MySQL 版本只按 `major.minor` 解析（写 `12.3.3` 等同 `12.3`，DEBUG 日志会留一行记录）；Nginx 必须写完整补丁号，源码按该版本编译。
@@ -127,7 +127,7 @@ bash webstack.sh config init /etc/webstack-conf
 sudo bash webstack.sh --set PHP_MEMORY_LIMIT=512M install --preset web
 
 # 运行时组合（预编译包，不本地编译）
-sudo bash webstack.sh install --preset java --jdk-version 21 --maven-version 3.9.11
+sudo bash webstack.sh install --preset java --jdk-version 21 --maven-version 3.9.16
 sudo bash webstack.sh install --with node --node-version 24
 sudo bash webstack.sh install --preset full
 
@@ -179,7 +179,7 @@ sudo bash webstack.sh uninstall --with runtime --dry-run     # 运行时（node/
 | `db`（含 `mysql`/`mariadb`） | **只有本脚本安装过的实例**（状态记录 `db-<type>-<ver>`）才停服务、删脚本写的仓库文件、卸载服务端包；检测到本机既有实例（如手装 `/usr/local/mysql`）时整段跳过并在清单点名「不停止服务、不卸载软件包、不删除数据目录」 | **数据目录**（要 `--purge-data`）、`/root/.webstack_db_credentials`、非托管实例的服务与包 |
 | `site` / `--domain` | 删 vhost 与站点独立 pool；连带该站点的证书 | **站点根目录**（要 `--purge-sites`） |
 | `https` | 删证书目录、从 acme.sh 续期表摘除域名；证书全清后移除续期定时器 | acme.sh 本体（要 `--purge-acme`） |
-| `runtime`（或 `node` / `jdk` / `maven`） | 删 `/usr/local/<id>`（先打包）、`/etc/profile.d/webstack-<id>.sh`、指向该目录的 `/usr/local/bin` 软链与状态记录 | 源码下载缓存（默认保留，随 `webstack` 范围清理） |
+| `runtime`（或 `node` / `jdk` / `maven`） | **仅本脚本安装过**（有 `runtime-<id>-*` 状态记录且 `current/.webstack-version` 标记存在）才删 `/usr/local/<id>`（先打包）、托管的 `/etc/profile.d/webstack-<id>.sh`、指向该目录的 `/usr/local/bin` 软链与状态记录 | 非托管安装（用户自己解压的 `/usr/local/node` 等）、无托管标记的同名 profile.d 文件、源码下载缓存 |
 | `webstack` | 脚本自身的状态记录 | 日志与备份（要 `--purge-backup`） |
 
 安全约束（都有离线测试锁定）：
@@ -305,10 +305,10 @@ tools/
   webstack-completion.bash  bash Tab 补全（动作 / 全局选项 / config 子命令 / --with / preset）
 tests/                      离线测试（不需要 root、不联网），由 tools/selfcheck.sh 统一调度
   test-progress-offline.sh  进度引擎：宽度 / CJK / 颜色降级 / 透明模式 / 既有输出契约（148 项断言）
-  test-runtime-offline.sh   组件注册表 + Node/JDK/Maven 端到端假安装 / 幂等 / 卸载项（174 项断言）
+  test-runtime-offline.sh   组件注册表 + Node/JDK/Maven 端到端假安装 / 幂等 / 卸载项（179 项断言）
   test-config-cmd-offline.sh config show/check/init/get/path + JSON / shell / 来源（129 项断言）
   test-audit-hygiene-offline.sh 静态卫生回归：解释器守卫 / 危险模式 / 文档一致 / 测试有效性（24 项规则）
-  test-safety-guards-offline.sh  入口 / 危险路径护栏：缺值死循环 / --root / 卸载逃逸 / local.conf / status 只读（69 项断言）
+  test-safety-guards-offline.sh  入口 / 危险路径护栏：缺值死循环 / --root / 卸载逃逸 / local.conf / status 只读（81 项断言）
   test-deps-offline.sh、test-db-repo-offline.sh、test-db-unit-offline.sh …（其余 15 个既有脚本）
 templates/                  15 个配置模板：nginx 主配置、systemd unit、日志轮转、HTTP/HTTPS vhost、
                             SSL 参数、ACME 片段、FPM pool、PHP ini、DB 调优、续期 service、profile.d
@@ -332,10 +332,10 @@ sudo bash webstack.sh uninstall --with runtime --dry-run
 | 下载源 | Node.js 官方 + npmmirror；Adoptium Temurin；Apache 归档 + 清华镜像。候选顺序与 URL 模板在 [`config/runtimes.conf`](config/runtimes.conf)；运行时自带候选逐个回落，`--mirror cn` 主要影响系统源与 LNMP 仓库 |
 | 安装布局 | `${RUNTIME_PREFIX}/<id>/<ver>`（默认 `/usr/local/node/24.11.0`），`<id>/current` 软链指向当前版本；`RUNTIME_LINK_BIN=yes` 时在 `/usr/local/bin` 维护 `node` / `npm` / `npx` / `mvn` 软链 |
 | 环境脚本 | `${RUNTIME_PROFILE_DIR}/webstack-<id>.sh`（默认 `/etc/profile.d`）：Node 前置 `PATH`，JDK 设 `JAVA_HOME` + `PATH`，Maven 设 `MAVEN_HOME` + `PATH`；**重新登录后生效** |
-| 校验 | Node 校验 `SHASUMS256.txt`、Maven 校验 `.sha512`；清单拉不到只告警，**哈希不符直接中止**。JDK（Adoptium）暂不做哈希校验（见已知限制） |
+| 校验 | Node 校验 `SHASUMS256.txt`、Maven 校验 `.sha512`、JDK（开关打开时）通过 Adoptium assets API 校验 sha256；**哈希不符直接中止**。`RUNTIME_VERIFY_STRICT=yes`（默认）时，清单拉不到/缺条目也中止；内网镜像只有包没有清单时可设为 `no` 降级为告警 |
 | 幂等 | 同版本已装则跳过下载；升级只替换目标版本目录与 `current`；失败清理临时目录，不留半个版本 |
 | 依赖 | Maven 自动补齐 JDK；Node / JDK / Maven 都是预编译包，不需要 `make` / `gcc` / C 库 |
-| 卸载 | `uninstall --with runtime`（或 `node` / `jdk` / `maven`）：删安装目录（先打包）、profile.d 脚本、指向该目录的 bin 软链与状态记录 |
+| 卸载 | `uninstall --with runtime`（或 `node` / `jdk` / `maven`）：仅删除本脚本安装过的实例（状态记录 + `.webstack-version` 双判定）；删安装目录（先打包）、托管 profile.d 脚本、指向该目录的 bin 软链与状态记录；非托管安装保留 |
 
 ## 配置工具（config / --set / Tab 补全）
 
@@ -353,7 +353,7 @@ sudo bash webstack.sh --set PHP_MEMORY_LIMIT=512M --set RUN_USER=nginx install -
 source tools/webstack-completion.bash      # Tab 补全（或放进 /etc/bash_completion.d/）
 ```
 
-- `--set` 只允许覆盖**已定义**的配置键（拼错会告警而不是静默无效），仅本次生效、不写回文件；
+- `--set` 只允许覆盖**已定义**的配置键（拼错会告警而不是静默无效），仅本次生效、不写回文件；它在配置加载后、阶段 0 体检之后生效，所以体检报告里显示的路径/版本可能仍是配置文件原值；
 - 启动横幅会列出本次实际加载的配置文件与生效的 `--set` 项；
 - `config check` 不需要 root，也不写任何文件，适合放进 CI 或部署前检查。
 
@@ -394,6 +394,7 @@ bash tools/selfcheck.sh --stop-on-fail
 - 删除文件 / 目录前统一过 `un_path_guard`；`--domain` 拒绝 `../` 等路径逃逸；站点根目录拒绝 `/etc`、`/usr`、`/var/lib` 等系统目录
 - 卸载按**归属**执行：没有本脚本状态记录的数据库 / PHP 只删托管配置，绝不停服务、卸软件包或删数据；`--purge-data` 也只对本脚本装过的数据目录生效
 - `status` / `check` 是严格只读：不创建日志 / 备份 / 状态目录（日志写临时文件），`auto` 镜像档位也不做联网探测/写缓存
+- **配置文件是 bash 脚本**：`--config` 指定的文件会被 `source`（这是 oneinstack 类工具的通用约定）。只应使用自己控制的文件；`config check` 会拦截明显的命令注入（`; & | < >`、反引号、`$()`），但它不是沙箱，不要对来源不明的文件执行任何动作
 - `--dry-run` 严格零系统写入：不建日志 / 备份 / 状态 / 源码缓存目录，日志写 `mktemp` 临时文件；镜像档位也不落盘
 - 下载后以 root 执行的组件（Nginx 源码、mariadb_repo_setup、acme.sh）支持 SHA256 固定并在校验失败时中止；未配置哈希会明确告警（可追溯性优先于静默）
 
@@ -481,9 +482,9 @@ sudo systemctl daemon-reload
 
 | 级别 | 项 |
 |---|---|
-| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-11 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通 **39 个文件全量 `bash -n`、20 个离线测试脚本、1192 项断言**（`bash tools/selfcheck.sh` 约 9s），并走通 `--version` / `--list-versions` / `--help` / `config show|check|get` / `--set` / `--dry-run --preset java` / `uninstall --with runtime --dry-run`。**但完整安装流程（编译 Nginx / 装包 / 签发证书 / 真实下载运行时）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
+| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-11 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通 **39 个文件全量 `bash -n`、20 个离线测试脚本、1209 项断言**（`bash tools/selfcheck.sh` 约 9s），并走通 `--version` / `--list-versions` / `--help` / `config show|check|get` / `--set` / `--dry-run --preset java` / `uninstall --with runtime --dry-run`。**但完整安装流程（编译 Nginx / 装包 / 签发证书 / 真实下载运行时）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
 | **Mid** | Node.js / JDK / Maven 仅适配 Linux x64 / aarch64（Node arm64、JDK aarch64、Maven x64 占位）；无 musl / Alpine、armv7 / 32 位适配，不支持的架构会明确报错。运行时下载走 `config/runtimes.conf` 的候选，不参与 `--mirror` 的系统源改写。 |
-| **Mid** | JDK（Adoptium）暂不做 SHA256 校验（API 302 到 GitHub Release，没有稳定的同名清单）；Node 校验 `SHASUMS256.txt`、Maven 校验 `.sha512`，清单拉不到只告警、哈希不符中止。生产内网建议把官方包放到内网镜像并配置固定版本。 |
+| **Mid** | JDK 的 SHA256 校验默认关闭（每次安装多一次 Adoptium assets API 请求）；设 `JDK_VERIFY_CHECKSUM=yes` 后可校验。内网镜像只提供安装包、不提供 SHASUMS/.sha512 时，需要把 `RUNTIME_VERIFY_STRICT` 设为 `no`，否则会按失败中止。 |
 | **Mid** | sury / ondrej / remi / repo.mysql.com 的 URL 与包名随发行版变化；脚本逐包探测，缺包告警跳过。MySQL 9.7 仓库在部分发行版尚未提供，建议用 8.4。 |
 | **Mid** | acme.sh tarball 默认拉 GitHub，国内不通时开 `--mirror cn`（Gitee 镜像）或设置 `ACME_TARBALL_URL`；首次签发前确认 DNS 已指向本机、80 端口未被占用。 |
 | **Low** | 运行时升级只替换目标版本目录与 `current` 软链，旧版本目录不自动清理（需要时手工删）；`/etc/profile.d` 环境脚本要**重新登录**（或 `source`）才生效。 |

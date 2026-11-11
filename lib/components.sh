@@ -76,7 +76,11 @@ component_register() {
         _comp_warn '组件注册缺少 id，已忽略'
         return 1
     fi
-    shift 7 2>/dev/null || true
+    if (( $# < 7 )); then
+        _comp_warn "组件 $id 注册参数不足（至少 7 个：id label kind version_opt choices_var default_var install_fn），已忽略"
+        return 1
+    fi
+    shift 7
     local weight=${1:-1} deps=''
     if (( $# > 0 )); then
         weight=$1

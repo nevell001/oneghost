@@ -1109,6 +1109,13 @@ ws_apply_cli_sets() {
             log_warn "--set 未知配置键：$key（只能覆盖 versions.conf / mirrors.conf / runtimes.conf 等已定义变量）"
             continue
         fi
+        # 白名单：必须是本次加载的配置文件里真正写过的键。否则 --set PATH=… / IFS=…
+        # 这类内部变量也能被改，后续命令会莫名其妙失败。
+        if [[ ${WS_LOADED_CONFIGS+x} ]] && ((${#WS_LOADED_CONFIGS[@]})) \
+           && ! grep -hEq "^[[:space:]]*(export[[:space:]]+)?${key}=" "${WS_LOADED_CONFIGS[@]}" 2>/dev/null; then
+            log_warn "--set $key 不是配置文件里定义的键，已忽略（配置文件：${WS_LOADED_CONFIGS[*]}）"
+            continue
+        fi
         if [[ $val == *$'\n'* || $val == *$'\r'* ]]; then
             log_warn "--set $key 的值不能包含换行符"
             continue
