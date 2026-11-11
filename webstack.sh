@@ -771,6 +771,10 @@ validate_install_relations() {
             die "--db $(opt db) 与组件清单里的 $comp_db 不一致：请去掉 --db，或改成 --db $comp_db"
         fi
         OPT[db]=$comp_db
+        if [[ $comp_db == mysql ]] && declare -F db_mysql_apt_arch_blocked >/dev/null 2>&1 \
+           && db_mysql_apt_arch_blocked; then
+            die 'MySQL 官方 apt 仓库没有 arm64 包，本机无法用 --with mysql 的 apt 流程安装：请把组件清单里的 mysql 换成 mariadb（向导第 3 项 MariaDB LTS），或自备 arm64 MySQL 源 / tar 包后再试'
+        fi
         # root 密码在动系统之前先校验：空值 / 太短 / 含换行都当场拦下
         db_password_plan_check
     elif (( explicit_db )) && [[ $(opt db) != none ]]; then

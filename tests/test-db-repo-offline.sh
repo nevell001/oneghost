@@ -218,6 +218,19 @@ REPO
 db_rewrite_mariadb_yum_repo "$MARIA_YUM" 'https://mirrors.ustc.edu.cn/mariadb/yum'
 has '旧 yum.mariadb.org 也改写' 'https://mirrors.ustc.edu.cn/mariadb/yum/12.3/rhel/10/aarch64' "$(cat "$MARIA_YUM")"
 
+# --- Debian arm64：MySQL 官方 apt 无 arm64 包，应在阶段 2 提前拦住 ---
+OS_FAMILY=debian
+OS_ID=debian
+uname() { printf 'aarch64\n'; }
+DB_REPO_APT_DIR=$TMP/apt-mysql
+mkdir -p "$DB_REPO_APT_DIR"
+db_mysql_apt_arch_blocked && ok 'arm64 + 无自建源：提前拦截 MySQL' || bad 'arm64 未拦截 MySQL'
+printf '[my-mysql]\nbaseurl=https://example.com/mysql/8.4/\n' >"$DB_REPO_APT_DIR/webstack-mysql.list"
+db_mysql_apt_arch_blocked && bad '用户自建 arm64 源仍被拦' || ok '用户自建源允许继续'
+rm -f "$DB_REPO_APT_DIR/webstack-mysql.list"
+unset -f uname
+OS_FAMILY=debian
+
 echo
 printf 'PASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 [[ $FAIL -eq 0 ]]

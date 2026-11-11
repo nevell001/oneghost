@@ -393,6 +393,20 @@ db_mariadb_repo_hint() {
 }
 
 # MySQL apt 源的组件名是 mysql-<版本>-lts（上游 Release 实测；没有 -community 后缀）。
+# Debian/Ubuntu arm64 上 MySQL 官方 apt 源只有 amd64/i386 包；除非用户自己
+# 配了非本脚本托管的 MySQL arm64 源（foreign），否则阶段 2 就应拦住，
+# 不要等装了 Nginx/PHP 才在数据库阶段失败。
+db_mysql_apt_arch_blocked() {
+    [[ ${OS_FAMILY:-debian} == debian ]] || return 1
+    case $(uname -m 2>/dev/null) in
+        aarch64|arm64) ;;
+        *) return 1 ;;
+    esac
+    local repo="${DB_REPO_APT_DIR:-/etc/apt/sources.list.d}/webstack-mysql.list"
+    [[ $(db_repo_owner "$repo" 2>/dev/null || printf '') == foreign ]] && return 1
+    return 0
+}
+
 db_mysql_apt_repo_line() {
     local keyring=$1 base=$2 codename=$3 ver=$4
     printf 'deb [signed-by=%s] %s %s mysql-%s-lts\n' "$keyring" "$base" "$codename" "$ver"
@@ -486,13 +500,11 @@ db_repo_setup() {
                     apt_update_once force
                 else
                     # 官方 apt 仓库只发布 amd64/i386 包（trixie 仅 amd64），arm64 写进去也是空仓库
-                    case $(uname -m) in
-                        x86_64|amd64|i386|i686) ;;
-                        *)
-                            log_error "MySQL 官方 apt 仓库只提供 amd64/i386 包，本机架构是 $(uname -m)"
-                            log_error '  Debian/Ubuntu arm64 请改用 MariaDB（官方 apt 源覆盖 arm64），或使用 MySQL 官方 tar 包 / 自建源'
-                            return 1 ;;
-                    esac
+                    if db_mysql_apt_arch_blocked; then
+                        log_error "MySQL 官方 apt 仓库只提供 amd64/i386 包，本机架构是 $(uname -m)"
+                        log_error '  Debian/Ubuntu arm64 请改用 MariaDB（官方 apt 源覆盖 arm64），或使用 MySQL 官方 tar 包 / 自建源'
+                        return 1
+                    fi
                     keyring=/usr/share/keyrings/mysql-webstack.gpg
                     if [[ ! -f $keyring ]]; then
                         key_tmp=$(mktemp)

@@ -955,6 +955,12 @@ configure_db() {
     [[ $type == mariadb ]] && other=mysql || other=mariadb
     [[ $type == mysql ]] && choices=$MYSQL_VERSION_CHOICES || choices=$MARIADB_VERSION_CHOICES
     menu_sub "数据库（$type；与 $other 互斥）"
+    if [[ $type == mysql ]] && declare -F db_mysql_apt_arch_blocked >/dev/null 2>&1 \
+       && db_mysql_apt_arch_blocked; then
+        log_error "本机是 Debian/Ubuntu arm64：MySQL 官方 apt 源没有 arm64 包，脚本的 mysql 安装会失败。"
+        log_info '请返回组件清单选择 3) MariaDB LTS（官方 apt 源覆盖 arm64），或自备 MySQL arm64 tar / 自建源。'
+        return 0
+    fi
     if [[ $(opt db none) == "$other" ]]; then
         log_warn "本次已选 $other，$type 当前灰显不可选。"
         log_warn "请先输入 7 清除数据库选择（或输入 c 清空全部），再回来选 $type。"
