@@ -315,7 +315,7 @@ tools/
   webstack-completion.bash  bash Tab 补全（动作 / 全局选项 / config 子命令 / --with / preset）
 tests/                      离线测试（不需要 root、不联网），由 tools/selfcheck.sh 统一调度
   test-progress-offline.sh  进度引擎：宽度 / CJK / 颜色降级 / 透明模式 / 既有输出契约（148 项断言）
-  test-runtime-offline.sh   组件注册表 + Node/JDK/Maven 端到端假安装 / 幂等 / 国内镜像顺序 / 卸载项（192 项断言）
+  test-runtime-offline.sh   组件注册表 + Node/JDK/Maven 端到端假安装 / 幂等 / 国内镜像顺序 / 卸载项（195 项断言）
   test-config-cmd-offline.sh config show/check/init/get/path + JSON / shell / 来源（129 项断言）
   test-audit-hygiene-offline.sh 静态卫生回归：解释器守卫 / 危险模式 / 文档一致 / 测试有效性（24 项规则）
   test-redis-offline.sh     Redis 组件：注册 / 版本与配置解析 / dry-run / 假安装 / 卸载归属（28 项断言）
@@ -495,7 +495,7 @@ sudo systemctl daemon-reload
 
 | 级别 | 项 |
 |---|---|
-| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-11 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通 **41 个文件全量 `bash -n`、21 个离线测试脚本、1253 项断言**（`bash tools/selfcheck.sh` 约 9s），并走通 `--version` / `--list-versions` / `--help` / `config show|check|get` / `--set` / `--dry-run --preset java` / `uninstall --with runtime --dry-run`。**但完整安装流程（编译 Nginx / 装包 / 签发证书 / 真实下载运行时）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
+| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-11 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通 **41 个文件全量 `bash -n`、21 个离线测试脚本、1256 项断言**（`bash tools/selfcheck.sh` 约 9s），并走通 `--version` / `--list-versions` / `--help` / `config show|check|get` / `--set` / `--dry-run --preset java` / `uninstall --with runtime --dry-run`。**但完整安装流程（编译 Nginx / 装包 / 签发证书 / 真实下载运行时）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
 | **Mid** | Node.js / JDK / Maven 仅适配 Linux x64 / aarch64（Node arm64、JDK aarch64、Maven x64 占位）；无 musl / Alpine、armv7 / 32 位适配，不支持的架构会明确报错。运行时下载走 `config/runtimes.conf` 的候选，不参与 `--mirror` 的系统源改写。 |
 | **Mid** | JDK 的 SHA256 校验默认关闭（每次安装多一次 Adoptium assets API 请求）；设 `JDK_VERIFY_CHECKSUM=yes` 后可校验。内网镜像只提供安装包、不提供 SHASUMS/.sha512 时，需要把 `RUNTIME_VERIFY_STRICT` 设为 `no`，否则会按失败中止。 |
 | **Mid** | sury / ondrej / remi / repo.mysql.com 的 URL 与包名随发行版变化；脚本逐包探测，缺包告警跳过。MySQL 9.7 仓库在部分发行版尚未提供，建议用 8.4。 |

@@ -52,7 +52,7 @@ fi
 : "${MAVEN_VERSION_DEFAULT:=3.9.16}"
 : "${MAVEN_DOWNLOAD_BASES:=https://archive.apache.org/dist}"
 : "${MAVEN_MIRROR_BASES:=https://mirrors.tuna.tsinghua.edu.cn/apache https://repo.huaweicloud.com/apache https://mirrors.aliyun.com/apache}"
-: "${MAVEN_URL_TEMPLATE:=maven-3/%VER%/binaries/apache-maven-%VER%-bin.tar.gz}"
+: "${MAVEN_URL_TEMPLATE:=maven/maven-3/%VER%/binaries/apache-maven-%VER%-bin.tar.gz}"
 : "${MAVEN_VERIFY_CHECKSUM:=yes}"
 
 # ---------------------------------------------------------------------------

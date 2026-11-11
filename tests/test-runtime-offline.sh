@@ -57,6 +57,8 @@ has "$NODE_VERSION_CHOICES" '26 24 22' 'Node 版本只列 LTS（26/24/22）'
 hasnt "$NODE_VERSION_CHOICES" '20' 'Node 20（EOL）不再列入选择'
 has "$NODE_URL_TEMPLATE" '%ARCH%' 'Node URL 模板含架构占位'
 has "$MAVEN_URL_TEMPLATE" 'apache-maven-%VER%' 'Maven URL 模板含版本占位'
+eq "$MAVEN_URL_TEMPLATE" 'maven/maven-3/%VER%/binaries/apache-maven-%VER%-bin.tar.gz' \
+    'Maven URL 模板含 maven/maven-3 路径（真机 404 回归）'
 
 # ===========================================================================
 # 测试环境：全部路径指向临时目录；OPT/opt 模拟主入口的命令行参数表
@@ -194,7 +196,7 @@ eq "$(runtime_url node 24.0.0 https://nodejs.org/dist)" \
 eq "$(runtime_url jdk 21 https://api.adoptium.net/v3/binary)" \
     'https://api.adoptium.net/v3/binary/latest/21/ga/linux/x64/jdk/hotspot/normal/eclipse' 'JDK x64 URL'
 eq "$(runtime_url maven 3.9.11 https://archive.apache.org/dist)" \
-    'https://archive.apache.org/dist/maven-3/3.9.11/binaries/apache-maven-3.9.11-bin.tar.gz' 'Maven URL'
+    'https://archive.apache.org/dist/maven/maven-3/3.9.11/binaries/apache-maven-3.9.11-bin.tar.gz' 'Maven URL'
 RT_MACHINE=aarch64
 eq "$(runtime_url node 22.0.0 https://npmmirror.com/mirrors/node/)" \
     'https://npmmirror.com/mirrors/node/v22.0.0/node-v22.0.0-linux-arm64.tar.gz' \
@@ -222,6 +224,17 @@ out=$(_rt_urls_for jdk 21 0 | head -n1)
 eq "$out" \
     'https://mirrors.tuna.tsinghua.edu.cn/Adoptium/21/jdk/aarch64/linux/OpenJDK21U-jdk_aarch64_linux_hotspot_21.0.13_9.tar.gz' \
     'JDK 国内镜像 URL'
+# Maven 国内镜像 URL 必须带 maven/maven-3 前缀（缺 maven/ 段真机 404）
+MIRROR_PROFILE=cn
+out=$(_rt_urls_for maven 3.9.16 0 | head -n1)
+eq "$out" \
+    'https://mirrors.tuna.tsinghua.edu.cn/apache/maven/maven-3/3.9.16/binaries/apache-maven-3.9.16-bin.tar.gz' \
+    'Maven 国内镜像 URL 路径完整'
+MIRROR_PROFILE=off
+out=$(_rt_urls_for maven 3.9.16 0 | head -n1)
+eq "$out" \
+    'https://archive.apache.org/dist/maven/maven-3/3.9.16/binaries/apache-maven-3.9.16-bin.tar.gz' \
+    'Maven 官方 URL 路径完整'
 out=$(_rt_urls_for jdk 21 0 | grep -c 'api.adoptium.net')
 (( out >= 1 )) && ok 'JDK 国内镜像保留官方回落' || bad 'JDK 国内镜像缺官方回落'
 MIRROR_PROFILE=off

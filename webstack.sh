@@ -896,8 +896,8 @@ show_plan() {
             rstate='新装'
             if declare -F runtime_present >/dev/null 2>&1 && runtime_present "$rid" 2>/dev/null; then
                 local rcur; rcur=$(runtime_detect "$rid" 2>/dev/null || printf '')
-                if [[ -n $rcur && $rcur == "$rver" ]]; then
-                    rstate='已装同版本（跳过下载，仅校验链接）'
+                if [[ -n $rcur ]] && { [[ $rcur == "$rver" ]] || { [[ $rver =~ ^[0-9]+$ ]] && [[ ${rcur%%.*} == "$rver" ]]; }; }; then
+                    rstate="已装（主版本匹配：$rcur，跳过下载）"
                 elif [[ -n $rcur ]]; then
                     rstate="升级：本机已有 $rcur"
                 else
