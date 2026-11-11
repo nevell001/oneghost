@@ -129,7 +129,8 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
                      输入 - =置空，b=返回上一项，a=采用剩余默认值，q=取消。
   阶段 2  组件清单   展示全部可选组件及当前状态，按序号进入选择 / 修改 / 移除；
                      MariaDB 与 MySQL 二选一，选定后另一种立即灰显且输入被拒绝；
-                     7 解锁数据库，8 运行时组件（Node.js / JDK / Maven），
+                     5/6/7 = Node.js / JDK / Maven，8 = Redis，9 = 站点，10 = HTTPS，
+                     11 解锁数据库，
                      f 推荐预设，u 撤销，c 清空，d 完成，q 取消。
   阶段 3  清单复核   统一汇总全部选择；y 确认安装 / e 返回阶段 2 修改 / n 或 q 零变更取消。
   取消约定：任意提示处输入 q、在确认处输入 n/N、或按 Ctrl-C，均立即退出（退出码 130）。
@@ -137,18 +138,19 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
                清单里会标注「自动补齐」。
 
 安装选项:
-  --with, --components LIST   组件组合：nginx,php,mariadb,mysql,node,jdk,maven
+  --with, --components LIST   组件组合：nginx,php,mariadb,mysql,node,jdk,maven,redis
                               （也可写 php8.4）例：nginx,php,mariadb / nginx,node,jdk
   --preset NAME               套用预设组合（优先级低于 --with，高于默认值）：
                               web = nginx,php,mariadb
                               node = nginx,node,mariadb
                               java = nginx,jdk,maven,mariadb
-                              full = nginx,php,mariadb,node,jdk,maven
+                              full = nginx,php,mariadb,node,jdk,maven,redis
   --nginx-version VER         Nginx 版本，默认取 versions.conf
   --php-version VER           PHP 版本，如 8.4 / 8.5 / 8.3（补丁号自动忽略）
   --node-version VER          Node.js LTS 主版本，如 24 / 22 / 20
   --jdk-version VER           JDK LTS 主版本，如 25 / 21 / 17（Adoptium Temurin）
   --maven-version VER         Maven 版本，如 3.9.16 / 3.9.11 / 3.9.10 / 3.9.9
+  --redis-version VER         Redis 版本；目前固定 auto（发行版仓库，随系统安全更新）
   --db TYPE                   mariadb | mysql | none
   --db-version VER            数据库分支版本，如 12.3 / 11.8 / 8.4（补丁号自动忽略）
   --db-root-password PASS     安装时设置 root@localhost 密码；传 - 则交互式隐藏输入
@@ -190,7 +192,7 @@ HTTPS 选项:
   --force-renew       忽略到期判断，强制续签
   --https             在 install 流程末尾顺带启用 HTTPS
 
-运行时组件（Node.js / JDK / Maven，独立于 LNMP，可单选也可组合）:
+扩展组件（Node.js / JDK / Maven / Redis，独立于 LNMP，可单选也可组合）:
   --with node,jdk,maven       装到 ${RUNTIME_PREFIX}/<id>/<ver>，并维护 <id>/current 软链与
                               /etc/profile.d 环境脚本（PATH / JAVA_HOME）；新登录 shell 生效
   说明：下载的是官方预编译包（Node.js 官方 / Adoptium Temurin / Apache Maven），
@@ -198,7 +200,9 @@ HTTPS 选项:
         运行时的下载候选（Node 官方/npmmirror、Adoptium、Apache/清华）始终生效，
         与 --mirror 档位无关；校验和拉不到只告警、哈希不符则中止。
         版本、下载源、安装前缀与环境脚本目录都在 config/runtimes.conf。
-  查看：bash webstack.sh status（版本 / 路径）；卸载：uninstall --with node,jdk,maven
+  Redis：--with redis 从发行版仓库安装（不改写 /etc/redis/redis.conf，默认仅监听 127.0.0.1），
+         端口 / 绑定可在 versions.conf 里改 REDIS_PORT / REDIS_BIND_ADDRESS（用于报表与校验）
+  查看：bash webstack.sh status（版本 / 路径）；卸载：uninstall --with node,jdk,maven,redis
 
 配置工具（config，无需 root）:
   bash webstack.sh config show [--sources]   有效配置 + 每一项的来源（default / file / cli）
@@ -212,9 +216,9 @@ HTTPS 选项:
   Tab 补全：source tools/webstack-completion.bash（或放入 /etc/bash_completion.d/）
 
 卸载选项（只能删「脚本托管」的东西；数据默认一律保留）:
-  uninstall --with nginx,php,db,site,https,runtime,all,webstack
+  uninstall --with nginx,php,db,site,https,runtime,redis,all,webstack
                      要卸载的范围。db 自动识别 MariaDB / MySQL；all = 全选；
-                     runtime = 全部运行时，也可写 node / jdk / maven 单独卸载；
+                     runtime = 全部运行时，也可写 node / jdk / maven 单独卸载；redis = Redis；
                      webstack = 脚本自身的日志/备份/状态目录（一般放最后）
                      `uninstall --all` 是 `--with all` 的别名
   --domain NAME      只卸这个站点（可逗号分隔多个）；站点对应的证书会一并移除，
@@ -331,7 +335,7 @@ _opt_takes_value() {
     case $1 in
         --config|--set|--preset|--mirror|--mirror-provider|--mirror-os-repos|\
         --with|--components|--nginx-version|--php-version|--node-version|--jdk-version|\
-        --maven-version|--db|--db-version|--db-root-password|--php-cache|--php-ext|\
+        --maven-version|--redis-version|--db|--db-version|--db-root-password|--php-cache|--php-ext|\
         --domain|--root|--php-pool|--email|--issue-mode|--dns-plugin) return 0 ;;
     esac
     return 1
@@ -376,6 +380,7 @@ while (($#)); do
         --node-version)   OPT[node_version]=${2:-}; shift 2 ;;
         --jdk-version)    OPT[jdk_version]=${2:-}; shift 2 ;;
         --maven-version)  OPT[maven_version]=${2:-}; shift 2 ;;
+        --redis-version)  OPT[redis_version]=${2:-}; shift 2 ;;
         --db)             OPT[db]=${2:-}; shift 2 ;;
         --db-version)     OPT[db_version]=$(version_branch "${2:-}"); shift 2 ;;
         --db-root-password) OPT[db_root_password]=${2:-}; OPT[db_pw_mode]=manual; shift 2 ;;
@@ -448,6 +453,7 @@ list_versions() {
     printf '%-10s %-12s %s\n' 'Node.js' "${NODE_VERSION_DEFAULT:-}"    "${NODE_VERSION_CHOICES:-}"
     printf '%-10s %-12s %s\n' 'JDK'     "${JDK_VERSION_DEFAULT:-}"     "${JDK_VERSION_CHOICES:-}"
     printf '%-10s %-12s %s\n' 'Maven'   "${MAVEN_VERSION_DEFAULT:-}"   "${MAVEN_VERSION_CHOICES:-}"
+    printf '%-10s %-12s %s\n' 'Redis'   "${REDIS_VERSION_DEFAULT:-auto}" "发行版仓库自动（端口 ${REDIS_PORT:-6379} / 绑定 ${REDIS_BIND_ADDRESS:-127.0.0.1}）"
     printf '%-10s %-12s %s\n' 'PHP缓存' "${PHP_CACHE_DEFAULT:-}"       "${PHP_CACHE_CHOICES:-}"
     printf '%-10s %-12s %s\n' 'PHP扩展' '-'                            "${PHP_EXT_CHOICES:-}"
     printf '%-10s %-12s %s\n' '预设'    'web'                          "${PRESET_CHOICES:-}"
@@ -495,7 +501,7 @@ if [[ -z $ACTION ]]; then
     # 带了参数但没写动作 → 直接按 install 处理；完全无参数 → 交互向导
     if flag mirror_check || flag mirror_restore; then ACTION=mirror
     elif flag components || flag all || flag domain || [[ -n $(opt preset) ]] \
-         || [[ -n $(opt node_version) || -n $(opt jdk_version) || -n $(opt maven_version) ]]; then ACTION=install
+         || [[ -n $(opt node_version) || -n $(opt jdk_version) || -n $(opt maven_version) || -n $(opt redis_version) ]]; then ACTION=install
     else ACTION=menu; fi
 fi
 
@@ -515,6 +521,11 @@ fi
 if [[ -f "$WS_LIB_DIR/runtime.sh" ]]; then
     # shellcheck disable=SC1091
     . "$WS_LIB_DIR/runtime.sh" || true
+fi
+# Redis 组件模块：阶段 0 的现状体检也要用；顶层只定义函数，先加载安全
+if [[ -f "$WS_LIB_DIR/redis.sh" ]]; then
+    # shellcheck disable=SC1091
+    . "$WS_LIB_DIR/redis.sh" || true
 fi
 
 # config 子命令：只读配置工具（show/check/init/get/path）。
@@ -652,13 +663,13 @@ fi
 WS_DB_PASSWORD_CONF=${DB_ROOT_PASSWORD:-}
 
 # 加载功能模块（顶层仅定义函数，无副作用）
-for m in components runtime notify nginx php db vhost https uninstall; do
+for m in components runtime redis notify nginx php db vhost https uninstall; do
     [[ -f "$WS_LIB_DIR/$m.sh" ]] || die "缺少模块：$WS_LIB_DIR/$m.sh"
     # shellcheck disable=SC1091
     . "$WS_LIB_DIR/$m.sh" || die "加载模块失败：$m.sh"
 done
 
-# 注册内置组件（Nginx / PHP / MariaDB / MySQL）与运行时组件（Node.js / JDK / Maven）。
+# 注册内置组件（Nginx / PHP / MariaDB / MySQL）、运行时（Node.js / JDK / Maven）与 Redis。
 # 注册表让「安装清单 → 进度预算 → 安装循环 → 完成汇总 → 卸载」不再按组件名写死，
 # 以后再新增组件只需注册一个描述符（见 lib/components.sh）。
 if declare -F component_register_builtin >/dev/null 2>&1; then
@@ -666,6 +677,9 @@ if declare -F component_register_builtin >/dev/null 2>&1; then
 fi
 if declare -F runtime_register_components >/dev/null 2>&1; then
     runtime_register_components
+fi
+if declare -F redis_register_components >/dev/null 2>&1; then
+    redis_register_components
 fi
 
 # ---------------------------------------------------------------------------
@@ -950,6 +964,16 @@ show_plan() {
         printf '  运行时根  : %s（/usr/local/<id>/current；环境脚本写 %s）\n' \
             "${RUNTIME_PREFIX:-/usr/local}" "${RUNTIME_PROFILE_DIR:-/etc/profile.d}" >&2
     fi
+    if list_contains "$comps" redis; then
+        local redis_ver redis_state redis_cur
+        redis_ver=$(opt redis_version "$REDIS_VERSION_DEFAULT")
+        redis_state='新装（发行版仓库，版本自动）'
+        if redis_present 2>/dev/null; then
+            redis_cur=$(redis_version_installed 2>/dev/null || printf '已安装')
+            redis_state="沿用本机已有 Redis ${redis_cur}（不改发行版配置）"
+        fi
+        printf '  Redis     : %s  →  %s\n' "$redis_ver" "$redis_state" >&2
+    fi
     if [[ -n $(opt preset) ]]; then
         printf '  预设      : %s\n' "$(opt preset)" >&2
     fi
@@ -1089,6 +1113,9 @@ plan_validate_versions() {
             rlabel=$(component_label "$rid" 2>/dev/null || printf '%s' "$rid")
             validate_choice "$rlabel 版本" "$rver" "$rchoices"
         done
+    fi
+    if list_contains "$WS_PLAN_COMPS" redis; then
+        validate_choice 'Redis 版本' "$(opt redis_version "$REDIS_VERSION_DEFAULT")" "$REDIS_VERSION_CHOICES"
     fi
     [[ $WS_PLAN_PHPVER == 8.2 || $WS_PLAN_PHPVER == 8.1 ]] && \
         log_warn "PHP $WS_PLAN_PHPVER 已接近或超过 EOL，生产建议 8.4 / 8.5"
@@ -1275,6 +1302,9 @@ do_status() {
         printf '%-12s %s\n' 'PHP CLI' '未安装'
     fi
     # 运行时组件（Node.js / JDK / Maven）：如实展示版本与安装位置
+    if declare -F redis_status_line >/dev/null 2>&1; then
+        printf '%-12s %s\n' 'Redis' "$(redis_status_line 2>/dev/null || printf '未安装')"
+    fi
     if declare -F runtime_ids >/dev/null 2>&1; then
         local rid rver rhome rlabel
         for rid in $(runtime_ids); do
@@ -1292,7 +1322,7 @@ do_status() {
     # 先把单元清单收进变量：`systemctl ... | grep -q` 在 pipefail 下会因 SIGPIPE 误判
     command -v systemctl >/dev/null 2>&1 && \
         units=$(systemctl list-unit-files --type=service --no-legend --no-pager 2>/dev/null)
-    for u in nginx mariadb mysql mysqld php-fpm; do
+    for u in nginx mariadb mysql mysqld php-fpm redis-server redis; do
         if text_has "^${u}\.service" "$units"; then
             printf '%-12s %s / %s\n' "$u" \
                 "$(systemctl is-active "$u" 2>/dev/null)" "$(systemctl is-enabled "$u" 2>/dev/null)"

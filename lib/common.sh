@@ -1422,6 +1422,23 @@ ws_install_report() {
         done
     fi
 
+    # Redis（可选组件）：版本 / 主配置 / 数据目录 / 监听 / 服务，来源如实标注
+    if declare -F redis_present >/dev/null 2>&1 && redis_present 2>/dev/null; then
+        local _rver _rsrc _rline
+        _rver=$(redis_version_installed 2>/dev/null || printf '已安装')
+        if declare -F state_get >/dev/null 2>&1 && [[ -n $(state_get redis-pkg 2>/dev/null) ]]; then
+            _rsrc='本次已就绪'
+        else
+            _rsrc='沿用本机已有、未改动'
+        fi
+        printf '    Redis    %s（%s）\n' "$_rver" "$_rsrc" >&2
+        while IFS= read -r _rline; do
+            [[ -n $_rline ]] && printf '             %s\n' "$_rline" >&2
+        done < <(redis_report_lines 2>/dev/null)
+    elif list_contains "${WS_PLAN_COMPS:-}" redis; then
+        printf '    Redis    未安装（本次选择安装但未找到，请查看日志）\n' >&2
+    fi
+
     # 站点与证书
     printf '  站点\n' >&2
     if [[ -n $domain ]]; then

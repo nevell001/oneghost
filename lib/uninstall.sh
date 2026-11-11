@@ -496,7 +496,7 @@ un_plan_build() {
     UN_ITEMS=(); UN_KEEP=(); UN_ACME=(); UN_STATES=(); UN_CERT_FDS=(); UN_SEEN='|'
 
     if list_contains "${UN_SCOPES[*]-}" all; then
-        UN_SCOPES=(nginx php db site https runtime webstack)
+        UN_SCOPES=(nginx php db site https runtime redis webstack)
     fi
     # 只给了 --domain 没给 --with：按「卸这个站点」处理
     if ((${#UN_SCOPES[@]} == 0)) && [[ -n $(opt domain) ]]; then
@@ -507,6 +507,7 @@ un_plan_build() {
     list_contains "${UN_SCOPES[*]-}" php   && un_plan_php
     list_contains "${UN_SCOPES[*]-}" db    && un_plan_db
     # 运行时（Node.js / JDK / Maven）：runtime 表示全部，也可只写 node / jdk / maven
+    list_contains "${UN_SCOPES[*]-}" redis && un_plan_redis
     if list_contains "${UN_SCOPES[*]-}" runtime \
        || list_contains "${UN_SCOPES[*]-}" node \
        || list_contains "${UN_SCOPES[*]-}" jdk \
@@ -546,6 +547,42 @@ un_plan_build() {
 
     list_contains "${UN_SCOPES[*]-}" https && un_plan_renew_schedule
     list_contains "${UN_SCOPES[*]-}" webstack && un_plan_storage
+    return 0
+}
+
+# Redis 范围：只有本脚本安装过（state/redis-*）才停服务、卸包；配置与数据保留。
+un_plan_redis() {
+    local scope=redis unit pkg ver cfg datadir k managed=0
+    if ! declare -F redis_present >/dev/null 2>&1; then
+        un_keep 'Redis 模块未加载，本次跳过 Redis 范围（不会误删）'
+        return 0
+    fi
+    if ! redis_present 2>/dev/null; then
+        un_keep 'Redis：未检测到安装，跳过'
+        return 0
+    fi
+    while IFS= read -r k; do
+        [[ -n $k ]] && managed=1
+    done < <(redis_state_keys 2>/dev/null)
+    if (( managed == 0 )); then
+        un_keep "Redis：检测到本机既有安装（${ver:-$(redis_version_installed 2>/dev/null || printf '未知版本')}），但不是本脚本安装 → 不停止服务、不卸载软件包、不改发行版配置"
+        return 0
+    fi
+    unit=$(redis_unit)
+    [[ -n $unit ]] && un_add unit "$scope" "$unit" '停止并禁用 Redis 服务'
+    if [[ $UN_KEEP_PKGS -eq 0 ]]; then
+        pkg=$(redis_managed_pkg 2>/dev/null || printf '')
+        [[ -n $pkg ]] && un_add pkg "$scope" "$pkg" 'Redis 服务端软件包（本脚本安装）'
+    else
+        un_keep 'Redis 软件包（--keep-packages：只停服务，不动包）'
+    fi
+    cfg=$(redis_config_file 2>/dev/null) || cfg=''
+    [[ -n $cfg ]] && un_keep "$cfg（发行版 Redis 配置）：保留，如需清理请手工处理"
+    datadir=$(redis_datadir 2>/dev/null) || datadir=''
+    [[ -n $datadir && -d $datadir ]] && un_keep "$datadir（Redis 数据）：默认保留"
+    while IFS= read -r k; do
+        [[ -n $k ]] && UN_STATES+=("$k")
+    done < <(redis_state_keys 2>/dev/null)
     return 0
 }
 
@@ -1040,10 +1077,11 @@ un_wizard_scopes() {
         menu_item 4 '全部站点（vhost + pool + 对应证书）' "$(un_scope_state site)"
         menu_item 5 '仅证书与自动续期' "$(un_scope_state https)"
         menu_item 6 '运行时（Node.js / JDK / Maven）' "$(un_scope_state runtime)"
+        menu_item 7 'Redis（缓存 / 消息队列）' "$(un_scope_state redis)"
         menu_item p "附加选项：$(un_extra_summary)"
         menu_note 'd) 完成选择，生成卸载清单'
         menu_note 'q) 取消并退出（零变更）'
-        ans=$(menu_pick '输入序号选择 / p 附加选项 / d 完成' d '1 2 3 4 5 6 p d q')
+        ans=$(menu_pick '输入序号选择 / p 附加选项 / d 完成' d '1 2 3 4 5 6 7 p d q')
         case $ans in
             1) un_toggle_scope nginx ;;
             2) un_toggle_scope php ;;
@@ -1051,10 +1089,11 @@ un_wizard_scopes() {
             4) un_toggle_scope site ;;
             5) un_toggle_scope https ;;
             6) un_toggle_scope runtime ;;
+            7) un_toggle_scope redis ;;
             p) un_wizard_extras ;;
             d)
                 if ((${#UN_SCOPES[@]} == 0)); then
-                    log_warn '还没有选中任何内容：请先输入 1-6 选择，或输入 q 取消'
+                    log_warn '还没有选中任何内容：请先输入 1-7 选择，或输入 q 取消'
                     continue
                 fi
                 return 0 ;;
@@ -1119,14 +1158,14 @@ un_init_from_cli() {
             case $token in
                 ''|none) ;;
                 nginx|php|mysql|mariadb) UN_SCOPES+=("$token") ;;
-                node|jdk|maven) UN_SCOPES+=("$token") ;;
+                node|jdk|maven|redis) UN_SCOPES+=("$token") ;;
                 runtime|runtimes) UN_SCOPES+=(runtime) ;;
                 db)     UN_SCOPES+=(db) ;;
                 site|vhost|sites) UN_SCOPES+=(site) ;;
                 https|cert|certs) UN_SCOPES+=(https) ;;
                 all)    UN_SCOPES+=(all) ;;
                 stack|webstack) UN_SCOPES+=(webstack) ;;
-                *) die "未知卸载范围：$token（可用：nginx php mysql mariadb node jdk maven runtime site https all webstack）" ;;
+                *) die "未知卸载范围：$token（可用：nginx php mysql mariadb node jdk maven redis runtime site https all webstack）" ;;
             esac
         done
         IFS=$' \t\n'
@@ -1207,7 +1246,7 @@ do_uninstall() {
     if ((${#UN_SCOPES[@]} == 0)); then
         un_inventory
         if (( ASSUME_YES )); then
-            die 'uninstall 需要指定范围：--with nginx,php,mysql,site,https,node,jdk,maven,runtime,all（或加 --domain 只卸某个站点）'
+            die 'uninstall 需要指定范围：--with nginx,php,mysql,site,https,node,jdk,maven,redis,runtime,all（或加 --domain 只卸某个站点）'
         fi
         un_wizard_scopes
     fi

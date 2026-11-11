@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# ===========================================================================
+# tests/test-redis-offline.sh —— Redis 组件：注册 / 版本探测 / 安装 / 卸载归属
+# ---------------------------------------------------------------------------
+# 离线、不需要 root、不联网：用假 redis-server/redis-cli 与桩包管理器验证。
+# 用法：bash tests/test-redis-offline.sh
+# ===========================================================================
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-redis.XXXXXX")
+trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
+
+PASS=0
+FAIL=0
+ok()   { PASS=$((PASS + 1)); printf '  \033[32mPASS\033[0m %s\n' "$1"; }
+bad()  { FAIL=$((FAIL + 1)); printf '  \033[31mFAIL\033[0m %s\n' "$1"; }
+eq()   { if [[ $2 == "$3" ]]; then ok "$1"; else bad "$1（期望 '$3'，实际 '$2'）"; fi; }
+has()  { case ${3:-} in *"$2"*) ok "$1" ;; *) bad "$1（未出现：$2）" ;; esac; }
+
+# shellcheck disable=SC1091
+. "$ROOT/lib/common.sh"
+# shellcheck disable=SC1091
+. "$ROOT/lib/components.sh"
+# shellcheck disable=SC1091
+. "$ROOT/lib/runtime.sh"
+# shellcheck disable=SC1091
+. "$ROOT/lib/redis.sh"
+# shellcheck disable=SC1091
+. "$ROOT/config/versions.conf"
+# shellcheck disable=SC1091
+. "$ROOT/config/runtimes.conf"
+
+# 测试隔离
+STATE_DIR=$TMP/state; mkdir -p "$STATE_DIR/state"
+PKG_MGR=apt
+OS_FAMILY=debian
+DRY_RUN=0
+WS_LOG=$TMP/ws.log; : >"$WS_LOG"
+REDIS_CONFIG_FILE=$TMP/redis.conf
+cat >"$REDIS_CONFIG_FILE" <<'CONF'
+bind 127.0.0.1 -::1
+port 6380
+dir /var/lib/redis
+maxmemory 256mb
+CONF
+REDIS_UNIT_OVERRIDE=redis-server
+
+echo '== 1) 组件注册：Redis 与 LNMP / 运行时同级 =='
+component_register_builtin
+runtime_register_components
+redis_register_components
+has 'Redis 已注册' 'redis' "$(component_ids)"
+eq 'Redis 标签' 'Redis（缓存 / 消息队列）' "$(component_label redis)"
+eq 'Redis 版本键' 'redis_version' "$(component_version_opt redis)"
+eq 'Redis 安装函数' "${COMP_INSTALL_FN[redis]}" 'redis_install'
+eq 'Redis 版本默认值' 'auto' "$(component_default_version redis)"
+has 'selected_ids 包含 Redis' 'redis' "$(component_selected_ids 'nginx redis')"
+eq 'selected_count 计入 Redis' '2' "$(component_selected_count 'nginx redis')"
+
+echo '== 2) 版本 / 配置读取 =='
+FAKE_BIN=$TMP/bin; mkdir -p "$FAKE_BIN"
+cat >"$FAKE_BIN/redis-server" <<'BIN'
+#!/bin/sh
+[ "${1:-}" = --version ] && echo 'Redis server v=8.0.2 sha=00000000:0 malloc=jemalloc bits=64'
+exit 0
+BIN
+chmod +x "$FAKE_BIN/redis-server"
+cat >"$FAKE_BIN/redis-cli" <<'BIN'
+#!/bin/sh
+case " $* " in *' ping '*) echo PONG ;; esac
+exit 0
+BIN
+chmod +x "$FAKE_BIN/redis-cli"
+SAVED_PATH=$PATH
+PATH=$FAKE_BIN:$PATH
+eq 'redis-server 版本解析' '8.0.2' "$(redis_version_installed)"
+eq '配置 port 读取' '6380' "$(redis_config_value port 6379)"
+eq '配置 bind 读取' '127.0.0.1' "$(redis_config_value bind 127.0.0.1)"
+eq '配置 dir 读取' '/var/lib/redis' "$(redis_datadir)"
+eq 'unit 名称' 'redis-server' "$(redis_unit)"
+redis_present && ok 'redis_present 识别 Redis' || bad 'redis_present 未识别'
+PATH=$SAVED_PATH
+
+echo '== 3) dry-run 不安装、不写状态 =='
+DRY_RUN=1
+out=$(redis_install 2>&1); rc=$?
+eq 'dry-run 返回 0' "$rc" '0'
+has 'dry-run 说明不改配置' '不改写 /etc/redis/redis.conf' "$out"
+if compgen -G "$STATE_DIR/state/redis-*" >/dev/null; then bad 'dry-run 写了状态'; else ok 'dry-run 未写状态'; fi
+DRY_RUN=0
+
+echo '== 4) 全新安装：装包 / 起服务 / 写状态 =='
+INSTALLED_FLAG=$TMP/pkg-installed
+rm -f "$INSTALLED_FLAG"
+# 清掉上一节的假二进制：确保 redis_install 走「全新安装」而不是「沿用已有」
+rm -rf "$FAKE_BIN"
+pkg_installed() { return 1; }
+pkg_available() { return 0; }
+apt_update_once() { :; }
+pkg_install() {
+    printf 'installed %s\n' "$*" >>"$TMP/apt.log"
+    : >"$INSTALLED_FLAG"
+    # 模拟包管理器把二进制装进 PATH，并让 redis_present 能识别
+    mkdir -p "$FAKE_BIN"
+    printf '#!/bin/sh\necho "Redis server v=8.0.2 sha=000"\n' >"$FAKE_BIN/redis-server"
+    printf '#!/bin/sh\necho PONG\n' >"$FAKE_BIN/redis-cli"
+    chmod +x "$FAKE_BIN/redis-server" "$FAKE_BIN/redis-cli"
+    return 0
+}
+service_start_soft() { printf 'svc:start %s\n' "$1" >>"$TMP/svc.log"; return 0; }
+SAVED_PATH=$PATH; PATH=$FAKE_BIN:$PATH
+: >"$TMP/svc.log"
+out=$(redis_install 2>&1); rc=$?
+eq '安装返回 0' "$rc" '0'
+[[ -f $INSTALLED_FLAG ]] && ok '调用了包安装' || bad '没有安装软件包'
+has '启动服务' 'svc:start redis-server' "$(cat "$TMP/svc.log")"
+[[ -f "$STATE_DIR/state/redis-8.0.2" ]] && ok '写入版本状态' || bad '缺少版本状态'
+[[ -f "$STATE_DIR/state/redis-pkg" ]] && ok '写入包名状态' || bad '缺少包名状态'
+[[ $(cat "$STATE_DIR/state/redis-pkg") == 'redis-server' ]] && ok '包名状态正确' || bad '包名状态错误'
+PATH=$SAVED_PATH
+
+echo '== 5) 卸载归属：非脚本安装保留，托管安装才停服务/卸包 =='
+unset -f pkg_installed pkg_available pkg_install service_start_soft apt_update_once 2>/dev/null || true
+# 重新取一份干净的组件/卸载环境（上面 stub 会污染 uninstall 层，这里用最小桩）
+pkg_installed() { [[ $1 == redis-server ]]; }
+# shellcheck disable=SC1091
+. "$ROOT/lib/uninstall.sh"
+pkg_installed() { [[ $1 == redis-server ]]; }
+UN_ITEMS=(); UN_KEEP=(); UN_STATES=(); UN_SEEN='|'; UN_SCOPES=(redis)
+rm -f "$STATE_DIR/state"/redis-*
+un_plan_redis >/dev/null 2>&1
+((${#UN_ITEMS[@]} == 0)) && ok '非托管 Redis 不停服务/不卸包' || bad "非托管 Redis 产生了删除项：${UN_ITEMS[*]-}"
+[[ $(printf '%s' "${UN_KEEP[*]-}") == *'不是本脚本安装'* ]] && ok '点名说明保留' || bad '缺少保留说明'
+# 托管：写状态后应停服务 + 卸包 + 清状态，配置文件/数据保留
+printf 'redis-server\n' >"$STATE_DIR/state/redis-pkg"
+printf '8.0.2\n' >"$STATE_DIR/state/redis-8.0.2"
+UN_ITEMS=(); UN_KEEP=(); UN_STATES=(); UN_SEEN='|'
+un_plan_redis >/dev/null 2>&1
+[[ $(printf '%s\n' "${UN_ITEMS[@]-}") == *'unit|redis|redis-server|'* ]] \
+    && ok '托管 Redis 停止服务' || bad "托管 Redis 未停服务：${UN_ITEMS[*]-}"
+[[ $(printf '%s\n' "${UN_ITEMS[@]-}") == *'pkg|redis|redis-server|'* || $(printf '%s\n' "${UN_ITEMS[@]-}") == *'redis-server'* ]] \
+    && ok '托管 Redis 卸载软件包' || bad '托管 Redis 未卸包'
+[[ " ${UN_STATES[*]-} " == *' redis-pkg '* || " ${UN_STATES[*]-} " == *' redis-8.0.2 '* ]] \
+    && ok '清理 Redis 状态' || bad '未清理 Redis 状态'
+[[ $(printf '%s' "${UN_KEEP[*]-}") == *'保留'* ]] && ok '配置/数据登记保留' || bad '缺少配置/数据保留说明'
+
+printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
+(( FAIL == 0 )) || exit 1

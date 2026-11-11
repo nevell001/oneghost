@@ -9,7 +9,8 @@
 ## 特性
 
 - **自由组合**：`nginx` / `php` / `mariadb` / `mysql` 单独装或任意组合，也可 `--all` 一键装
-- **运行时一等公民**：Node.js / JDK / Maven 与 LNMP 同一套安装、清单、进度、状态、汇总与卸载；下载官方预编译包（Node.js 官方 / Adoptium Temurin / Apache Maven），装到 `/usr/local/<id>/<ver>` 并维护 `<id>/current` 软链与 `/etc/profile.d` 环境脚本；Maven 自动补齐 JDK；`--preset node|java|full` 一条命令切换组合
+- **扩展组件一等公民**：Node.js / JDK / Maven / Redis 与 LNMP 同一套安装、清单、进度、状态、汇总与卸载；Node.js / JDK / Maven 下载官方预编译包（Node.js 官方 / Adoptium Temurin / Apache Maven），装到 `/usr/local/<id>/<ver>` 并维护 `<id>/current` 软链与 `/etc/profile.d` 环境脚本；Maven 自动补齐 JDK；`--preset node|java|full` 一条命令切换组合
+- **主菜单同级组件**：Nginx / PHP / MariaDB / MySQL / Node.js / JDK / Maven / Redis 全部直接列在阶段 2 主菜单，不再套二级菜单
 - **组件注册表**：组件的版本键、清单名、安装函数、依赖与进度权重集中注册在 `lib/components.sh` / `lib/runtime.sh`；新增组件（或将来更多运行时）只注册描述符，安装清单、进度预算、状态与卸载自动适配
 - **配置工具**：`config show` 列出有效配置与来源（default / file / cli）、`config show --json` 机器可读、`config check` 校验语法/枚举/路径/权限、`config init` 生成 600 权限副本、`config get` / `config path`；`--set KEY=VALUE` 临时覆盖，不写回文件；`bash tools/webstack-completion.bash` 提供 Tab 补全
 - **透明**：`--trace` 把长命令输出实时镜像到终端（同时仍写日志）；安装结束列出「本次写入的每个文件」与备份位置；`--dry-run` 严格零系统写入（日志写临时文件）；`--version` 打印代码指纹与配置路径；配置加载了哪几个文件、用了哪些 `--set` 都打在启动横幅里
@@ -19,7 +20,7 @@
 - **HTTPS**：acme.sh 签发（webroot / standalone / DNS-01 泛域名）、部署、每日自动续期、续期失败告警（企微/钉钉/飞书/Slack webhook 或邮件）
 - **分阶段启动**：首屏选择「快速部署 / 自定义安装」→ 阶段 0 自动体检（发行版 / 架构 / 用户与权限 / 磁盘 / 端口 / 组件现状：Nginx 来源、PHP-FPM 版本、数据库类型与运行状态 …）→ 阶段 1 安装路径与全局配置（仅自定义）→ 阶段 2 可选组件清单 → 阶段 3 清单复核确认；**校验不过就终止，不进入配置或组件选择**，完整说明见 [`docs/startup-flow.md`](docs/startup-flow.md)
 - **交互向导，两种入口**：首屏可选「1 快速部署（推荐）」——跳过 21 项路径确认，只问网络环境与（可留空的）域名，直接按 `versions.conf` 的默认组合生成清单；或「2 自定义安装」——逐项确认路径后再按需挑选组件。阶段 2 支持 `f` 套用推荐预设、`u` 撤销上一步（整体恢复到那次修改之前）；**确认前零变更**，任意阶段输入 `q` 或按 `Ctrl-C` 均可取消
-- **数据库互斥灰显**：清单里选定 MariaDB 或 MySQL 后，另一种立即变灰且输入被拒绝（输入 `7` 解锁），命令行同时给两种会直接报错
+- **数据库互斥灰显**：清单里选定 MariaDB 或 MySQL 后，另一种立即变灰且输入被拒绝（输入 `11` 解锁），命令行同时给两种会直接报错
 - **只读体检动作**：`bash webstack.sh preflight` 无需 root，打印阶段 0 报告且不产生任何变更
 - **网络环境前置**：阶段 1 最后一项选「国内 / 国际」，决定全部下载与仓库来源；默认关闭镜像，逐 URL 探活择优，失败自动回落官方上游
 - **选项关系校验**：互斥（MariaDB / MySQL）、依赖（站点与 HTTPS 需要 Nginx、泛域名需要 DNS-01）在动系统之前就拦下，向导自动补齐依赖组件并在清单里标注
@@ -47,6 +48,7 @@
 | Node.js | **24** | 24 / 22 / 20 | 仅 LTS 主版本；实际补丁号在安装时联网解析（`latest-v24.x/SHASUMS256.txt`）；20 已于 2026-04 EOL，仅兼容旧项目 |
 | JDK | **21** | 25 / 21 / 17 | Adoptium Temurin LTS；只下载预编译包，不本地编译 |
 | Maven | **3.9.16** | 3.9.16 / 3.9.11 / 3.9.10 / 3.9.9 | 需 JDK；`--with maven` 会自动补齐 |
+| Redis | **auto** | 发行版仓库自动 | 装 `redis-server`（RHEL 系 `redis`），不改写 `/etc/redis/redis.conf`；端口/绑定报表值来自 `REDIS_PORT` / `REDIS_BIND_ADDRESS` |
 | PHP 缓存 | opcache,apcu,redis | + memcached | 仓库缺包时只告警跳过，不中断安装 |
 
 命令行与向导里的 PHP / MariaDB / MySQL 版本只按 `major.minor` 解析（写 `12.3.3` 等同 `12.3`，DEBUG 日志会留一行记录）；Nginx 必须写完整补丁号，源码按该版本编译。
@@ -88,9 +90,10 @@ sudo bash webstack.sh --dry-run install --preset java    # 看看 Node/JDK/Maven
 sudo bash webstack.sh --mirror cn install --all \
     --domain example.com --email you@example.com --https
 
-# 6) 只装运行时组合（不碰 LNMP）
+# 6) 只装扩展组件组合（不碰 LNMP）
 sudo bash webstack.sh install --preset java --jdk-version 21
 sudo bash webstack.sh install --with node --node-version 24
+sudo bash webstack.sh install --with redis
 ```
 
 若上传后出现 `bash: ^M: bad interpreter` 之类报错，说明行尾被改成了 CRLF，执行：
@@ -129,6 +132,11 @@ sudo bash webstack.sh --set PHP_MEMORY_LIMIT=512M install --preset web
 # 运行时组合（预编译包，不本地编译）
 sudo bash webstack.sh install --preset java --jdk-version 21 --maven-version 3.9.16
 sudo bash webstack.sh install --with node --node-version 24
+sudo bash webstack.sh install --preset full
+
+# 单独装 Redis（发行版仓库；不改发行版配置）
+sudo bash webstack.sh install --with redis
+# 扩展组件一起装（含 Redis）
 sudo bash webstack.sh install --preset full
 
 # 透明模式：实时看长命令输出（同时仍写日志）；脚本指纹
@@ -179,6 +187,7 @@ sudo bash webstack.sh uninstall --with runtime --dry-run     # 运行时（node/
 | `db`（含 `mysql`/`mariadb`） | **只有本脚本安装过的实例**（状态记录 `db-<type>-<ver>`）才停服务、删脚本写的仓库文件、卸载服务端包；检测到本机既有实例（如手装 `/usr/local/mysql`）时整段跳过并在清单点名「不停止服务、不卸载软件包、不删除数据目录」 | **数据目录**（要 `--purge-data`）、`/root/.webstack_db_credentials`、非托管实例的服务与包 |
 | `site` / `--domain` | 删 vhost 与站点独立 pool；连带该站点的证书 | **站点根目录**（要 `--purge-sites`） |
 | `https` | 删证书目录、从 acme.sh 续期表摘除域名；证书全清后移除续期定时器 | acme.sh 本体（要 `--purge-acme`） |
+| `redis` | **仅本脚本安装过**（有 `state/redis-*`）才停服务、卸 `redis-server` / `redis` 包；配置 `/etc/redis/redis.conf` 与数据目录默认保留 | 非托管 Redis 的服务/包、发行版配置、`/var/lib/redis` 数据 |
 | `runtime`（或 `node` / `jdk` / `maven`） | **仅本脚本安装过**（有 `runtime-<id>-*` 状态记录且 `current/.webstack-version` 标记存在）才删 `/usr/local/<id>`（先打包）、托管的 `/etc/profile.d/webstack-<id>.sh`、指向该目录的 `/usr/local/bin` 软链与状态记录 | 非托管安装（用户自己解压的 `/usr/local/node` 等）、无托管标记的同名 profile.d 文件、源码下载缓存 |
 | `webstack` | 脚本自身的状态记录 | 日志与备份（要 `--purge-backup`） |
 
@@ -214,14 +223,14 @@ sudo bash webstack.sh uninstall --purge-all               # 一键清空（现�
 
 | 阶段 | 内容 | 确认 / 取消方式 |
 |---|---|---|
-| 0 | 环境体检：自动采集并核对发行版、架构、当前用户身份与权限、内核、包管理器、init、目录写权限、磁盘、内存、80/443 端口、组件现状（Nginx 来源与版本、PHP-FPM 版本、数据库类型 / 版本 / 运行 / 自启）、系统时钟、必需命令 | 无需逐项确认；无提醒时「回车继续 / `q` 取消」，有提醒时 `[Y/n]`（回车默认继续，输入 `n` 才取消）；硬性不满足自动终止（退出码 3） |
+| 0 | 环境体检：自动采集并核对发行版、架构、当前用户身份与权限、内核、包管理器、init、目录写权限、磁盘、内存、80/443 端口、组件现状（Nginx 来源与版本、PHP-FPM 版本、数据库类型 / 版本 / 运行 / 自启）、Redis 现状、系统时钟、必需命令 | 无需逐项确认；无提醒时「回车继续 / `q` 取消」，有提醒时 `[Y/n]`（回车默认继续，输入 `n` 才取消）；硬性不满足自动终止（退出码 3） |
 | 1 | 仅自定义安装进入：安装路径与全局配置 21 项，最后选「国内 / 国际」 | `1` 全部采用默认 / `2` 逐项确认；逐项模式回车=默认、输入新值=修改、`-`=置空、`b`=返回、`a`=采用剩余默认、`q`=取消 |
-| 2 | 可选组件清单：Nginx、PHP-FPM、MariaDB/MySQL、站点、HTTPS、**运行时（Node.js / JDK / Maven）** 一次性展示，按序号进入子对话框选择或修改；选完数据库的**类型 + 版本后紧接着问 root 密码策略**（自动生成 / 手动指定 / 沿用 `versions.conf`） | `1`–`8` 配置（`8` = 运行时子菜单）、`f` 套用推荐预设、`7` 解锁数据库、`u` 撤销上一步、`c` 清空、`d` 完成、`q` 取消 |
+| 2 | 可选组件清单：Nginx、PHP-FPM、MariaDB/MySQL、**Node.js、JDK、Maven、Redis**、站点、HTTPS 一次性展示在同一级菜单，按序号进入子对话框选择或修改；选完数据库的**类型 + 版本后紧接着问 root 密码策略**（自动生成 / 手动指定 / 沿用 `versions.conf`） | `1`–`11` 配置（`5` Node.js / `6` JDK / `7` Maven / `8` Redis / `9` 站点 / `10` HTTPS / `11` 解锁数据库）、`f` 套用推荐预设、`u` 撤销上一步、`c` 清空、`d` 完成、`q` 取消 |
 | 3 | 安装清单复核：快速部署与自定义安装都要在这里确认 | `y` 确认 / `e` 返回阶段 2 修改 / `n`·`q` 零变更取消 |
 
 阶段 2 的默认动作随状态变化：**什么都没选时回车 = `f`（套用推荐预设），已有选择时回车 = `d`（完成）**，避免空清单直接进安装。版本号在子对话框里**当场校验**（Nginx 必须完整补丁号，PHP / 数据库只取 `major.minor`），填错会立即提示允许清单并重问，不再等到阶段 3 才失败；root 密码连续 3 次不达标会**自动改用随机密码继续**，不会作废整轮向导。`u` 不是「删掉上一次选的组件」，而是把组件、自动补齐标注和相关选项整体**恢复到那次修改之前**（快照式撤销，连续按也只能撤回一步）；要清空请用 `c`。快速部署生成清单后若想换组件，可在阶段 3 输入 `e` 回到阶段 2 调整；但路径仍是默认值，要改路径请重新运行并选自定义安装。
 
-灰显在交互终端用 ANSI 灰色显示，非终端环境降级为 `[灰显·不可选]` 纯文本标记；它不只是显示效果 —— 输入被锁定的序号会被明确拒绝并提示先输入 `7` 清除数据库选择。阶段 3 清单里也会把未选的那种数据库画成灰色。
+灰显在交互终端用 ANSI 灰色显示，非终端环境降级为 `[灰显·不可选]` 纯文本标记；它不只是显示效果 —— 输入被锁定的序号会被明确拒绝并提示先输入 `11` 清除数据库选择。阶段 3 清单里也会把未选的那种数据库画成灰色。
 
 依赖会在按 `d`（或快速部署收尾）时统一重算并自动补齐，清单里用 `→ 自动补齐` 标注：站点 / HTTPS 需要 Nginx、PHP 站点需要 PHP-FPM、启用 HTTPS 隐含创建站点、**Maven 需要 JDK**（本机已有 JDK / `java` 时跳过）。依赖来自组件注册表（`COMP_DEPS`），不是写死的 if。非交互 `-y` 采用默认组合 `nginx,php,mariadb`，不建站、不开证书、镜像档位默认 `off`。
 
@@ -233,7 +242,7 @@ sudo bash webstack.sh uninstall --purge-all               # 一键清空（现�
 
 | 关系 | 选项 | 行为 |
 |---|---|---|
-| 互斥 | 阶段 2 清单 `MariaDB` / `MySQL` | 共用 3306 端口与数据目录，只能二选一：选定一种后另一种**变灰且输入被拒绝**（`7` 清除数据库选择后解锁）；命令行 `--with mysql,mariadb` 直接报错 |
+| 互斥 | 阶段 2 清单 `MariaDB` / `MySQL` | 共用 3306 端口与数据目录，只能二选一：选定一种后另一种**变灰且输入被拒绝**（`11` 清除数据库选择后解锁）；命令行 `--with mysql,mariadb` 直接报错 |
 | 互斥 | `--no-php` / `--php-pool yes` | 纯静态站点不能同时创建独立 PHP-FPM pool；向导用「PHP 站点 / 纯静态站点」单选天然避开 |
 | 隐含 | 阶段 2 HTTPS → 建站 | 启用 HTTPS 自动带上建站，并要求填域名（输入 `s` 可跳过站点与 HTTPS，只装组件） |
 | 依赖 | 站点 / HTTPS → Nginx | 向导自动补齐 Nginx 并在清单标注；命令行请自行在 `--with` 里加 `nginx` |
@@ -289,6 +298,7 @@ lib/
   progress.sh               进度引擎：终端宽度 / CJK 自适应、颜色与字形降级、真实工作量心跳、--trace 透明模式
   components.sh             组件注册表：版本键 / 清单名 / 安装分发 / 依赖 / 进度权重
   runtime.sh                Node.js / JDK / Maven：下载、校验、解压、current 软链、profile.d、探测、卸载项
+  redis.sh                  Redis：发行版仓库安装、服务启停、配置/数据只读探测、状态 / 报表 / 卸载信息
   config_cmd.sh             config 子命令：show（含 JSON / shell / 来源）/ check / init / get / path
   preflight.sh              阶段 0：基础信息采集 + 体检报告 + 前置条件判定
   wizard.sh                 阶段 1 配置确认、阶段 2 组件清单、取消/撤销/互斥交互
@@ -308,13 +318,14 @@ tests/                      离线测试（不需要 root、不联网），由 t
   test-runtime-offline.sh   组件注册表 + Node/JDK/Maven 端到端假安装 / 幂等 / 卸载项（179 项断言）
   test-config-cmd-offline.sh config show/check/init/get/path + JSON / shell / 来源（129 项断言）
   test-audit-hygiene-offline.sh 静态卫生回归：解释器守卫 / 危险模式 / 文档一致 / 测试有效性（24 项规则）
+  test-redis-offline.sh     Redis 组件：注册 / 版本与配置解析 / dry-run / 假安装 / 卸载归属（28 项断言）
   test-safety-guards-offline.sh  入口 / 危险路径护栏：缺值死循环 / --root / 卸载逃逸 / local.conf / status 只读（84 项断言）
   test-deps-offline.sh、test-db-repo-offline.sh、test-db-unit-offline.sh …（其余 15 个既有脚本）
 templates/                  15 个配置模板：nginx 主配置、systemd unit、日志轮转、HTTP/HTTPS vhost、
                             SSL 参数、ACME 片段、FPM pool、PHP ini、DB 调优、续期 service、profile.d
 ```
 
-## 运行时组件（Node.js / JDK / Maven）
+## 扩展组件（Node.js / JDK / Maven / Redis）
 
 运行时与 LNMP 走同一套「清单 → 确认 → 进度 → 汇总 → 卸载」流程，可单选、可组合、可 `--preset`：
 
@@ -322,7 +333,7 @@ templates/                  15 个配置模板：nginx 主配置、systemd unit�
 sudo bash webstack.sh install --with node --node-version 24
 sudo bash webstack.sh install --with jdk,maven --jdk-version 21
 sudo bash webstack.sh install --preset java            # nginx,jdk,maven,mariadb
-sudo bash webstack.sh install --preset full            # LNMP + 三种运行时
+sudo bash webstack.sh install --preset full            # LNMP + 三种运行时 + Redis
 bash webstack.sh status                                # 版本 / 安装位置
 sudo bash webstack.sh uninstall --with runtime --dry-run
 ```
@@ -335,7 +346,8 @@ sudo bash webstack.sh uninstall --with runtime --dry-run
 | 校验 | Node 校验 `SHASUMS256.txt`、Maven 校验 `.sha512`、JDK（开关打开时）通过 Adoptium assets API 校验 sha256；**哈希不符直接中止**。`RUNTIME_VERIFY_STRICT=yes`（默认）时，清单拉不到/缺条目也中止；内网镜像只有包没有清单时可设为 `no` 降级为告警 |
 | 幂等 | 同版本已装则跳过下载；升级只替换目标版本目录与 `current`；失败清理临时目录，不留半个版本 |
 | 依赖 | Maven 自动补齐 JDK；Node / JDK / Maven 都是预编译包，不需要 `make` / `gcc` / C 库 |
-| 卸载 | `uninstall --with runtime`（或 `node` / `jdk` / `maven`）：仅删除本脚本安装过的实例（状态记录 + `.webstack-version` 双判定）；删安装目录（先打包）、托管 profile.d 脚本、指向该目录的 bin 软链与状态记录；非托管安装保留 |
+| 卸载 | `uninstall --with runtime`（或 `node` / `jdk` / `maven`）或 `--with redis`：仅删除本脚本安装过的实例；非托管安装保留 |
+| Redis | 从发行版仓库安装包并启动/开机自启；**不改写** `/etc/redis/redis.conf`（默认仅监听 127.0.0.1），报表展示实际端口/绑定/数据目录；卸载只停托管服务、卸脚本装的包，配置与数据保留 |
 
 ## 配置工具（config / --set / Tab 补全）
 
@@ -482,15 +494,16 @@ sudo systemctl daemon-reload
 
 | 级别 | 项 |
 |---|---|
-| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-11 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通 **39 个文件全量 `bash -n`、20 个离线测试脚本、1212 项断言**（`bash tools/selfcheck.sh` 约 9s），并走通 `--version` / `--list-versions` / `--help` / `config show|check|get` / `--set` / `--dry-run --preset java` / `uninstall --with runtime --dry-run`。**但完整安装流程（编译 Nginx / 装包 / 签发证书 / 真实下载运行时）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
+| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-11 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通 **41 个文件全量 `bash -n`、21 个离线测试脚本、1240 项断言**（`bash tools/selfcheck.sh` 约 9s），并走通 `--version` / `--list-versions` / `--help` / `config show|check|get` / `--set` / `--dry-run --preset java` / `uninstall --with runtime --dry-run`。**但完整安装流程（编译 Nginx / 装包 / 签发证书 / 真实下载运行时）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
 | **Mid** | Node.js / JDK / Maven 仅适配 Linux x64 / aarch64（Node arm64、JDK aarch64、Maven x64 占位）；无 musl / Alpine、armv7 / 32 位适配，不支持的架构会明确报错。运行时下载走 `config/runtimes.conf` 的候选，不参与 `--mirror` 的系统源改写。 |
 | **Mid** | JDK 的 SHA256 校验默认关闭（每次安装多一次 Adoptium assets API 请求）；设 `JDK_VERIFY_CHECKSUM=yes` 后可校验。内网镜像只提供安装包、不提供 SHASUMS/.sha512 时，需要把 `RUNTIME_VERIFY_STRICT` 设为 `no`，否则会按失败中止。 |
 | **Mid** | sury / ondrej / remi / repo.mysql.com 的 URL 与包名随发行版变化；脚本逐包探测，缺包告警跳过。MySQL 9.7 仓库在部分发行版尚未提供，建议用 8.4。 |
 | **Mid** | acme.sh tarball 默认拉 GitHub，国内不通时开 `--mirror cn`（Gitee 镜像）或设置 `ACME_TARBALL_URL`；首次签发前确认 DNS 已指向本机、80 端口未被占用。 |
+| **Low** | Redis 走发行版仓库（版本随系统安全更新，`--redis-version` 目前只有 `auto`），脚本不改写 `/etc/redis/redis.conf`；需要端口 / 绑定 / 密码请改发行版配置后重启。 |
 | **Low** | 运行时升级只替换目标版本目录与 `current` 软链，旧版本目录不自动清理（需要时手工删）；`/etc/profile.d` 环境脚本要**重新登录**（或 `source`）才生效。 |
 | **Low** | `--force` 会覆盖无托管标记的用户配置（仍先备份）；`http2 on;` 要求 Nginx ≥ 1.25.1，清单内版本均满足。 |
 | **Low** | Ubuntu 的 launchpad PPA 无可靠国内镜像，启用 `cn` 时改用 sury；Gitee 单文件兜底不含 `dnsapi` 插件，DNS-01 泛域名签发需完整 tarball。 |
-| **Low** | `config check` 的「只允许变量赋值」按行首模式判定；枚举 / 路径校验以 source 后的有效值为准。`config show` 只展示内置的 37 个已知键，其它变量用 `config get KEY` 取。 |
+| **Low** | `config check` 的「只允许变量赋值」按行首模式判定；枚举 / 路径校验以 source 后的有效值为准。`config show` 只展示内置的 40 个已知键，其它变量用 `config get KEY` 取。 |
 
 ## 许可证
 

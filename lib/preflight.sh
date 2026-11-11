@@ -774,6 +774,14 @@ preflight_check() {
         fi
     fi
 
+    if declare -F redis_present >/dev/null 2>&1; then
+        if redis_present 2>/dev/null; then
+            pf_ok 'Redis 现状' "$(redis_status_line 2>/dev/null || printf '已安装')"
+        else
+            pf_ok 'Redis 现状' '未安装（选择 Redis 时从发行版仓库安装，不改发行版配置）'
+        fi
+    fi
+
     if [[ $WS_ENV_APACHE == yes ]]; then
         pf_warn 'Web 服务冲突' '检测到 Apache/httpd' \
             'Apache 会占用 80/443，且配置目录与 Nginx 不同：启用 Nginx 前请先停用或卸载 Apache。'

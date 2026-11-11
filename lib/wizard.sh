@@ -593,6 +593,9 @@ cfg_summary() {
         done
         [[ -n $rsel ]] && printf '  %-22s %s\n' '运行时' "${rsel# }" >&2
     fi
+    if list_contains "${MENU_COMPS[*]-}" redis; then
+        printf '  %-22s %s\n' 'Redis' "${REDIS_VERSION_DEFAULT:-auto}（发行版仓库，端口 ${REDIS_PORT:-6379}）" >&2
+    fi
     return 0
 }
 
@@ -679,7 +682,7 @@ choose_global_config() {
 draw_component_catalog() {
     menu_phase 2 '可选组件清单（选择 / 修改 / 确认）'
     menu_note '按序号进入该项配置；已选项可再次进入修改或移除。完成前系统零变更。'
-    local db state note s1=normal s2=normal
+    local db state note s1=normal s2=normal idx
     db=$(opt db none)
     [[ $db == mariadb ]] && s2=locked
     [[ $db == mysql   ]] && s1=locked
@@ -699,52 +702,67 @@ draw_component_catalog() {
     fi
 
     note="可选版本 $MARIADB_VERSION_CHOICES"
-    [[ $s1 == locked ]] && note="已锁定：本次已选 MySQL $(opt db_version)，输入 7 清除数据库选择后解锁"
+    [[ $s1 == locked ]] && note="已锁定：本次已选 MySQL $(opt db_version "$MYSQL_VERSION_DEFAULT")，输入 11 清除数据库选择后解锁"
     [[ $db == mariadb ]] && { state=active; note="已选版本 $(opt db_version "$MARIADB_VERSION_DEFAULT")；root 密码=$(db_pw_short)"; } || state=$s1
     menu_item 3 'MariaDB LTS' "$state" "$note"
 
     note="可选版本 $MYSQL_VERSION_CHOICES"
-    [[ $s2 == locked ]] && note="已锁定：本次已选 MariaDB $(opt db_version)，输入 7 清除数据库选择后解锁"
+    [[ $s2 == locked ]] && note="已锁定：本次已选 MariaDB $(opt db_version "$MARIADB_VERSION_DEFAULT")，输入 11 清除数据库选择后解锁"
     [[ $db == mysql ]] && { state=active; note="已选版本 $(opt db_version "$MYSQL_VERSION_DEFAULT")；root 密码=$(db_pw_short)"; } || state=$s2
     menu_item 4 'MySQL LTS' "$state" "$note"
     menu_note 'MariaDB 与 MySQL 共用 3306 端口与数据目录：选定一种后另一种立即灰显，输入其序号会被拒绝。'
 
+    # 运行时 / Redis 与 LNMP 同级展示，不再藏在二级菜单里
+    idx=5
+    if declare -F runtime_ids >/dev/null 2>&1; then
+        local rid rlabel rvopt rver rchoices
+        for rid in $(runtime_ids); do
+            rlabel=$(component_label "$rid" 2>/dev/null || printf '%s' "$rid")
+            rvopt=$(runtime_arg_name "$rid" 2>/dev/null || printf '%s_version' "$rid")
+            rver=$(opt "$rvopt" "$(component_default_version "$rid" 2>/dev/null || printf '')")
+            rchoices=$(component_choices "$rid" 2>/dev/null || printf '')
+            if list_contains "${MENU_COMPS[*]-}" "$rid"; then
+                menu_item "$idx" "$rlabel" active "版本 $rver（已选）"
+            else
+                menu_item "$idx" "$rlabel" normal "未选；可选版本 ${rchoices:--}；预编译包"
+            fi
+            idx=$((idx + 1))
+        done
+    fi
+    if declare -F redis_register_components >/dev/null 2>&1 || declare -F redis_present >/dev/null 2>&1; then
+        if list_contains "${MENU_COMPS[*]-}" redis; then
+            local rinst=''
+            redis_present 2>/dev/null && rinst="；本机已装 $(redis_version_installed 2>/dev/null || printf 'Redis')（将沿用）"
+            menu_item 8 'Redis（缓存 / 消息队列）' active "发行版仓库，版本自动${rinst}"
+        else
+            menu_item 8 'Redis（缓存 / 消息队列）' normal \
+                "未选；发行版仓库安装，默认仅监听 ${REDIS_BIND_ADDRESS:-127.0.0.1}:${REDIS_PORT:-6379}"
+        fi
+    else
+        menu_item 8 'Redis（缓存 / 消息队列）' normal 'Redis 模块未加载（检查 lib/redis.sh）'
+    fi
+    menu_note 'Maven 依赖 JDK：选 Maven 会自动补齐 JDK（本机已有 java 时跳过）。'
+
     if flag need_vhost; then
         if flag no_php; then
-            menu_item 5 '站点 / 虚拟主机' active \
+            menu_item 9 '站点 / 虚拟主机' active \
                 "纯静态 $(opt domain '未填域名')；根目录 $(opt web_root "${WEB_ROOT_BASE}/$(opt domain)")"
         else
-            menu_item 5 '站点 / 虚拟主机' active \
+            menu_item 9 '站点 / 虚拟主机' active \
                 "PHP 站点 $(opt domain '未填域名')；独立 pool=$(opt php_pool yes)"
         fi
     else
-        menu_item 5 '站点 / 虚拟主机' normal '未创建；可选 PHP 站点 / 纯静态站点'
+        menu_item 9 '站点 / 虚拟主机' normal '未创建；可选 PHP 站点 / 纯静态站点'
     fi
 
     if flag https; then
-        menu_item 6 'HTTPS 证书与自动续期' active \
+        menu_item 10 'HTTPS 证书与自动续期' active \
             "验证=$(opt issue_mode "$ACME_ISSUE_MODE")；邮箱=$(opt email '未填')；www=$(flag no_www && printf '否' || printf '是')；HSTS=$(flag hsts && printf '是' || printf '否')"
     else
-        menu_item 6 'HTTPS 证书与自动续期' normal '未启用；acme.sh 签发 + 每日自动续期 + 失败告警'
+        menu_item 10 'HTTPS 证书与自动续期' normal '未启用；acme.sh 签发 + 每日自动续期 + 失败告警'
     fi
 
-    menu_item 7 '清除数据库选择 / 解锁互斥' normal '把 MariaDB / MySQL 恢复为都可选'
-    if declare -F runtime_ids >/dev/null 2>&1; then
-        local rt_sel='' rid rlabel rvopt rver
-        for rid in $(runtime_ids); do
-            list_contains "${MENU_COMPS[*]-}" "$rid" || continue
-            rvopt=$(runtime_arg_name "$rid" 2>/dev/null || printf '%s_version' "$rid")
-            rlabel=$(component_label "$rid" 2>/dev/null || printf '%s' "$rid")
-            rt_sel="$rt_sel $rlabel $(opt "$rvopt" "$(component_default_version "$rid" 2>/dev/null || printf '')")"
-        done
-        if [[ -n $rt_sel ]]; then
-            menu_item 8 '运行时组件（Node.js / JDK / Maven）' active "已选：${rt_sel# }"
-        else
-            menu_item 8 '运行时组件（Node.js / JDK / Maven）' normal "未选；预编译包，装到 ${RUNTIME_PREFIX:-/usr/local}/<id>/current"
-        fi
-    else
-        menu_item 8 '运行时组件（Node.js / JDK / Maven）' normal '运行时模块未加载（检查 lib/runtime.sh）'
-    fi
+    menu_item 11 '清除数据库选择 / 解锁互斥' normal '把 MariaDB / MySQL 恢复为都可选'
     menu_item f '套用推荐预设' normal "组件恢复为默认组合 ${DEFAULT_COMPONENTS:-（未配置）}；站点 / 证书不变"
     menu_item u '撤销最近一次修改' normal '恢复到上一次修改前的状态（不是删除组件）'
     menu_item c '清空全部选择' normal '组件、站点、证书全部恢复未选（阶段 1 配置保留）'
@@ -963,60 +981,74 @@ configure_db() {
 
 # 运行时组件（Node.js / JDK / Maven）：预编译包，装到 ${RUNTIME_PREFIX}/<id>/<ver>。
 # 按序号进入即可添加 / 改版本；已选项再进入可改版本；r 移除全部。
-configure_runtime() {
-    menu_sub '运行时组件（Node.js / JDK / Maven）'
-    if ! declare -F runtime_ids >/dev/null 2>&1; then
-        log_warn '运行时模块未加载（lib/runtime.sh）：无法配置 Node.js / JDK / Maven'
-        return 0
+# 单个运行时的配置子对话框（从主菜单第 5–7 项进入）
+configure_runtime_one() {
+    local id=$1 label='' vopt='' rchoices='' rdef='' ans='' ver=''
+    label=$(component_label "$id" 2>/dev/null || printf '%s' "$id")
+    vopt=$(runtime_arg_name "$id" 2>/dev/null || printf '%s_version' "$id")
+    rchoices=$(component_choices "$id" 2>/dev/null || printf '')
+    rdef=$(component_default_version "$id" 2>/dev/null || printf '')
+    menu_sub "$label"
+    if list_contains "${MENU_COMPS[*]-}" "$id"; then
+        menu_note "当前已选：版本 $(opt "$vopt" "$rdef")"
     fi
-    local -a ids=()
-    local id i=0 label vopt ver valid='' ans
-    mapfile -t ids < <(runtime_ids)
-    for id in "${ids[@]}"; do
-        ((i++))
-        label=$(component_label "$id" 2>/dev/null || printf '%s' "$id")
-        vopt=$(runtime_arg_name "$id" 2>/dev/null || printf '%s_version' "$id")
-        ver=$(opt "$vopt" "$(component_default_version "$id" 2>/dev/null || printf '')")
-        valid="$valid $i"
-        if list_contains "${MENU_COMPS[*]-}" "$id"; then
-            menu_item "$i" "$label" active "版本 $ver（已选）"
-        else
-            menu_item "$i" "$label" normal "可选版本 $(component_choices "$id" 2>/dev/null || printf '-')"
-        fi
-    done
-    menu_item r '移除全部运行时组件' normal '不影响 LNMP 组件与站点'
-    menu_item b '返回组件清单' normal
-    menu_note 'Maven 依赖 JDK：选 Maven 会自动补齐 JDK（本机已有 java 时跳过）。'
-    menu_note "安装位置：${RUNTIME_PREFIX:-/usr/local}/<id>/current；环境脚本写入 ${RUNTIME_PROFILE_DIR:-/etc/profile.d}，重新登录后生效。"
-    ans=$(menu_pick '请选择序号（r 移除全部 / b 返回）' 'b' "$valid r b")
-    case ${ans,,} in
-        b|back) return 0 ;;
-        r|remove)
-            for id in "${ids[@]}"; do menu_remove "$id"; done
-            unset 'OPT[node_version]' 'OPT[jdk_version]' 'OPT[maven_version]'
-            MENU_LAST_KEY=runtime
-            log_info '已移除全部运行时组件' ;;
-        *)
-            [[ $ans =~ ^[0-9]+$ ]] || { log_warn "无效输入：$ans"; return 0; }
-            (( ans >= 1 && ans <= ${#ids[@]} )) || { log_warn "序号超出范围：$ans"; return 0; }
-            id=${ids[$((ans-1))]}
-            label=$(component_label "$id" 2>/dev/null || printf '%s' "$id")
-            vopt=$(runtime_arg_name "$id" 2>/dev/null || printf '%s_version' "$id")
-            local rchoices rdef
-            rchoices=$(component_choices "$id" 2>/dev/null || printf '')
-            rdef=$(component_default_version "$id" 2>/dev/null || printf '')
+    menu_item 1 '安装 / 修改版本' normal "可选版本 ${rchoices:--}；装到 ${RUNTIME_PREFIX:-/usr/local}/${id}/current"
+    menu_item 2 '不安装（从清单移除）' normal '已安装的本机版本保持不动'
+    menu_item 3 '返回组件清单' normal
+    ans=$(menu_pick '请选择 1 / 2 / 3' 1 '1 2 3')
+    case $ans in
+        1)
             menu_note "可选版本：${rchoices:--}"
             if [[ -n $rchoices ]]; then
                 ver=$(wizard_pick_version "  $label 版本" "$(opt "$vopt" "$rdef")" "$rchoices" "$label")
             else
                 ver=$(ask "  $label 版本" "$(opt "$vopt" "$rdef")")
                 ver=$(printf '%s' "$ver" | tr -d '[:space:]')
-                [[ -n $ver ]] || { log_warn '版本不能为空'; return 0; }
             fi
+            [[ -n $ver ]] || { log_warn '版本不能为空'; return 0; }
             OPT[$vopt]=$ver
             menu_add "$id"
             MENU_LAST_KEY=$id
-            log_info "已选 $label $ver" ;;
+            if [[ $id == maven ]]; then
+                log_info "已选 Maven $ver（若本机没有 JDK 会提示自动补齐）"
+            else
+                log_info "已选 $label $ver"
+            fi ;;
+        2)
+            menu_remove "$id"
+            unset "OPT[$vopt]"
+            MENU_LAST_KEY=$id
+            log_info "$label 已从清单移除" ;;
+    esac
+    return 0
+}
+
+# Redis：发行版仓库安装，版本自动；不改写 /etc/redis/redis.conf
+configure_redis() {
+    menu_sub 'Redis（缓存 / 消息队列）'
+    local installed=0 cur='' ans
+    redis_present 2>/dev/null && { installed=1; cur=$(redis_version_installed 2>/dev/null || printf '已安装'); }
+    if (( installed )); then
+        menu_note "检测到本机已有 Redis ${cur}：选择后将沿用（不改包、不改发行版配置）"
+    else
+        menu_note '从发行版仓库安装 redis-server，版本随系统安全更新；默认仅监听 127.0.0.1'
+    fi
+    menu_note "端口/绑定报表值：${REDIS_BIND_ADDRESS:-127.0.0.1}:${REDIS_PORT:-6379}（可在 versions.conf 改）"
+    menu_item 1 '安装 / 启用 Redis' normal '服务启动并设为开机自启；不改 /etc/redis/redis.conf'
+    menu_item 2 '不安装（从清单移除）' normal
+    menu_item 3 '返回组件清单' normal
+    ans=$(menu_pick '请选择 1 / 2 / 3' 1 '1 2 3')
+    case $ans in
+        1)
+            OPT[redis_version]=${REDIS_VERSION_DEFAULT:-auto}
+            menu_add redis
+            MENU_LAST_KEY=redis
+            log_info "Redis 已加入清单（${REDIS_VERSION_DEFAULT:-auto}，发行版仓库）" ;;
+        2)
+            menu_remove redis
+            unset 'OPT[redis_version]'
+            MENU_LAST_KEY=redis
+            log_info 'Redis 已从清单移除' ;;
     esac
     return 0
 }
@@ -1170,7 +1202,8 @@ menu_clear_all() {
     ws_clear_site_opts
     OPT[db]=none
     unset 'OPT[db_version]' 'OPT[nginx_version]' 'OPT[php_version]' \
-          'OPT[php_cache]' 'OPT[php_ext]' 'OPT[db_pw_mode]' 'OPT[db_root_password]'
+          'OPT[php_cache]' 'OPT[php_ext]' 'OPT[db_pw_mode]' 'OPT[db_root_password]' \
+          'OPT[node_version]' 'OPT[jdk_version]' 'OPT[maven_version]' 'OPT[redis_version]'
     log_info '已清空全部组件 / 站点 / 证书选择；阶段 1 的路径与网络配置保留'
 }
 
@@ -1234,24 +1267,27 @@ component_catalog() {
         # 什么都没选时，回车/直接结束会得到一个空清单；此时默认套用推荐预设，
         # 已经是「至少选了 Nginx + 数据库」时按回车才表示完成。
         def=$(catalog_default_action)
-        ans=$(ask '输入序号配置；f 推荐预设；7 解锁数据库；8 运行时；u 撤销；c 清空；d 完成；q 取消' "$def")
+        ans=$(ask '输入序号配置；f 推荐预设；11 解锁数据库；u 撤销；c 清空；d 完成；q 取消' "$def")
         case ${ans,,} in
             d|done|'') break ;;
             1) menu_snapshot 'Nginx';            configure_nginx ;;
             2) menu_snapshot 'PHP-FPM';          configure_php ;;
             3) menu_snapshot 'MariaDB';          configure_db mariadb ;;
             4) menu_snapshot 'MySQL';            configure_db mysql ;;
-            5) menu_snapshot '站点 / 虚拟主机';  configure_site ;;
-            6) menu_snapshot 'HTTPS 证书';       configure_https ;;
-            7) menu_snapshot '数据库选择';       configure_clear_db ;;
-            8) menu_snapshot '运行时组件';       configure_runtime ;;
+            5) menu_snapshot 'Node.js';          configure_runtime_one node ;;
+            6) menu_snapshot 'JDK';              configure_runtime_one jdk ;;
+            7) menu_snapshot 'Maven';            configure_runtime_one maven ;;
+            8) menu_snapshot 'Redis';            configure_redis ;;
+            9) menu_snapshot '站点 / 虚拟主机';  configure_site ;;
+            10) menu_snapshot 'HTTPS 证书';      configure_https ;;
+            11) menu_snapshot '数据库选择';      configure_clear_db ;;
             f|preset|默认|推荐)
                 menu_snapshot '套用推荐预设'; menu_apply_preset ;;
             u|undo)
                 menu_undo_last ;;
             c|clear)
                 menu_snapshot '清空全部选择'; menu_clear_all ;;
-            *) log_warn "无法识别 '$ans'：可选 1-8 / f / u / c / d / q" ;;
+            *) log_warn "无法识别 '$ans'：可选 1-11 / f / u / c / d / q" ;;
         esac
     done
     menu_reconcile_dependencies
@@ -1324,7 +1360,7 @@ interactive_menu() {
     menu_note '任意提示处输入 q 或按 Ctrl-C 均可取消。'
     menu_note '要卸载已装组件请用独立入口：sudo bash webstack.sh uninstall（默认不删任何数据）'
     menu_item 1 '快速部署（推荐）' normal "默认 ${DEFAULT_COMPONENTS:-（未配置）}；只问网络 / 域名，直接生成清单"
-    menu_item 2 '自定义安装' normal '逐项确认 21 项路径，再按需挑选组件（含 Node.js / JDK / Maven）'
+    menu_item 2 '自定义安装' normal '逐项确认 21 项路径，再按需挑选组件（含 Node.js / JDK / Maven / Redis）'
     local mode
     mode=$(menu_pick '请选择部署方式' 1 '1 2')
     if [[ $mode == 1 ]]; then
