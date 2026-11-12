@@ -35,6 +35,8 @@ log_error() { printf '[ERR] %s\n' "$*" >&2; }
 log_step()  { :; }
 log_debug() { :; }
 run_nofail() { return 0; }
+pkg_makecache() { return 0; }
+mirror_enabled() { return 1; }
 apt_update_once() { :; }
 safe_install() { install -D -m "${3:-0644}" -- "$1" "$2"; }
 MANAGED_MARKER='Managed by webstack.sh'
@@ -402,6 +404,83 @@ db_mariadb_setup_from_yum 12.3 && ok 'Anolis 23 回落 EL8 成功' || bad 'Anoli
 has '回落写入 EL8 路径' 'baseurl=https://mirrors.ustc.edu.cn/mariadb/yum/12.3/rhel/8/x86_64/' \
     "$(cat "$DB_REPO_YUM_DIR/webstack-mariadb.repo")"
 unset -f uname mirror_enabled curl pkg_available
+
+echo '== 14) MySQL GPG 公钥本地化（2023 + 2025 双密钥） =='
+OS_FAMILY=rhel
+OS_MAJOR=10
+PKG_MGR=dnf
+DB_REPO_YUM_DIR=$TMP/mysql-key-yum
+DB_MYSQL_RPM_KEY_DIR=$TMP/rpm-gpg
+mkdir -p "$DB_REPO_YUM_DIR" "$DB_MYSQL_RPM_KEY_DIR"
+MIRROR_MYSQL_KEY_URLS=''
+MIRROR_MYSQL_YUM_URLS='https://mirrors.ustc.edu.cn/mysql-repo/yum'
+MIRROR_MYSQL_YUM_OFFICIAL='https://repo.mysql.com/yum'
+MIRROR_MYSQL_KEY_OFFICIAL='https://repo.mysql.com/RPM-GPG-KEY-mysql-2023'
+MYSQL_MIRROR='https://mirrors.ustc.edu.cn/mysql-repo/yum'
+mirror_enabled() { return 0; }
+mirror_pick() { printf '%s' "$MYSQL_MIRROR"; }
+uname() { printf 'aarch64\n'; }
+# 镜像目录公钥在 yum 的上一级（USTC 实际布局）；repodata 正常
+curl() {
+    local u='' out=''
+    while (($#)); do
+        case $1 in
+            -o) out=$2; shift 2 ;;
+            http://*|https://*) u=$1; shift ;;
+            *) shift ;;
+        esac
+    done
+    [[ $u == *'/repodata/repomd.xml' ]] && return 0
+    [[ $u == *'/mysql-repo/RPM-GPG-KEY-mysql-'* ]] || return 22
+    [[ -n $out && $out != /dev/null ]] && \
+        printf -- '-----BEGIN PGP PUBLIC KEY BLOCK-----\n%s\n-----END PGP PUBLIC KEY BLOCK-----\n' "${u##*/}" > "$out"
+    return 0
+}
+db_mysql_repo_yum 8.4 2>/dev/null
+MYSQL_REPO=$DB_REPO_YUM_DIR/webstack-mysql.repo
+KEY2023=$DB_MYSQL_RPM_KEY_DIR/RPM-GPG-KEY-mysql-2023
+KEY2025=$DB_MYSQL_RPM_KEY_DIR/RPM-GPG-KEY-mysql-2025
+has '2023 公钥从镜像上一级取到' 'RPM-GPG-KEY-mysql-2023' "$(cat "$KEY2023" 2>/dev/null)"
+has '2025 公钥也从镜像上一级取到' 'RPM-GPG-KEY-mysql-2025' "$(cat "$KEY2025" 2>/dev/null)"
+has 'gpgkey 同时指向两把本地公钥' "gpgkey=file://$KEY2023 file://$KEY2025" "$(cat "$MYSQL_REPO")"
+has '仍使用镜像 baseurl' "baseurl=$MYSQL_MIRROR/mysql-8.4-community/el/10/" "$(cat "$MYSQL_REPO")"
+
+# 单钥镜像把同一份公钥响应给任意文件名：不能把 2023 存成 2025
+rm -f "$KEY2025"
+curl() {
+    local u='' out=''
+    while (($#)); do
+        case $1 in
+            -o) out=$2; shift 2 ;;
+            http://*|https://*) u=$1; shift ;;
+            *) shift ;;
+        esac
+    done
+    [[ $u == *'/repodata/repomd.xml' ]] && return 0
+    [[ $u == *'/mysql-repo/RPM-GPG-KEY-mysql-'* ]] || return 22
+    [[ -n $out && $out != /dev/null ]] && \
+        printf -- '-----BEGIN PGP PUBLIC KEY BLOCK-----\nRPM-GPG-KEY-mysql-2023\n-----END PGP PUBLIC KEY BLOCK-----\n' > "$out"
+    return 0
+}
+db_mysql_repo_yum 8.4 2>/dev/null
+[[ -f $KEY2025 ]] && bad '重复公钥被存成 2025' || ok '重复公钥不落成 2025'
+has '只剩可用的一把时 gpgkey 只列它' "gpgkey=file://$KEY2023" "$(cat "$MYSQL_REPO")"
+
+# 公钥全不可达：保留官方 gpgkey 地址并告警，不写入半截文件
+rm -f "$KEY2023" "$KEY2025"
+curl() { return 22; }
+out=$(db_mysql_repo_yum 8.4 2>&1)
+has '公钥取不到时回落到官方地址' 'gpgkey=https://repo.mysql.com/RPM-GPG-KEY-mysql-2023' "$(cat "$MYSQL_REPO")"
+has '公钥取不到时给出告警' '公钥下载失败' "$out"
+[[ -f $KEY2023 || -f $KEY2025 ]] && bad '不应留下无效公钥文件' || ok '未留下无效公钥文件'
+unset -f uname mirror_enabled mirror_pick curl
+
+# makecache 必须走带心跳的封装：静默 dnf makecache 在弱网下会空白数分钟
+grep -qE 'run_nofail[^#]*makecache' "$ROOT/lib/db.sh" \
+    && bad 'db.sh 仍有静默 makecache' || ok 'db.sh 不再静默执行 makecache'
+mac=$(sed -n '/^pkg_makecache()/,/^}/p' "$ROOT/lib/common.sh")
+has 'pkg_makecache 挂心跳（tail 末行）' 'WS_LIVE_KIND=tail' "$mac"
+has 'pkg_makecache 复用输出捕获' '_ws_run_capture' "$mac"
 
 echo
 printf 'PASS=%d FAIL=%d\n' "$PASS" "$FAIL"

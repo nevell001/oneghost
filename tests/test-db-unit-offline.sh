@@ -398,6 +398,17 @@ case $out in
     *) bad "装包进度不符：$out" ;;
 esac
 
+# dnf/yum 没有 Get: 计数：用日志末行说明下载/安装进行到哪个包
+printf 'Downloading Packages:\n(1/2): mysql-community-server-8.4.13 aarch64 120 MB\n' >"$TMP/dnf.log"
+out=$( { WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
+         WS_LIVE_KIND=pkgs WS_LIVE_TOTAL=2 WS_LIVE_PKGS=(mysql-community-server)
+         WS_LIVE_DL_TOTAL=0 WS_LIVE_TAIL_FILE=$TMP/dnf.log WS_LIVE_LABEL='安装 2 个包'
+         _ws_live_render 20 0; } 2>&1 )
+case $out in
+    *'最后输出：'*'mysql-community-server'*) ok 'dnf 装包进度显示日志末行' ;;
+    *) bad "dnf 装包进度未显示末行：$out" ;;
+esac
+
 # 编译进度：src 下 4 个 .c，objs 下 2 个 .o → 67%，外层 91%
 mkdir -p "$TMP/build/src" "$TMP/build/objs"
 : >"$TMP/build/src/a.c"; : >"$TMP/build/src/b.c"

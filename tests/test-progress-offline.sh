@@ -374,6 +374,15 @@ has "$out" '1/2 个包' 'pkgs 外层：已装包数'
 has "$out" '下载 2/4' 'pkgs 外层：真实下载包数'
 has "$out" '12s'      'pkgs 外层：耗时'
 
+# dnf/yum 没有 Get: 计数：用日志末行说明下载/安装进行到哪个包
+printf 'Downloading Packages:\n(1/2): mysql-community-server-8.4.13 aarch64 120 MB\n' >"$TMP/dnf.log"
+out=$( { WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
+         WS_LIVE_KIND=pkgs WS_LIVE_TOTAL=2 WS_LIVE_PKGS=(mysql-community-server)
+         WS_LIVE_DL_TOTAL=0 WS_LIVE_TAIL_FILE=$TMP/dnf.log WS_LIVE_LABEL='安装 2 个包'
+         _ws_live_render 20 0; } 2>&1 )
+has "$out" '最后输出：' 'pkgs(dnf)：无下载计数时显示日志末行'
+has "$out" 'mysql-community-server' 'pkgs(dnf)：末行指出正在处理的包'
+
 # 编译进度：src 下 4 个 .c，objs 下 2 个 .o → 67%，外层 91%
 mkdir -p "$TMP/build/src" "$TMP/build/objs"
 : >"$TMP/build/src/a.c"; : >"$TMP/build/src/b.c"
