@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# 离线回归：伪静态预设（wordpress / thinkphp / laravel / none）
+#
+# 锁死几件容易回退的事：
+#   1) 别名归一化：wp / tp / 关闭 / static 都要落到内置四档，未知值必须报错；
+#   2) 片段落盘：只有 PHP 站点写 rewrite-<fd>.conf，none 不写文件；
+#   3) HTTPS 重建只引用已有片段，不重新生成（该函数在子 shell 里执行）；
+#   4) 老站点（没有 vhost-<fd>-rewrite 状态）按 vhost 里已有的 include 复用，
+#      再退到通用 try_files，不会被升级脚本改坏；
+#   5) CLI / 向导 / 卸载都有对应的接线，避免只做了一半。
+#
+# 用法：bash tests/test-rewrite-offline.sh
+
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-rw.XXXXXX")
+trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
+
+# shellcheck disable=SC1091
+. "$ROOT/lib/common.sh"
+# shellcheck disable=SC1091
+. "$ROOT/lib/vhost.sh"
+# shellcheck disable=SC1091
+. "$ROOT/lib/https.sh"
+
+WS_TPL_DIR=$ROOT/templates
+NGINX_PREFIX=$TMP/nginx
+NGINX_BIN=$NGINX_PREFIX/sbin/nginx
+NGINX_CONF=$TMP/nginx/conf/nginx.conf
+NGINX_VHOST_DIR=$TMP/nginx/conf.d
+NGINX_SNIPPET_DIR=$TMP/nginx/snippets
+NGINX_LOG_DIR=$TMP/log/nginx
+WEB_ROOT_BASE=$TMP/www
+ACME_WEBROOT=$TMP/www/_acme
+STATE_DIR=$TMP/state
+DRY_RUN=0
+WS_LOG=/dev/null
+RUN_USER=www
+RUN_GROUP=www
+OS_FAMILY=debian
+mkdir -p "$NGINX_SNIPPET_DIR" "$NGINX_VHOST_DIR"
+
+progress_step() { :; }
+
+PASS=0
+FAIL=0
+ok()  { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1"; }
+eq()  { if [[ ${1:-} == "$2" ]]; then ok "$3"; else bad "$3（期望 $2，实际 ${1:-空}）"; fi; }
+has() { if grep -qF -- "$2" "$3"; then ok "$1"; else bad "$1（$3 里没有：$2）"; fi; }
+
+echo '== 1) 别名归一化 =='
+eq "$(vhost_rewrite_normalize '')"        wordpress '空值 → 默认 wordpress'
+eq "$(vhost_rewrite_normalize wp)"        wordpress 'wp → wordpress'
+eq "$(vhost_rewrite_normalize WordPress)" wordpress '大小写不敏感'
+eq "$(vhost_rewrite_normalize tp)"        thinkphp  'tp → thinkphp'
+eq "$(vhost_rewrite_normalize ThinkPHP)"  thinkphp  'ThinkPHP → thinkphp'
+eq "$(vhost_rewrite_normalize lara)"      laravel   'lara → laravel'
+eq "$(vhost_rewrite_normalize 关闭)"      none      '关闭 → none'
+eq "$(vhost_rewrite_normalize static)"    none      'static → none'
+vhost_rewrite_normalize bogus >/dev/null 2>&1 \
+    && bad '未知预设应当返回非 0' || ok '未知预设返回非 0'
+REWRITE_CHOICES='laravel none'; REWRITE_DEFAULT='laravel'
+eq "$(vhost_rewrite_choices)" 'laravel none' 'choices 取自 REWRITE_CHOICES'
+eq "$(vhost_rewrite_normalize '')" laravel '默认档可取 REWRITE_DEFAULT'
+unset REWRITE_CHOICES REWRITE_DEFAULT
+
+echo '== 2) 内置模板内容 =='
+has 'WordPress 模板：前端控制器回退' 'try_files $uri $uri/ /index.php?$query_string;' \
+    "$WS_TPL_DIR/rewrite-wordpress.conf.tpl"
+has 'Laravel 模板：前端控制器回退' 'try_files $uri $uri/ /index.php?$query_string;' \
+    "$WS_TPL_DIR/rewrite-laravel.conf.tpl"
+has 'ThinkPHP 模板：rewrite 到 index.php?s=' 'rewrite ^(.*)$ /index.php?s=$1 last;' \
+    "$WS_TPL_DIR/rewrite-thinkphp.conf.tpl"
+for t in wordpress thinkphp laravel; do
+    has "$t 模板带托管标记" 'Managed by webstack.sh' "$WS_TPL_DIR/rewrite-${t}.conf.tpl"
+done
+
+echo '== 3) 片段生成 =='
+out=$(vhost_rewrite_setup example.com thinkphp)
+target="$NGINX_SNIPPET_DIR/rewrite-example.com.conf"
+eq "$out" "include $target;" '返回可直接写入 location / 的 include'
+[[ -f $target ]] && ok '片段已落盘' || bad "片段未生成：$target"
+grep -qF 'rewrite ^(.*)$ /index.php?s=$1 last;' "$target" \
+    && ok '片段内容为 ThinkPHP 规则' || bad '片段内容不是 ThinkPHP 规则'
+out=$(vhost_rewrite_setup other.com none)
+eq "$out" 'try_files $uri $uri/ =404;' 'none 返回只认真实文件的 try_files'
+[[ -e $NGINX_SNIPPET_DIR/rewrite-other.com.conf ]] \
+    && bad 'none 不应写片段文件' || ok 'none 不写片段文件'
+out=$(vhost_rewrite_setup third.com '')
+eq "$out" "include $NGINX_SNIPPET_DIR/rewrite-third.com.conf;" '空值按默认档生成'
+grep -qF 'try_files $uri $uri/ /index.php?$query_string;' \
+    "$NGINX_SNIPPET_DIR/rewrite-third.com.conf" \
+    && ok '默认档内容为通用 PHP 回退' || bad '默认档内容不对'
+
+echo '== 4) HTTPS 重建复用已有片段（只读） =='
+mkdir -p "$NGINX_SNIPPET_DIR" "$TMP/phpfrag"
+frag=$TMP/phpfrag/php-ex.com.conf
+printf 'fastcgi_pass unix:/run/php/php8.4-fpm-ex.sock;\n' > "$frag"
+state_set 'vhost-ex.com-php' "$frag"
+state_set 'vhost-ex.com-rewrite' 'thinkphp'
+vhost_rewrite_setup ex.com thinkphp >/dev/null
+snippet="$NGINX_SNIPPET_DIR/rewrite-ex.com.conf"
+before=$(cksum "$snippet")
+out=$(https_detect_php_lines ex.com "$TMP/nginx/conf.d/ex.com.conf")
+eq "$(sed -n '1p' <<<"$out")" "include $frag;" '第 1 行仍是 PHP include'
+eq "$(sed -n '2p' <<<"$out")" 'index index.php index.html index.htm;' '第 2 行是 index'
+eq "$(sed -n '3p' <<<"$out")" "include $snippet;" '第 3 行引用已生成的伪静态片段'
+eq "$(cksum "$snippet")" "$before" '探测函数不改写片段（可能在子 shell 中执行）'
+
+state_set 'vhost-lost.com-php' "$frag"
+state_set 'vhost-lost.com-rewrite' 'thinkphp'
+out=$(https_detect_php_lines lost.com "$TMP/nginx/conf.d/lost.com.conf" 2>/dev/null)
+eq "$(sed -n '3p' <<<"$out")" 'try_files $uri $uri/ /index.php?$query_string;' \
+    '片段被删时退回通用回退，不引用不存在的 include'
+
+state_set 'vhost-none.com-php' "$frag"
+state_set 'vhost-none.com-rewrite' 'none'
+out=$(https_detect_php_lines none.com "$TMP/nginx/conf.d/none.com.conf")
+eq "$(sed -n '3p' <<<"$out")" 'try_files $uri $uri/ =404;' 'none 站点 HTTPS 重建仍只认真实文件'
+
+echo '== 5) 老站点（无状态）兼容 =='
+oldconf=$TMP/nginx/conf.d/old.com.conf
+cat > "$oldconf" <<EOF
+server {
+    location / {
+        include $NGINX_SNIPPET_DIR/rewrite-old.com.conf;
+    }
+}
+EOF
+state_set 'vhost-old.com-php' "$frag"
+out=$(https_detect_php_lines old.com "$oldconf")
+eq "$(sed -n '3p' <<<"$out")" "include $NGINX_SNIPPET_DIR/rewrite-old.com.conf;" \
+    '沿用 vhost 里已有的伪静态 include'
+printf 'server { location / { try_files $uri $uri/ /index.php?$query_string; } }\n' > "$oldconf"
+out=$(https_detect_php_lines old.com "$oldconf")
+eq "$(sed -n '3p' <<<"$out")" 'try_files $uri $uri/ /index.php?$query_string;' \
+    '老站点没有 include 时退回通用回退规则'
+
+echo '== 6) 静态站点不受伪静态影响 =='
+out=$(https_detect_php_lines static.com "$TMP/nginx/conf.d/static.com.conf")
+eq "$(sed -n '3p' <<<"$out")" 'try_files $uri $uri/ =404;' '静态站点固定 =404'
+eq "$(sed -n '1p' <<<"$out")" '# 站点未启用 PHP（或未找到 fastcgi 片段）' '静态站点无 PHP include'
+
+echo '== 7) vhost_add dry-run 预告伪静态 =='
+DRY_RUN=1
+out=$(vhost_add demo.com "$WEB_ROOT_BASE/demo.com" 8.4 0 yes thinkphp 2>&1)
+grep -qF '伪静态=thinkphp' <<<"$out" && ok 'PHP 站点预告伪静态档位' || bad "预告缺少伪静态：$out"
+[[ -e $WEB_ROOT_BASE/demo.com ]] && bad 'dry-run 不应建站点目录' || ok 'dry-run 未建站点目录'
+out=$(vhost_add static-demo.com "$WEB_ROOT_BASE/static-demo.com" 8.4 1 yes wordpress 2>&1)
+grep -qF '伪静态' <<<"$out" && bad '纯静态站点不应预告伪静态' || ok '纯静态站点不预告伪静态'
+DRY_RUN=0
+
+echo '== 8) 接线检查 =='
+has 'CLI 解析 --rewrite' 'OPT[rewrite]=${2:-}' "$ROOT/webstack.sh"
+has 'CLI 校验伪静态取值' 'vhost_rewrite_choices' "$ROOT/webstack.sh"
+has 'CLI 建站传入伪静态' '"$(opt rewrite)"' "$ROOT/webstack.sh"
+has '向导询问伪静态' 'OPT[rewrite]=$rw' "$ROOT/lib/wizard.sh"
+has '向导清理旧选择' "'OPT[rewrite]'" "$ROOT/lib/wizard.sh"
+has '卸载清理伪静态片段' 'vhost_rewrite_snippet_path' "$ROOT/lib/uninstall.sh"
+has '配置含伪静态默认档' 'REWRITE_DEFAULT=' "$ROOT/config/versions.conf"
+has '状态记录伪静态档位' 'vhost-${fd}-rewrite' "$ROOT/lib/vhost.sh"
+
+printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
+(( FAIL == 0 )) || exit 1
