@@ -211,7 +211,7 @@ ws_clear_https_opts() {
           'OPT[wildcard]' 'OPT[no_www]' 'OPT[hsts]'
 }
 ws_clear_site_opts() {
-    unset 'OPT[need_vhost]' 'OPT[domain]' 'OPT[no_php]' 'OPT[php_pool]' 'OPT[web_root]'
+    unset 'OPT[need_vhost]' 'OPT[domain]' 'OPT[no_php]' 'OPT[php_pool]' 'OPT[web_root]' 'OPT[rewrite]'
     ws_clear_https_opts
 }
 
@@ -1099,7 +1099,7 @@ configure_site() {
     menu_item 2 '创建纯静态站点' normal '不生成 PHP-FPM pool'
     menu_item 3 '不创建站点' normal '同时取消 HTTPS（证书必须挂在站点上）'
     menu_item 4 '返回组件清单' normal
-    local ans root d site_root def=3
+    local ans root d site_root def=3 rw rw_def
     if flag need_vhost; then flag no_php && def=2 || def=1; fi
     ans=$(menu_pick '请选择 1 / 2 / 3 / 4' "$def" '1 2 3 4')
     case $ans in
@@ -1108,9 +1108,20 @@ configure_site() {
             if [[ $ans == 1 ]]; then
                 unset 'OPT[no_php]'
                 OPT[php_pool]=yes
+                rw_def=$(vhost_rewrite_normalize "$(opt rewrite "$(vhost_rewrite_default)")") \
+                    || rw_def=$(vhost_rewrite_default)
+                menu_note '可选伪静态：1 WordPress / 2 ThinkPHP / 3 Laravel / 4 不启用'
+                rw=$(menu_pick '  伪静态规则' "$rw_def" '1 2 3 4 wordpress thinkphp laravel none wp tp')
+                case $rw in
+                    1|wp)            rw=wordpress ;;
+                    2|tp)            rw=thinkphp ;;
+                    3)               rw=laravel ;;
+                    4|none)          rw=none ;;
+                esac
+                OPT[rewrite]=$rw
             else
                 OPT[no_php]=1
-                unset 'OPT[php_pool]'
+                unset 'OPT[php_pool]' 'OPT[rewrite]'
             fi
             menu_ask_domain || return 0
             d=$(opt domain)
@@ -1133,7 +1144,8 @@ configure_site() {
             site_root=$(opt web_root "${WEB_ROOT_BASE}/$d")
             MENU_LAST_KEY=site
             if [[ $ans == 1 ]]; then
-                menu_item 1 "PHP 站点  $d" active "独立 pool=yes  根目录=$site_root"
+                menu_item 1 "PHP 站点  $d" active \
+                    "独立 pool=yes  伪静态=$(opt rewrite "$(vhost_rewrite_default)")  根目录=$site_root"
             else
                 menu_item 2 "纯静态站点  $d" active "不生成 pool  根目录=$site_root"
             fi ;;

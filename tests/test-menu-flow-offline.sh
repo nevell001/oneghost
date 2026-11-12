@@ -159,7 +159,7 @@ reset_menu
 ASK_LOG=$TMP/ask.log
 ASK_QUEUE=$TMP/ask.queue
 : > "$ASK_LOG"
-printf '1\nexample.com\n' > "$ASK_QUEUE"
+printf '1\n1\nexample.com\n' > "$ASK_QUEUE"
 # 管道/无 tty 时 bash 不会打印 read -p 的提示，直接断言 stderr 看不到默认值。
 # 这里替换 ask，记录它收到的 prompt 与默认值，并按键序返回输入。
 ask() {
