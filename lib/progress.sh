@@ -722,6 +722,13 @@ _ws_live_render() {
                 sub=90
                 body="无需新装（已是最新）"
             fi
+            # dnf/yum 没有 apt 那样的 Get: 计数：下载大包期间包数不变，
+            # 用日志末行说明「正在下载哪个包」，否则长时间只看到 0/N 像卡死
+            if (( dlt == 0 )) && [[ -s ${WS_LIVE_TAIL_FILE:-} ]]; then
+                last=$(tail -n 1 "$WS_LIVE_TAIL_FILE" 2>/dev/null | tr -d '\r')
+                last=$(_ws_fit "$last" 60)
+                [[ -n $last ]] && body="$body  最后输出：$last"
+            fi
             body="${WS_LIVE_LABEL:-安装软件包}  $body  · $(ws_human_time "$dur")"
             ;;
         make)

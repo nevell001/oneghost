@@ -220,6 +220,31 @@ run_nofail() {
     return $?
 }
 
+# 刷新仓库元数据：失败由调用方决定是否中止，但过程必须可见。
+# 新写第三方仓库后首次 makecache 会下载整套元数据，弱网下能跑几分钟且无任何
+# 输出——用户只能看到终端空白，通常直接断定脚本卡死（Rocky 10 实测）。
+pkg_makecache_raw() {
+    ensure_os
+    case ${PKG_MGR:-} in
+        dnf|yum) "${PKG_MGR:-}" makecache --setopt=timeout=120 --setopt=retries=3 ;;
+        apt)     apt-get update -qq ;;
+        *)       return 0 ;;
+    esac
+}
+
+pkg_makecache() {
+    local label=${1:-刷新软件源元数据}
+    ensure_os
+    [[ $DRY_RUN -eq 1 ]] && return 0
+    case ${PKG_MGR:-} in
+        apt) apt_update_once force; return 0 ;;
+        dnf|yum) ;;
+        *) return 0 ;;
+    esac
+    log_info "$label（新加仓库 / 首次刷新可能需要数分钟，命令输出见 $WS_LOG）"
+    WS_CMD_LABEL="$label" WS_LIVE_KIND=tail _ws_run_capture pkg_makecache_raw
+}
+
 # ---------------------------------------------------------------------------
 # 系统检测
 # ---------------------------------------------------------------------------
