@@ -334,7 +334,8 @@ un_plan_db() {
     fi
 
     # 仓库文件：webstack-php.list 属于 PHP scope，这里只处理数据库自己的源
-    for f in "$UN_APT_SOURCES_D/mariadb.list" "$UN_YUM_REPOS_D/webstack-mysql.repo"; do
+    for f in "$UN_APT_SOURCES_D/mariadb.list" "$UN_YUM_REPOS_D/webstack-mysql.repo" \
+             "$UN_YUM_REPOS_D/webstack-mariadb.repo"; do
         [[ -f $f ]] && is_managed "$f" && un_add file "$scope" "$f" '脚本托管的软件仓库定义'
     done
 

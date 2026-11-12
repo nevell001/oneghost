@@ -48,6 +48,7 @@ HAS_SYSTEMD=''
 OS_ID=""
 OS_VERSION_ID=""
 OS_CODENAME=""
+OS_UBUNTU_CODENAME=""
 OS_MAJOR=""
 OS_LIKE=""
 OS_FAMILY=""
@@ -229,6 +230,9 @@ detect_os() {
     OS_ID=${ID:-unknown}
     OS_VERSION_ID=${VERSION_ID:-0}
     OS_CODENAME=${VERSION_CODENAME:-}
+    # Ubuntu 衍生版（Mint / Pop!_OS 等）的 VERSION_CODENAME 是自己的代号，
+    # UBUNTU_CODENAME 才是它对应的官方 Ubuntu 代号（仓库路径要用后者）。
+    OS_UBUNTU_CODENAME=${UBUNTU_CODENAME:-}
     OS_MAJOR=${OS_VERSION_ID%%.*}
     OS_LIKE=${ID_LIKE:-}
 

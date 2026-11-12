@@ -239,6 +239,71 @@ curl() { return 1; }
 db_mariadb_setup_from_mirror 12.3 && bad '镜像不可达仍返回成功' || ok '镜像不可达回落到官方 setup'
 unset -f mirror_enabled mirror_pick dpkg curl gpg apt_update_once pkg_available state_set
 
+# --- RHEL 系（Anolis / OpenEuler 等）不跑 mariadb_repo_setup，直接写 yum 源 ---
+echo '== 12) RHEL 系直接写 MariaDB yum 源（Anolis 场景） =='
+OS_FAMILY=rhel
+OS_ID=anolis
+OS_MAJOR=8
+PKG_MGR=dnf
+DB_REPO_YUM_DIR=$TMP/anolis-yum
+DB_MARIADB_RPM_KEY=$TMP/rpm-gpg/MariaDB-Server-GPG-KEY
+mkdir -p "$DB_REPO_YUM_DIR" "$(dirname "$DB_MARIADB_RPM_KEY")"
+printf -- '-----BEGIN PGP PUBLIC KEY BLOCK-----\n' >"$DB_MARIADB_RPM_KEY"
+MIRROR_MARIADB_YUM_URLS='https://mirrors.ustc.edu.cn/mariadb/yum https://mirrors.tuna.tsinghua.edu.cn/mariadb/yum'
+MIRROR_MARIADB_YUM_OFFICIAL='http://yum.mariadb.org'
+MIRROR_MARIADB_KEY_OFFICIAL='https://supplychain.mariadb.com/MariaDB-Server-GPG-KEY'
+uname() { printf 'x86_64\n'; }
+mirror_enabled() { return 0; }
+curl() {
+    local u=${@: -1}
+    [[ $u == *'mirrors.ustc.edu.cn/mariadb/yum/12.3/rhel/8/x86_64/repodata/repomd.xml' ]] && return 0
+    return 22
+}
+db_mariadb_setup_from_yum 12.3 && ok 'RHEL 直写 yum 源成功' || bad 'RHEL 直写 yum 源失败'
+MARIA_YUM=$DB_REPO_YUM_DIR/webstack-mariadb.repo
+has '镜像路径使用 <ver>/rhel/<el>/<arch>' \
+    'baseurl=https://mirrors.ustc.edu.cn/mariadb/yum/12.3/rhel/8/x86_64/' "$(cat "$MARIA_YUM")"
+has '带 module_hotfixes（RHEL8 模块屏蔽）' 'module_hotfixes=1' "$(cat "$MARIA_YUM")"
+has 'gpgkey 指向本地已导入公钥' "gpgkey=file://$DB_MARIADB_RPM_KEY" "$(cat "$MARIA_YUM")"
+grep -qF 'dlm.mariadb.com' "$MARIA_YUM" && bad '镜像可用时仍写 dlm 域名' || ok '镜像可用时不写 dlm 域名'
+[[ ${DB_REPO_SOURCE:-} == 'https://mirrors.ustc.edu.cn/mariadb/yum/12.3/rhel/8/x86_64' ]] \
+    && ok 'DB_REPO_SOURCE 记录镜像地址' || bad "DB_REPO_SOURCE=${DB_REPO_SOURCE:-空}"
+
+# 镜像缺该版本 → 回落 dlm 官方源（布局多一段 yum）
+curl() {
+    local u=${@: -1}
+    [[ $u == *'dlm.mariadb.com/repo/mariadb-server/12.3/yum/rhel/8/x86_64/repodata/repomd.xml' ]] && return 0
+    return 22
+}
+db_mariadb_setup_from_yum 12.3 && ok '镜像缺版本时回落到官方 dlm' || bad '未回落官方 dlm'
+has '官方布局路径正确' \
+    'baseurl=https://dlm.mariadb.com/repo/mariadb-server/12.3/yum/rhel/8/x86_64/' "$(cat "$MARIA_YUM")"
+
+OS_FAMILY=debian
+db_mariadb_setup_from_yum 12.3 && bad 'Debian 误入 RHEL 直写分支' || ok 'Debian 不走 RHEL 直写'
+
+# 失败提示：RHEL 维度列出可用版本，不能再出现「Debian n/a」
+OS_FAMILY=rhel
+MARIADB_VERSION_CHOICES='12.3 11.8 11.4'
+curl() {
+    local u=${@: -1}
+    [[ $u == *'/11.8/'* ]] && return 0
+    return 22
+}
+out=$(db_mariadb_repo_hint 12.3 2>&1)
+has 'RHEL 提示点名 EL 与架构' 'RHEL 8 / x86_64' "$out"
+has 'RHEL 提示列出可用版本' '11.8' "$out"
+grep -qF 'Debian' <<<"$out" && bad 'RHEL 提示仍出现 Debian n/a' || ok 'RHEL 提示不出现 Debian'
+
+PKG_MGR=dnf
+pkg_available() { [[ $1 == MariaDB-server ]]; }
+[[ $(db_pick_package mariadb) == MariaDB-server ]] \
+    && ok 'dnf 优先选官方包 MariaDB-server' || bad '未优先选 MariaDB-server'
+pkg_available() { [[ $1 == mariadb-server ]]; }
+[[ $(db_pick_package mariadb) == mariadb-server ]] \
+    && ok '只有发行版包名时回落 mariadb-server' || bad '未回落 mariadb-server'
+unset -f uname mirror_enabled curl pkg_available
+
 # --- Debian arm64：MySQL 官方 apt 无 arm64 包，应在阶段 2 提前拦住 ---
 OS_FAMILY=debian
 OS_ID=debian
@@ -251,6 +316,92 @@ db_mysql_apt_arch_blocked && bad '用户自建 arm64 源仍被拦' || ok '用户
 rm -f "$DB_REPO_APT_DIR/webstack-mysql.list"
 unset -f uname
 OS_FAMILY=debian
+
+# --- 发行版归类：Debian / Ubuntu 衍生版 / RHEL 衍生版 ---
+echo '== 13) MariaDB 仓库的发行版归类 =='
+OS_FAMILY=debian
+OS_ID=debian
+OS_LIKE=''
+OS_CODENAME=trixie
+OS_UBUNTU_CODENAME=''
+dpkg() { printf 'arm64\n'; }
+[[ $(db_mariadb_apt_platform) == 'debian trixie arm64' ]] \
+    && ok 'Debian 归类为 debian/<codename>' || bad "Debian 归类错误：$(db_mariadb_apt_platform)"
+
+OS_ID=ubuntu
+OS_CODENAME=noble
+[[ $(db_mariadb_apt_platform) == 'ubuntu noble arm64' ]] \
+    && ok 'Ubuntu 归类为 ubuntu/<codename>' || bad 'Ubuntu 归类错误'
+
+# Ubuntu 衍生版（Mint 等）：VERSION_CODENAME 是自己的代号，仓库要用 UBUNTU_CODENAME
+OS_ID=linuxmint
+OS_LIKE='ubuntu debian'
+OS_CODENAME=virginia
+OS_UBUNTU_CODENAME=jammy
+[[ $(db_mariadb_apt_platform) == 'ubuntu jammy arm64' ]] \
+    && ok 'Ubuntu 衍生版使用 UBUNTU_CODENAME' || bad "衍生版归类错误：$(db_mariadb_apt_platform)"
+
+# 镜像写源：Ubuntu 的路径必须是 <ver>/ubuntu <codename> main
+OS_ID=ubuntu
+OS_LIKE=''
+OS_CODENAME=noble
+OS_UBUNTU_CODENAME=''
+DB_REPO_APT_DIR=$TMP/apt-ubuntu
+DB_MARIADB_KEYRING=$TMP/mariadb.gpg
+mkdir -p "$DB_REPO_APT_DIR"
+mirror_enabled() { return 0; }
+mirror_pick() { printf 'https://mirrors.ustc.edu.cn/mariadb/repo'; }
+curl() { return 0; }
+apt_update_once() { :; }
+pkg_available() { [[ $1 == mariadb-server ]]; }
+db_mariadb_setup_from_mirror 12.3 && ok 'Ubuntu 12.3 走国内镜像 APT 源' || bad 'Ubuntu 镜像 APT 源失败'
+has 'Ubuntu 镜像路径使用 ubuntu/<codename>' \
+    'https://mirrors.ustc.edu.cn/mariadb/repo/12.3/ubuntu noble main' \
+    "$(cat "$DB_REPO_APT_DIR/mariadb.list")"
+unset -f dpkg mirror_enabled mirror_pick curl apt_update_once pkg_available
+
+# RHEL 衍生版的 EL 主版本映射：不能把 os-release 版本号直接当 EL 号
+OS_FAMILY=rhel
+OS_UBUNTU_CODENAME=''
+OS_ID=openEuler
+OS_MAJOR=22
+[[ $(db_mariadb_el_candidates) == 8 ]] && ok 'openEuler 22.03 → EL8' || bad 'openEuler 22.03 映射错误'
+OS_MAJOR=24
+[[ $(db_mariadb_el_candidates | tr '\n' ' ') == '9 8 ' ]] \
+    && ok 'openEuler 24.03 → EL9（EL8 兜底）' || bad 'openEuler 24.03 映射错误'
+OS_ID=anolis
+OS_MAJOR=23
+[[ $(db_mariadb_el_candidates | tr '\n' ' ') == '9 8 ' ]] \
+    && ok 'Anolis 23 → EL9（EL8 兜底）' || bad 'Anolis 23 映射错误'
+OS_ID=rhel
+OS_MAJOR=7
+db_mariadb_el_candidates >/dev/null && bad 'RHEL 7 仍被映射出候选' || ok 'RHEL 7 不提供 EL7 仓库'
+OS_ID=fedora
+OS_MAJOR=40
+db_mariadb_el_candidates >/dev/null && bad 'Fedora 40 被拼成 rhel/40' || ok 'Fedora 不进入 RHEL 仓库映射'
+
+# openEuler 22.03 的候选 URL 不能出现 rhel/22
+OS_ID=openEuler
+OS_MAJOR=22
+mirror_enabled() { return 0; }
+urls=$(db_mariadb_yum_candidates 12.3 x86_64)
+grep -q 'rhel/22' <<<"$urls" && bad '拼出了不存在的 rhel/22' || ok '未拼出 rhel/22'
+has 'EL8 候选路径正确' 'rhel/8/x86_64' "$urls"
+
+# Anolis 23：EL9 不可用时回落到 EL8
+OS_ID=anolis
+OS_MAJOR=23
+DB_REPO_YUM_DIR=$TMP/anolis23-yum
+mkdir -p "$DB_REPO_YUM_DIR"
+uname() { printf 'x86_64\n'; }
+mirror_enabled() { return 0; }
+curl() { local u=${@: -1}; [[ $u == *'/rhel/8/'* ]] && return 0; return 22; }
+pkg_available() { :; }
+run_nofail() { return 0; }
+db_mariadb_setup_from_yum 12.3 && ok 'Anolis 23 回落 EL8 成功' || bad 'Anolis 23 回落失败'
+has '回落写入 EL8 路径' 'baseurl=https://mirrors.ustc.edu.cn/mariadb/yum/12.3/rhel/8/x86_64/' \
+    "$(cat "$DB_REPO_YUM_DIR/webstack-mariadb.repo")"
+unset -f uname mirror_enabled curl pkg_available
 
 echo
 printf 'PASS=%d FAIL=%d\n' "$PASS" "$FAIL"

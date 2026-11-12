@@ -365,10 +365,112 @@ db_rewrite_mariadb_yum_repo() {
     return 0
 }
 
+# ---------------------------------------------------------------------------
+# MariaDB 官方仓库的发行版归类
+# ---------------------------------------------------------------------------
+# mariadb_repo_setup 只认少数固定发行版，但仓库布局其实只有两类：
+#   deb 系  <base>/<ver>/<debian|ubuntu>/…   按 codename + dpkg 架构取包
+#   rhel 系 <base>/<ver>/rhel/<el>/<arch>    按 EL 主版本 + RPM 架构取包
+# 发行版自己的版本号并不等于仓库编号（openEuler 22.03 → EL8、Anolis 23 → EL9），
+# 所以集中映射。拿不准的映射给多个候选，由 repodata 探测决定，
+# 绝不把 os-release 的版本号直接拼成 rhel/22 这种不存在的路径。
+
+# 输出一行：<debian|ubuntu> <codename> <dpkg-arch>；无法归类时返回 1。
+# arch 可能为空（没有 dpkg 的精简环境）：失败提示只需要前两段，写源方自己校验。
+db_mariadb_apt_platform() {
+    local distro codename arch
+    [[ ${OS_FAMILY:-} == rhel ]] && return 1
+    case ${OS_ID:-} in
+        ubuntu) distro=ubuntu ;;
+        *)
+            case " ${OS_LIKE:-} " in
+                *' ubuntu '*) distro=ubuntu ;;
+                *)            distro=debian ;;
+            esac ;;
+    esac
+    codename=${OS_CODENAME:-}
+    if [[ $distro == ubuntu && -n ${OS_UBUNTU_CODENAME:-} ]]; then
+        codename=$OS_UBUNTU_CODENAME
+    fi
+    [[ -n $codename ]] || return 1
+    arch=$(dpkg --print-architecture 2>/dev/null || printf '')
+    printf '%s %s %s\n' "$distro" "$codename" "$arch"
+}
+
+# 输出候选 EL 主版本（每行一个，按可信度从高到低）；无法判断时返回 1。
+# 固定映射来自各衍生版官方文档：
+#   Anolis 8.x / openEuler 20.03/22.03 / TencentOS 3.x  → EL8
+#   Anolis 23 / openEuler 24.03+ / TencentOS 4.x        → EL9（兼容层，故留 EL8 兜底）
+db_mariadb_el_candidates() {
+    [[ ${OS_FAMILY:-} == rhel ]] || return 1
+    local major=${OS_MAJOR:-} id=${OS_ID:-}
+    id=${id,,}
+    case $id in
+        rhel|centos|rocky|almalinux|ol|oraclelinux)
+            case $major in
+                8|9|10) printf '%s\n' "$major"; return 0 ;;
+            esac
+            return 1 ;;
+        anolis)
+            case $major in
+                8)  printf '8\n' ;;
+                23) printf '9\n8\n' ;;
+                *)  return 1 ;;
+            esac
+            return 0 ;;
+        openeuler|euleros)
+            case $major in
+                20|22) printf '8\n' ;;
+                24|25) printf '9\n8\n' ;;
+                *)     return 1 ;;
+            esac
+            return 0 ;;
+        tencentos)
+            case $major in
+                3) printf '8\n' ;;
+                4) printf '9\n' ;;
+                *) return 1 ;;
+            esac
+            return 0 ;;
+    esac
+    # 未知 RHEL 衍生版：版本号恰好就是 EL 主版本时直接用；Fedora（40+）等不猜
+    case $major in
+        8|9|10) printf '%s\n' "$major"; return 0 ;;
+    esac
+    return 1
+}
+
 # 官方仓库并不覆盖所有发行版（10.11 没有 Debian 13/trixie）。失败时直接列出
 # 这台机器上真正有仓库的版本和系统自带候选，省得用户挨个试。
 db_mariadb_repo_hint() {
-    local ver=$1 base=${2:-} codename=${OS_CODENAME:-} v avail=() cand='' url
+    local ver=$1 base=${2:-} v avail=() cand='' url arch el els plat distro='' codename=''
+    if [[ ${OS_FAMILY:-} == rhel ]]; then
+        els=$(db_mariadb_el_candidates 2>/dev/null | tr '\n' '/')
+        els=${els%/}
+        arch=$(uname -m 2>/dev/null || printf '?')
+        for v in ${MARIADB_VERSION_CHOICES:-}; do
+            [[ $v == "$ver" ]] && continue
+            url=$(db_mariadb_yum_first_base "$v" "$arch") || continue
+            db_mariadb_yum_repodata_ok "$url" && avail+=("$v")
+        done
+        if [[ -n $els ]]; then
+            log_error "MariaDB ${ver} 没有为 RHEL ${els} / ${arch} 提供仓库（官方只覆盖部分发行版/架构）"
+        else
+            log_error "MariaDB ${ver} 无法确定本机对应的 EL 版本（${OS_ID} ${OS_VERSION_ID:-?}），官方仓库不覆盖该发行版"
+        fi
+        (( ${#avail[@]} )) && log_error "本系统可用的 MariaDB 版本：${avail[*]}"
+        cand=$("${PKG_MGR:-dnf}" -q list --available mariadb-server 2>/dev/null \
+            | awk 'NF >= 3 {print $2; exit}')
+        [[ -n $cand ]] && \
+            log_error "发行版自带仓库里的 mariadb-server：$cand（版本够用可直接改选对应分支）"
+        log_error '脚本已改为直接写 yum 源绕过 repo_setup；若仍失败，可改用发行版自带的 mariadb-server'
+        log_error "改选可用版本后重跑同一命令；已完成的组件会自动跳过"
+        return 0
+    fi
+    plat=$(db_mariadb_apt_platform 2>/dev/null || true)
+    if [[ -n $plat ]]; then
+        read -r distro codename _ <<<"$plat"
+    fi
     if [[ -z $codename ]]; then
         log_error "MariaDB ${ver} 官方仓库配置失败（详见上方真实输出与 $WS_LOG）"
         return 0
@@ -376,13 +478,13 @@ db_mariadb_repo_hint() {
     for v in ${MARIADB_VERSION_CHOICES:-}; do
         [[ $v == "$ver" ]] && continue
         if [[ -n $base ]]; then
-            url="$base/$v/debian/dists/$codename/Release"
+            url="$base/$v/$distro/dists/$codename/Release"
         else
-            url="https://dlm.mariadb.com/repo/mariadb-server/$v/repo/debian/dists/$codename/Release"
+            url="https://dlm.mariadb.com/repo/mariadb-server/$v/repo/$distro/dists/$codename/Release"
         fi
         curl -fsI --connect-timeout 3 --max-time 6 "$url" >/dev/null 2>&1 && avail+=("$v")
     done
-    log_error "MariaDB ${ver} 没有为 Debian ${codename} 提供仓库（官方只覆盖部分发行版）"
+    log_error "MariaDB ${ver} 没有为 ${distro^} ${codename} 提供仓库（官方只覆盖部分发行版）"
     (( ${#avail[@]} )) && log_error "本系统有官方仓库的 MariaDB 版本：${avail[*]}"
     if [[ ${PKG_MGR:-} == apt ]]; then
         cand=$(apt-cache policy mariadb-server 2>/dev/null | awk '/Candidate:/ {print $2; exit}')
@@ -412,21 +514,21 @@ db_mysql_apt_repo_line() {
     printf 'deb [signed-by=%s] %s %s mysql-%s-lts\n' "$keyring" "$base" "$codename" "$ver"
 }
 
-# 国内镜像站直接提供 MariaDB 的 Debian 仓库（比 mariadb_repo_setup 更快，
-# 也绕开 dlm.mariadb.com 在国内可能解析失败的问题）。返回 0 表示已配置好。
+# 国内镜像站直接提供 MariaDB 的 Debian / Ubuntu 仓库（比 mariadb_repo_setup 更快，
+# 也绕开 dlm.mariadb.com 在国内可能解析失败的问题）。debian / ubuntu 的区分
+# 交给 db_mariadb_apt_platform，这里只负责探测与写源。返回 0 表示已配置好。
 db_mariadb_setup_from_mirror() {
-    local ver=$1 base codename arch keyring keytmp src tmp url rc=0
+    local ver=$1 base distro codename arch platform keyring keytmp src tmp url rc=0
     [[ ${OS_FAMILY:-debian} == debian ]] || return 1
     mirror_enabled || return 1
     base=$(mirror_pick mariadb_apt 2>/dev/null) || return 1
     [[ -n $base && $base != *apt.mariadb.org* ]] || return 1
-    codename=${OS_CODENAME:-}
-    [[ -n $codename ]] || return 1
-    arch=$(dpkg --print-architecture 2>/dev/null || printf '')
+    platform=$(db_mariadb_apt_platform 2>/dev/null) || return 1
+    read -r distro codename arch <<<"$platform"
     [[ -n $arch ]] || return 1
-    url="${base%/}/${ver}/debian/dists/${codename}/main/binary-${arch}/Packages.gz"
+    url="${base%/}/${ver}/${distro}/dists/${codename}/main/binary-${arch}/Packages.gz"
     if ! curl -fsI --connect-timeout 5 --max-time 12 "$url" >/dev/null 2>&1; then
-        log_debug "国内 MariaDB 镜像没有 ${ver}/${codename}/${arch}：$url"
+        log_debug "国内 MariaDB 镜像没有 ${ver}/${distro}/${codename}/${arch}：$url"
         return 1
     fi
     keyring=${DB_MARIADB_KEYRING:-/usr/share/keyrings/mariadb-webstack.gpg}
@@ -450,8 +552,8 @@ db_mariadb_setup_from_mirror() {
     fi
     src="${DB_REPO_APT_DIR:-/etc/apt/sources.list.d}/mariadb.list"
     tmp=$(mktemp)
-    printf '# Managed by webstack.sh — DO NOT EDIT\ndeb [signed-by=%s] %s/%s/debian %s main\n' \
-        "$keyring" "${base%/}" "$ver" "$codename" > "$tmp"
+    printf '# Managed by webstack.sh — DO NOT EDIT\ndeb [signed-by=%s] %s/%s/%s %s main\n' \
+        "$keyring" "${base%/}" "$ver" "$distro" "$codename" > "$tmp"
     safe_install "$tmp" "$src" 0644
     rm -f "$tmp"
     DB_REPO_FILE=$src
@@ -459,22 +561,177 @@ db_mariadb_setup_from_mirror() {
     APT_UPDATED=0
     apt_update_once force
     if ! pkg_available mariadb-server; then
-        log_warn "MariaDB 镜像源已写入，但 apt 索引里仍找不到 mariadb-server（${base}/${ver}/${codename}）"
+        log_warn "MariaDB 镜像源已写入，但 apt 索引里仍找不到 mariadb-server（${base}/${ver}/${distro}/${codename}）"
         return 1
     fi
-    log_info "MariaDB ${ver} 使用国内镜像 APT 源：${base}/${ver}/debian ${codename} main（arm64 可用）"
+    log_info "MariaDB ${ver} 使用国内镜像 APT 源：${base}/${ver}/${distro} ${codename} main（${arch}）"
     return 0
+}
+
+# RHEL 系的 MariaDB 仓库有两种同构布局：
+#   国内镜像  <mirror>/mariadb/yum/<ver>/rhel/<el>/<arch>
+#   官方      https://dlm.mariadb.com/repo/mariadb-server/<ver>/yum/rhel/<el>/<arch>
+# mariadb_repo_setup 只按 /etc/os-release 的 ID 识别 RHEL/Rocky/CentOS/SLES；
+# Anolis 8.10（ID=anolis）、OpenEuler 等 RHEL 衍生版会直接被判成
+# “Could not identify OS type”，报错里还会把发行版显示成 Debian n/a。
+# EL 主版本由 db_mariadb_el_candidates 给（可含多个候选），其余部分完全同构。
+db_mariadb_yum_candidates() {
+    local ver=$1 arch=$2 el u
+    [[ -n $ver && -n $arch ]] || return 1
+    while IFS= read -r el; do
+        [[ -n $el ]] || continue
+        if mirror_enabled; then
+            for u in ${MIRROR_MARIADB_YUM_URLS:-}; do
+                [[ -n $u ]] && printf '%s/%s/rhel/%s/%s\n' "${u%/}" "$ver" "$el" "$arch"
+            done
+        fi
+        printf 'https://dlm.mariadb.com/repo/mariadb-server/%s/yum/rhel/%s/%s\n' \
+            "$ver" "$el" "$arch"
+        u=${MIRROR_MARIADB_YUM_OFFICIAL:-}
+        [[ -n $u ]] && printf '%s/%s/rhel/%s/%s\n' "${u%/}" "$ver" "$el" "$arch"
+    done < <(db_mariadb_el_candidates)
+}
+
+# 只看该版本目录里是否真有 repodata：镜像常常镜像了 /mariadb/yum 根目录，
+# 但不一定同步最新版本；只探根目录会挑中一个「有目录、没包」的镜像。
+db_mariadb_yum_repodata_ok() {
+    local baseurl=$1 url
+    [[ ${DRY_RUN:-0} -eq 1 ]] && return 0
+    url="${baseurl%/}/repodata/repomd.xml"
+    log_debug "探测 MariaDB repodata：$url"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --connect-timeout 4 --max-time 10 --range 0-0 -o /dev/null "$url" 2>/dev/null && return 0
+        curl -fsSIL --connect-timeout 4 --max-time 10 -o /dev/null "$url" 2>/dev/null && return 0
+        return 1
+    fi
+    if command -v wget >/dev/null 2>&1; then
+        wget -q --spider --timeout=10 --tries=1 "$url" >/dev/null 2>&1
+        return $?
+    fi
+    return 0        # 两种工具都没有：不阻断，交给 dnf 报错
+}
+
+db_mariadb_yum_pick_base() {
+    local ver=$1 arch=$2 u
+    while IFS= read -r u; do
+        [[ -n $u ]] || continue
+        db_mariadb_yum_repodata_ok "$u" && { printf '%s' "$u"; return 0; }
+        log_debug "MariaDB ${ver} 仓库不可用：$u"
+    done < <(db_mariadb_yum_candidates "$ver" "$arch")
+    return 1
+}
+
+# 失败提示用：只取第一个候选（镜像优先），避免在断网机器上把每个候选都超时一遍。
+db_mariadb_yum_first_base() {
+    local ver=$1 arch=$2 u
+    while IFS= read -r u; do
+        [[ -n $u ]] && { printf '%s' "$u"; return 0; }
+    done < <(db_mariadb_yum_candidates "$ver" "$arch")
+    return 1
+}
+
+db_mariadb_rpm_key_path() {
+    printf '%s' "${DB_MARIADB_RPM_KEY:-/etc/pki/rpm-gpg/MariaDB-Server-GPG-KEY}"
+}
+
+# 镜像的 yum 根目录就提供 RPM-GPG-KEY-MariaDB（与官方 supplychain 公钥相同）；
+# 先落盘到 /etc/pki/rpm-gpg 再 rpm --import，安装时不再依赖远端取公钥。
+db_mariadb_rpm_key_install() {
+    local keyfile=$1 tmp url
+    local -a urls=()
+    if [[ -f $keyfile ]]; then
+        if grep -q 'BEGIN PGP PUBLIC KEY BLOCK' "$keyfile" 2>/dev/null; then
+            command -v rpm >/dev/null 2>&1 && rpm --import "$keyfile" >>"${WS_LOG:-/dev/null}" 2>&1 || true
+            return 0
+        fi
+        log_warn "MariaDB 公钥文件内容无效，重新下载：$keyfile"
+        backup_path "$keyfile" >/dev/null 2>&1 || true
+        rm -f "$keyfile"
+    fi
+    if [[ -n ${MIRROR_MARIADB_KEY_URLS:-} ]]; then
+        for url in ${MIRROR_MARIADB_KEY_URLS}; do urls+=("$url"); done
+    elif mirror_enabled; then
+        for url in ${MIRROR_MARIADB_YUM_URLS:-}; do
+            urls+=("${url%/}/RPM-GPG-KEY-MariaDB")
+        done
+    fi
+    urls+=("${MIRROR_MARIADB_KEY_OFFICIAL:-https://supplychain.mariadb.com/MariaDB-Server-GPG-KEY}")
+    [[ -n ${MIRROR_MARIADB_YUM_OFFICIAL:-} ]] && \
+        urls+=("${MIRROR_MARIADB_YUM_OFFICIAL%/}/RPM-GPG-KEY-MariaDB")
+    tmp=$(mktemp) || return 1
+    for url in "${urls[@]}"; do
+        [[ -n $url ]] || continue
+        if curl -fsSL --connect-timeout 6 --max-time 30 "$url" -o "$tmp" 2>/dev/null \
+           && grep -q 'BEGIN PGP PUBLIC KEY BLOCK' "$tmp"; then
+            safe_install "$tmp" "$keyfile" 0644
+            rm -f "$tmp"
+            command -v rpm >/dev/null 2>&1 && rpm --import "$keyfile" >>"${WS_LOG:-/dev/null}" 2>&1 || true
+            log_info "MariaDB RPM 签名公钥已导入：$keyfile（来源 $url）"
+            return 0
+        fi
+    done
+    rm -f "$tmp"
+    return 1
+}
+
+# 返回 0 表示已写好 repo 文件；返回 1 时由调用方决定回落到 repo_setup 还是直接报错。
+db_mariadb_setup_from_yum() {
+    local ver=$1 base arch keyfile repo_file tmp gpgkey els el
+    [[ ${OS_FAMILY:-} == rhel ]] || return 1
+    els=$(db_mariadb_el_candidates 2>/dev/null) || return 1
+    [[ -n $els ]] || return 1
+    arch=$(uname -m 2>/dev/null || printf '')
+    [[ -n $arch ]] || return 1
+    base=$(db_mariadb_yum_pick_base "$ver" "$arch") || {
+        log_debug "MariaDB ${ver} 在 EL ${els//$'\n'//}/${arch} 上没有可用仓库（镜像与官方均探测失败）"
+        return 1
+    }
+    el=$(printf '%s' "$base" | sed -E 's#.*/rhel/([0-9]+)/.*#\1#')
+    keyfile=$(db_mariadb_rpm_key_path)
+    if db_mariadb_rpm_key_install "$keyfile"; then
+        gpgkey="file://$keyfile"
+    else
+        gpgkey=${MIRROR_MARIADB_KEY_OFFICIAL:-https://supplychain.mariadb.com/MariaDB-Server-GPG-KEY}
+        log_warn "MariaDB 签名公钥下载失败：gpgkey 暂指向官方地址，安装时由 dnf 重试"
+    fi
+    repo_file="${DB_REPO_YUM_DIR:-/etc/yum.repos.d}/webstack-mariadb.repo"
+    tmp=$(mktemp) || return 1
+    {
+        printf '# %s — DO NOT EDIT\n' "$MANAGED_MARKER"
+        printf '[mariadb-main]\nname=MariaDB Server\nbaseurl=%s/\ngpgcheck=1\ngpgkey=%s\n' \
+            "$base" "$gpgkey"
+        printf 'module_hotfixes=1\nenabled=1\n'
+    } > "$tmp"
+    safe_install "$tmp" "$repo_file" 0644
+    rm -f "$tmp"
+    DB_REPO_FILE=$repo_file
+    DB_REPO_SOURCE=$base
+    run_nofail "${PKG_MGR:-dnf}" -q makecache || \
+        log_warn 'MariaDB 仓库缓存刷新失败，继续尝试安装（详见日志）'
+    log_info "MariaDB ${ver} 使用 yum 源：${base}（EL ${el}/${arch}，不依赖 repo_setup）"
+    return 0
+}
+
+# repo_setup 的发行版白名单：不在其中的系统（Anolis / OpenEuler 等）跑它只会
+# 得到误导性的 “Could not identify OS type”，不如直接给出诊断。
+db_mariadb_repo_setup_os_supported() {
+    case ${OS_ID:-} in
+        rhel|centos|rocky|almalinux|ol|oraclelinux) return 0 ;;
+    esac
+    return 1
 }
 
 db_repo_setup() {
     local type=$1 ver=$2 tmp repo_file setup_script key_tmp keyring
-    local mysql_base mysql_yum mirror_apt mirror_yum mark f
+    local mysql_base mysql_yum mirror_apt mirror_yum mark f apt_dir yum_dir
     log_step "配置 ${type} ${ver} 官方仓库"
     case $type in
         mariadb)
+            apt_dir=${DB_REPO_APT_DIR:-/etc/apt/sources.list.d}
+            yum_dir=${DB_REPO_YUM_DIR:-/etc/yum.repos.d}
             # 官方仓库配置脚本：下载到本地再执行（不管道直跑远端脚本），便于审计与重试
-            if [[ -f /etc/apt/sources.list.d/mariadb.list || -f /etc/apt/sources.list.d/mariadb.sources \
-                  || -f /etc/yum.repos.d/mariadb.repo ]]; then
+            if [[ -f $apt_dir/mariadb.list || -f $apt_dir/mariadb.sources \
+                  || -f $yum_dir/mariadb.repo ]]; then
                 log_info '检测到已有 MariaDB 仓库配置，跳过配置（不覆盖用户源）'
                 # 上次运行可能留下指向官方 dlm/yum.mariadb.org 的源；国内档位下补一次
                 # 纯域名改写（只动官方域名，用户自建源不会命中），否则重跑仍会卡在官方源。
@@ -498,10 +755,21 @@ db_repo_setup() {
                 fi
                 return 0
             fi
+            # RHEL 系（含 Anolis / OpenEuler 等衍生版）直接写 yum 源：
+            # repo_setup 只认固定发行版 ID，衍生版会直接失败，没必要先跑一遍再报错。
+            if db_mariadb_setup_from_yum "$ver"; then
+                return 0
+            fi
             # 优先用国内镜像的 Debian 仓库直接写源：12.3 在 USTC/TUNA/阿里/华为
             # 都有 trixie/arm64 包，且不需要 dlm.mariadb.com 解析成功。
             if db_mariadb_setup_from_mirror "$ver"; then
                 return 0
+            fi
+            # 走到这里说明直写源失败；对 repo_setup 不支持的发行版，再执行它也只会
+            # 得到 “Could not identify OS type”，直接给出可用版本与处置建议。
+            if [[ ${OS_FAMILY:-} == rhel ]] && ! db_mariadb_repo_setup_os_supported; then
+                db_mariadb_repo_hint "$ver"
+                die "MariaDB ${ver} 没有可用仓库（该发行版不在官方 repo_setup 支持列表内）"
             fi
             setup_script="$SRC_CACHE_DIR/mariadb_repo_setup"
             if [[ ! -f $setup_script ]]; then
@@ -522,7 +790,11 @@ db_repo_setup() {
             if ! _ws_run_capture bash "$setup_script" --mariadb-server-version="mariadb-${ver}" \
                     --skip-maxscale --skip-tools; then
                 ws_show_cmd_tail
-                db_mariadb_repo_hint "$ver" "$(mirror_pick mariadb_apt)"
+                if [[ ${OS_FAMILY:-} == rhel ]]; then
+                    db_mariadb_repo_hint "$ver"
+                else
+                    db_mariadb_repo_hint "$ver" "$(mirror_pick mariadb_apt)"
+                fi
                 die "MariaDB ${ver} 官方仓库配置失败：按上面的可用版本改选后重跑"
             fi
             # setup 脚本刚写的源不在 apt 索引里：下一次 apt 操作必须 refresh
@@ -687,7 +959,13 @@ db_pick_package() {
     local type=$1 p
     local candidates=()
     case $type in
-        mariadb) candidates=(mariadb-server) ;;
+        # 官方 RHEL 仓库的包名是 MariaDB-server（Provides/Obsoletes mariadb-server），
+        # 先按精确名找，避免发行版 AppStream 里的旧 mariadb-server 被误选。
+        mariadb)
+            case ${PKG_MGR:-} in
+                dnf|yum) candidates=(MariaDB-server mariadb-server) ;;
+                *)       candidates=(mariadb-server) ;;
+            esac ;;
         mysql)   candidates=(mysql-community-server mysql-server) ;;
     esac
     for p in "${candidates[@]}"; do
@@ -714,11 +992,19 @@ db_diag_missing_pkg() {
                 log_error '  已启用  ：没有任何 mysql / mariadb 仓库（repo 文件可能未生效）'
             fi
             local avail
-            avail=$("${PKG_MGR:-}" -q --showduplicates list available 'mysql-community-server*' 2>&1 | tail -n 8)
+            if [[ $type == mysql ]]; then
+                avail=$("${PKG_MGR:-}" -q --showduplicates list available 'mysql-community-server*' 2>&1 | tail -n 8)
+            else
+                avail=$("${PKG_MGR:-}" -q --showduplicates list available 'MariaDB-server*' 'mariadb-server*' 2>&1 | tail -n 8)
+            fi
             if [[ -n $avail ]]; then
                 while IFS= read -r line; do log_error "  可见包  ：$line"; done <<<"$avail"
             else
-                log_error '  可见包  ：仓库里没有任何 mysql-community-server* 包'
+                if [[ $type == mysql ]]; then
+                    log_error '  可见包  ：仓库里没有任何 mysql-community-server* 包'
+                else
+                    log_error '  可见包  ：仓库里没有任何 MariaDB-server* / mariadb-server* 包'
+                fi
             fi
             ;;
         apt)
@@ -736,7 +1022,9 @@ db_diag_missing_pkg() {
         log_error '            2) 换 --no-mirror 直连官方源重跑，排除镜像缺版本；'
         log_error '            3) 手工验证：dnf --showduplicates list available "mysql-community-server*"'
     else
-        log_error '  处置建议：换 --no-mirror 重跑，或核对 mariadb_repo_setup 是否支持该版本。'
+        log_error '  处置建议：1) 换 --no-mirror 重跑，排除镜像缺版本；'
+        log_error '            2) 手工验证：dnf --showduplicates list available "MariaDB-server*"'
+        log_error '            3) 若发行版仓库自带 mariadb-server，可改选其覆盖的 MariaDB 版本'
     fi
     log_error '  系统未安装数据库，可直接修复后重跑同一命令（已完成的组件会自动跳过）。'
 }
