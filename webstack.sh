@@ -8,7 +8,7 @@
 #   sudo bash webstack.sh install --with nginx,php,mariadb \
 #          --nginx-version 1.30.6 --php-version 8.4 --db-version 12.3 \
 #          --php-cache opcache,apcu,redis --php-ext curl,gd,zip,intl
-#   sudo bash webstack.sh vhost --domain example.com --php-version 8.4
+#   sudo bash webstack.sh vhost --domain example.com --php-version 8.4 --rewrite thinkphp
 #   sudo bash webstack.sh https --domain example.com --email a@b.com
 #   sudo bash webstack.sh renew --domain example.com ; sudo bash webstack.sh status
 #   sudo bash webstack.sh uninstall --with all --dry-run     # 卸载预演（零变更）
@@ -181,6 +181,8 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
 站点选项:
   --domain NAME       域名（vhost / https 必填）
   --root PATH         站点根目录，默认 ${WEB_ROOT_BASE}/${domain}
+  --rewrite RULE      PHP 站点伪静态：wordpress（默认）/ thinkphp / laravel / none
+                      none 表示不做前端控制器回退，只返回真实存在的文件
   --no-php            创建纯静态站点，不生成 PHP-FPM pool / fastcgi 配置
   --php-pool yes|no   是否为站点创建独立 PHP-FPM pool（默认 yes）
 
@@ -277,6 +279,9 @@ HTTPS 选项:
   # 单独给已有站点开 HTTPS，并配置每日自动续期 + 失败提醒
   sudo bash webstack.sh https --domain example.com --email admin@example.com
 
+  # 已有 PHP 站点追加伪静态（默认 wordpress；可选 thinkphp / laravel / none）
+  sudo bash webstack.sh vhost --domain example.com --php-version 8.4 --rewrite thinkphp
+
   # 泛域名证书（DNS-01，需事先 export 对应 DNS API 凭据）
   sudo bash webstack.sh https --domain example.com --issue-mode dns \
       --dns-plugin dns_ali --wildcard --email admin@example.com
@@ -338,7 +343,7 @@ _opt_takes_value() {
         --config|--set|--preset|--mirror|--mirror-provider|--mirror-os-repos|\
         --with|--components|--nginx-version|--php-version|--node-version|--jdk-version|\
         --maven-version|--redis-version|--db|--db-version|--db-root-password|--php-cache|--php-ext|\
-        --domain|--root|--php-pool|--email|--issue-mode|--dns-plugin) return 0 ;;
+        --domain|--root|--rewrite|--php-pool|--email|--issue-mode|--dns-plugin) return 0 ;;
     esac
     return 1
 }
@@ -393,6 +398,7 @@ while (($#)); do
         --php-ext)        OPT[php_ext]=${2:-}; shift 2 ;;
         --domain)         OPT[domain]=${2:-}; shift 2 ;;
         --root)           OPT[web_root]=${2:-}; shift 2 ;;
+        --rewrite)        OPT[rewrite]=${2:-}; shift 2 ;;
         --php-pool)       OPT[php_pool]=${2:-yes}; shift 2 ;;
         --email)          OPT[email]=${2:-}; shift 2 ;;
         --issue-mode)     OPT[issue_mode]=${2:-}; shift 2 ;;
@@ -713,7 +719,7 @@ validate_choice() {
 #       才在证书签发阶段被拦下。向导层另有一层即时重问（见 interactive_menu）。
 # ---------------------------------------------------------------------------
 validate_option_relations() {
-    local mode https_intent=0 idle='' k
+    local mode https_intent=0 idle='' k rw
     mode=$(opt issue_mode "$ACME_ISSUE_MODE")
     case $ACTION in
         https|renew) https_intent=1 ;;
@@ -734,12 +740,29 @@ validate_option_relations() {
     if flag no_php && flag php_pool && [[ $(opt php_pool) == yes ]]; then
         die '--no-php（纯静态站点）与 --php-pool yes 冲突：请去掉其中一个'
     fi
+    # 伪静态：归一化后写回 OPT，留给 vhost_add；静态站点只接受 none
+    if [[ -n $(opt rewrite) ]]; then
+        if ! rw=$(vhost_rewrite_normalize "$(opt rewrite)"); then
+            die "未知伪静态规则：$(opt rewrite)（可选：$(vhost_rewrite_choices)）"
+        fi
+        OPT[rewrite]=$rw
+        if flag no_php && [[ $rw != none ]]; then
+            die "--no-php（纯静态站点）不能配合 --rewrite $rw：请改用 --rewrite none 或去掉 --no-php"
+        fi
+        case $ACTION in
+            install|vhost|menu|'') ;;
+            *) log_warn "--rewrite 只在 install / vhost 动作下生效，本次忽略" ;;
+        esac
+    fi
     # 冗余 / 覆盖提示（不阻断执行）
     if flag all && [[ -n $(opt components) ]]; then
         log_warn '同时给出 --all 与 --with：--all 会覆盖 --with 的组件清单'
     fi
     if [[ -n $(opt web_root) && -z $(opt domain) ]]; then
         log_warn '指定了 --root 但没有 --domain，该选项本次不会生效'
+    fi
+    if [[ -n $(opt rewrite) && -z $(opt domain) ]]; then
+        log_warn '指定了 --rewrite 但没有 --domain，该选项本次不会生效'
     fi
     if flag force_renew && [[ $ACTION != renew ]]; then
         log_warn '--force-renew 只在 renew 动作下有效，本次忽略'
@@ -828,7 +851,7 @@ validate_install_relations() {
 
 show_plan() {
     local comps=$1 dbtype=${2:-} dbver=${3:-} net_label='国际 / 海外' db_label
-    local site_label cert_label domain a nginx_label php_label
+    local site_label cert_label domain a nginx_label php_label rewrite_label
     local want_db_type want_db_ver plan_php_branch
     case ${MIRROR_PROFILE:-off} in
         cn|china|on|yes|custom) net_label='国内' ;;
@@ -921,7 +944,9 @@ show_plan() {
         if flag no_php; then
             site_label="$domain  纯静态站点（不生成 PHP-FPM pool）  根目录=$(opt web_root "${WEB_ROOT_BASE}/$domain")"
         else
-            site_label="$domain  PHP 站点（独立 pool=$(opt php_pool yes)）  根目录=$(opt web_root "${WEB_ROOT_BASE}/$domain")"
+            rewrite_label=$(vhost_rewrite_normalize "$(opt rewrite "$(vhost_rewrite_default)")") \
+                || rewrite_label=$(vhost_rewrite_default)
+            site_label="$domain  PHP 站点（独立 pool=$(opt php_pool yes)，伪静态=$rewrite_label）  根目录=$(opt web_root "${WEB_ROOT_BASE}/$domain")"
         fi
     fi
 
@@ -1245,7 +1270,7 @@ do_install() {
         flag no_php && no_php=1
         if ! list_contains "$WS_PLAN_COMPS" php && ! php_fpm_present "$WS_PLAN_PHPVER"; then no_php=1; fi
         # 进度格由 vhost_add 自己打（该函数也用于单独的 vhost 动作），此处不再重复
-        vhost_add "$domain" "$root" "$WS_PLAN_PHPVER" "$no_php" "$(opt php_pool yes)"
+        vhost_add "$domain" "$root" "$WS_PLAN_PHPVER" "$no_php" "$(opt php_pool yes)" "$(opt rewrite)"
     fi
 
     if flag https; then
@@ -1524,7 +1549,7 @@ case $ACTION in
         vhost_no_php=0
         flag no_php && vhost_no_php=1
         vhost_add "$(opt domain)" "$(opt web_root "${WEB_ROOT_BASE}/$(opt domain)")" \
-            "$vhost_phpver" "$vhost_no_php" "$(opt php_pool yes)"
+            "$vhost_phpver" "$vhost_no_php" "$(opt php_pool yes)" "$(opt rewrite)"
         progress_finish
         ws_summary ;;
     https)

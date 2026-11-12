@@ -19,6 +19,55 @@ vhost_validate_domain() {
         || die "域名含非法字符序列或过长：$d"
 }
 
+# ---------------------------------------------------------------------------
+# 伪静态预设
+# ---------------------------------------------------------------------------
+# PHP 站点把 location / 的转发规则做成独立片段：换框架只换片段，vhost 与
+# HTTPS 重建都引用同一个 include，不会出现「开 HTTPS 后规则丢了」。
+vhost_rewrite_choices() { printf '%s' "${REWRITE_CHOICES:-wordpress thinkphp laravel none}"; }
+vhost_rewrite_default() { printf '%s' "${REWRITE_DEFAULT:-wordpress}"; }
+
+vhost_rewrite_normalize() {
+    local v=${1:-}
+    v=${v,,}
+    case $v in
+        '')                         v=$(vhost_rewrite_default) ;;
+        wp|wordpress)               v=wordpress ;;
+        tp|think|thinkphp)          v=thinkphp ;;
+        laravel|lara)               v=laravel ;;
+        none|off|no|static|关闭|无) v=none ;;
+        *) return 1 ;;
+    esac
+    printf '%s' "$v"
+}
+
+vhost_rewrite_snippet_path() {
+    printf '%s/rewrite-%s.conf' "$NGINX_SNIPPET_DIR" "$1"
+}
+
+# 写出预设片段，输出可直接放进 location / 的指令。
+# none 不写文件，返回「只认真实文件」的 try_files。
+vhost_rewrite_setup() {
+    local fd=$1 preset tpl target tmp
+    preset=$(vhost_rewrite_normalize "${2:-}") || preset=$(vhost_rewrite_default)
+    if [[ $preset == none ]]; then
+        printf 'try_files $uri $uri/ =404;'
+        return 0
+    fi
+    tpl="$WS_TPL_DIR/rewrite-${preset}.conf.tpl"
+    if [[ ! -f $tpl ]]; then
+        log_warn "找不到伪静态模板：$tpl，改用通用 PHP 回退"
+        printf 'try_files $uri $uri/ /index.php?$query_string;'
+        return 0
+    fi
+    target=$(vhost_rewrite_snippet_path "$fd")
+    tmp=$(mktemp)
+    render_tpl "$tpl" "$tmp"
+    safe_install "$tmp" "$target" 0644
+    rm -f "$tmp"
+    printf 'include %s;' "$target"
+}
+
 vhost_ensure_root() {
     local domain=$1 root=$2 fresh=0
     if [[ ! -d $root ]]; then
@@ -110,23 +159,29 @@ vhost_php_setup() {
 }
 
 vhost_add() {
-    local domain=$1 root=$2 phpver=$3 no_php=${4:-0} use_pool=${5:-yes}
+    local domain=$1 root=$2 phpver=$3 no_php=${4:-0} use_pool=${5:-yes} rewrite=${6:-}
     progress_step "创建站点：$domain"
     vhost_validate_domain "$domain"
     # --root 会被 mkdir -p + chown -R：指到 /etc 或 / 后果不可逆，动系统之前先拦
     if declare -F ws_guard_site_root >/dev/null 2>&1; then
         ws_guard_site_root "$root" "${WEB_ROOT_BASE:-}" || die "站点根目录不安全：$root"
     fi
+    local fd; fd=$(vhost_file_domain "$domain")
+    # 未显式指定时沿用该站点已记录的预设：重跑 vhost 不应把 ThinkPHP 改回默认。
+    [[ -n $rewrite ]] || rewrite=$(state_get "vhost-${fd}-rewrite")
+    rewrite=$(vhost_rewrite_normalize "$rewrite") || rewrite=$(vhost_rewrite_default)
+    [[ $no_php -eq 1 ]] && rewrite=none
     # 预演要能在「还没装 Nginx」的机器上跑完：二进制检查放到 dry-run 之后，
     # 并且不创建站点目录、不写 pool / vhost。
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
-        log_info "[dry-run] 将创建站点 $domain（根目录 $root，PHP=${phpver}，纯静态=$([[ $no_php -eq 1 ]] && printf 是 || printf 否)）"
+        local rw_note=''
+        (( no_php == 0 )) && rw_note="，伪静态=$rewrite"
+        log_info "[dry-run] 将创建站点 $domain（根目录 $root，PHP=${phpver}，纯静态=$([[ $no_php -eq 1 ]] && printf 是 || printf 否)${rw_note}）"
         return 0
     fi
     [[ -x $NGINX_BIN ]] || die 'Nginx 尚未安装，请先执行 install --with nginx'
-    local fd etc conf frag php_include="# 静态站点：未启用 PHP"
+    local etc conf frag php_include="# 静态站点：未启用 PHP"
     local index_line try_line
-    fd=$(vhost_file_domain "$domain")
     etc=$(dirname "$NGINX_CONF")
     conf=$(vhost_conf_path "$fd")
     local mark=${#WS_CHANGED_DST[@]}
@@ -142,6 +197,7 @@ vhost_add() {
             log_warn 'PHP 配置不可用，自动降级为静态站点'
             frag=""
             no_php=1
+            rewrite=none
         }
     else
         frag=""
@@ -150,7 +206,8 @@ vhost_add() {
     if [[ $no_php -ne 1 && -n $frag ]]; then
         php_include="include $frag;"
         index_line="index index.php index.html index.htm;"
-        try_line='try_files $uri $uri/ /index.php?$query_string;'
+        try_line=$(vhost_rewrite_setup "$fd" "$rewrite")
+        log_info "伪静态规则：$rewrite"
     else
         index_line="index index.html index.htm;"
         try_line='try_files $uri $uri/ =404;'
@@ -181,6 +238,7 @@ vhost_add() {
     state_set "vhost-${fd}-root" "$root"
     state_set "vhost-${fd}-php" "${frag:-}"
     state_set "vhost-${fd}-static" "$no_php"
+    state_set "vhost-${fd}-rewrite" "$rewrite"
     log_info "站点已生效：http://${domain}  →  $root"
     log_info "配置文件：$conf（带托管标记；手工改动后请去掉首行以免被覆盖）"
 }

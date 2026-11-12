@@ -233,7 +233,7 @@ https_deploy_cert() {
 }
 
 https_detect_php_lines() {
-    local fd=$1 conf=$2 frag php_include index_line try_line
+    local fd=$1 conf=$2 frag rewrite rules
     frag=$(state_get "vhost-${fd}-php")
     if [[ -z $frag && -f $conf ]]; then
         # 片段目录可被用户改掉，不能按 snippets 这个目录名硬匹配，认文件名即可
@@ -243,7 +243,26 @@ https_detect_php_lines() {
     if [[ -n $frag && -f $frag ]]; then
         printf 'include %s;\n' "$frag"
         printf 'index index.php index.html index.htm;\n'
-        printf 'try_files $uri $uri/ /index.php?$query_string;\n'
+        rewrite=$(state_get "vhost-${fd}-rewrite")
+        if [[ -n $rewrite ]]; then
+            # 只引用已生成的片段，不在探测函数里写文件（此处可能在子 shell 中执行）
+            rewrite=$(vhost_rewrite_normalize "$rewrite") || rewrite=$(vhost_rewrite_default)
+            if [[ $rewrite == none ]]; then
+                rules='try_files $uri $uri/ =404;'
+            elif [[ -f $(vhost_rewrite_snippet_path "$fd") ]]; then
+                rules="include $(vhost_rewrite_snippet_path "$fd");"
+            else
+                # 片段被手工删掉时退回通用回退，否则 include 不存在的文件会让 nginx -t 失败
+                log_warn "伪静态片段不存在：$(vhost_rewrite_snippet_path "$fd")，本次按通用 PHP 回退生成"
+                rules='try_files $uri $uri/ /index.php?$query_string;'
+            fi
+        else
+            # 老版本站点没有预设记录：原 vhost 里已有片段就沿用，否则保持通用回退
+            rules=$(grep -oE 'include[[:space:]]+[^;]*/rewrite-[^;]+\.conf;' "$conf" 2>/dev/null \
+                    | head -n1)
+            [[ -n $rules ]] || rules='try_files $uri $uri/ /index.php?$query_string;'
+        fi
+        printf '%s\n' "$rules"
     else
         printf '# 站点未启用 PHP（或未找到 fastcgi 片段）\n'
         printf 'index index.html index.htm;\n'
