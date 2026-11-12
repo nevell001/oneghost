@@ -766,9 +766,24 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 升级计划（`tests/test-upgrade-offline.sh`，25 项断言）：同分支补丁识别、只处理托管组件、`--with` 范围、分发参数、dry-run 零动作。
 - 版本体检（`tests/test-version-check-offline.sh`，15 项断言）：上游 JSON 解析（最新版 / EOL / LTS）、报告字段、网络不可达优雅降级、只读退出 0。
 - 入口与危险路径护栏（`tests/test-safety-guards-offline.sh`，84 项断言）：`--domain` / `--config` / `--with` 等 19 个需要值的选项漏写参数时 rc=2 快速失败（不再 `shift 2` 死循环）；`--root /etc|/usr|/var/lib|相对路径|..` 在清单前拒绝且 dry-run 零目录写入；`un_valid_domain` 拒绝 `../` 逃逸；`un_rm_file` 过路径护栏；同目录 `*.local.conf` 真正加载。
-- 当前全量：**43 个文件 `bash -n` 通过、22 个离线测试脚本、1289 项断言、0 失败**（Debian 13 / bash 5.2 容器，`bash tools/selfcheck.sh` 约 10s）。
+- 当前全量：**45 个文件 `bash -n` 通过、23 个离线测试脚本、1325 项通过 / 30 项既存失败**（2026-11-12，WSL2 / Debian 13 / bash 5.2.37 / x86_64，`bash tools/selfcheck.sh` 约 20s；基线与失败明细见文末「2026-11-12 增补」）。
 - 第三轮真机反馈修复（2026-11-11 晚）：新增 PHP/DB 软件源后强制刷新 apt 索引（否则先装依赖置位 APT_UPDATED，新仓库不入索引 → 误报「仓库中找不到 php8.5-cli」）；去掉并不存在的 apt 包 `xz` 伪依赖；卸载 Nginx 后若仍有手工启动的进程占用 80/443，点名 PID 提示；`--set` 白名单、config 注入检测、runtime 归属卸载等回归测试同步。
 - 第二轮审计修复（2026-11-11 晚）：非托管 `/usr/local/node` 不再被 uninstall 删除（状态 + `.webstack-version` 双判定）；`config check` 拦截配置里的命令注入且不执行；`config show/get --config` 位置参数读到正确值；`--set` 只允许覆盖配置文件里定义过的键；运行时校验改为严格模式（清单不可得即失败，可配置放宽）并支持 JDK Adoptium checksum；`config init` 用 `install -m 600` 原子写入。
 - 真机反馈修复（2026-11-11 晚）：`status` / `check` 严格只读（不建目录、不探测 auto 镜像、不写缓存）；卸载按归属执行（非本脚本安装的 MySQL/PHP 不再被停服务 / 卸包 / 删数据，状态里的逗号包清单会被归一化）；向导版本号当场校验（不再拖到阶段 3）、预设后数据库版本不再显示空、root 密码连续失败自动改用随机密码；acme.sh 在官方源不可达时自动尝试 Gitee 备用源（与 `--mirror` 档位无关）。
 - 主入口集成冒烟（Debian 13 / bash 5.2 容器、`--network none`）：`--version` / `--list-versions` / `--help`、`config show|check|get`、`--set` 覆盖、`--dry-run --preset java`（5 格进度、零系统目录）、`uninstall --with runtime --dry-run` 均 RC=0。
 - 完整安装（编译 Nginx / 装包 / 签发证书）仍需在目标 Linux 主机复验。
+
+### 2026-11-12 增补：MariaDB 发行版归类与回归验证
+
+- MariaDB 仓库归类（`lib/db.sh`）：deb 系区分 `debian` / `ubuntu`（Ubuntu 衍生版用 `UBUNTU_CODENAME`）；RHEL 系把发行版版本映射成 EL 主版本（Anolis 8.x → EL8、23 → EL9/8；openEuler 20/22 → EL8、24/25 → EL9/8；TencentOS 3 → EL8、4 → EL9），RHEL 7 / Fedora 40 不猜，不会拼出 `rhel/22`、`rhel/40`；RHEL 衍生版不再运行 `mariadb_repo_setup`，改为探测 repodata 后直写 yum 源；dnf 包名优先 `MariaDB-server`。测试覆盖见上节 `test-db-repo-offline.sh`（79 项断言）。
+- 回归验证（提交 `3d68e84`，WSL2 / Debian 13 trixie / bash 5.2.37 / x86_64）：`git worktree` 在 `HEAD~1` 检出基线，两边跑同一套 `bash tools/selfcheck.sh`，逐脚本比较失败数与断言数。
+
+  | 指标 | HEAD~1（基线） | 3d68e84（本次） | 变化 |
+  |---|---|---|---|
+  | 语法检查 | 45 / 45 | 45 / 45 | — |
+  | 离线脚本 | 19 通过 / 4 失败 | 19 通过 / 4 失败 | — |
+  | 断言 | 1297 通过 / 30 失败 | **1325 通过 / 30 失败** | +28 通过 |
+  | `test-db-repo-offline.sh` | 51 / 0 | **79 / 0** | +28 |
+
+  4 个失败脚本与失败数逐项一致，均为改动前既存失败、与 MariaDB 仓库层无关：`test-db-password-policy-offline.sh`（20/14）、`test-db-root-password-offline.sh`（98/12）、`test-db-unit-offline.sh`（101/3）、`test-safety-guards-offline.sh`（83/1）。
+- 结论：本次变更未引入新回归；新增 28 项断言全部通过。完整安装（编译 Nginx / 装包 / 签发证书）仍需在目标 Linux 主机复验。
