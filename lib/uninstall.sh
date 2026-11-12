@@ -384,7 +384,7 @@ un_valid_domain() {
 }
 
 un_plan_site() {
-    local fd=$1 conf root frag f pdir scope=site
+    local fd=$1 conf root frag rw f pdir scope=site
     conf=$(vhost_conf_path "$fd")
     [[ -f $conf ]] || return 1
     UN_SITE_DONE=1
@@ -397,6 +397,10 @@ un_plan_site() {
     frag=$(state_get "vhost-${fd}-php")
     if [[ -n $frag && -f $frag ]] && is_managed "$frag"; then
         un_add file "$scope" "$frag" 'PHP location 片段（脚本托管）'
+    fi
+    rw=$(vhost_rewrite_snippet_path "$fd")
+    if [[ -f $rw ]] && is_managed "$rw"; then
+        un_add file "$scope" "$rw" '伪静态规则片段（脚本托管）'
     fi
     for pdir in /etc/php/*/fpm/pool.d /etc/php-fpm.d; do
         f="$pdir/${fd}.conf"
@@ -418,6 +422,7 @@ un_plan_site() {
     fi
     # 有站点即有其证书，必须一起清，否则 vhost 里引用的证书文件消失会导致 nginx -t 失败
     un_plan_https "$fd"
+    UN_STATES+=("vhost-${fd}-rewrite")
     return 0
 }
 
