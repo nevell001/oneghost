@@ -219,7 +219,7 @@
 | `6` | JDK | 未选 | `1 安装/修改版本`（`25`/`21`/`17`）/ `2 不安装` / `3 返回`；Adoptium Temurin，环境脚本写 `JAVA_HOME` |
 | `7` | Maven | 未选 | `1 安装/修改版本`（`3.9.16`/`3.9.11`/…）/ `2 不安装` / `3 返回`；选 Maven 时自动补齐 JDK |
 | `8` | Redis | 不装 | `1 安装/修改版本`（`auto` 发行版 / `8` 源码 8.10.3 / `7` 源码 7.4.12）/ `2 不安装` / `3 返回`；源码版需 6379 空闲，使用独立 `redis-webstack` 服务 |
-| `9` | 站点 / 虚拟主机 | 不创建 | `1 PHP 站点` / `2 纯静态站点` / `3 不创建（同时取消 HTTPS）` / `4 返回`；域名默认空、根目录默认 `${WEB_ROOT_BASE}/${domain}` |
+| `9` | 站点 / 虚拟主机 | 不创建 | `1 PHP 站点` / `2 纯静态站点` / `3 不创建（同时取消 HTTPS）` / `4 返回`；域名默认空、根目录默认 `${WEB_ROOT_BASE}/${domain}`；选 PHP 站点后再问伪静态（`wordpress` 默认 / `thinkphp` / `laravel` / 不启用） |
 | `10` | HTTPS 证书 | 不启用 | `1 不启用` / `2 启用` / `3 返回`；邮箱默认 `ACME_EMAIL`、验证方式 `webroot`、www `yes`、HSTS `no` |
 | `f` | 套用推荐预设 | — | 组件恢复为 `DEFAULT_COMPONENTS`（默认 `nginx,php,mariadb`）；站点 / 证书 / 密码策略保持不变；数据库类型变化时清掉旧 `db_version` |
 | `11` | 清除数据库选择 | — | 解锁两种数据库 |
@@ -275,7 +275,7 @@ grep 临时密码、手工 `ALTER USER`。所以密码策略是**阶段 2 的子
   与其装完再报错，不如在动系统之前就按默认策略问清楚；确认实例确实关了策略时可加
   `--allow-weak-db-password` 放行。
 
-清单字段：网络环境（档位/供应商/是否改系统源）、**安装路径**（Nginx 前缀与主配置）、**目录/身份**（站点根、日志、备份、运行用户组）、安装组件（含自动补齐标注）、Nginx/PHP 版本与扩展、数据库（未选的那种画成灰色）、**运行时**（Node.js / JDK / Maven 的版本、处置动作与安装根 / 环境脚本位置）、**Redis**（版本 / 新装或沿用 / 端口绑定）、预设名（用了 `--preset` 时）、站点类型与根目录、HTTPS（验证方式/邮箱/www/HSTS/泛域名）、高级开关（`--force` / `--dry-run`）。
+清单字段：网络环境（档位/供应商/是否改系统源）、**安装路径**（Nginx 前缀与主配置）、**目录/身份**（站点根、日志、备份、运行用户组）、安装组件（含自动补齐标注）、Nginx/PHP 版本与扩展、数据库（未选的那种画成灰色）、**运行时**（Node.js / JDK / Maven 的版本、处置动作与安装根 / 环境脚本位置）、**Redis**（版本 / 新装或沿用 / 端口绑定）、预设名（用了 `--preset` 时）、站点类型 / 根目录 / **伪静态档位**、HTTPS（验证方式/邮箱/www/HSTS/泛域名）、高级开关（`--force` / `--dry-run`）。
 
 **用户确认方式**：
 
@@ -560,6 +560,23 @@ sudo bash tools/reset-db-password.sh                   # 等价入口
 - 组件不在本次清单里但本机已存在时，标注「沿用本机已有」，不冒充本次安装；
 - 未安装数据库时，不出现 root 账号与 `db-passwd` 命令。
 
+## 执行期：站点伪静态（PHP）
+
+伪静态规则是 `location /` 里的一条转发指令，做成**独立片段**而不是写死进 vhost：
+
+| 档位 | 片段内容 | 适用 |
+|---|---|---|
+| `wordpress`（默认） | `try_files $uri $uri/ /index.php?$query_string;` | WordPress / Laravel 常规前端控制器 |
+| `thinkphp` | `if (!-e $request_filename) { rewrite ^(.*)$ /index.php?s=$1 last; }` | ThinkPHP 的 `index.php?s=` 路由 |
+| `laravel` | 同 `wordpress` | 站点根目录指向项目的 `public/` |
+| `none` | `try_files $uri $uri/ =404;` | 不做前端控制器回退，只返回真实文件 |
+
+- 片段写在 `${NGINX_SNIPPET_DIR}/rewrite-<fd>.conf`（带托管标记），vhost 只 `include` 它；
+- 档位记录在状态 `vhost-<fd>-rewrite`，**开 HTTPS 重建 vhost 时只引用已有片段**，不会把 ThinkPHP 改回默认；重跑 `vhost` 不传 `--rewrite` 也沿用已记录档位；
+- 纯静态站点固定 `=404`，向导不追问、命令行 `--no-php` 配非 `none` 档位直接报错；
+- 老站点没有状态记录时，优先沿用 vhost 里已有的 `rewrite-*.conf` include，再退回通用 `try_files`；
+- 卸载站点时连同托管片段一起清理。自定义框架规则可手工改该片段（去掉首行托管标记后不再被覆盖）。
+
 ## 执行期：证书这一步失败时不许动站点
 
 HTTPS 是整条链里**唯一依赖外部条件**（DNS 指向、80 可达、CA 限流）的步骤，
@@ -669,6 +686,7 @@ www 记录不存在就只签主域名（CA 对每个 `-d` 单独做 HTTP-01，�
 | Nginx 编译目录 | `$NGINX_PREFIX` 下存在 `sbin/nginx` 或 `conf/` | 不动 |
 | Nginx 二进制 | `$NGINX_BIN` 存在且不被任何软件包拥有（`dpkg -S` / `rpm -qf`） | 软件包提供时保留并说明；源码编译到 `--sbin-path` 的一并删除 |
 | 站点根目录 | 状态文件 `vhost-<fd>-root`；且不等于 `WEB_ROOT_BASE` / `ACME_WEBROOT` | 默认保留；`--purge-sites` 才删 |
+| 伪静态片段 | `${NGINX_SNIPPET_DIR}/rewrite-<fd>.conf` 且带托管标记 | 删站点时一并删除，同时清掉 `vhost-<fd>-rewrite` 状态；无托管标记的片段视为用户资产保留 |
 | 数据库 / PHP 归属 | 状态记录 `db-<type>-<ver>`、`db-<type>-unit`、`php-<ver>`、`php-<ver>-pkgs` | **没有记录 = 本机既有 / 手工安装**：整段跳过，不停服务、不卸包、不删数据，清单里点名说明 |
 | 运行时归属 | `state/runtime-<id>-*` 且 `${RUNTIME_PREFIX}/<id>/current/.webstack-version` 存在 | 非托管（用户自己解压的 `/usr/local/node` 等）：保留目录 / 环境脚本 / 软链；同名无托管标记的 profile.d 文件也不删 |
 | Redis 归属 | `state/redis-pkg` / `state/redis-<ver>` 存在 | 非托管：不停服务、不卸包；配置 `/etc/redis/redis.conf` 与 `/var/lib/redis` 默认保留 |
@@ -730,7 +748,8 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 ## 验证记录（2026-11-11）
 
 > 历史条目（2026-11-10，15 个离线脚本 / 630 项断言）保留在下方；2026-11-11 增补了
-> 进度引擎、组件注册表与运行时、config 子命令、审计卫生四层测试。
+> 进度引擎、组件注册表与运行时、config 子命令、审计卫生四层测试；2026-11-12 增补
+> 站点伪静态，全量自检 46 个文件 / 24 个离线脚本 / 1372 项断言通过。
 
 - 全量 `bash -n`（主入口 + 全部 `lib/*.sh` + `tools/*.sh`）、`--help`、`--list-versions` 通过。
 - `bash webstack.sh preflight` 在 Windows 开发机上按预期阻断（缺 `/etc/os-release` 与包管理器），退出码 3，输出原因/影响/建议。
@@ -747,6 +766,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 卸载入口层（`tests/test-uninstall-cli-offline.sh`，31 项断言）：未探测系统时 `pkg_installed` / `pkg_available` / `pkg_candidates` / `_ws_dep_spec` 全部自愈且不出现 `unbound variable`；`ensure_os` 正确认出 apt（debian）/ dnf（rhel）并在已探测时保持幂等；`--all` 等价于 `--with all`、`--purge-all` 打开全部范围与删除开关；直接跑 `--with all --purge-sites --purge-data` 的规划阶段与 `do_uninstall` dry-run 全流程不崩、计划含文件 / 单元 / `wipedir` 条目、dry-run 不删文件不产备份包；静态护栏确保入口分发前调用 `ensure_os` 且全仓没有裸 `$PKG_MGR`。
 - 完整安装（编译 Nginx / 装包 / 签发证书）仍需在目标 Linux 主机复验。
 - 菜单流程（`tests/test-menu-flow-offline.sh`，42 项断言）：空清单默认动作 = `f`、已有选择默认 = `d`；`f` 恢复 `DEFAULT_COMPONENTS` 且不碰站点 / 证书、数据库类型变化时清掉旧版本；`u` 快照恢复组件 / 自动标注 / 选项键值，不误删无关项且只能撤一步；快速部署三种输入（不留域名 / 建站不开 HTTPS / 开 HTTPS 并填邮箱 + 国内镜像）；`configure_site` 根目录采用派生默认值时不写入 `OPT[web_root]`；PHP / 数据库版本补丁号截断、Nginx 保留完整版本。
+- 站点伪静态（`tests/test-rewrite-offline.sh`，45 项断言）：`wp` / `tp` / `关闭` 等别名归一化、未知档位报错、`REWRITE_DEFAULT` / `REWRITE_CHOICES` 可覆盖；三套模板内容与托管标记；片段写入 `${NGINX_SNIPPET_DIR}/rewrite-<fd>.conf`、`none` 不写文件；HTTPS 重建只引用已有片段（不写盘）、按状态保留 ThinkPHP、`none` 站点仍 `=404`、片段被手工删除时退回通用回退；老站点沿用已有 include 或退回通用回退；静态站点固定 `=404`；`vhost_add` dry-run 预告档位且不建目录；CLI / 向导 / 卸载 / 状态记录接线齐全。
 - 预演边界（`tests/test-dry-run-offline.sh`，23 项断言）：`safe_install` 不建目录、`nginx_install` 不报「源码包损坏」也不建安装前缀、`php_install` 不配置仓库、`vhost_add` 不要求 Nginx 二进制也不建站点目录、`mirror_setup_os_repos` 不改写系统源；`--mirror-check` 在 Debian 不列 remi / yum 候选、在 RHEL 不列 sury / apt 候选，没有镜像候选的类型不显示。
 - 编译失败反馈与链接探测（`tests/test-nginx-configure-fail-offline.sh`，19 项断言）：configure 失败回显真实报错、`objs/autoconf.err`（含 `ld: cannot find -lpcre2-8`）、常见原因与「真实输出」标题，不再只说「详见日志」；完整输出仍进日志；make 失败同样回显；链接探测在库链接失败时判为不可用并保留编译器报错，无编译器时返回「退回看头文件」。
 - 安装完成汇总（`tests/test-install-report-offline.sh`，47 项断言）：组件版本与真实二进制一致、程序 / 主配置 / PHP pool / 数据库调优配置与监听地址、站点地址与 Nginx 配置、HTTPS 证书与私钥、自动续期、root 账号与凭据路径、日志与备份清单、常用命令与下一步；汇总不写日志（密码无泄漏路径）、只走 stderr；密码未生效时不展示不可用密码并给重跑命令；数据库未安装时不出现 root 账号与 `db-passwd`；沿用本机已有组件不冒充本次安装；未建站点给创建命令；`do_install` 成功走汇总、dry-run 仍走原摘要。

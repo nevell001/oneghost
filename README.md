@@ -164,6 +164,9 @@ sudo bash webstack.sh install --with php --php-version 8.5 \
 sudo bash webstack.sh vhost --domain example.com
 sudo bash webstack.sh vhost --domain static.example.com --no-php
 
+# PHP 站点伪静态：wordpress（默认）/ thinkphp / laravel / none
+sudo bash webstack.sh vhost --domain example.com --rewrite thinkphp
+
 # 单独给已有站点开 HTTPS + 自动续期
 sudo bash webstack.sh https --domain example.com --email admin@example.com
 
@@ -195,7 +198,7 @@ sudo bash webstack.sh uninstall --with runtime --dry-run     # 运行时（node/
 | `nginx` | 停并禁用服务、删托管主配置 / systemd 单元 / 轮转规则 / acme 片段、删源码编译目录与 `--sbin-path` 安装的二进制（先打包），并清掉 `nginx-<ver>` 状态 | 无托管标记的配置、软件包提供的 nginx 二进制、`/var/log/nginx` |
 | `php` | 删脚本托管的 ini / 站点 pool / 源文件；**只有本脚本安装过的版本**（有状态记录）才停 FPM 并 `purge` 软件包；本机自带 / 手工安装的 PHP 只删托管配置，不动服务和包 | 发行版自带 `www.conf`、未记录来源的扩展包、无导入记录的公钥、非托管 PHP 的服务与包 |
 | `db`（含 `mysql`/`mariadb`） | **只有本脚本安装过的实例**（状态记录 `db-<type>-<ver>`）才停服务、删脚本写的仓库文件、卸载服务端包；检测到本机既有实例（如手装 `/usr/local/mysql`）时整段跳过并在清单点名「不停止服务、不卸载软件包、不删除数据目录」 | **数据目录**（要 `--purge-data`）、`/root/.webstack_db_credentials`、非托管实例的服务与包 |
-| `site` / `--domain` | 删 vhost 与站点独立 pool；连带该站点的证书 | **站点根目录**（要 `--purge-sites`） |
+| `site` / `--domain` | 删 vhost、站点独立 pool 与伪静态片段；连带该站点的证书 | **站点根目录**（要 `--purge-sites`） |
 | `https` | 删证书目录、从 acme.sh 续期表摘除域名；证书全清后移除续期定时器 | acme.sh 本体（要 `--purge-acme`） |
 | `redis` | **仅本脚本安装过**才处理：`auto` 停托管服务、卸脚本装的 `redis-server`/`redis` 包；`8`/`7` 源码版停 `redis-webstack`、删托管 unit/配置/`/usr/local/redis`；数据目录默认保留 | 非托管 Redis 的服务/包、发行版配置、`/var/lib/redis`、源码版 `/var/lib/redis-webstack` 数据 |
 | `runtime`（或 `node` / `jdk` / `maven`） | **仅本脚本安装过**（有 `runtime-<id>-*` 状态记录且 `current/.webstack-version` 标记存在）才删 `/usr/local/<id>`（先打包）、托管的 `/etc/profile.d/webstack-<id>.sh`、指向该目录的 `/usr/local/bin` 软链与状态记录 | 非托管安装（用户自己解压的 `/usr/local/node` 等）、无托管标记的同名 profile.d 文件、源码下载缓存 |
@@ -254,6 +257,7 @@ sudo bash webstack.sh uninstall --purge-all               # 一键清空（现�
 |---|---|---|
 | 互斥 | 阶段 2 清单 `MariaDB` / `MySQL` | 共用 3306 端口与数据目录，只能二选一：选定一种后另一种**变灰且输入被拒绝**（`11` 清除数据库选择后解锁）；命令行 `--with mysql,mariadb` 直接报错 |
 | 互斥 | `--no-php` / `--php-pool yes` | 纯静态站点不能同时创建独立 PHP-FPM pool；向导用「PHP 站点 / 纯静态站点」单选天然避开 |
+| 互斥 | `--no-php` / `--rewrite <非 none>` | 纯静态站点没有前端控制器，伪静态只接受 `--rewrite none`；向导里纯静态站点不会追问伪静态 |
 | 隐含 | 阶段 2 HTTPS → 建站 | 启用 HTTPS 自动带上建站，并要求填域名（输入 `s` 可跳过站点与 HTTPS，只装组件） |
 | 依赖 | 站点 / HTTPS → Nginx | 向导自动补齐 Nginx 并在清单标注；命令行请自行在 `--with` 里加 `nginx` |
 | 依赖 | `--db TYPE` ↔ `--with` 数据库 | 必须一致；未写 `--db` 时按组件自动推断，避免 `--with mysql` 误用 MariaDB 版本清单 |
@@ -265,6 +269,7 @@ sudo bash webstack.sh uninstall --purge-all               # 一键清空（现�
 | 冗余 | `--node-version` / `--jdk-version` / `--maven-version` 但没选对应组件 | 只告警，本次不生效 |
 | 覆盖 | `--set KEY=VALUE` | 优先级高于所有配置文件，仅本次运行生效、不写回；未知键 / 非法键名 / 含换行会告警并忽略 |
 | 冗余 | `--php-cache` / `--php-ext` / `--php-pool` 但没装 PHP | 只告警不阻断；向导里选 PHP 站点会自动补齐 PHP-FPM，命令行未装 PHP 的站点按纯静态创建 |
+| 冗余 | `--rewrite` 但没给 `--domain` | 只告警，本次不生效 |
 | 冗余 | `--hsts` / `--no-www` / `--email` 等但没启用 HTTPS | 只告警，本次不生效 |
 
 向导的「网络环境」属于阶段 1 的最后一项，与阶段 2 的组件清单完全解耦：选「国内」= 启用镜像加速，选「国际」= 直连官方上游。命令行等价参数是 `--mirror cn` / `--no-mirror`；向导选择会在安装时持久化，下次默认沿用上次选择。
@@ -316,7 +321,7 @@ lib/
   wizard.sh                 阶段 1 配置确认、阶段 2 组件清单、取消/撤销/互斥交互
   mirror.sh                 镜像探活、候选回落、下载、系统源替换与恢复
   nginx.sh php.sh db.sh     三个组件的安装与调优
-  vhost.sh                  虚拟主机 + 独立 PHP-FPM pool
+  vhost.sh                  虚拟主机 + 独立 PHP-FPM pool + 伪静态片段（WordPress / ThinkPHP / Laravel）
   https.sh                  证书签发/部署/SSL vhost/续期定时任务
   uninstall.sh              卸载：路径护栏、托管判定、计划生成、打包备份、按序执行（含运行时）
   notify.sh                 告警推送（12 小时节流）
@@ -334,9 +339,11 @@ tests/                      离线测试（不需要 root、不联网），由 t
   test-version-check-offline.sh 版本体检：JSON 解析 / 最新版 / EOL / LTS / 报告降级（15 项断言）
   test-upgrade-offline.sh   升级计划：同分支补丁 / 范围过滤 / 分发参数 / dry-run（25 项断言）
   test-safety-guards-offline.sh  入口 / 危险路径护栏：缺值死循环 / --root / 卸载逃逸 / local.conf / status 只读（84 项断言）
+  test-rewrite-offline.sh   伪静态：档位归一化 / 片段生成 / HTTPS 重建复用与缺失回退 / 老站点兼容 / CLI 与向导接线（45 项断言）
   test-deps-offline.sh、test-db-repo-offline.sh、test-db-unit-offline.sh …（其余 15 个既有脚本）
-templates/                  15 个配置模板：nginx 主配置、systemd unit、日志轮转、HTTP/HTTPS vhost、
-                            SSL 参数、ACME 片段、FPM pool、PHP ini、DB 调优、续期 service、profile.d
+templates/                  18 个配置模板：nginx 主配置、systemd unit、日志轮转、HTTP/HTTPS vhost、
+                            SSL 参数、ACME 片段、FPM pool、PHP ini、DB 调优、续期 service、profile.d、
+                            伪静态片段（WordPress / ThinkPHP / Laravel）
 ```
 
 ## 扩展组件（Node.js / JDK / Maven / Redis）
@@ -525,7 +532,7 @@ sudo systemctl daemon-reload
 
 | 级别 | 项 |
 |---|---|
-| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-11 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通 **45 个文件全量 `bash -n`、23 个离线测试脚本、1327 项断言**（`bash tools/selfcheck.sh` 约 9s），并走通 `--version` / `--list-versions` / `--help` / `config show|check|get` / `--set` / `--dry-run --preset java` / `uninstall --with runtime --dry-run`。**但完整安装流程（编译 Nginx / 装包 / 签发证书 / 真实下载运行时）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
+| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-12 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通 **46 个文件全量 `bash -n`、24 个离线测试脚本、1372 项断言**（`bash tools/selfcheck.sh` 约 10s），并走通 `--version` / `--list-versions` / `--help` / `config show|check|get` / `--set` / `--dry-run --preset java` / `uninstall --with runtime --dry-run`。**但完整安装流程（编译 Nginx / 装包 / 签发证书 / 真实下载运行时）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
 | **Mid** | `upgrade` 默认只做同分支补丁，跨 minor / 大版本（PHP 8.4→8.5、MariaDB 12.3→13.0、Maven 3.9→3.10 等）需显式改配置后 `install`；数据库 / Redis 包升级会短暂重启服务，升级前请备份。
 | **Mid** | Node.js / JDK / Maven 仅适配 Linux x64 / aarch64（Node arm64、JDK aarch64、Maven x64 占位）；无 musl / Alpine、armv7 / 32 位适配，不支持的架构会明确报错。运行时下载走 `config/runtimes.conf` 的候选，不参与 `--mirror` 的系统源改写。 |
 | **Mid** | JDK 的 SHA256 校验默认关闭（每次安装多一次 Adoptium assets API 请求）；设 `JDK_VERIFY_CHECKSUM=yes` 后可校验。内网镜像只提供安装包、不提供 SHASUMS/.sha512 时，需要把 `RUNTIME_VERIFY_STRICT` 设为 `no`，否则会按失败中止。 |
