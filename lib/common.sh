@@ -77,6 +77,11 @@ log_raw() {
     [[ -n $WS_LOG && -w $WS_LOG ]] && \
         printf '[%s] [%-5s] %s\n' "$ts" "$level" "$msg" >> "$WS_LOG" 2>/dev/null
     [[ ${WS_QUIET:-0} -eq 1 ]] && return 0
+    # 心跳是原地刷新的单行：日志直接写会粘在心跳行尾，再被下一次刷新擦掉。
+    # 有活动心跳时先清行，让日志独占一行（progress.sh 未加载时该函数不存在）。
+    if declare -F _ws_ticker_active >/dev/null 2>&1 && _ws_ticker_active; then
+        _ws_begin_line
+    fi
     local prefix color
     case $level in
         INFO)  prefix='[ OK ]'; color='\033[32m' ;;

@@ -55,7 +55,13 @@ nginx_run_configure() {
 
 nginx_run_make() {
     local src=$1 jobs=$2
-    ( cd "$src" && make -j"$jobs" && make install )
+    ( cd "$src" && make -j"$jobs" )
+}
+
+# make install 只做复制/落盘，和编译是两种节奏：单独一段心跳才能明确「现在在复制」
+nginx_run_install() {
+    local src=$1
+    ( cd "$src" && make install )
 }
 
 # 之前 configure/make 失败只打印「详见日志」，终端上看不到任何可操作信息。
@@ -122,6 +128,7 @@ nginx_compile() {
     local rc=0
     # --with-pcre-jit / --with-http_v2_module 依赖系统 PCRE2/OpenSSL，已在 ensure_base_deps 安装
     WS_CMD_LABEL="Nginx ./configure" WS_CMD_TAIL_LINES=20 WS_LIVE_KIND=tail \
+    WS_LIVE_LABEL='正在配置 Nginx（./configure）' \
         _ws_run_capture nginx_run_configure "$src" \
             --prefix="$NGINX_PREFIX" \
             --sbin-path="$NGINX_BIN" \
@@ -154,14 +161,26 @@ nginx_compile() {
 
     rc=0
     # 编译进度按真实文件数推进：src 下的 .c 是总量，objs 下已生成的 .o 是完成量
-    WS_CMD_LABEL="Nginx make -j${jobs} && make install" WS_CMD_TAIL_LINES=20 \
+    WS_CMD_LABEL="Nginx make -j${jobs}" WS_CMD_TAIL_LINES=20 WS_LIVE_LABEL='Nginx' \
     WS_LIVE_KIND=make WS_LIVE_MAKE_SRC="$src/src" WS_LIVE_MAKE_OBJ="$src/objs" \
         _ws_run_capture nginx_run_make "$src" "$jobs" || rc=$?
     if (( rc != 0 )); then
-        log_error "Nginx 编译/安装失败（退出码 $rc）"
+        log_error "Nginx 编译失败（退出码 $rc）"
         ws_show_cmd_tail
         nginx_compile_failure_hint
-        die "Nginx 编译/安装失败：按上面的真实报错处理后重跑（已下载的源码包会复用）"
+        die "Nginx 编译失败：按上面的真实报错处理后重跑（已下载的源码包会复用）"
+    fi
+
+    rc=0
+    # make install 是复制/写入阶段：没有可比对的文件数，用日志末行说明在复制什么
+    WS_CMD_LABEL="Nginx make install" WS_CMD_TAIL_LINES=20 \
+    WS_LIVE_KIND=tail WS_LIVE_SUB=96 WS_LIVE_LABEL='正在安装 Nginx（复制文件）' \
+        _ws_run_capture nginx_run_install "$src" || rc=$?
+    if (( rc != 0 )); then
+        log_error "Nginx 安装失败（make install，退出码 $rc）"
+        ws_show_cmd_tail
+        nginx_compile_failure_hint
+        die "Nginx 安装失败：按上面的真实报错处理后重跑（编译产物会复用）"
     fi
 
     # 源码自带的 mime.types / fastcgi 参数文件复制进主配置目录（已存在则保留原文件）

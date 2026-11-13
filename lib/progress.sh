@@ -141,6 +141,12 @@ _ws_live_mode() {
     (( ${WS_FORCE_ANSI:-0} == 1 ))
 }
 
+# 心跳是否正占着终端一行：日志 / 其它输出前要先清行，否则会粘在心跳行尾，
+# 再被下一次刷新擦掉。common.sh 的 log_raw 通过 declare -F 探测后调用。
+_ws_ticker_active() {
+    (( ${WS_TICK_SHOWN:-0} == 1 )) && [[ -n ${WS_TICKER_PID:-} ]]
+}
+
 # 终端宽度：WS_PROGRESS_WIDTH > COLUMNS > （tty 时）tput cols；0 = 未知/不限制。
 # 宽度未知时上层保持旧输出、不做截断 —— 这是既有测试稳定性的前提。
 _ws_term_width() {
@@ -169,6 +175,28 @@ _ws_term_width() {
         fi
     fi
     printf '0'
+}
+
+# 心跳行的可用列宽（与 _ws_term_width 的差别都在这里，别混用）：
+#   1) 优先问真实终端：COLUMNS 可能是 sudo / tmux 带进来的过期值；
+#   2) 拿不到列宽时按 80 列保守处理 —— 心跳是 \r 原地覆盖，一旦折行，
+#      \033[K 只清得掉最后一行，旧帧会一帧帧堆在屏幕上（用户看到的就是
+#      「进度条从上到下铺满屏幕」）；
+#   3) 预留最后一列，避免个别终端在最后一列就触发自动换行；
+#   4) 超宽终端上限 100 列，一行内始终读得完。
+_ws_live_width() {
+    local cols=''
+    if [[ -z ${WS_PROGRESS_WIDTH:-} && -t 2 ]] && command -v tput >/dev/null 2>&1; then
+        cols=$(tput cols 2>/dev/null || true)
+    fi
+    if [[ ! ${cols:-} =~ ^[0-9]+$ ]] || (( cols <= 0 )); then
+        cols=$(_ws_term_width)
+    fi
+    [[ ${cols:-} =~ ^[0-9]+$ ]] || cols=0
+    (( cols <= 0 )) && cols=80
+    (( cols > 100 )) && cols=100
+    (( cols > 1 )) && cols=$(( cols - 1 ))
+    printf '%s' "$cols"
 }
 
 # ---------------------------------------------------------------------------
@@ -320,6 +348,35 @@ _ws_fit() {
         out+=$'\033[0m'
     fi
     printf '%s%s' "$out" "$marker"
+}
+
+# 日志末行：先按 \r 拆行再取最后一段。
+# dnf 的下载进度是 \r 原地刷新的，直接 tail -n1 会把几百次刷新粘成一整行；
+# make 的 "CC\tfile" 里的制表符在终端按 8 列渲染，但宽度计算只算 1 列。
+_ws_tail_last_line() {
+    local f=${1-} max=${2:-60} line
+    [[ -n $f && -s $f ]] || return 0
+    line=$(tail -c 262144 -- "$f" 2>/dev/null | LC_ALL=C tr '\r' '\n' | tail -n 1 2>/dev/null) || return 0
+    line=${line//$'\t'/ }
+    line=${line//$'\033'/}                       # 捕获文件里偶发的颜色转义残片
+    while [[ $line == *'  '* ]]; do line=${line//  / }; done
+    line=${line#"${line%%[![:space:]]*}"}
+    line=${line%"${line##*[![:space:]]}"}
+    [[ -n $line ]] || return 0
+    _ws_fit "$line" "$max"
+}
+
+# 把「当前包名 / 日志末行」这类细节接到心跳正文后面：放得下才接，
+# 放不下就只丢细节 —— 阶段、计数、耗时永远保留在可见范围里。
+_ws_with_detail() {
+    local body=${1-} detail=${2-} avail=${3:-0} prefix=${4-'最后输出：'} room
+    [[ -n $detail ]] || { printf '%s' "$body"; return 0; }
+    room=$(( avail - $(_ws_display_width "$body") - 2 - $(_ws_display_width "$prefix") ))
+    if (( room >= 8 )); then
+        printf '%s  %s%s' "$body" "$prefix" "$(_ws_fit "$detail" "$room")"
+    else
+        printf '%s' "$body"
+    fi
 }
 
 # 着色（仅在允许 ANSI 时）；用于低频的阶段行 / 收尾行，ticker 里不走这里。
@@ -647,6 +704,9 @@ _ws_live_reset() {
     WS_LIVE_SUB=0
     WS_LIVE_MAKE_SRC=''
     WS_LIVE_MAKE_OBJ=''
+    _WS_PHASE='' _WS_PHASE_VERB='' _WS_PHASE_PKG=''
+    _WS_PHASE_CUR=0 _WS_PHASE_TOTAL=0
+    _WS_DL_CUR=0 _WS_DL_TOTAL=0
 }
 
 # 已装上的包数：apt 用一次 dpkg-query 批量问，避免几十个包每秒 fork 几十次
@@ -665,15 +725,98 @@ _ws_pkgs_done() {
 }
 
 # ---------------------------------------------------------------------------
+# 装包阶段识别：现在到底在下载、安装、配置还是清理
+# ---------------------------------------------------------------------------
+# 结果写 _WS_* 全局，避免 _ws_live_render 里再做多次子 shell 回传。
+_WS_PHASE='' _WS_PHASE_VERB='' _WS_PHASE_PKG=''
+_WS_PHASE_CUR=0 _WS_PHASE_TOTAL=0
+_WS_DL_CUR=0 _WS_DL_TOTAL=0
+
+# 从捕获日志判断「现在正在下载 / 安装 / 配置 / 清理」，顺带取当前包名。
+# 只看日志尾部：dnf 每次刷新下载进度都写一行，完整日志可能很大。
+_ws_pkgs_scan() {
+    local f=${WS_LIVE_TAIL_FILE:-} flat n unpack setup tx clean pkgline verb
+    _WS_PHASE='' _WS_PHASE_VERB='' _WS_PHASE_PKG=''
+    _WS_PHASE_CUR=0 _WS_PHASE_TOTAL=0
+    _WS_DL_CUR=0 _WS_DL_TOTAL=${WS_LIVE_DL_TOTAL:-0}
+    [[ ${_WS_DL_TOTAL:-} =~ ^[0-9]+$ ]] || _WS_DL_TOTAL=0
+    [[ -n $f && -s $f ]] || return 0
+    # dnf 的下载进度用 \r 原地刷新；不拆行的话「末行」是几百次刷新粘成的一整行
+    flat=$(tail -c 262144 -- "$f" 2>/dev/null | LC_ALL=C tr '\r' '\n') || return 0
+    [[ -n $flat ]] || return 0
+    case ${PKG_MGR:-} in
+        apt)
+            _WS_DL_CUR=$(grep -c '^Get:' <<<"$flat" 2>/dev/null || true)
+            unpack=$(grep -c '^Unpacking ' <<<"$flat" 2>/dev/null || true)
+            setup=$(grep -c '^Setting up ' <<<"$flat" 2>/dev/null || true)
+            [[ ${_WS_DL_CUR:-} =~ ^[0-9]+$ ]] || _WS_DL_CUR=0
+            [[ ${unpack:-} =~ ^[0-9]+$ ]] || unpack=0
+            [[ ${setup:-} =~ ^[0-9]+$ ]] || setup=0
+            if (( setup > 0 )); then
+                _WS_PHASE='config' _WS_PHASE_VERB='配置'
+                _WS_PHASE_CUR=$setup
+            elif (( unpack > 0 )); then
+                _WS_PHASE='config' _WS_PHASE_VERB='安装'
+                _WS_PHASE_CUR=$(( unpack + setup ))
+            elif (( _WS_DL_CUR > 0 )); then
+                _WS_PHASE='download' _WS_PHASE_VERB='下载'
+                _WS_PHASE_CUR=$_WS_DL_CUR
+                _WS_PHASE_TOTAL=$_WS_DL_TOTAL
+            fi
+            ;;
+        *)
+            # dnf4：(3/12): pkg.rpm 逐包刷新；dnf5：[ 3/12] 事务进度
+            n=$(grep -oE '\([0-9]+/[0-9]+\):' <<<"$flat" 2>/dev/null | tail -n 1 || true)
+            if [[ -z ${n:-} ]]; then
+                n=$(grep -oE '^\[ *[0-9]+/[0-9]+\]' <<<"$flat" 2>/dev/null | tail -n 1 || true)
+            fi
+            if [[ ${n:-} =~ ([0-9]+)/([0-9]+) ]]; then
+                _WS_DL_CUR=${BASH_REMATCH[1]}
+                _WS_DL_TOTAL=${BASH_REMATCH[2]}
+            fi
+            tx=$(grep -cE '^[[:space:]]*(Installing|Upgrading|Downgrading|Reinstalling)[[:space:]]+: ' \
+                 <<<"$flat" 2>/dev/null || true)
+            clean=$(grep -cE '^[[:space:]]*Cleanup[[:space:]]+: ' <<<"$flat" 2>/dev/null || true)
+            [[ ${tx:-} =~ ^[0-9]+$ ]] || tx=0
+            [[ ${clean:-} =~ ^[0-9]+$ ]] || clean=0
+            if (( clean > 0 )); then
+                _WS_PHASE='cleanup' _WS_PHASE_VERB='清理'
+                _WS_PHASE_CUR=$clean
+                _WS_PHASE_TOTAL=$tx
+            elif (( tx > 0 )); then
+                _WS_PHASE='install' _WS_PHASE_VERB='安装'
+                _WS_PHASE_CUR=$tx
+                _WS_PHASE_TOTAL=$_WS_DL_TOTAL
+            elif (( _WS_DL_CUR > 0 )); then
+                _WS_PHASE='download' _WS_PHASE_VERB='下载'
+                _WS_PHASE_CUR=$_WS_DL_CUR
+                _WS_PHASE_TOTAL=$_WS_DL_TOTAL
+            fi
+            pkgline=$(grep -E '\([0-9]+/[0-9]+\):[[:space:]]*[^[:space:]]+|^[[:space:]]*(Installing|Upgrading|Downgrading|Reinstalling|Cleanup)[[:space:]]*:[[:space:]]*[^[:space:]]+' \
+                      <<<"$flat" 2>/dev/null | tail -n 1 || true)
+            if [[ -n ${pkgline:-} ]]; then
+                pkgline=${pkgline#*:}
+                pkgline=${pkgline#"${pkgline%%[![:space:]]*}"}
+                pkgline=${pkgline%%[[:space:]]*}      # 只留包名，去掉行尾的 3/7 计数
+                verb=$(_ws_fit "$pkgline" 28)
+                _WS_PHASE_PKG=$verb
+            fi
+            ;;
+    esac
+    return 0
+}
+
+# ---------------------------------------------------------------------------
 # 心跳正文：把「真实在做什么」画成一行，同时推进外层进度条
 # ---------------------------------------------------------------------------
-# sub = 当前阶段内的真实完成度（0-99），由下载字节 / 包数 / 编译目标数换算。
-# 宽度已知时：条宽在 8..14 间伸缩、正文按显示宽度截断；宽度未知时输出与旧版
-# 一致（文字 token、顺序、整体百分比都不变）。
+# sub = 当前阶段内的真实完成度（0-99），由下载字节 / 包计数 / 编译目标数换算。
+# 进度条只有一条（外层阶段条）：正文只负责回答「现在在下载、安装、编译还是复制」。
 _ws_live_render() {
     local dur=$1 spd=${2:-0} label=${3:-} body='' bytes=0 total=0 pct=0 done=0 last=''
-    local sub=0 overall=0 dl=0 dlt=0 dlf=100 instf=0 srcs=0 objs=0
-    local width barw head pctpart avail
+    local sub=0 overall=0 dl=0 dlt=0 dlf=0 instf=0 srcs=0 objs=0 phase='' pdone=0 ptotal=0
+    local width barw head pctpart avail desc detail='' has_outer=0
+    # 有外层阶段条时不再画内层小条：一条完整的条 + 一句「在干什么」更清楚
+    (( WS_TASK_TOTAL > 0 && WS_STAGE_SPAN > 0 )) && has_outer=1
     case ${WS_LIVE_KIND:-} in
         file)
             if [[ -n ${WS_LIVE_FILE:-} && -f ${WS_LIVE_FILE:-} ]]; then
@@ -687,49 +830,70 @@ _ws_live_render() {
                 (( pct > 100 )) && pct=100
                 sub=$pct
                 (( sub > 99 )) && sub=99
-                body="$(_ws_bar "$bytes" "$total" 12)  ${pct}%  $(ws_human_bytes "$bytes")/$(ws_human_bytes "$total")"
+                if (( has_outer )); then
+                    body="${pct}%  $(ws_human_bytes "$bytes")/$(ws_human_bytes "$total")"
+                else
+                    body="$(_ws_bar "$bytes" "$total" 12)  ${pct}%  $(ws_human_bytes "$bytes")/$(ws_human_bytes "$total")"
+                fi
             else
                 body="已下载 $(ws_human_bytes "$bytes")"
             fi
             (( spd > 0 )) && body="$body  $(ws_human_bytes "$spd")/s"
-            body="${WS_LIVE_LABEL:-下载 $label}  $body  · $(ws_human_time "$dur")"
+            # 调用方有的传「下载 X」，有的只传对象名：统一成「正在下载 …」，但不重复动词
+            desc=${WS_LIVE_LABEL:-${label:-}}
+            case $desc in
+                正在*) ;;
+                下载*) desc="正在${desc}" ;;
+                '') desc='正在下载' ;;
+                *) desc="正在下载 $desc" ;;
+            esac
+            body="$desc  $body  · $(ws_human_time "$dur")"
             ;;
         pkgs)
             total=${WS_LIVE_TOTAL:-0}
             [[ ${total:-} =~ ^[0-9]+$ ]] || total=0
             done=$(_ws_pkgs_done)
             [[ ${done:-} =~ ^[0-9]+$ ]] || done=0
-            dlt=${WS_LIVE_DL_TOTAL:-0}
-            [[ ${dlt:-} =~ ^[0-9]+$ ]] || dlt=0
-            # apt 每下完一个包会打印一行 Get:，行数就是真实下载进度
-            if [[ $dlt -gt 0 && -s ${WS_LIVE_TAIL_FILE:-} ]]; then
-                dl=$(grep -c '^Get:' "$WS_LIVE_TAIL_FILE" 2>/dev/null || true)
-                [[ ${dl:-} =~ ^[0-9]+$ ]] || dl=0
-            fi
+            _ws_pkgs_scan
+            dlt=${_WS_DL_TOTAL:-0}
+            dl=${_WS_DL_CUR:-0}
+            phase=${_WS_PHASE:-}
             if (( total > 0 )); then
                 instf=$(( done * 100 / total ))
                 (( instf > 100 )) && instf=100
-                if (( dlt > 0 )); then
-                    dlf=$(( dl * 100 / dlt ))
-                    (( dlf > 100 )) && dlf=100
-                fi
-                # 下载占 60%、解包安装占 40%，两个比例都来自 apt 的真实状态
-                sub=$(( (60 * dlf + 40 * instf) / 100 ))
-                (( sub > 99 )) && sub=99
-                body="$(_ws_bar "$done" "$total" 12)  ${done}/${total} 个包"
-                (( dlt > 0 )) && body="$body · 下载 ${dl}/${dlt}"
+                # 心跳只说「现在在干什么」：下载按下载计数、安装按事务计数推进，
+                # 不再拿「已装 0/N 个包」冒充进度（下载大包期间它一动不动）。
+                case $phase in
+                    install|config|cleanup)
+                        pdone=${_WS_PHASE_CUR:-0}
+                        ptotal=${_WS_PHASE_TOTAL:-0}
+                        (( ptotal > 0 )) || ptotal=$total
+                        (( pdone > ptotal )) && pdone=$ptotal
+                        sub=$(( 60 + 39 * pdone / ptotal ))
+                        (( sub > 99 )) && sub=99
+                        body="正在${_WS_PHASE_VERB} ${pdone}/${ptotal}"
+                        ;;
+                    *)
+                        if (( dlt > 0 )); then
+                            dlf=$(( dl * 100 / dlt ))
+                            (( dlf > 100 )) && dlf=100
+                            sub=$(( 60 * dlf / 100 ))
+                            (( sub > 59 )) && sub=59
+                            body="正在下载 ${dl}/${dlt}"
+                        else
+                            # 日志里还没有可识别的进度：把末行摆出来，避免 0/N 像卡死
+                            sub=$(( 39 * instf / 100 ))
+                            body="${done}/${total} 个包"
+                            detail=$(_ws_tail_last_line "${WS_LIVE_TAIL_FILE:-}" 48)
+                        fi
+                        ;;
+                esac
+                [[ -n ${_WS_PHASE_PKG:-} ]] && body="$body  ${_WS_PHASE_PKG}"
             else
                 sub=90
-                body="无需新装（已是最新）"
+                body="${WS_LIVE_LABEL:-安装软件包}  无需新装（已是最新）"
             fi
-            # dnf/yum 没有 apt 那样的 Get: 计数：下载大包期间包数不变，
-            # 用日志末行说明「正在下载哪个包」，否则长时间只看到 0/N 像卡死
-            if (( dlt == 0 )) && [[ -s ${WS_LIVE_TAIL_FILE:-} ]]; then
-                last=$(tail -n 1 "$WS_LIVE_TAIL_FILE" 2>/dev/null | tr -d '\r')
-                last=$(_ws_fit "$last" 60)
-                [[ -n $last ]] && body="$body  最后输出：$last"
-            fi
-            body="${WS_LIVE_LABEL:-安装软件包}  $body  · $(ws_human_time "$dur")"
+            body="$body  · $(ws_human_time "$dur")"
             ;;
         make)
             # 编译进度用真实文件数：源文件 .c 是总量，已生成的 .o 是完成量
@@ -744,37 +908,32 @@ _ws_live_render() {
             if (( srcs > 0 )); then
                 sub=$(( 40 + objs * 55 / srcs ))
                 (( sub > 95 )) && sub=95
-                body="$(_ws_bar "$objs" "$srcs" 12)  ${objs}/${srcs} 个目标"
+                body="${objs}/${srcs} 个目标"
             else
                 sub=40
                 body='编译中'
             fi
-            if [[ -s ${WS_LIVE_TAIL_FILE:-} ]]; then
-                last=$(tail -n 1 "$WS_LIVE_TAIL_FILE" 2>/dev/null | tr -d '\r')
-                last=$(_ws_fit "$last" 60)        # 末行片段按显示宽度截断，不切坏中文
-                [[ -n $last ]] && body="$body  最后输出：$last"
-            fi
-            body="${WS_LIVE_LABEL:-$label}  $body  · $(ws_human_time "$dur")"
+            last=$(_ws_tail_last_line "${WS_LIVE_TAIL_FILE:-}" 48)
+            detail=$last
+            body="正在编译 ${WS_LIVE_LABEL:-${label:-Nginx}}  $body  · $(ws_human_time "$dur")"
             ;;
         tail)
             sub=${WS_LIVE_SUB:-0}
             [[ ${sub:-} =~ ^[0-9]+$ ]] || sub=0
             (( sub > 99 )) && sub=99
-            if [[ -n ${WS_LIVE_TAIL_FILE:-} && -s ${WS_LIVE_TAIL_FILE:-} ]]; then
-                last=$(tail -n 1 "$WS_LIVE_TAIL_FILE" 2>/dev/null | tr -d '\r')
-                last=$(_ws_fit "$last" 72)
-            fi
-            if [[ -n $last ]]; then
-                body="${WS_LIVE_LABEL:-$label}  $(ws_human_time "$dur")  最后输出：$last"
+            detail=$(_ws_tail_last_line "${WS_LIVE_TAIL_FILE:-}" 60)
+            desc=${WS_LIVE_LABEL:-${label:-执行中}}
+            if [[ -n $detail ]]; then
+                body="$desc  $(ws_human_time "$dur")"
             else
-                body="${WS_LIVE_LABEL:-$label}  运行中 $(ws_human_time "$dur")"
+                body="$desc  运行中 $(ws_human_time "$dur")"
             fi
             ;;
         *)
             body="运行中 $(ws_human_time "$dur")（${WS_LIVE_LABEL:-$label}）"
             ;;
     esac
-    width=$(_ws_term_width)
+    width=$(_ws_live_width)
     # 有总阶段数时，把阶段内真实完成度折算进外层进度条；否则保持单行心跳
     if (( WS_TASK_TOTAL > 0 && WS_STAGE_SPAN > 0 )); then
         overall=$(( WS_STAGE_BASE + WS_STAGE_SPAN * sub / 100 ))
@@ -784,22 +943,23 @@ _ws_live_render() {
         barw=14
         # 固定部分：[i/n] + 空格 + 条 + 空格 + 百分比 + 两空格
         local fixed=$(( ${#head} + 1 + 1 + 4 + 2 ))
-        if (( width > 0 )); then
-            if (( width < fixed + 8 + 6 )); then
-                # 极窄：只保留正文，保证不折行
-                body=$(_ws_fit "$body" "$width")
-                head=''
-                barw=0
-            else
-                local cap=$(( width - fixed - 6 ))
-                (( barw > cap )) && barw=$cap
-                (( barw > 14 )) && barw=14
-                (( barw < 8 )) && barw=8
-                avail=$(( width - fixed - barw ))
-                (( avail < 0 )) && avail=0
-                body=$(_ws_fit "$body" "$avail")
-            fi
+        # _ws_live_width 一定返回正数（拿不到真实列宽时按 80 列保守处理），
+        # 这里始终按可用宽度截断，保证原地刷新时不会折行。
+        if (( width < fixed + 8 + 6 )); then
+            # 极窄：只保留正文
+            avail=$width
+            head=''
+            barw=0
+        else
+            local cap=$(( width - fixed - 6 ))
+            (( barw > cap )) && barw=$cap
+            (( barw > 14 )) && barw=14
+            (( barw < 8 )) && barw=8
+            avail=$(( width - fixed - barw ))
+            (( avail < 0 )) && avail=0
         fi
+        body=$(_ws_fit "$body" "$avail")
+        body=$(_ws_with_detail "$body" "$detail" "$avail")
         _ws_begin_line
         local wrc=0
         if [[ -n $head ]] && _ws_ansi_allowed; then
@@ -821,14 +981,14 @@ _ws_live_render() {
         return "$wrc"
     else
         head='  ⋯ '
-        if (( width > 0 )); then
-            if (( width < 4 )); then
-                body=$(_ws_fit "$body" "$width")
-                head=''
-            else
-                body=$(_ws_fit "$body" "$(( width - 4 ))")
-            fi
+        if (( width < 4 )); then
+            avail=$width
+            head=''
+        else
+            avail=$(( width - 4 ))
         fi
+        body=$(_ws_fit "$body" "$avail")
+        body=$(_ws_with_detail "$body" "$detail" "$avail")
         _ws_begin_line
         local wrc2=0
         if [[ -n $head ]] && _ws_ansi_allowed; then

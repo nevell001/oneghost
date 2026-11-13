@@ -264,6 +264,23 @@ eq '显式 0 表示宽度未知/不限制' \
 eq '非 tty 且无 COLUMNS 时宽度未知' \
    "$( ( unset COLUMNS WS_PROGRESS_WIDTH; _ws_term_width ) )" '0'
 
+# 心跳行专用宽度：拿不到列宽时按 80 列兜底并预留最后一列，绝不折行
+eq '心跳列宽：列宽未知时按 79 列兜底' \
+   "$( ( unset COLUMNS WS_PROGRESS_WIDTH; _ws_live_width ) )" '79'
+eq '心跳列宽：COLUMNS 预留最后一列' \
+   "$( ( COLUMNS=60; _ws_live_width ) )" '59'
+eq '心跳列宽：超宽终端上限 99' \
+   "$( ( COLUMNS=240; _ws_live_width ) )" '99'
+eq '心跳列宽：WS_PROGRESS_WIDTH 优先' \
+   "$( ( WS_PROGRESS_WIDTH=30; COLUMNS=60; _ws_live_width ) )" '29'
+
+# 列宽完全未知时，长标签也必须落在 80 列内（否则 \r\033[K 清不掉折行残留）
+out=$( ( WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
+         WS_LIVE_KIND=file WS_LIVE_FILE=$part WS_LIVE_TOTAL=200
+         WS_LIVE_LABEL='下载一个名字非常长用于验证默认兜底宽度的 Nginx 源码压缩包'
+         _ws_live_render 5 50 ) 2>&1 )
+check_width '列宽未知时心跳行按 80 列兜底不折行' "$out" 79
+
 # ticker 行：用 WS_FORCE_ANSI=1 在无 tty 环境验证「先清整行再写」与不超宽
 printf 'checking a very long line from make log that must be truncated safely\n' >"$TMP/make.log"
 raw=$( ( WS_FORCE_ANSI=1 TERM=xterm COLUMNS=60 WS_TICKER_ON=1
@@ -276,6 +293,23 @@ case $raw in
 esac
 ticker_lines=$(printf '%s' "$raw" | tr '\r' '\n')
 check_width 'ticker 行按 COLUMNS=60 截断' "$ticker_lines" 60
+
+# 日志末行：dnf 用 \r 原地刷新，make 用 Tab 对齐 —— 都要先清洗再显示
+printf 'first\n(1/7): a\r(2/7): b\rCC\tsrc/x.c\n' >"$TMP/cr.log"
+eq '末行先按 \\r 拆行' "$( _ws_tail_last_line "$TMP/cr.log" 60 )" 'CC src/x.c'
+printf '(1/7): a\r(7/7): b' >"$TMP/cr2.log"
+eq '只有 \\r 刷新时取最后一段' "$( _ws_tail_last_line "$TMP/cr2.log" 60 )" '(7/7): b'
+eq '末行按显示宽度截断' "$( _ws_tail_last_line "$TMP/cr.log" 6 )" 'CC sr…'
+eq '空文件不输出' "$( _ws_tail_last_line "$TMP/nonexistent.log" 60 )" ''
+
+# 心跳占行时写日志：先清行，日志不能粘在心跳行尾
+out=$( ( WS_FORCE_ANSI=1 TERM=xterm WS_TICK_SHOWN=1 WS_TICKER_PID=$$ COLUMNS=60
+         log_info '一条日志' ) 2>&1 )
+case $out in
+    $'\r\033[K'*) ok '写日志前先清掉心跳行' ;;
+    *) bad "写日志前未清心跳行：$(printf '%s' "$out" | cat -v)" ;;
+esac
+has "$out" '一条日志' '清行后日志内容完整'
 
 echo '== 5) 颜色与字形降级 =='
 eq 'WS_ASCII_BAR=1 时条用 #/-' "$( ( WS_ASCII_BAR=1; _ws_bar 3 6 6 ) )" '###---'
@@ -362,26 +396,62 @@ out=$( { WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
 has "$out" '99%'    '外层：阶段结束前封顶 99%'
 hasnt "$out" '100%' '外层：阶段未结束不出现 100%'
 
-# apt 下载进度：Get: 行数 / 待下包数，和解包安装数一起折算（60% 下载 + 40% 安装）
+# apt 下载进度：Get: 行数 / 待下包数（下载阶段按下载计数推进，不再停在「已装 0/N」）
 printf 'Get:1 http://m/a.deb nginx 1 MB\nGet:2 http://m/b.deb php 1 MB\n' >"$TMP/apt.log"
-out=$( { WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
+out=$( { PKG_MGR=apt
+         WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
          WS_LIVE_KIND=pkgs WS_LIVE_TOTAL=2 WS_LIVE_PKGS=(nginx php) WS_LIVE_DL_TOTAL=4
          WS_LIVE_TAIL_FILE=$TMP/apt.log WS_LIVE_LABEL='安装 2 个包'
          _ws_live_render 12 0; } 2>&1 )
-has "$out" '[4/4'     'pkgs 外层：阶段序号'
-has "$out" '87%'      'pkgs 外层：60% 下载 + 40% 安装折算为 87%'
-has "$out" '1/2 个包' 'pkgs 外层：已装包数'
-has "$out" '下载 2/4' 'pkgs 外层：真实下载包数'
-has "$out" '12s'      'pkgs 外层：耗时'
+has "$out" '[4/4'          'pkgs 外层：阶段序号'
+has "$out" '82%'           'pkgs 外层：下载 2/4 折算为 82%'
+has "$out" '正在下载 2/4'  'pkgs 外层：明确说明正在下载'
+has "$out" '12s'           'pkgs 外层：耗时'
 
-# dnf/yum 没有 Get: 计数：用日志末行说明下载/安装进行到哪个包
-printf 'Downloading Packages:\n(1/2): mysql-community-server-8.4.13 aarch64 120 MB\n' >"$TMP/dnf.log"
+# dnf 下载计数：(3/7): pkg 是真实下载进度，必须在心跳里说明「正在下载」
+printf 'Downloading Packages:\n(2/7): mysql-community-server-8.4.13 aarch64 120 MB\n' >"$TMP/dnf.log"
 out=$( { WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
          WS_LIVE_KIND=pkgs WS_LIVE_TOTAL=2 WS_LIVE_PKGS=(mysql-community-server)
          WS_LIVE_DL_TOTAL=0 WS_LIVE_TAIL_FILE=$TMP/dnf.log WS_LIVE_LABEL='安装 2 个包'
          _ws_live_render 20 0; } 2>&1 )
-has "$out" '最后输出：' 'pkgs(dnf)：无下载计数时显示日志末行'
-has "$out" 'mysql-community-server' 'pkgs(dnf)：末行指出正在处理的包'
+has "$out" '正在下载 2/7'           'pkgs(dnf)：用 (n/m) 显示真实下载进度'
+has "$out" 'mysql-community-server' 'pkgs(dnf)：指出当前包名'
+hasnt "$out" '最后输出：'           'pkgs(dnf)：识别出阶段后不再贴原始末行'
+
+# dnf 事务阶段：Installing 行数 / 事务总数
+printf 'Running transaction\n  Installing : mysql-community-server-8.4.13  3/7\n  Installing : php-fpm-8.4.1  4/7\n' >"$TMP/dnf-tx.log"
+out=$( { WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
+         WS_LIVE_KIND=pkgs WS_LIVE_TOTAL=7 WS_LIVE_PKGS=(mysql-community-server)
+         WS_LIVE_DL_TOTAL=7 WS_LIVE_TAIL_FILE=$TMP/dnf-tx.log WS_LIVE_LABEL='安装 7 个包'
+         _ws_live_render 30 0; } 2>&1 )
+has "$out" '正在安装 2/7' 'pkgs(dnf)：事务阶段说明正在安装'
+has "$out" 'php-fpm'      'pkgs(dnf)：安装阶段指出当前包名'
+
+# dnf 清理阶段也要说清楚
+printf 'Running transaction\n  Cleanup    : old-pkg-1.0  1/3\n' >"$TMP/dnf-clean.log"
+out=$( { WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
+         WS_LIVE_KIND=pkgs WS_LIVE_TOTAL=3 WS_LIVE_PKGS=(nginx) WS_LIVE_DL_TOTAL=3
+         WS_LIVE_TAIL_FILE=$TMP/dnf-clean.log WS_LIVE_LABEL='安装 3 个包'
+         _ws_live_render 40 0; } 2>&1 )
+has "$out" '正在清理' 'pkgs(dnf)：清理阶段说明正在清理'
+
+# apt 解包/配置阶段：Unpacking / Setting up
+printf 'Get:1 http://m/a.deb nginx 1 MB\nUnpacking nginx (1.24)\nSetting up nginx (1.24)\n' >"$TMP/apt-inst.log"
+out=$( { PKG_MGR=apt
+         WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
+         WS_LIVE_KIND=pkgs WS_LIVE_TOTAL=2 WS_LIVE_PKGS=(nginx php) WS_LIVE_DL_TOTAL=0
+         WS_LIVE_TAIL_FILE=$TMP/apt-inst.log WS_LIVE_LABEL='安装 2 个包'
+         _ws_live_render 15 0; } 2>&1 )
+has "$out" '正在配置' 'pkgs(apt)：Setting up 阶段说明正在配置'
+
+# 完全无法识别时保留「最后输出」，至少能看出命令在动
+printf 'some opaque output line\n' >"$TMP/opaque.log"
+out=$( { WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
+         WS_LIVE_KIND=pkgs WS_LIVE_TOTAL=2 WS_LIVE_PKGS=(nginx php)
+         WS_LIVE_TAIL_FILE=$TMP/opaque.log WS_LIVE_LABEL='安装 2 个包'
+         _ws_live_render 5 0; } 2>&1 )
+has "$out" '最后输出：some opaque output line' 'pkgs：无阶段信息时退回日志末行'
+
 
 # 编译进度：src 下 4 个 .c，objs 下 2 个 .o → 67%，外层 91%
 mkdir -p "$TMP/build/src" "$TMP/build/objs"
@@ -389,11 +459,12 @@ mkdir -p "$TMP/build/src" "$TMP/build/objs"
 : >"$TMP/build/src/c.c"; : >"$TMP/build/src/d.c"
 : >"$TMP/build/objs/a.o"; : >"$TMP/build/objs/b.o"
 printf 'CC src/a.c\n' >"$TMP/build/make.log"
-out=$( { WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
+out=$( { COLUMNS=100; WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
          WS_LIVE_KIND=make WS_LIVE_MAKE_SRC=$TMP/build/src WS_LIVE_MAKE_OBJ=$TMP/build/objs
-         WS_LIVE_TAIL_FILE=$TMP/build/make.log WS_LIVE_LABEL='Nginx make'
+         WS_LIVE_TAIL_FILE=$TMP/build/make.log WS_LIVE_LABEL='Nginx'
          _ws_live_render 60 0; } 2>&1 )
 has "$out" '91%'                    'make 外层：按 .o/.c 比例推进到 91%'
+has "$out" '正在编译 Nginx'         'make：说明正在编译'
 has "$out" '2/4 个目标'             'make：编译目标进度'
 has "$out" '最后输出：CC src/a.c'   'make：显示最后一行编译输出'
 

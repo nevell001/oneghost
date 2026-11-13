@@ -100,9 +100,29 @@ make_tarball make
 : >"$WS_LOG"
 out=$( (nginx_compile 1.28.3) 2>&1 ); rc=$?
 (( rc != 0 )) && ok '中止（非 0 退出）' || bad "应中止，实际退出码 $rc"
-has '标明编译/安装失败' 'Nginx 编译/安装失败（退出码' "$out"
+has '标明编译失败' 'Nginx 编译失败（退出码' "$out"
 has '回显 make 真实报错' 'no input files' "$out"
 has '仍给出常见原因' 'build-essential' "$out"
+
+echo '== 2b) make install 独立成段：编译成功、安装失败时精确报错 =='
+make_tarball make
+# 让 make 只在 install 目标失败：验证 make 与 make install 是两段独立心跳
+printf '%s\n' '#!/bin/sh' \
+    'for a in "$@"; do' \
+    '  if [ "$a" = install ]; then echo "install failed" >&2; exit 1; fi' \
+    'done' \
+    'echo "build ok"' \
+    'exit 0' > "$STUB_BIN/make"
+chmod +x "$STUB_BIN/make"
+: >"$WS_LOG"
+out=$( (nginx_compile 1.28.3) 2>&1 ); rc=$?
+(( rc != 0 )) && ok '安装失败时中止' || bad "安装失败应中止，实际退出码 $rc"
+has '标明安装失败（不是编译失败）' 'Nginx 安装失败' "$out"
+has '回显 make install 真实报错' 'install failed' "$out"
+case $(declare -f nginx_compile) in
+    *nginx_run_install*) ok '编译与复制安装分开执行' ;;
+    *) bad 'nginx_compile 未调用独立的安装步骤' ;;
+esac
 
 echo '== 3) configure 丢失可执行位：用 sh 显式执行仍可运行 =='
 mkdir -p "$TMP/noexec/nginx-1.28.3"

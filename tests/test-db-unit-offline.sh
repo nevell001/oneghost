@@ -392,24 +392,25 @@ esac
 
 # apt 下载进度：Get: 行数 / 待下包数，和解包安装数一起折算
 printf 'Get:1 http://m/a.deb nginx 1 MB\nGet:2 http://m/b.deb php 1 MB\n' >"$TMP/apt.log"
-out=$( { WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
+out=$( { PKG_MGR=apt
+         WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
          WS_LIVE_KIND=pkgs WS_LIVE_TOTAL=2 WS_LIVE_PKGS=(nginx php) WS_LIVE_DL_TOTAL=4
          WS_LIVE_TAIL_FILE=$TMP/apt.log WS_LIVE_LABEL='安装 2 个包'
          _ws_live_render 12 0; } 2>&1 )
 case $out in
-    *'[4/4'*'87%'*'1/2 个包'*'下载 2/4'*'12s'*) ok '装包进度含真实下载包数' ;;
+    *'[4/4'*'82%'*'正在下载 2/4'*'12s'*) ok '装包进度说明正在下载并推进' ;;
     *) bad "装包进度不符：$out" ;;
 esac
 
-# dnf/yum 没有 Get: 计数：用日志末行说明下载/安装进行到哪个包
+# dnf/yum 用 (n/m) 下载计数说明正在下载哪个包
 printf 'Downloading Packages:\n(1/2): mysql-community-server-8.4.13 aarch64 120 MB\n' >"$TMP/dnf.log"
 out=$( { WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
          WS_LIVE_KIND=pkgs WS_LIVE_TOTAL=2 WS_LIVE_PKGS=(mysql-community-server)
          WS_LIVE_DL_TOTAL=0 WS_LIVE_TAIL_FILE=$TMP/dnf.log WS_LIVE_LABEL='安装 2 个包'
          _ws_live_render 20 0; } 2>&1 )
 case $out in
-    *'最后输出：'*'mysql-community-server'*) ok 'dnf 装包进度显示日志末行' ;;
-    *) bad "dnf 装包进度未显示末行：$out" ;;
+    *'正在下载 1/2'*'mysql-community-server'*) ok 'dnf 装包进度说明正在下载' ;;
+    *) bad "dnf 装包进度不符：$out" ;;
 esac
 
 # 编译进度：src 下 4 个 .c，objs 下 2 个 .o → 67%，外层 91%
@@ -418,12 +419,12 @@ mkdir -p "$TMP/build/src" "$TMP/build/objs"
 : >"$TMP/build/src/c.c"; : >"$TMP/build/src/d.c"
 : >"$TMP/build/objs/a.o"; : >"$TMP/build/objs/b.o"
 printf 'CC src/a.c\n' >"$TMP/build/make.log"
-out=$( { WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
+out=$( { COLUMNS=100; WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
          WS_LIVE_KIND=make WS_LIVE_MAKE_SRC=$TMP/build/src WS_LIVE_MAKE_OBJ=$TMP/build/objs
-         WS_LIVE_TAIL_FILE=$TMP/build/make.log WS_LIVE_LABEL='Nginx make'
+         WS_LIVE_TAIL_FILE=$TMP/build/make.log WS_LIVE_LABEL='Nginx'
          _ws_live_render 60 0; } 2>&1 )
 case $out in
-    *'[4/4'*'91%'*'2/4 个目标'*'最后输出：CC src/a.c'*) ok '编译进度按 .o / .c 推进' ;;
+    *'[4/4'*'91%'*'正在编译 Nginx'*'2/4 个目标'*'最后输出：CC src/a.c'*) ok '编译进度按 .o / .c 推进' ;;
     *) bad "编译进度不符：$out" ;;
 esac
 
