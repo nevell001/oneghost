@@ -1239,6 +1239,7 @@ do_install() {
     total=$((total + comp_count))
     [[ -n $(opt domain) ]] && total=$((total + 1))
     flag https && total=$((total + 1))
+    warn_non_utf8_locale
     progress_init "$total"
 
     progress_step '准备依赖与软件源（镜像 / 基础工具）'

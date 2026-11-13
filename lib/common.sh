@@ -103,6 +103,16 @@ log_error() { log_raw ERROR "$@"; }
 log_step()  { log_raw STEP  "$@"; }
 log_debug() { [[ ${LOG_LEVEL:-INFO} == DEBUG ]] && log_raw DEBUG "$@"; return 0; }
 
+# 生成的注释是 UTF-8：非 UTF-8 locale 下 vim 会按 latin1 打开并显示乱码。
+# 只提示、不改系统 locale，避免影响机器上其他服务。
+warn_non_utf8_locale() {
+    local loc=${LC_ALL:-${LC_CTYPE:-${LANG:-}}}
+    case $loc in
+        *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) return 0 ;;
+    esac
+    log_warn "当前 locale 不是 UTF-8（${loc:-LANG 未设置}）：用 vim 编辑生成的中文注释会乱码；请用 LANG=C.UTF-8 vim <文件> 打开，或先 export LANG=C.UTF-8"
+}
+
 die() {
     log_error "$*"
     die_finish

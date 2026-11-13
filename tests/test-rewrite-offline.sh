@@ -76,7 +76,19 @@ has 'ThinkPHP 模板：rewrite 到 index.php?s=' 'rewrite ^(.*)$ /index.php?s=$1
     "$WS_TPL_DIR/rewrite-thinkphp.conf.tpl"
 for t in wordpress thinkphp laravel; do
     has "$t 模板带托管标记" 'Managed by webstack.sh' "$WS_TPL_DIR/rewrite-${t}.conf.tpl"
+    has "$t 模板带 ASCII 编码提示" 'LANG=C.UTF-8 vim' "$WS_TPL_DIR/rewrite-${t}.conf.tpl"
 done
+has '自定义模板带 ASCII 编码提示' 'LANG=C.UTF-8 vim' "$WS_TPL_DIR/rewrite-custom.conf.tpl"
+
+echo '== 2b) 非 UTF-8 locale 提示 =='
+out=$(LC_ALL=C LANG=C warn_non_utf8_locale 2>&1)
+[[ $out == *'LANG=C.UTF-8 vim'* ]] && ok 'C locale 会提示 vim 打开方式' || bad "未提示：$out"
+out=$(LC_ALL=C.UTF-8 LANG=C.UTF-8 warn_non_utf8_locale 2>&1)
+[[ -z $out ]] && ok 'UTF-8 locale 不提示' || bad "不应提示：$out"
+out=$(LC_ALL= LANG=C.UTF-8 warn_non_utf8_locale 2>&1)
+[[ -z $out ]] && ok 'LC_ALL 为空时回退到 UTF-8 LANG' || bad "不应提示：$out"
+grep -q 'warn_non_utf8_locale' "$ROOT/webstack.sh" \
+    && ok '安装流程调用 locale 提示' || bad '安装流程未调用 locale 提示'
 
 echo '== 3) 片段生成 =='
 out=$(vhost_rewrite_setup example.com thinkphp)
@@ -85,6 +97,7 @@ eq "$out" "include $target;" '返回可直接写入 location / 的 include'
 [[ -f $target ]] && ok '片段已落盘' || bad "片段未生成：$target"
 grep -qF 'rewrite ^(.*)$ /index.php?s=$1 last;' "$target" \
     && ok '片段内容为 ThinkPHP 规则' || bad '片段内容不是 ThinkPHP 规则'
+has '生成的预设片段带 ASCII 编码提示' 'LANG=C.UTF-8 vim' "$target"
 out=$(vhost_rewrite_setup other.com none)
 eq "$out" 'try_files $uri $uri/ =404;' 'none 返回只认真实文件的 try_files'
 [[ -e $NGINX_SNIPPET_DIR/rewrite-other.com.conf ]] \
@@ -104,6 +117,7 @@ ACTIVE=$(grep -vE '^[[:space:]]*(#|$)' "$custom" 2>/dev/null | head -n1)
 [[ -z $ACTIVE ]] && ok '文件里只有说明与注释' || bad "存在生效规则：$ACTIVE"
 has '说明 server 级执行顺序' '先于 location 匹配执行' "$custom"
 has '提醒不要重写 ACME 验证路径' 'acme-challenge' "$custom"
+has '生成的自定义文件带 ASCII 编码提示' 'LANG=C.UTF-8 vim' "$custom"
 printf 'rewrite ^/old/(.*)$ /new/$1 permanent;\n' >>"$custom"
 vhost_rewrite_custom_setup example.com >/dev/null 2>&1
 grep -qxF 'rewrite ^/old/(.*)$ /new/$1 permanent;' "$custom" \
