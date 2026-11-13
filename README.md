@@ -342,7 +342,7 @@ tests/                      离线测试（不需要 root、不联网），由 t
   test-upgrade-offline.sh   升级计划：同分支补丁 / 范围过滤 / 分发参数 / dry-run（25 项断言）
   test-safety-guards-offline.sh  入口 / 危险路径护栏：缺值死循环 / --root / 卸载逃逸 / local.conf / status 只读（84 项断言）
   test-rewrite-offline.sh   伪静态：档位归一化 / 片段生成 / HTTPS 重建复用与缺失回退 / 老站点兼容 / CLI 与向导接线（45 项断言）
-  test-acme-vendor-offline.sh  acme.sh 供应链：vendor 哈希 / 下载优先级 / 哈希不符中止 / tag 路径 / --outdated（48 项断言）
+  test-acme-vendor-offline.sh  acme.sh 供应链：vendor 哈希 / 下载优先级 / 哈希不符中止并清缓存 / tag 路径 / --outdated（50 项断言）
   test-deps-offline.sh、test-db-repo-offline.sh、test-db-unit-offline.sh …（其余 15 个既有脚本）
 templates/                  18 个配置模板：nginx 主配置、systemd unit、日志轮转、HTTP/HTTPS vhost、
                             SSL 参数、ACME 片段、FPM pool、PHP ini、DB 调优、续期 service、profile.d、
@@ -541,7 +541,7 @@ sudo systemctl daemon-reload
 
 | 级别 | 项 |
 |---|---|
-| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-13 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通 **48 个文件全量 `bash -n`、25 个离线测试脚本、1464 项断言全部通过**（`bash tools/selfcheck.sh` 约 18s），并走通 `--version` / `--list-versions` / `--help` / `config show|check|get` / `--set` / `--dry-run --preset java` / `uninstall --with runtime --dry-run`。**但完整安装流程（编译 Nginx / 装包 / 签发证书 / 真实下载运行时）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
+| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-13 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通 **48 个文件全量 `bash -n`、25 个离线测试脚本、1466 项断言全部通过**（`bash tools/selfcheck.sh` 约 19s），并走通 `--version` / `--list-versions` / `--help` / `config show|check|get` / `--set` / `--dry-run --preset java` / `uninstall --with runtime --dry-run`。**但完整安装流程（编译 Nginx / 装包 / 签发证书 / 真实下载运行时）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
 | **Mid** | `upgrade` 默认只做同分支补丁，跨 minor / 大版本（PHP 8.4→8.5、MariaDB 12.3→13.0、Maven 3.9→3.10 等）需显式改配置后 `install`；数据库 / Redis 包升级会短暂重启服务，升级前请备份。
 | **Mid** | Node.js / JDK / Maven 仅适配 Linux x64 / aarch64（Node arm64、JDK aarch64、Maven x64 占位）；无 musl / Alpine、armv7 / 32 位适配，不支持的架构会明确报错。运行时下载走 `config/runtimes.conf` 的候选，不参与 `--mirror` 的系统源改写。 |
 | **Mid** | JDK 的 SHA256 校验默认关闭（每次安装多一次 Adoptium assets API 请求）；设 `JDK_VERIFY_CHECKSUM=yes` 后可校验。内网镜像只提供安装包、不提供 SHASUMS/.sha512 时，需要把 `RUNTIME_VERIFY_STRICT` 设为 `no`，否则会按失败中止。 |

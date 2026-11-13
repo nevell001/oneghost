@@ -122,6 +122,7 @@ ACME_TARBALL_SHA256=$WRONG
 eq '哈希不符退出码为 1' "$rc" '1'
 has '说明哈希不符并给出处理办法' "$(cat "$LOG")" 'SHA256 校验不通过'
 has '提示用 sync-acme.sh 更新固定哈希' "$(cat "$LOG")" 'tools/sync-acme.sh'
+[[ -f $SRC_CACHE_DIR/acme.sh-${WRONG:0:12}.tar.gz ]] && bad '校验失败后坏缓存仍残留' || ok '校验失败后已删除坏缓存'
 [[ -x $ACME_HOME/acme.sh ]] && bad '哈希不符时不应安装 acme.sh' || ok '哈希不符时没有安装 acme.sh'
 
 echo '== 5) 哈希一致 → 正常解包安装 =='
@@ -157,6 +158,7 @@ SINGLE_HASH=1111111111111111111111111111111111111111111111111111111111111111
 SDIR=$SRC_CACHE_DIR/acme.sh-single-${SINGLE_HASH:0:12}
 mkdir -p "$SDIR"
 cp -f "$TMP/fake/acme.sh-9.9.9/acme.sh" "$SDIR/acme.sh"
+real_single=$(sha256_of "$SDIR/acme.sh")
 ACME_TARBALL_SHA256=$WRONG
 ACME_SINGLE_SHA256=$SINGLE_HASH
 mirror_download() { return 1; }
@@ -165,11 +167,12 @@ _https_try_urls() { [[ $1 == *acme.sh-single* ]]; }
 ( https_install_acme '' >/dev/null 2>&1 ); rc=$?
 eq '单文件哈希不符也中止' "$rc" '1'
 has '单文件哈希不符有明确提示' "$(cat "$LOG")" 'acme.sh 单文件 SHA256 校验不通过'
+[[ -f $SDIR/acme.sh ]] && bad '单文件校验失败后坏缓存仍残留' || ok '单文件校验失败后已删除坏缓存'
 
-# 改成真实哈希后，缓存目录也要按新哈希命名，才应当安装成功
-real_single=$(sha256_of "$SDIR/acme.sh")
-mv -- "$SDIR" "$SRC_CACHE_DIR/acme.sh-single-${real_single:0:12}"
+# 校验失败会删掉坏副本；重新放回正确文件并按真实哈希命名，才应当安装成功
 SDIR=$SRC_CACHE_DIR/acme.sh-single-${real_single:0:12}
+mkdir -p "$SDIR"
+cp -f "$TMP/fake/acme.sh-9.9.9/acme.sh" "$SDIR/acme.sh"
 ACME_SINGLE_SHA256=$real_single
 : >"$LOG"
 ( https_install_acme '' >/dev/null 2>&1 ); rc=$?

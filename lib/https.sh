@@ -26,7 +26,14 @@ _https_verify_sha256() {
         log_info "${label} SHA256 校验通过"
         return 0
     fi
-    die "${label} SHA256 校验不通过（期望 $expected，实际 ${actual:-读取失败}）：$file 可能来自旧版本或已被篡改；删除该文件后重跑，或运行 tools/sync-acme.sh 更新固定版本"
+    # 缓存按预期哈希命名，下载前又优先复用；不删掉坏包会让每次重跑都读到同一份内容。
+    if [[ -n $actual ]]; then
+        if rm -f -- "$file" 2>/dev/null; then
+            die "${label} SHA256 校验不通过（期望 $expected，实际 $actual）：$file 可能来自旧版本或已被篡改，已删除缓存；重跑会重新下载，或运行 tools/sync-acme.sh 更新固定版本"
+        fi
+        die "${label} SHA256 校验不通过（期望 $expected，实际 $actual）：$file 可能来自旧版本或已被篡改；删除缓存失败，请手工删除该文件后重跑"
+    fi
+    die "${label} 无法计算 SHA256（sha256sum 不可用或文件不可读）：$file"
 }
 
 # 备用下载源：官方候选全失败后，再逐个试 mirrors.conf 里的备用地址。
