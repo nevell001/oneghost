@@ -1,0 +1,233 @@
+#!/usr/bin/env bash
+# 离线回归：acme.sh 供应链固定版本
+#
+# 锁死五件事：
+#   1) vendor/ 里的 tarball / 单文件与 config/mirrors.conf、acme.sh.version 哈希一致；
+#   2) 下载优先级：镜像开启时 Gitee 固定副本在前、官方同 tag 兜底；关闭时只走官方；
+#   3) 哈希不符时 https_install_acme 中止，不安装；
+#   4) 不再出现 refs/heads/master（版本必须固定到 tag）；
+#   5) tools/sync-acme.sh --check 在离线环境可直接校验一致性。
+#
+# 用法：bash tests/test-acme-vendor-offline.sh
+
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck disable=SC1091
+. "$ROOT/lib/common.sh"
+# shellcheck disable=SC1091
+. "$ROOT/config/mirrors.conf"
+# shellcheck disable=SC1091
+. "$ROOT/lib/https.sh"
+# shellcheck disable=SC1091
+. "$ROOT/lib/mirror.sh"
+
+PASS=0
+FAIL=0
+ok()  { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1"; }
+eq()  { if [[ $2 == "$3" ]]; then ok "$1"; else bad "$1（期望 '$3'，实际 '$2'）"; fi; }
+has() { if grep -qF -- "$3" <<<"$2"; then ok "$1"; else bad "$1（未找到：$3）"; fi; }
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-acme-vendor.XXXXXX")
+trap 'rm -rf -- "$TMP"' EXIT
+
+LOG=$TMP/log; : >"$LOG"
+WS_LOG=$TMP/ws.log; : >"$WS_LOG"
+SRC_CACHE_DIR=$TMP/src
+ACME_HOME=$TMP/acmehome
+mkdir -p "$SRC_CACHE_DIR" "$ACME_HOME"
+
+log_info()  { printf 'info:%s\n' "$*" >>"$LOG"; }
+log_warn()  { printf 'warn:%s\n' "$*" >>"$LOG"; }
+log_error() { printf 'error:%s\n' "$*" >>"$LOG"; }
+log_step()  { printf 'step:%s\n' "$*" >>"$LOG"; }
+log_debug() { :; }
+die()       { printf 'die:%s\n' "$*" >>"$LOG"; exit 1; }
+run()       { "$@"; }
+
+sha256_of() { sha256sum -- "$1" | awk '{print $1}'; }
+
+echo '== 1) vendor/ 与配置、元数据三方一致 =='
+VENDOR=$ROOT/vendor
+VERSION_FILE=$VENDOR/acme.sh.version
+if [[ -f $VERSION_FILE ]]; then ok '存在 vendor/acme.sh.version'; else bad '缺少 vendor/acme.sh.version'; fi
+# shellcheck disable=SC1091
+. "$VERSION_FILE"
+
+TARBALL=$VENDOR/${ACME_VENDOR_TARBALL:-missing.tar.gz}
+SINGLE=$VENDOR/acme.sh
+eq '元数据 tag 与配置一致' "${ACME_VENDOR_TAG:-}" "${ACME_TARBALL_URL##*/tags/}"
+[[ -f $TARBALL ]] && ok '固定归档存在' || bad '固定归档不存在'
+[[ -f $SINGLE ]] && ok '单文件副本存在' || bad '单文件副本不存在'
+
+if [[ -f $TARBALL ]]; then
+    actual=$(sha256_of "$TARBALL")
+    eq '归档哈希 = config' "$actual" "$ACME_TARBALL_SHA256"
+    eq '归档哈希 = vendor 元数据' "$actual" "${ACME_VENDOR_TARBALL_SHA256:-}"
+    has '归档 .sha256 文件与内容一致' "$(cat "${TARBALL}.sha256" 2>/dev/null)" "$actual"
+    if tar tzf "$TARBALL" >/dev/null 2>&1; then ok '归档可正常解包'; else bad '归档损坏'; fi
+    if (( $(tar tzf "$TARBALL" 2>/dev/null | grep -cE '^[^/]+/acme\.sh$') > 0 )); then
+        ok '归档内含顶层 acme.sh'
+    else
+        bad '归档缺少顶层 acme.sh'
+    fi
+fi
+
+if [[ -f $SINGLE ]]; then
+    actual=$(sha256_of "$SINGLE")
+    eq '单文件哈希 = config' "$actual" "$ACME_SINGLE_SHA256"
+    eq '单文件哈希 = vendor 元数据' "$actual" "${ACME_VENDOR_SINGLE_SHA256:-}"
+    has '单文件 .sha256 文件与内容一致' "$(cat "${SINGLE}.sha256" 2>/dev/null)" "$actual"
+    has '单文件 VER= 与元数据一致' "$(grep -m1 '^VER=' "$SINGLE" 2>/dev/null)" "VER=${ACME_VENDOR_VERSION:-}"
+fi
+
+echo '== 2) URL 全部固定到 tag，不再跟随 master =='
+has 'Gitee tarball 指向 vendor 固定副本' "$MIRROR_ACME_URLS" "/vendor/acme.sh-${ACME_VENDOR_TAG}.tar.gz"
+has 'Gitee 单文件指向 vendor/acme.sh' "$MIRROR_ACME_SINGLE_URLS" '/vendor/acme.sh'
+has '官方归档使用 tags 路径' "$ACME_TARBALL_URL" "/tags/${ACME_VENDOR_TAG}"
+has '官方单文件指向同 tag' "$MIRROR_ACME_SINGLE_OFFICIAL" "/${ACME_VENDOR_TAG}/acme.sh"
+all_urls=$(printf '%s\n' "$MIRROR_ACME_URLS" "$ACME_TARBALL_URL" "$MIRROR_ACME_SINGLE_URLS" "$MIRROR_ACME_SINGLE_OFFICIAL")
+if grep -qE 'refs/heads|/heads/|/master\.tar\.gz' <<<"$all_urls"; then
+    bad '仍存在 master/heads 下载地址'
+else
+    ok '没有 master/heads 下载地址'
+fi
+
+echo '== 3) 下载优先级：镜像在前、官方兜底 =='
+MIRROR_PROFILE=cn
+mirror_load_table
+cand=$(mirror_candidates acme)
+eq '镜像开启：tarball 首选 Gitee 固定副本' "${cand%%$'\n'*}" "$MIRROR_ACME_URLS"
+eq '镜像开启：tarball 官方兜底' "${cand##*$'\n'}" "$ACME_TARBALL_URL"
+cand=$(mirror_candidates acme_single)
+eq '镜像开启：单文件首选 Gitee 固定副本' "${cand%%$'\n'*}" "$MIRROR_ACME_SINGLE_URLS"
+eq '镜像开启：单文件官方兜底' "${cand##*$'\n'}" "$MIRROR_ACME_SINGLE_OFFICIAL"
+
+MIRROR_PROFILE=off
+mirror_load_table
+eq '镜像关闭：tarball 只走官方' "$(mirror_candidates acme)" "$ACME_TARBALL_URL"
+eq '镜像关闭：单文件只走官方' "$(mirror_candidates acme_single)" "$MIRROR_ACME_SINGLE_OFFICIAL"
+
+echo '== 4) 缓存哈希不符 → 中止安装 =='
+# 造一个结构合法但内容与固定哈希不符的 tarball，放到按预期哈希命名的缓存位置
+mkdir -p "$TMP/fake/acme.sh-9.9.9"
+printf '#!/bin/sh\nexit 0\n' > "$TMP/fake/acme.sh-9.9.9/acme.sh"
+tar czf "$TMP/fake.tar.gz" -C "$TMP/fake" acme.sh-9.9.9
+WRONG=0000000000000000000000000000000000000000000000000000000000000000
+cp -f "$TMP/fake.tar.gz" "$SRC_CACHE_DIR/acme.sh-${WRONG:0:12}.tar.gz"
+ACME_TARBALL_SHA256=$WRONG
+: >"$LOG"
+( https_install_acme '' >/dev/null 2>&1 ); rc=$?
+eq '哈希不符退出码为 1' "$rc" '1'
+has '说明哈希不符并给出处理办法' "$(cat "$LOG")" 'SHA256 校验不通过'
+has '提示用 sync-acme.sh 更新固定哈希' "$(cat "$LOG")" 'tools/sync-acme.sh'
+[[ -x $ACME_HOME/acme.sh ]] && bad '哈希不符时不应安装 acme.sh' || ok '哈希不符时没有安装 acme.sh'
+
+echo '== 5) 哈希一致 → 正常解包安装 =='
+rm -rf "$SRC_CACHE_DIR"; mkdir -p "$SRC_CACHE_DIR" "$ACME_HOME"
+cat > "$TMP/fake/acme.sh-9.9.9/acme.sh" <<'FAKE'
+#!/bin/sh
+home=''; prev=''
+for a in "$@"; do
+  [ "$prev" = '--home' ] && home=$a
+  prev=$a
+done
+if [ -n "$home" ]; then
+  mkdir -p "$home"
+  printf '#!/bin/sh\nexit 0\n' > "$home/acme.sh"
+  chmod +x "$home/acme.sh"
+fi
+exit 0
+FAKE
+chmod +x "$TMP/fake/acme.sh-9.9.9/acme.sh"
+tar czf "$TMP/fake-ok.tar.gz" -C "$TMP/fake" acme.sh-9.9.9
+GOOD=$(sha256_of "$TMP/fake-ok.tar.gz")
+cp -f "$TMP/fake-ok.tar.gz" "$SRC_CACHE_DIR/acme.sh-${GOOD:0:12}.tar.gz"
+ACME_TARBALL_SHA256=$GOOD
+: >"$LOG"
+( https_install_acme '' >/dev/null 2>&1 ); rc=$?
+eq '哈希一致时安装成功' "$rc" '0'
+has '记录了校验通过' "$(cat "$LOG")" 'SHA256 校验通过'
+[[ -x $ACME_HOME/acme.sh ]] && ok '安装后 acme.sh 可执行' || bad '安装后未找到 acme.sh'
+
+echo '== 6) 单文件兜底同样校验哈希 =='
+rm -rf "$SRC_CACHE_DIR" "$ACME_HOME"; mkdir -p "$SRC_CACHE_DIR" "$ACME_HOME"
+SINGLE_HASH=1111111111111111111111111111111111111111111111111111111111111111
+SDIR=$SRC_CACHE_DIR/acme.sh-single-${SINGLE_HASH:0:12}
+mkdir -p "$SDIR"
+cp -f "$TMP/fake/acme.sh-9.9.9/acme.sh" "$SDIR/acme.sh"
+ACME_TARBALL_SHA256=$WRONG
+ACME_SINGLE_SHA256=$SINGLE_HASH
+mirror_download() { return 1; }
+_https_try_urls() { [[ $1 == *acme.sh-single* ]]; }
+: >"$LOG"
+( https_install_acme '' >/dev/null 2>&1 ); rc=$?
+eq '单文件哈希不符也中止' "$rc" '1'
+has '单文件哈希不符有明确提示' "$(cat "$LOG")" 'acme.sh 单文件 SHA256 校验不通过'
+
+# 改成真实哈希后，缓存目录也要按新哈希命名，才应当安装成功
+real_single=$(sha256_of "$SDIR/acme.sh")
+mv -- "$SDIR" "$SRC_CACHE_DIR/acme.sh-single-${real_single:0:12}"
+SDIR=$SRC_CACHE_DIR/acme.sh-single-${real_single:0:12}
+ACME_SINGLE_SHA256=$real_single
+: >"$LOG"
+( https_install_acme '' >/dev/null 2>&1 ); rc=$?
+eq '单文件哈希一致时安装成功' "$rc" '0'
+[[ -x $ACME_HOME/acme.sh ]] && ok '单文件安装后 acme.sh 可执行' || bad '单文件安装后未找到 acme.sh'
+
+echo '== 7) 同步工具离线自检 =='
+if bash "$ROOT/tools/sync-acme.sh" --check >"$TMP/check.out" 2>&1; then
+    ok 'tools/sync-acme.sh --check 通过'
+else
+    bad "tools/sync-acme.sh --check 失败：$(tr '\n' ' ' <"$TMP/check.out")"
+fi
+if bash "$ROOT/tools/sync-acme.sh" --help >/dev/null 2>&1; then ok '--help 可用'; else bad '--help 不可用'; fi
+
+echo '== 8) vendor 归档必须能进仓库 =='
+if command -v git >/dev/null 2>&1 && git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+    if git -C "$ROOT" check-ignore -q "vendor/$(basename "$TARBALL")"; then
+        bad 'vendor 归档被 .gitignore 忽略'
+    else
+        ok 'vendor 归档未被 .gitignore 忽略'
+    fi
+else
+    ok '非 git 环境，跳过 .gitignore 检查'
+fi
+
+echo '== 9) --outdated：0=已最新 / 1=有新版 / 2=查询失败 =='
+STUB=$TMP/bin; mkdir -p "$STUB"
+cat > "$STUB/curl" <<'CURL'
+#!/bin/sh
+printf '%s\n' "${FAKE_TAGS_JSON:-}"
+exit "${FAKE_CURL_RC:-0}"
+CURL
+printf '#!/bin/sh\nexit 1\n' > "$STUB/git"
+chmod +x "$STUB/curl" "$STUB/git"
+run_outdated() {
+    FAKE_TAGS_JSON=$1 FAKE_CURL_RC=${2:-0} \
+        PATH="$STUB:$PATH" bash "$ROOT/tools/sync-acme.sh" --outdated 2>&1
+}
+
+out=$(run_outdated '[{"name":"v3.1.6"},{"name":"v3.1.7"}]'); rc=$?
+eq '有新版返回 1' "$rc" '1'
+has '提示新版本 tag' "$out" 'v3.1.7'
+has '给出升级命令' "$out" 'sync-acme.sh --tag v3.1.7'
+
+out=$(run_outdated '[{"name":"v3.1.6"},{"name":"v3.1.5"}]'); rc=$?
+eq '已最新返回 0' "$rc" '0'
+has '明确输出已最新' "$out" '已是最新'
+
+out=$(run_outdated '[{"name":"v3.1.0"}]'); rc=$?
+eq '本地版本更高时不报 outdated' "$rc" '0'
+has '说明本地高于上游' "$out" '高于上游最新 tag'
+
+out=$(run_outdated '' 22); rc=$?
+eq '查询失败返回 2' "$rc" '2'
+has '查询失败给出原因' "$out" '无法获取 GitHub 最新 tag'
+
+PATH="$STUB:$PATH" bash "$ROOT/tools/sync-acme.sh" --outdated --tag v3.1.6 >/dev/null 2>&1
+eq '--outdated 与 --tag 互斥' "$?" '2'
+
+printf '\n合计：%d 通过 / %d 失败\n' "$PASS" "$FAIL"
+(( FAIL == 0 ))

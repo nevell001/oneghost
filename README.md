@@ -329,17 +329,20 @@ tools/
   renew-all.sh              每日续期任务（flock 防并发 + 双层失败判定）
   reset-db-password.sh      重置数据库 root 密码（等价于 webstack.sh db-passwd）
   selfcheck.sh              一键自检：bash -n + 顺序跑全部离线测试 + 汇总（--list / --fast / --stop-on-fail）
+  sync-acme.sh              同步 acme.sh 固定版本到 vendor/，并更新 mirrors.conf 的地址与 SHA256
   webstack-completion.bash  bash Tab 补全（动作 / 全局选项 / config 子命令 / --with / preset）
+vendor/                     第三方上游固定副本（acme.sh tag 归档 / 单文件 / GPL 许可证 / 元数据）
 tests/                      离线测试（不需要 root、不联网），由 tools/selfcheck.sh 统一调度
   test-progress-offline.sh  进度引擎：宽度 / CJK / 颜色降级 / 透明模式 / 既有输出契约（148 项断言）
   test-runtime-offline.sh   组件注册表 + Node/JDK/Maven 端到端假安装 / 幂等 / 国内镜像顺序 / 补丁策略 / 卸载项（195 项断言）
   test-config-cmd-offline.sh config show/check/init/get/path + JSON / shell / 来源（129 项断言）
-  test-audit-hygiene-offline.sh 静态卫生回归：解释器守卫 / 危险模式 / 文档一致 / 测试有效性（24 项规则）
+  test-audit-hygiene-offline.sh 静态卫生回归：解释器守卫 / 危险模式 / 文档一致 / 测试有效性（25 项规则）
   test-redis-offline.sh     Redis 组件：注册 / 版本与配置解析 / dry-run / 假安装 / 大版本源码模式 / 卸载归属（46 项断言）
   test-version-check-offline.sh 版本体检：JSON 解析 / 最新版 / EOL / LTS / 报告降级（15 项断言）
   test-upgrade-offline.sh   升级计划：同分支补丁 / 范围过滤 / 分发参数 / dry-run（25 项断言）
   test-safety-guards-offline.sh  入口 / 危险路径护栏：缺值死循环 / --root / 卸载逃逸 / local.conf / status 只读（84 项断言）
   test-rewrite-offline.sh   伪静态：档位归一化 / 片段生成 / HTTPS 重建复用与缺失回退 / 老站点兼容 / CLI 与向导接线（45 项断言）
+  test-acme-vendor-offline.sh  acme.sh 供应链：vendor 哈希 / 下载优先级 / 哈希不符中止 / tag 路径 / --outdated（48 项断言）
   test-deps-offline.sh、test-db-repo-offline.sh、test-db-unit-offline.sh …（其余 15 个既有脚本）
 templates/                  18 个配置模板：nginx 主配置、systemd unit、日志轮转、HTTP/HTTPS vhost、
                             SSL 参数、ACME 片段、FPM pool、PHP ini、DB 调优、续期 service、profile.d、
@@ -450,7 +453,13 @@ bash tools/selfcheck.sh --stop-on-fail
 
 ## HTTPS 与续期
 
-使用 acme.sh（下载到本地后执行，不使用 `curl | sh`，安装时 `--nocron` 禁用其自带定时任务）。下载源先走 `config/mirrors.conf` 的候选与官方 GitHub；**官方不可达时会自动再试备用 Gitee 镜像（与 `--mirror` 档位无关）**，最后退回单文件版（DNS-01 需完整 tarball）。续期统一由 `tools/renew-all.sh` 承担：**systemd timer 优先、cron 兜底**。
+使用 acme.sh（下载到本地后执行，不使用 `curl | sh`，安装时 `--nocron` 禁用其自带定时任务）。版本固定为 tag（当前 `v3.1.6`），源码归档与单文件都放在本仓库 `vendor/` 下，并由 `tools/sync-acme.sh` 同步 tag、commit 与 SHA256：
+
+1. `--mirror cn` 时优先从本仓库 Gitee 的 `vendor/` 固定副本下载；
+2. 官方 GitHub 同 tag 归档兜底；
+3. 前两者都失败时退回单文件版（仅 webroot / standalone，DNS-01 需完整 tarball）。
+
+任何来源下载后都按 `ACME_TARBALL_SHA256` / `ACME_SINGLE_SHA256` 校验，**哈希不符立即中止**，不会把未知内容以 root 执行。升级 acme.sh：`bash tools/sync-acme.sh --latest`，提交 `vendor/` 与 `config/mirrors.conf` 后推送到 Gitee。定期检查上游：`bash tools/sync-acme.sh --outdated`（0=已最新，1=有新版，2=查询失败），可配 cron / CI；升级仍需人工审阅后提交，不自动跟随上游。续期统一由 `tools/renew-all.sh` 承担：**systemd timer 优先、cron 兜底**。
 
 失败判定为两层：`acme.sh --renew` 退出码 **和** 续期后证书剩余天数是否仍低于 30 天——能抓到「返回 0 但证书没换上」的假成功。告警支持企微/钉钉/飞书/Slack webhook 与邮件，带 12 小时节流防刷屏。
 
@@ -539,7 +548,7 @@ sudo systemctl daemon-reload
 | **Mid** | MariaDB 12.3 的官方 `mariadb_repo_setup` 依赖 `dlm.mariadb.com`；国内网络解析不了它时，`--mirror cn` 会直接写国内镜像 APT 源并导入官方签名公钥，不再运行 repo_setup。deb 系按 `<ver>/<debian|ubuntu> <codename> main` 归类：Debian 用 `VERSION_CODENAME`，Ubuntu 及 Mint/Pop!_OS 等衍生版用 `UBUNTU_CODENAME`（缺失时回退 `VERSION_CODENAME`）。仍失败时可选发行版自带的 MariaDB 11.8 LTS。 |
 | **Mid** | RHEL 系（含 Anolis / OpenEuler / TencentOS 等衍生版）不再执行 `mariadb_repo_setup`：该脚本只按发行版 ID 识别 RHEL/Rocky/CentOS，衍生版会报 `Could not identify OS type`。脚本先把发行版映射成 EL 主版本（Anolis 8.x / openEuler 20.03、22.03 / TencentOS 3.x → EL8；Anolis 23 / openEuler 24.03+ / TencentOS 4.x → EL9，并保留 EL8 兜底；映射不出的版本不猜，如 Fedora 40 不会拼成 `rhel/40`），再按版本探测 repodata 后直接写 `/etc/yum.repos.d/webstack-mariadb.repo`（镜像 `<mirror>/mariadb/yum/<ver>/rhel/<el>/<arch>`，官方兜底 `dlm.mariadb.com/.../yum/rhel/<el>/<arch>`），并把签名公钥导入 `/etc/pki/rpm-gpg`；安装包名优先 `MariaDB-server`。重跑时也会修正已有的 dlm/yum.mariadb.org 源。dnf 增加了 120s 连接超时与 3 次重试，网络慢会失败重试而不是无限挂起。 |
 | **Mid** | sury / ondrej / remi / repo.mysql.com 的 URL 与包名随发行版变化；脚本逐包探测，缺包告警跳过。MySQL 9.7 仓库在部分发行版尚未提供，建议用 8.4。RHEL 系写 MySQL yum 源时会先把 2023 / 2025 两把官方公钥下载到 `/etc/pki/rpm-gpg` 并 `rpm --import`，仓库文件用 `file://` 引用：MySQL 每两年轮换签名密钥，只导入旧钥（或让 dnf 现场去取公钥）会报「公钥不可信任」整批失败。 |
-| **Mid** | acme.sh tarball 默认拉 GitHub，国内不通时开 `--mirror cn`（Gitee 镜像）或设置 `ACME_TARBALL_URL`；首次签发前确认 DNS 已指向本机、80 端口未被占用。 |
+| **Mid** | acme.sh 固定为 tag `v3.1.6`（不再跟随 master）；`--mirror cn` 优先从本仓库 Gitee 的 `vendor/` 副本下载，官方 GitHub 同 tag 兜底，下载内容按固定 SHA256 校验。升级需运行 `tools/sync-acme.sh` 并推送 Gitee；首次签发前确认 DNS 已指向本机、80 端口未被占用。 |
 | **Low** | Redis `auto` 走发行版仓库；`8`/`7` 为源码编译（独立服务 `redis-webstack`，需独占 6379、首次编译需 gcc/make，旧目录不自动清理）。两种模式都不改写发行版 `/etc/redis/redis.conf`；源码版数据目录 `/var/lib/redis-webstack` 与发行版 `/var/lib/redis` 相互独立，不做自动迁移。 |
 | **Low** | 运行时升级只替换目标版本目录与 `current` 软链，旧版本目录不自动清理（需要时手工删）；`/etc/profile.d` 环境脚本要**重新登录**（或 `source`）才生效。 |
 | **Low** | `--force` 会覆盖无托管标记的用户配置（仍先备份）；`http2 on;` 要求 Nginx ≥ 1.25.1，清单内版本均满足。 |
@@ -549,5 +558,7 @@ sudo systemctl daemon-reload
 ## 许可证
 
 [MIT](LICENSE) © 2026 nevell。可自由使用、修改、商用与再分发，只需保留版权与许可声明。
+
+`vendor/` 下是上游 acme.sh 的原样副本（GPL-3.0-only），单独保留其 `LICENSE.acme.sh` 与版权声明；它以独立进程被调用，属于 GPL 聚合，不影响本项目自身的 MIT 授权。
 
 > 本仓库建议设为**私有**。即便如此，也请勿提交真实的 webhook 地址、API 令牌、数据库密码或生产环境配置——`.gitignore` 已排除 `*.local.conf` 与常见凭据文件名，但不等于可以替代人工检查。

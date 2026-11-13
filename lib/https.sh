@@ -9,8 +9,25 @@ fi
 # 续期统一由 tools/renew-all.sh 托管（systemd timer 或 cron），
 # 不启用 acme.sh 自带 cron，避免两条定时任务重复续期。
 
-ACME_TARBALL_URL=${ACME_TARBALL_URL:-https://github.com/acmesh-official/acme.sh/archive/refs/heads/master.tar.gz}
+ACME_TARBALL_URL=${ACME_TARBALL_URL:-https://codeload.github.com/acmesh-official/acme.sh/tar.gz/refs/tags/v3.1.6}
 acme() { "$ACME_HOME/acme.sh" "$@"; }
+
+# 固定哈希校验：预期值来自 config/mirrors.conf（tools/sync-acme.sh 同步）。
+# 任何来源下载后都必须过这一关，避免把未知内容以 root 执行。
+_https_verify_sha256() {
+    local file=$1 expected=${2:-} label=$3 actual
+    expected=${expected,,}
+    if [[ -z $expected ]]; then
+        log_warn "${label} 未配置 SHA256：跳过内容校验（生产建议固定哈希）"
+        return 0
+    fi
+    actual=$(sha256sum -- "$file" 2>/dev/null | awk '{print $1}')
+    if [[ $actual == "$expected" ]]; then
+        log_info "${label} SHA256 校验通过"
+        return 0
+    fi
+    die "${label} SHA256 校验不通过（期望 $expected，实际 ${actual:-读取失败}）：$file 可能来自旧版本或已被篡改；删除该文件后重跑，或运行 tools/sync-acme.sh 更新固定版本"
+}
 
 # 备用下载源：官方候选全失败后，再逐个试 mirrors.conf 里的备用地址。
 # 典型场景：国际线路访问 github.com 超时，但 gitee 镜像可达 —— 以前只在 --mirror cn
@@ -41,23 +58,38 @@ _https_try_urls() {
 
 https_install_acme() {
     local email=${1:-} tarball src="" d fallback_dir single
+    local tarball_expect=${ACME_TARBALL_SHA256:-} single_expect=${ACME_SINGLE_SHA256:-}
     if [[ -x $ACME_HOME/acme.sh ]]; then
         log_info "acme.sh 已安装：$ACME_HOME（跳过）"
         return 0
     fi
     log_step '安装 acme.sh（下载到本地后执行，不使用 curl|sh 管道）'
-    tarball="$SRC_CACHE_DIR/acme.sh.tar.gz"
+    # 缓存按预期哈希命名：版本升级后不会误用旧包，也不会出现「旧缓存 + 新哈希」死循环
+    tarball_expect=${tarball_expect,,}
+    if [[ -n $tarball_expect ]]; then
+        tarball="$SRC_CACHE_DIR/acme.sh-${tarball_expect:0:12}.tar.gz"
+    else
+        tarball="$SRC_CACHE_DIR/acme.sh.tar.gz"
+    fi
     if [[ ! -f $tarball ]]; then
-        # 先走镜像/官方候选；仍失败则无条件尝试 mirrors.conf 的备用 Gitee 地址
+        # 先走镜像/官方候选；仍失败则无条件尝试固定副本（与 --mirror 档位无关）
         if ! mirror_download acme "$tarball" 'acme.sh 源码包'; then
-            # 先试备用 tarball（Gitee 镜像），与 --mirror 档位无关
+            # 再试 Gitee 固定 tarball（项目仓库 vendor/ 下）
             if ! _https_try_urls "$tarball" 'acme.sh 源码包' 1 ${MIRROR_ACME_URLS:-}; then
                 # 单文件兜底（webroot / standalone 可用；DNS-01 需要完整 tarball 的 dnsapi）
-                log_warn 'tarball 全部不可用，尝试 Gitee 单文件版（不含 dnsapi 插件；DNS-01 泛域名需完整 tarball）'
-                fallback_dir="$SRC_CACHE_DIR/acme.sh-single"
+                log_warn 'tarball 全部不可用，尝试单文件版（不含 dnsapi 插件；DNS-01 泛域名需完整 tarball）'
+                single_expect=${single_expect,,}
+                if [[ -n $single_expect ]]; then
+                    fallback_dir="$SRC_CACHE_DIR/acme.sh-single-${single_expect:0:12}"
+                else
+                    fallback_dir="$SRC_CACHE_DIR/acme.sh-single"
+                fi
                 mkdir -p "$fallback_dir/dnsapi" "$fallback_dir/deploy" "$fallback_dir/notify" 2>/dev/null
                 single="$fallback_dir/acme.sh"
-                if _https_try_urls "$single" 'acme.sh 单文件' 0 ${MIRROR_ACME_SINGLE_URLS:-}; then
+                # 固定副本优先，官方同 tag 单文件兜底
+                if _https_try_urls "$single" 'acme.sh 单文件' 0 \
+                        ${MIRROR_ACME_SINGLE_URLS:-} ${MIRROR_ACME_SINGLE_OFFICIAL:-}; then
+                    _https_verify_sha256 "$single" "$single_expect" 'acme.sh 单文件'
                     chmod +x "$single"
                     src=$fallback_dir
                 fi
@@ -72,15 +104,9 @@ https_install_acme() {
             [[ -d $d ]] && rm -rf -- "$d"
         done
         tar tzf "$tarball" >/dev/null 2>&1 || { rm -f "$tarball"; die 'acme.sh 源码包损坏，已删除缓存以便下次重新下载'; }
-        if [[ -n ${ACME_TARBALL_SHA256:-} ]]; then
-            printf '%s  %s\n' "$ACME_TARBALL_SHA256" "$tarball" | sha256sum -c - >>"$WS_LOG" 2>&1 \
-                || die 'acme.sh 源码包 SHA256 校验不通过（ACME_TARBALL_SHA256）'
-            log_info 'acme.sh 源码包 SHA256 校验通过'
-        else
-            log_warn 'ACME_TARBALL_SHA256 未配置：acme.sh 源码包仅做 tar 完整性校验（生产建议固定哈希）'
-        fi
+        _https_verify_sha256 "$tarball" "$tarball_expect" 'acme.sh 源码包'
         run tar -xzf "$tarball" -C "$SRC_CACHE_DIR"
-        # Gitee 归档解压目录可能是 acme.sh 或 acme.sh-master，按「内含 acme.sh 文件」判定
+        # 归档顶层目录名随来源变化（acme.sh-3.1.6 / acme.sh-master 等），按「内含 acme.sh 文件」判定
         for d in "$SRC_CACHE_DIR"/acme.sh*; do
             [[ -d $d && -f "$d/acme.sh" ]] || continue
             src=$d

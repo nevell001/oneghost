@@ -25,6 +25,9 @@ state/
 dist/
 build/
 
+# 例外：vendor/ 下是固定版本的第三方上游副本，必须进仓库（Gitee 兜底下载源）
+!vendor/*.tar.gz
+
 # ===== 编辑器与操作系统 =====
 .DS_Store
 Thumbs.db

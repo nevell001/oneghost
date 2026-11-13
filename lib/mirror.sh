@@ -90,7 +90,7 @@ mirror_load_table() {
         nginx_official="${NGINX_DOWNLOAD_BASE:-https://nginx.org/download}/%FILE%"
     acme_official=${MIRROR_ACME_OFFICIAL:-}
     [[ -z $acme_official ]] && \
-        acme_official="${ACME_TARBALL_URL:-https://github.com/acmesh-official/acme.sh/archive/refs/heads/master.tar.gz}"
+        acme_official="${ACME_TARBALL_URL:-https://codeload.github.com/acmesh-official/acme.sh/tar.gz/refs/tags/v3.1.6}"
 
     mirror_register nginx "${MIRROR_NGINX_URLS:-}" "$nginx_official" ''
     mirror_register sury_key "${MIRROR_SURY_KEY_URLS:-}" "${MIRROR_SURY_KEY_OFFICIAL:-https://packages.sury.org/php/apt.gpg}" ''

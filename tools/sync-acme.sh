@@ -1,0 +1,377 @@
+#!/usr/bin/env bash
+
+# 被非 bash 解释器 source 时尽早给出明确报错（主入口另有自动 re-exec 守卫）。
+if [ -z "${BASH_VERSION:-}" ]; then
+    printf '%s\n' '[FAIL] tools/sync-acme.sh 只能在 bash 下执行，请改用 bash。' >&2
+    exit 1
+fi
+# 同步 acme.sh 固定版本：下载 GitHub tag 归档 → 校验 → 写入 vendor/ →
+# 更新 config/mirrors.conf 的下载地址与 SHA256。
+#
+# 用法：
+#   bash tools/sync-acme.sh --latest
+#   bash tools/sync-acme.sh --tag v3.1.6
+#   bash tools/sync-acme.sh --tag v3.1.6 --tarball /path/acme.sh.tar.gz
+#   bash tools/sync-acme.sh --check          # 只校验，不联网、不写文件
+#   bash tools/sync-acme.sh --outdated       # 查上游是否有新 tag（0=最新，1=有新版，2=查询失败）
+#
+# 约定：vendor/ 下的文件保持上游原样；版本/commit/哈希以 vendor/acme.sh.version 为准。
+
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+VENDOR=$ROOT/vendor
+CONF=$ROOT/config/mirrors.conf
+UPSTREAM_REPO="acmesh-official/acme.sh"
+GITEE_RAW_BASE="https://gitee.com/nevell/oneghost/raw/main/vendor"
+
+MODE=auto
+TAG=""
+LOCAL_TARBALL=""
+DRY_RUN=0
+
+say()  { printf '[ OK ] %s\n' "$*"; }
+info() { printf '[INFO] %s\n' "$*"; }
+warn() { printf '[WARN] %s\n' "$*" >&2; }
+die()  { local code=${2:-1} msg=$1; printf '[FAIL] %s\n' "$msg" >&2; exit "$code"; }
+
+usage() {
+    cat <<'EOF'
+用法：
+  bash tools/sync-acme.sh --latest
+  bash tools/sync-acme.sh --tag v3.1.6
+  bash tools/sync-acme.sh --tag v3.1.6 --tarball /path/acme.sh.tar.gz
+  bash tools/sync-acme.sh --check          # 只校验，不联网、不写文件
+  bash tools/sync-acme.sh --outdated       # 查上游是否有新 tag
+
+选项：
+  --latest            取 GitHub 最新 tag（默认）
+  --tag <vX.Y.Z>      固定到指定 tag
+  --tarball <file>    使用本地源码包（需同时给 --tag，适合离线/代理环境）
+  --check             校验 vendor/ 与 config/mirrors.conf 是否一致
+  --outdated          对比上游最新 tag；0=已最新，1=有新版，2=查询失败
+  --dry-run           只打印将要执行的变更
+  -h, --help          显示本帮助
+EOF
+}
+
+need() {
+    command -v "$1" >/dev/null 2>&1 || die "缺少命令：$1"
+}
+
+normalize_tag() {
+    case $1 in
+        v*) printf '%s' "$1" ;;
+        *)  printf 'v%s' "$1" ;;
+    esac
+}
+
+sha256_of() {
+    sha256sum -- "$1" 2>/dev/null | awk '{print $1}'
+}
+
+# 校验归档结构并输出顶层目录名（acme.sh-<ver>）
+tarball_top() {
+    local file=$1 list top
+    # 一次列出并匹配，避免 grep -q 提前关闭管道触发 pipefail（SIGPIPE）
+    list=$(tar tzf "$file" 2>/dev/null | grep -E '^[^/]+/acme\.sh$') || return 1
+    top=${list%%/*}
+    [[ -n $top && $list == "$top/acme.sh" ]] || return 1
+    printf '%s' "$top"
+}
+
+resolve_latest_tag() {
+    local json tag=""
+    if command -v curl >/dev/null 2>&1; then
+        json=$(curl -fsSL --connect-timeout 8 --max-time 30 \
+            "https://api.github.com/repos/${UPSTREAM_REPO}/tags?per_page=100" 2>/dev/null) || json=""
+        tag=$(printf '%s\n' "$json" \
+            | grep -oE '"name"[[:space:]]*:[[:space:]]*"v[0-9]+\.[0-9]+\.[0-9]+"' \
+            | sed -E 's/.*"([^"]+)"$/\1/' | sort -V | tail -n1)
+    fi
+    if [[ -z $tag ]] && command -v git >/dev/null 2>&1; then
+        tag=$(git ls-remote --tags --refs "https://github.com/${UPSTREAM_REPO}.git" 'v*' 2>/dev/null \
+            | sed 's#.*refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1)
+    fi
+    [[ -n $tag ]] || return 1
+    printf '%s' "$tag"
+}
+
+resolve_commit() {
+    local tag=$1 json sha=""
+    if command -v curl >/dev/null 2>&1; then
+        json=$(curl -fsSL --connect-timeout 8 --max-time 30 \
+            "https://api.github.com/repos/${UPSTREAM_REPO}/commits/${tag}" 2>/dev/null) || json=""
+        sha=$(printf '%s\n' "$json" \
+            | sed -n 's/.*"sha"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' | head -n1)
+    fi
+    if [[ -z $sha ]] && command -v git >/dev/null 2>&1; then
+        sha=$(git ls-remote "https://github.com/${UPSTREAM_REPO}.git" "refs/tags/${tag}^{}" 2>/dev/null \
+            | awk '{print $1; exit}')
+    fi
+    printf '%s' "${sha:-unknown}"
+}
+
+# 下载 tag 归档到 $2；$1 = tag，$3 = 本地文件（可选）
+fetch_tarball() {
+    local tag=$1 dest=$2 local_file=${3:-} u
+    local -a urls=(
+        "https://codeload.github.com/${UPSTREAM_REPO}/tar.gz/refs/tags/${tag}"
+        "https://github.com/${UPSTREAM_REPO}/archive/refs/tags/${tag}.tar.gz"
+    )
+    if [[ -n $local_file ]]; then
+        [[ -f $local_file ]] || die "本地源码包不存在：$local_file"
+        if [[ $local_file == "$dest" ]]; then
+            tarball_top "$dest" >/dev/null || die "不是有效的 acme.sh 源码包：$dest"
+            return 0
+        fi
+        cp -f -- "$local_file" "${dest}.part" || die "复制本地源码包失败：$local_file"
+    else
+        for u in "${urls[@]}"; do
+            info "下载 ${tag}：$u"
+            if curl -fL --retry 2 --retry-delay 1 --connect-timeout 10 --max-time 300 \
+                    -o "${dest}.part" "$u" 2>/dev/null; then
+                break
+            fi
+            rm -f -- "${dest}.part"
+            warn "下载失败，尝试下一个地址"
+        done
+        [[ -f ${dest}.part ]] || die "无法下载 ${tag}：GitHub 不可达；请在可联网机器下载后用 --tarball 传入"
+    fi
+    tarball_top "${dest}.part" >/dev/null || {
+        rm -f -- "${dest}.part"
+        die "不是有效的 acme.sh 源码包（缺少顶层 acme.sh）"
+    }
+    mv -f -- "${dest}.part" "$dest" || die "写入失败：$dest"
+}
+
+# 保留行尾注释，只替换 KEY="..." 的赋值部分
+conf_set() {
+    local key=$1 value=$2 file=$3 tmp
+    tmp=$(mktemp) || return 1
+    awk -v key="$key" -v val="$value" '
+        BEGIN { done = 0 }
+        $0 ~ "^" key "=" {
+            comment = ""
+            if (match($0, /[ \t]+#.*$/)) comment = substr($0, RSTART)
+            print key "=\"" val "\"" comment
+            done = 1
+            next
+        }
+        { print }
+        END { if (!done) print key "=\"" val "\"" }
+    ' "$file" > "$tmp" || { rm -f -- "$tmp"; return 1; }
+    mv -f -- "$tmp" "$file"
+}
+
+# 只读校验：vendor/ 与 config/mirrors.conf 是否一致
+verify_vendor() {
+    local fail=0 tarball single actual metadata_tag version
+    [[ -f $VENDOR/acme.sh.version ]] || { warn "缺少 $VENDOR/acme.sh.version"; return 1; }
+    # shellcheck disable=SC1091
+    . "$VENDOR/acme.sh.version"
+    metadata_tag=${ACME_VENDOR_TAG:-}
+    version=${ACME_VENDOR_VERSION:-}
+    tarball="$VENDOR/${ACME_VENDOR_TARBALL:-acme.sh-${metadata_tag}.tar.gz}"
+    single="$VENDOR/acme.sh"
+
+    [[ -f $CONF ]] || { warn "缺少 $CONF"; return 1; }
+    # shellcheck disable=SC1091
+    . "$CONF"
+
+    [[ -n $metadata_tag && -n $version ]] || { warn 'acme.sh.version 缺少 TAG / VERSION'; fail=1; }
+    [[ -f $tarball ]] || { warn "缺少固定归档：$tarball"; fail=1; }
+    [[ -f $single ]] || { warn "缺少单文件副本：$single"; fail=1; }
+
+    if [[ -f $tarball ]]; then
+        actual=$(sha256_of "$tarball")
+        if [[ -z $actual ]]; then
+            warn "无法计算 SHA256：$tarball"; fail=1
+        elif [[ $actual != "${ACME_TARBALL_SHA256:-}" ]]; then
+            warn "归档哈希与 config 不一致：actual=$actual config=${ACME_TARBALL_SHA256:-未设置}"; fail=1
+        elif [[ $actual != "${ACME_VENDOR_TARBALL_SHA256:-}" ]]; then
+            warn "归档哈希与 acme.sh.version 不一致"; fail=1
+        else
+            say "归档哈希一致：$actual"
+        fi
+        if [[ -f ${tarball}.sha256 ]]; then
+            grep -qF "$actual" "${tarball}.sha256" || { warn "归档 .sha256 文件不一致"; fail=1; }
+        fi
+        tarball_top "$tarball" >/dev/null || { warn "归档结构异常（缺少顶层 acme.sh）"; fail=1; }
+    fi
+
+    if [[ -f $single ]]; then
+        actual=$(sha256_of "$single")
+        if [[ -z $actual ]]; then
+            warn "无法计算 SHA256：$single"; fail=1
+        elif [[ $actual != "${ACME_SINGLE_SHA256:-}" ]]; then
+            warn "单文件哈希与 config 不一致：actual=$actual config=${ACME_SINGLE_SHA256:-未设置}"; fail=1
+        elif [[ $actual != "${ACME_VENDOR_SINGLE_SHA256:-}" ]]; then
+            warn "单文件哈希与 acme.sh.version 不一致"; fail=1
+        else
+            say "单文件哈希一致：$actual"
+        fi
+        if [[ -f ${single}.sha256 ]]; then
+            grep -qF "$actual" "${single}.sha256" || { warn "单文件 .sha256 文件不一致"; fail=1; }
+        fi
+        grep -qE "^VER=${version//./\\.}$" "$single" 2>/dev/null \
+            || { warn "单文件 VER= 与 acme.sh.version 不一致"; fail=1; }
+    fi
+
+    [[ ${ACME_TARBALL_URL:-} == *"/tags/${metadata_tag}"* ]] \
+        || { warn "ACME_TARBALL_URL 未指向 ${metadata_tag}：${ACME_TARBALL_URL:-未设置}"; fail=1; }
+    [[ ${MIRROR_ACME_URLS:-} == *"/vendor/acme.sh-${metadata_tag}.tar.gz"* ]] \
+        || { warn "MIRROR_ACME_URLS 未指向 vendor/acme.sh-${metadata_tag}.tar.gz"; fail=1; }
+    [[ ${MIRROR_ACME_SINGLE_URLS:-} == *"/vendor/acme.sh"* ]] \
+        || { warn "MIRROR_ACME_SINGLE_URLS 未指向 vendor/acme.sh"; fail=1; }
+    [[ ${MIRROR_ACME_SINGLE_OFFICIAL:-} == *"/${metadata_tag}/acme.sh"* ]] \
+        || { warn "MIRROR_ACME_SINGLE_OFFICIAL 未指向 ${metadata_tag}/acme.sh"; fail=1; }
+
+    if ((fail == 0)); then
+        say "vendor/ 与 config/mirrors.conf 一致（${metadata_tag}）"
+        return 0
+    fi
+    return 1
+}
+
+# 只联网查最新 tag：0=已最新，1=有新版，2=查询失败
+check_outdated() {
+    local current latest newer
+    [[ -f $VENDOR/acme.sh.version ]] || die "缺少 $VENDOR/acme.sh.version" 2
+    # shellcheck disable=SC1091
+    . "$VENDOR/acme.sh.version"
+    current=${ACME_VENDOR_TAG:-}
+    [[ $current =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+        || die "acme.sh.version 里的 TAG 不合法：${current:-未设置}" 2
+    latest=$(resolve_latest_tag) \
+        || die '无法获取 GitHub 最新 tag（网络不可达）；可稍后重试，或用 --tag 手动指定' 2
+    info "当前固定：$current"
+    info "上游最新：$latest"
+    if [[ $latest == "$current" ]]; then
+        say "已是最新：$current"
+        return 0
+    fi
+    # sort -V 取较大者：latest 更新才算 outdated；本地高于上游说明 tag 被撤回/预发布
+    newer=$(printf '%s\n%s\n' "$current" "$latest" | sort -V | tail -n1)
+    if [[ $newer == "$latest" ]]; then
+        warn "发现新版本：$latest（当前固定 $current）"
+        info "审阅后升级：bash tools/sync-acme.sh --tag $latest"
+        return 1
+    fi
+    warn "当前固定 $current 高于上游最新 tag $latest（可能是预发布或已撤回），不提示升级"
+    return 0
+}
+
+while (($#)); do
+    case $1 in
+        --latest)  MODE=latest ;;
+        --tag)
+            [[ $# -ge 2 ]] || die '--tag 需要参数（示例：--tag v3.1.6）'
+            TAG=$(normalize_tag "$2"); shift ;;
+        --tarball)
+            [[ $# -ge 2 ]] || die '--tarball 需要参数（本地源码包路径）'
+            LOCAL_TARBALL=$2; shift ;;
+        --check)   MODE=check ;;
+        --outdated) MODE=outdated ;;
+        --dry-run) DRY_RUN=1 ;;
+        -h|--help) usage; exit 0 ;;
+        *) die "未知参数：$1（--help 查看用法）" ;;
+    esac
+    shift
+done
+
+if [[ $MODE == check ]]; then
+    verify_vendor
+    exit $?
+fi
+
+if [[ $MODE == outdated ]]; then
+    [[ -z $TAG && -z $LOCAL_TARBALL && $DRY_RUN -eq 0 ]] \
+        || die '--outdated 不能与 --tag / --tarball / --dry-run 同时使用' 2
+    check_outdated
+    exit $?
+fi
+
+need tar
+need sha256sum
+need awk
+[[ -z $LOCAL_TARBALL ]] && need curl
+
+if [[ -n $TAG ]]; then
+    [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "tag 格式不合法：$TAG（示例 v3.1.6）"
+elif [[ -n $LOCAL_TARBALL ]]; then
+    die '--tarball 必须同时给出 --tag（本地文件无法推断版本）'
+else
+    info '未指定 --tag，按 GitHub 最新 tag 同步'
+    TAG=$(resolve_latest_tag) || die '无法获取最新 tag：GitHub 不可达，请改用 --tag + --tarball'
+fi
+
+VERSION=${TAG#v}
+info "目标版本：${TAG}（${VERSION}）"
+
+if ((DRY_RUN == 1)); then
+    info "[dry-run] 将写入 vendor/acme.sh-${TAG}.tar.gz、vendor/acme.sh、哈希文件与 acme.sh.version"
+    info "[dry-run] 将更新 ${CONF}：ACME_TARBALL_URL / MIRROR_ACME_* / *_SHA256"
+    exit 0
+fi
+
+commit=$(resolve_commit "$TAG")
+[[ $commit == unknown ]] && warn '未能解析 tag 对应 commit（不影响同步，元数据记为 unknown）'
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/ws-acme-sync.XXXXXX") || die '无法创建临时目录'
+trap 'rm -rf -- "$work"' EXIT
+
+tarball="$VENDOR/acme.sh-${TAG}.tar.gz"
+single="$VENDOR/acme.sh"
+mkdir -p "$VENDOR" || die "无法创建目录：$VENDOR"
+
+info "准备归档：$tarball"
+fetch_tarball "$TAG" "$tarball" "$LOCAL_TARBALL"
+top=$(tarball_top "$tarball") || die '归档结构异常'
+tar xzf "$tarball" -C "$work" || die '解压归档失败'
+cp -f -- "$work/${top}/acme.sh" "$single" || die '提取 acme.sh 单文件失败'
+cp -f -- "$work/${top}/LICENSE.md" "$VENDOR/LICENSE.acme.sh" || die '提取 LICENSE.md 失败'
+chmod 644 "$tarball" "$single" "$VENDOR/LICENSE.acme.sh"
+grep -qE "^VER=${VERSION//./\\.}$" "$single" \
+    || die "下载内容与目标 tag 不一致：没有找到 VER=${VERSION}"
+
+tarball_sha=$(sha256_of "$tarball")
+single_sha=$(sha256_of "$single")
+[[ -n $tarball_sha && -n $single_sha ]] || die '计算 SHA256 失败'
+printf '%s  %s\n' "$tarball_sha" "acme.sh-${TAG}.tar.gz" > "${tarball}.sha256" || die '写入归档 .sha256 失败'
+printf '%s  %s\n' "$single_sha" 'acme.sh' > "${single}.sha256" || die '写入单文件 .sha256 失败'
+
+cat > "${VENDOR}/acme.sh.version" <<EOF
+# webstack vendor 元数据（由 tools/sync-acme.sh 生成/更新，请勿手工编辑）
+# 固定版本 + 哈希的目的：安装 acme.sh 时不再无条件跟随 master，
+# 下载内容与项目内固定副本逐字节一致，哈希不符直接中止。
+ACME_VENDOR_NAME="acme.sh"
+ACME_VENDOR_TAG="${TAG}"
+ACME_VENDOR_VERSION="${VERSION}"
+ACME_VENDOR_COMMIT="${commit}"
+ACME_VENDOR_TARBALL="acme.sh-${TAG}.tar.gz"
+ACME_VENDOR_TARBALL_SHA256="${tarball_sha}"
+ACME_VENDOR_SINGLE_SHA256="${single_sha}"
+ACME_VENDOR_SYNCED_AT="$(date +%F)"
+ACME_VENDOR_SOURCE="https://github.com/${UPSTREAM_REPO}"
+ACME_VENDOR_LICENSE="GPL-3.0-only"
+EOF
+
+conf_set ACME_TARBALL_URL \
+    "https://codeload.github.com/${UPSTREAM_REPO}/tar.gz/refs/tags/${TAG}" "$CONF" \
+    || die "更新 ACME_TARBALL_URL 失败"
+conf_set MIRROR_ACME_URLS "${GITEE_RAW_BASE}/acme.sh-${TAG}.tar.gz" "$CONF" \
+    || die "更新 MIRROR_ACME_URLS 失败"
+conf_set MIRROR_ACME_SINGLE_URLS "${GITEE_RAW_BASE}/acme.sh" "$CONF" \
+    || die "更新 MIRROR_ACME_SINGLE_URLS 失败"
+conf_set MIRROR_ACME_SINGLE_OFFICIAL \
+    "https://raw.githubusercontent.com/${UPSTREAM_REPO}/${TAG}/acme.sh" "$CONF" \
+    || die "更新 MIRROR_ACME_SINGLE_OFFICIAL 失败"
+conf_set ACME_TARBALL_SHA256 "$tarball_sha" "$CONF" || die "更新 ACME_TARBALL_SHA256 失败"
+conf_set ACME_SINGLE_SHA256 "$single_sha" "$CONF" || die "更新 ACME_SINGLE_SHA256 失败"
+
+say "已同步 acme.sh ${TAG}（commit ${commit}）"
+say "  vendor/acme.sh-${TAG}.tar.gz  ${tarball_sha}"
+say "  vendor/acme.sh                ${single_sha}"
+say "已更新 ${CONF}"
+info '下一步：提交 vendor/ 与 config/mirrors.conf，并推送到 Gitee'
