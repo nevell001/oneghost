@@ -370,5 +370,15 @@ php_configure() {
     else
         log_debug '未启用 opcache，跳过 opcache 调优片段'
     fi
+
+    # 用户自定义 ini：只在不存在时生成说明文件，之后完全交给用户。
+    # zz- 前缀保证排在 99-webstack.ini 之后加载，用户写的值能覆盖脚本默认值。
+    local custom="$cdir/zz-webstack-custom.ini"
+    if [[ ! -e $custom && ! -L $custom ]]; then
+        safe_install "$WS_TPL_DIR/php-custom.ini.tpl" "$custom" 0644
+        log_info "PHP 自定义配置：$custom（按需填写，重跑不会覆盖）"
+    else
+        log_debug "保留已有 PHP 自定义配置：$custom"
+    fi
     # 不动发行版自带的 www.conf；站点使用独立 pool（见 vhost.sh）
 }

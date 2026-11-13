@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# 离线回归：PHP 用户自定义 ini 的生成位置、加载顺序与「不覆盖用户修改」
+#
+# 锁死的行为：
+#   1) 安装 PHP 时在 conf.d 生成一个只含说明的 zz-webstack-custom.ini；
+#   2) 文件名排在 99-webstack.ini 之后，用户写的值才能覆盖脚本默认值；
+#   3) 文件已存在时重跑不覆盖、不合并，用户内容原样保留；
+#   4) Debian 与 RHEL 两种 conf.d 路径都要落到正确目录；
+#   5) 脚本自己的 99-webstack.ini 仍照常生成。
+#
+# 用法：bash tests/test-php-ini-offline.sh
+
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-phpini.XXXXXX")
+trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
+
+# shellcheck disable=SC1091
+. "$ROOT/lib/common.sh"
+# shellcheck disable=SC1091
+. "$ROOT/lib/php.sh"
+
+PASS=0
+FAIL=0
+ok()  { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1"; }
+eq()  { if [[ ${1:-} == "$2" ]]; then ok "$3"; else bad "$3（实际：${1:-空}）"; fi; }
+
+# php_configure 会 mkdir /var/log/php-fpm；测试只允许写 TMP，避免碰真实目录。
+run_configure() {
+    local family=$1
+    (
+        DRY_RUN=0
+        RUN_USER=www
+        RUN_GROUP=www
+        OS_FAMILY=$family
+        php_conf_dir() { printf '%s' "$TMP/etc/$family/conf.d"; }
+        php_pool_dir() { printf '%s' "$TMP/etc/$family/pool.d"; }
+        mkdir() {
+            local a
+            for a in "$@"; do
+                case $a in
+                    -p) ;;
+                    /var/log/*) continue ;;
+                    *) command mkdir -p -- "$a" || return 1 ;;
+                esac
+            done
+        }
+        chown() { return 0; }
+        php_configure 8.4 ''
+    ) >"$TMP/out" 2>&1
+}
+
+echo '== 1) Debian：生成说明文件，且只含注释 =='
+run_configure debian; rc=$?
+eq "$rc" 0 'php_configure 返回 0'
+CDIR=$TMP/etc/debian/conf.d
+CUSTOM=$CDIR/zz-webstack-custom.ini
+[[ -f $CUSTOM ]] && ok '生成 zz-webstack-custom.ini' || bad '未生成 zz-webstack-custom.ini'
+if [[ -f $CUSTOM ]]; then
+    ACTIVE=$(grep -vE '^[[:space:]]*(;|$)' "$CUSTOM" 2>/dev/null | head -n1)
+    [[ -z $ACTIVE ]] && ok '文件里只有说明与注释，没有生效指令' || bad "文件里有未注释指令：$ACTIVE"
+    grep -qF '不会被脚本覆盖' "$CUSTOM" && ok '明确说明重跑不覆盖' || bad '缺少「不覆盖」说明'
+    grep -qF '99-webstack.ini' "$CUSTOM" && ok '说明与脚本模板的加载顺序' || bad '缺少加载顺序说明'
+    eq "$(stat -c %a "$CUSTOM" 2>/dev/null)" 644 '文件权限为 0644'
+fi
+[[ -f $CDIR/99-webstack.ini ]] && ok '脚本自带的 99-webstack.ini 仍照常生成' || bad '99-webstack.ini 缺失'
+
+echo '== 2) 文件名必须排在 99-webstack.ini 之后 =='
+# PHP 用字节序（strcmp）扫描目录，这里也固定 C locale，避免测试受宿主 locale 影响
+if ( LC_ALL=C; [[ zz-webstack-custom.ini > 99-webstack.ini ]] && \
+                 [[ zz-webstack-custom.ini > 10-webstack-opcache.ini ]] ); then
+    ok '按文件名字典序最后加载'
+else
+    bad '文件名排序不在 99-webstack.ini 之后，用户配置会被覆盖'
+fi
+
+echo '== 3) 重跑不覆盖用户修改 =='
+printf '\nmemory_limit = 384M\n' >>"$CUSTOM"
+run_configure debian; rc=$?
+eq "$rc" 0 '重跑 php_configure 返回 0'
+grep -qxF 'memory_limit = 384M' "$CUSTOM" && ok '用户写入的指令仍在' || bad '用户写入的指令被覆盖/删除'
+eq "$(grep -cxF 'memory_limit = 384M' "$CUSTOM")" 1 '用户指令未被重复追加'
+
+echo '== 4) RHEL：落到 /etc/php.d 对应的 conf.d =='
+run_configure rhel; rc=$?
+eq "$rc" 0 'RHEL 下 php_configure 返回 0'
+[[ -f $TMP/etc/rhel/conf.d/zz-webstack-custom.ini ]] \
+    && ok 'RHEL 生成 zz-webstack-custom.ini' || bad 'RHEL 未生成 zz-webstack-custom.ini'
+
+printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
+(( FAIL == 0 )) || exit 1

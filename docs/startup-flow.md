@@ -750,8 +750,8 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 
 > 历史条目（2026-11-10，15 个离线脚本 / 630 项断言）保留在下方；2026-11-11 增补了
 > 进度引擎、组件注册表与运行时、config 子命令、审计卫生四层测试；2026-11-12 增补
-> 站点伪静态；2026-11-13 增补 acme.sh 供应链并修复测试环境隔离，全量自检 48 个文件 /
-> 25 个离线脚本 / 1466 项断言全部通过。
+> 站点伪静态；2026-11-13 增补 acme.sh 供应链、PHP 自定义 ini 位置，并修复测试环境
+> 隔离，全量自检 49 个文件 / 26 个离线脚本 / 1479 项断言全部通过。
 
 - 全量 `bash -n`（主入口 + 全部 `lib/*.sh` + `tools/*.sh`）、`--help`、`--list-versions` 通过。
 - `bash webstack.sh preflight` 在 Windows 开发机上按预期阻断（缺 `/etc/os-release` 与包管理器），退出码 3，输出原因/影响/建议。
@@ -788,7 +788,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 升级计划（`tests/test-upgrade-offline.sh`，25 项断言）：同分支补丁识别、只处理托管组件、`--with` 范围、分发参数、dry-run 零动作。
 - 版本体检（`tests/test-version-check-offline.sh`，15 项断言）：上游 JSON 解析（最新版 / EOL / LTS）、报告字段、网络不可达优雅降级、只读退出 0。
 - 入口与危险路径护栏（`tests/test-safety-guards-offline.sh`，84 项断言）：`--domain` / `--config` / `--with` 等 19 个需要值的选项漏写参数时 rc=2 快速失败（不再 `shift 2` 死循环）；`--root /etc|/usr|/var/lib|相对路径|..` 在清单前拒绝且 dry-run 零目录写入；`un_valid_domain` 拒绝 `../` 逃逸；`un_rm_file` 过路径护栏；同目录 `*.local.conf` 真正加载。
-- 当前全量：**48 个文件 `bash -n` 通过、25 个离线测试脚本、1466 项断言全部通过**（2026-11-13，WSL2 / Debian 13 / bash 5.2.37 / x86_64，`bash tools/selfcheck.sh` 约 19s；基线与修复明细见文末「2026-11-13 增补」）。
+- 当前全量：**49 个文件 `bash -n` 通过、26 个离线测试脚本、1479 项断言全部通过**（2026-11-13，WSL2 / Debian 13 / bash 5.2.37 / x86_64，`bash tools/selfcheck.sh` 约 20s；基线与修复明细见文末「2026-11-13 增补」）。
 - 第三轮真机反馈修复（2026-11-11 晚）：新增 PHP/DB 软件源后强制刷新 apt 索引（否则先装依赖置位 APT_UPDATED，新仓库不入索引 → 误报「仓库中找不到 php8.5-cli」）；去掉并不存在的 apt 包 `xz` 伪依赖；卸载 Nginx 后若仍有手工启动的进程占用 80/443，点名 PID 提示；`--set` 白名单、config 注入检测、runtime 归属卸载等回归测试同步。
 - 第二轮审计修复（2026-11-11 晚）：非托管 `/usr/local/node` 不再被 uninstall 删除（状态 + `.webstack-version` 双判定）；`config check` 拦截配置里的命令注入且不执行；`config show/get --config` 位置参数读到正确值；`--set` 只允许覆盖配置文件里定义过的键；运行时校验改为严格模式（清单不可得即失败，可配置放宽）并支持 JDK Adoptium checksum；`config init` 用 `install -m 600` 原子写入。
 - 真机反馈修复（2026-11-11 晚）：`status` / `check` 严格只读（不建目录、不探测 auto 镜像、不写缓存）；卸载按归属执行（非本脚本安装的 MySQL/PHP 不再被停服务 / 卸包 / 删数据，状态里的逗号包清单会被归一化）；向导版本号当场校验（不再拖到阶段 3）、预设后数据库版本不再显示空、root 密码连续失败自动改用随机密码；acme.sh 在官方源不可达时自动尝试 Gitee 备用源（与 `--mirror` 档位无关）。
@@ -831,3 +831,11 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
   - `test-db-password-policy` / `test-db-root-password` / `test-db-unit`：`db_find_bin` 先查 `/usr/bin` 等固定目录再回落 PATH，宿主机装了 mariadb-client 时真实客户端会顶掉测试桩；三个脚本改为显式 `DB_CLIENT_DIRS=$FAKE_BIN`，保持离线、不依赖宿主环境。
   - `test-safety-guards`：非 root 时入口先报「权限不足」，走不到 `--root` 护栏；该节改为按 EUID 分支——root 下验证护栏文案，非 root 下验证入口中止与护栏接线，零目录写入检查保持不变。
 - 结论：未引入新回归；供应链固定版本 + 哈希校验 + 下载优先级 + `--outdated` 均有离线断言覆盖，测试套件在本机 25/25 全过。
+
+### 2026-11-13 增补：PHP 用户自定义 ini 的固定位置
+
+- 背景：PHP 只加载 `conf.d` 下的 `*.ini`，且按文件名字典序加载、后加载覆盖先加载。此前用户要改 `memory_limit` 等参数时没有明确落点：改发行版 `php.ini` 会被包升级覆盖，改 `99-webstack.ini` 会在重跑时被脚本覆盖，随手新建的文件又可能排在脚本默认值之前而“写了不生效”。
+- 方案（`lib/php.sh` 的 `php_configure`）：在 `php_conf_dir` 生成 `zz-webstack-custom.ini`，内容只有说明、注释与示例，**只在文件不存在时写入，之后永不覆盖**。`zz-` 前缀保证它排在 `10-webstack-opcache.ini`、`99-webstack.ini` 之后，用户的同名指令能覆盖脚本默认值。
+- 路径：Debian / Ubuntu 为 `/etc/php/<ver>/fpm/conf.d/zz-webstack-custom.ini`；RHEL / remi 为 `/etc/php.d/zz-webstack-custom.ini`。站点级限制（`open_basedir` / `error_log` / 慢日志）仍写独立 FPM pool，不放进全局 ini；CLI 的 `conf.d` 与 FPM 分开，需要在 `php -i` 生效时要另放一份。
+- 文案：文件内直接写明加载顺序、重载命令（`php-fpm -t` + `systemctl reload`）与“不要改 99-webstack.ini”；README「自定义配置」新增「PHP 配置（ini）写在哪」一节。
+- 回归：新增 `tests/test-php-ini-offline.sh`（13 项断言）覆盖说明文件生成、只含注释、`LC_ALL=C` 下的加载顺序、重跑保留用户修改、Debian 与 RHEL 两种路径。全量自检 49 个文件 / 26 个脚本 / **1479 项断言全部通过**（约 20s），无新增提醒。
