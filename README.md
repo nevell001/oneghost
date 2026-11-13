@@ -541,7 +541,7 @@ sudo systemctl daemon-reload
 
 | 级别 | 项 |
 |---|---|
-| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-12 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通 **46 个文件全量 `bash -n`、24 个离线测试脚本、1414 项断言**（`bash tools/selfcheck.sh` 约 10s），并走通 `--version` / `--list-versions` / `--help` / `config show|check|get` / `--set` / `--dry-run --preset java` / `uninstall --with runtime --dry-run`。**但完整安装流程（编译 Nginx / 装包 / 签发证书 / 真实下载运行时）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
+| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-13 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通 **48 个文件全量 `bash -n`、25 个离线测试脚本、1434 项断言通过（30 项既存失败）**（`bash tools/selfcheck.sh` 约 18s），并走通 `--version` / `--list-versions` / `--help` / `config show|check|get` / `--set` / `--dry-run --preset java` / `uninstall --with runtime --dry-run`。**但完整安装流程（编译 Nginx / 装包 / 签发证书 / 真实下载运行时）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
 | **Mid** | `upgrade` 默认只做同分支补丁，跨 minor / 大版本（PHP 8.4→8.5、MariaDB 12.3→13.0、Maven 3.9→3.10 等）需显式改配置后 `install`；数据库 / Redis 包升级会短暂重启服务，升级前请备份。
 | **Mid** | Node.js / JDK / Maven 仅适配 Linux x64 / aarch64（Node arm64、JDK aarch64、Maven x64 占位）；无 musl / Alpine、armv7 / 32 位适配，不支持的架构会明确报错。运行时下载走 `config/runtimes.conf` 的候选，不参与 `--mirror` 的系统源改写。 |
 | **Mid** | JDK 的 SHA256 校验默认关闭（每次安装多一次 Adoptium assets API 请求）；设 `JDK_VERIFY_CHECKSUM=yes` 后可校验。内网镜像只提供安装包、不提供 SHASUMS/.sha512 时，需要把 `RUNTIME_VERIFY_STRICT` 设为 `no`，否则会按失败中止。 |
