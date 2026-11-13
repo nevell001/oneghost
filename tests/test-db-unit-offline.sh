@@ -155,6 +155,9 @@ chmod +x "$FAKE_BIN/mysqladmin"
 SAVED_PATH=$PATH
 PATH=$FAKE_BIN:$PATH
 export FAKE_DB_DIR=$FAKE_DB
+# db_find_bin 先查 /usr/bin 等固定目录再回落 PATH；宿主机装了 mariadb-client 时
+# 真实客户端会顶掉桩，必须显式指定客户端目录，测试才能保持离线、不依赖宿主环境。
+export DB_CLIENT_DIRS=$FAKE_BIN
 
 echo '  -- 已可用密码：保持不动 --'
 CRED2=$TMP/cred2

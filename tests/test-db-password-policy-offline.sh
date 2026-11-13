@@ -147,6 +147,9 @@ printf '#!/usr/bin/env bash\nexit 0\n' >"$FAKE_BIN/mysqladmin"; chmod +x "$FAKE_
 SAVED_PATH=$PATH
 PATH=$FAKE_BIN:$PATH
 export FAKE_DB_DIR=$FAKE_DB
+# db_find_bin 先查 /usr/bin 等固定目录再回落 PATH；宿主机装了 mariadb-client 时
+# 真实客户端会顶掉桩，必须显式指定客户端目录，测试才能保持离线、不依赖宿主环境。
+export DB_CLIENT_DIRS=$FAKE_BIN
 
 reset_db() {
     rm -f "$FAKE_DB/pass" "$FAKE_DB/socket" "$FAKE_DB/temppass" \

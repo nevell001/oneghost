@@ -750,8 +750,8 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 
 > 历史条目（2026-11-10，15 个离线脚本 / 630 项断言）保留在下方；2026-11-11 增补了
 > 进度引擎、组件注册表与运行时、config 子命令、审计卫生四层测试；2026-11-12 增补
-> 站点伪静态；2026-11-13 增补 acme.sh 供应链，全量自检 48 个文件 / 25 个离线脚本 /
-> 1434 项通过（30 项既存失败）。
+> 站点伪静态；2026-11-13 增补 acme.sh 供应链并修复测试环境隔离，全量自检 48 个文件 /
+> 25 个离线脚本 / 1464 项断言全部通过。
 
 - 全量 `bash -n`（主入口 + 全部 `lib/*.sh` + `tools/*.sh`）、`--help`、`--list-versions` 通过。
 - `bash webstack.sh preflight` 在 Windows 开发机上按预期阻断（缺 `/etc/os-release` 与包管理器），退出码 3，输出原因/影响/建议。
@@ -788,7 +788,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 升级计划（`tests/test-upgrade-offline.sh`，25 项断言）：同分支补丁识别、只处理托管组件、`--with` 范围、分发参数、dry-run 零动作。
 - 版本体检（`tests/test-version-check-offline.sh`，15 项断言）：上游 JSON 解析（最新版 / EOL / LTS）、报告字段、网络不可达优雅降级、只读退出 0。
 - 入口与危险路径护栏（`tests/test-safety-guards-offline.sh`，84 项断言）：`--domain` / `--config` / `--with` 等 19 个需要值的选项漏写参数时 rc=2 快速失败（不再 `shift 2` 死循环）；`--root /etc|/usr|/var/lib|相对路径|..` 在清单前拒绝且 dry-run 零目录写入；`un_valid_domain` 拒绝 `../` 逃逸；`un_rm_file` 过路径护栏；同目录 `*.local.conf` 真正加载。
-- 当前全量：**48 个文件 `bash -n` 通过、25 个离线测试脚本、1434 项通过 / 30 项既存失败**（2026-11-13，WSL2 / Debian 13 / bash 5.2.37 / x86_64，`bash tools/selfcheck.sh` 约 18s；基线与失败明细见文末「2026-11-13 增补」）。
+- 当前全量：**48 个文件 `bash -n` 通过、25 个离线测试脚本、1464 项断言全部通过**（2026-11-13，WSL2 / Debian 13 / bash 5.2.37 / x86_64，`bash tools/selfcheck.sh` 约 19s；基线与修复明细见文末「2026-11-13 增补」）。
 - 第三轮真机反馈修复（2026-11-11 晚）：新增 PHP/DB 软件源后强制刷新 apt 索引（否则先装依赖置位 APT_UPDATED，新仓库不入索引 → 误报「仓库中找不到 php8.5-cli」）；去掉并不存在的 apt 包 `xz` 伪依赖；卸载 Nginx 后若仍有手工启动的进程占用 80/443，点名 PID 提示；`--set` 白名单、config 注入检测、runtime 归属卸载等回归测试同步。
 - 第二轮审计修复（2026-11-11 晚）：非托管 `/usr/local/node` 不再被 uninstall 删除（状态 + `.webstack-version` 双判定）；`config check` 拦截配置里的命令注入且不执行；`config show/get --config` 位置参数读到正确值；`--set` 只允许覆盖配置文件里定义过的键；运行时校验改为严格模式（清单不可得即失败，可配置放宽）并支持 JDK Adoptium checksum；`config init` 用 `install -m 600` 原子写入。
 - 真机反馈修复（2026-11-11 晚）：`status` / `check` 严格只读（不建目录、不探测 auto 镜像、不写缓存）；卸载按归属执行（非本脚本安装的 MySQL/PHP 不再被停服务 / 卸包 / 删数据，状态里的逗号包清单会被归一化）；向导版本号当场校验（不再拖到阶段 3）、预设后数据库版本不再显示空、root 密码连续失败自动改用随机密码；acme.sh 在官方源不可达时自动尝试 Gitee 备用源（与 `--mirror` 档位无关）。
@@ -815,16 +815,19 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 背景：Gitee 的 `neilpang/acme.sh` 只是原作者账号下的镜像（官方 README 未承诺），且 Gitee 一个仓库只能镜像一个 GitHub 上游，`nevell/oneghost` 无法直接同步 `acmesh-official/acme.sh`；此前默认还跟随 `master`，下载后默认不做哈希校验。
 - 固定副本（`vendor/`）：GitHub tag `v3.1.6`（commit `807da6498377ee5e0cf43a78091f46f12dc59a89`）的源码归档、单文件、`LICENSE.acme.sh`（GPL-3.0）与 `acme.sh.version` 元数据；归档 SHA256 `0d3f9000…efc486`，单文件 SHA256 `c7d68b02…bbc8d7`。
 - 下载链：`--mirror cn` 时优先本仓库 Gitee 的 `vendor/` 固定 tarball → 官方 GitHub 同 tag 归档 → 本仓库 Gitee 单文件 → 官方同 tag 单文件；任何来源都按 `ACME_TARBALL_SHA256` / `ACME_SINGLE_SHA256` 校验，不符立即中止。缓存文件按预期哈希命名，版本升级后不会误用旧包。
-- 同步工具：`tools/sync-acme.sh --latest | --tag vX.Y.Z | --tarball FILE | --check | --outdated`，一次更新 `vendor/` 与 `config/mirrors.conf`；`--check` 可离线校验三方一致性；`--outdated` 只联网查询上游 tag（0=已最新，1=有新版，2=查询失败），适合每周 cron / CI 告警，升级仍由人工审阅后提交。Gitee 下载地址在推送本次 `vendor/` 之前尚不可用，运行时会自动回落官方 tag。
+- 同步工具：`tools/sync-acme.sh --latest | --tag vX.Y.Z | --tarball FILE | --check | --outdated`，一次更新 `vendor/` 与 `config/mirrors.conf`；`--check` 可离线校验三方一致性；`--outdated` 只联网查询上游 tag（0=已最新，1=有新版，2=查询失败），适合每周 cron / CI 告警，升级仍由人工审阅后提交。Gitee 下载地址已随本次提交推送，实测归档与单文件均可下载且 SHA256 与固定值一致。
 - 回归验证（WSL2 / Debian 13 trixie / bash 5.2.37 / x86_64）：本地在 `402aa7d` 上开发，推送前已 rebase 到远端 `d482b35`（伪静态 + MySQL 公钥轮换），因此基线取 `d482b35`。
 
   | 指标 | d482b35（基线） | 本次 | 变化 |
   |---|---|---|---|
   | 语法检查 | 46 / 46 | 48 / 48 | +2 |
-  | 离线脚本 | 20 通过 / 4 失败（24） | 21 通过 / 4 失败（25） | +1 |
-  | 断言 | 1385 通过 / 30 失败 | **1434 通过 / 30 失败** | +49 |
+  | 离线脚本 | 20 通过 / 4 失败（24） | **25 通过 / 0 失败（25）** | +5 通过，-4 失败 |
+  | 断言 | 1385 通过 / 30 失败 | **1464 通过 / 0 失败** | +79 通过，-30 失败 |
   | `test-acme-vendor-offline.sh` | — | **48 / 0** | +48 |
   | `test-audit-hygiene-offline.sh` | 24 / 0 | 25 / 0 | +1（README 目录结构检查由 WARN 转 PASS） |
 
-  4 个失败脚本与失败数逐项一致，均为改动前既存失败：`test-db-password-policy-offline.sh`（20/14）、`test-db-root-password-offline.sh`（98/12）、`test-db-unit-offline.sh`（102/3）、`test-safety-guards-offline.sh`（83/1）。
-- 结论：未引入新回归；供应链固定版本 + 哈希校验 + 下载优先级 + `--outdated` 均有离线断言覆盖。
+  基线里的 4 个失败脚本（30 条断言）已定位为测试环境隔离问题并修复，不是产品缺陷：
+
+  - `test-db-password-policy` / `test-db-root-password` / `test-db-unit`：`db_find_bin` 先查 `/usr/bin` 等固定目录再回落 PATH，宿主机装了 mariadb-client 时真实客户端会顶掉测试桩；三个脚本改为显式 `DB_CLIENT_DIRS=$FAKE_BIN`，保持离线、不依赖宿主环境。
+  - `test-safety-guards`：非 root 时入口先报「权限不足」，走不到 `--root` 护栏；该节改为按 EUID 分支——root 下验证护栏文案，非 root 下验证入口中止与护栏接线，零目录写入检查保持不变。
+- 结论：未引入新回归；供应链固定版本 + 哈希校验 + 下载优先级 + `--outdated` 均有离线断言覆盖，测试套件在本机 25/25 全过。

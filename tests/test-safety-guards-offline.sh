@@ -62,8 +62,20 @@ rc=$(run_cli --dry-run -y --no-progress \
     --set "LOG_DIR=$LOG_T" --set "BACKUP_ROOT=$BAK_T" \
     --set "STATE_DIR=$ST_T" --set "SRC_CACHE_DIR=$SRC_T" \
     install --with nginx --domain example.com --root /etc)
-[[ $rc == 1 ]] && ok '危险 --root 令安装中止' || bad "危险 --root 未中止（rc=$rc）"
-grep -qF '站点根目录不安全' "$TMP/out" && ok '给出「站点根目录不安全」原因' || bad '缺少拒绝原因'
+if (( EUID == 0 )); then
+    [[ $rc == 1 ]] && ok '危险 --root 令安装中止' || bad "危险 --root 未中止（rc=$rc）"
+    grep -qF '站点根目录不安全' "$TMP/out" && ok '给出「站点根目录不安全」原因' || bad '缺少拒绝原因'
+else
+    # 非 root 时入口会先因权限中止，走不到 --root 检查；护栏单元行为已在第 2 节覆盖，
+    # 这里再静态确认入口确实接线，避免 root / 非 root 两条路径都漏测。
+    [[ $rc == 1 ]] && ok '非 root：安装动作在清单前中止' || bad "非 root 未中止（rc=$rc）"
+    if grep -qF 'ws_guard_site_root' "$ROOT/webstack.sh" && \
+       grep -qF '站点根目录不安全' "$ROOT/webstack.sh"; then
+        ok '非 root：入口的站点根目录护栏接线完整'
+    else
+        bad '入口缺少站点根目录护栏接线'
+    fi
+fi
 for d in "$LOG_T" "$BAK_T" "$ST_T" "$SRC_T"; do
     [[ -e $d ]] && bad "dry-run 创建了目录：$d" || ok "dry-run 未创建：$(basename "$d")"
 done
