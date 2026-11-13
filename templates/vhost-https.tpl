@@ -19,6 +19,10 @@ server {
     include {{NGINX_SNIPPET_DIR}}/ssl-params.conf;
 
     include {{NGINX_SNIPPET_DIR}}/acme-challenge.conf;
+
+    # 自定义伪静态：只生成一次、之后不覆盖；server 级规则先于 location 执行
+    include {{NGINX_SNIPPET_DIR}}/rewrite-{{FILE_DOMAIN}}-custom.conf;
+
     {{PHP_INCLUDE}}
 
     location / {

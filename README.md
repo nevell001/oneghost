@@ -341,13 +341,13 @@ tests/                      离线测试（不需要 root、不联网），由 t
   test-version-check-offline.sh 版本体检：JSON 解析 / 最新版 / EOL / LTS / 报告降级（15 项断言）
   test-upgrade-offline.sh   升级计划：同分支补丁 / 范围过滤 / 分发参数 / dry-run（25 项断言）
   test-safety-guards-offline.sh  入口 / 危险路径护栏：缺值死循环 / --root / 卸载逃逸 / local.conf / status 只读（84 项断言）
-  test-rewrite-offline.sh   伪静态：档位归一化 / 片段生成 / HTTPS 重建复用与缺失回退 / 老站点兼容 / CLI 与向导接线（45 项断言）
+  test-rewrite-offline.sh   伪静态：档位归一化 / 片段生成 / 自定义规则文件 / HTTPS 重建复用与缺失回退 / 老站点兼容 / CLI 与向导接线（59 项断言）
   test-acme-vendor-offline.sh  acme.sh 供应链：vendor 哈希 / 下载优先级 / 哈希不符中止并清缓存 / tag 路径 / --outdated（50 项断言）
   test-php-ini-offline.sh   PHP 自定义 ini：说明文件 / 加载顺序 / 重跑不覆盖 / Debian 与 RHEL 路径（13 项断言）
   test-deps-offline.sh、test-db-repo-offline.sh、test-db-unit-offline.sh …（其余 15 个既有脚本）
-templates/                  19 个配置模板：nginx 主配置、systemd unit、日志轮转、HTTP/HTTPS vhost、
-                            SSL 参数、ACME 片段、FPM pool、PHP ini（含用户自定义说明）、DB 调优、
-                            续期 service、profile.d、伪静态片段（WordPress / ThinkPHP / Laravel）
+templates/                  20 个配置模板：nginx 主配置、systemd unit、日志轮转、HTTP/HTTPS vhost、
+                            SSL 参数、ACME 片段、FPM pool、PHP ini（含用户自定义说明）、伪静态预设与
+                            自定义说明、DB 调优、续期 service、profile.d
 ```
 
 ## 扩展组件（Node.js / JDK / Maven / Redis）
@@ -509,6 +509,24 @@ sudo /usr/sbin/php-fpm8.4 -t && sudo systemctl reload php8.4-fpm
 
 站点级限制（`open_basedir`、`error_log`、慢日志）不要写全局 ini，改对应的 FPM pool：Debian / Ubuntu 在 `/etc/php/<ver>/fpm/pool.d/`，RHEL / remi 在 `/etc/php-fpm.d/`。CLI 是独立目录（Debian 下为 `/etc/php/<ver>/cli/conf.d/`），要让 `php -i` 也生效需另放一份。
 
+### 站点伪静态（rewrite）写在哪
+
+每个站点的 vhost 在 server 级 include 一个固定的用户规则文件，**只改这个文件即可**：
+
+| 用途 | 路径 |
+| --- | --- |
+| 预设规则（脚本托管，勿改） | `<片段目录>/rewrite-<域名>.conf` |
+| 用户自定义（只生成一次，永不覆盖） | `<片段目录>/rewrite-<域名>-custom.conf` |
+
+`<片段目录>` 即 `versions.conf` 里的 `NGINX_SNIPPET_DIR`，默认 `/etc/nginx/snippets`。自定义文件里只写 `rewrite` / `return` / `location` 等 server 级指令，它在 `location /` 之前执行，因此可以拦截特定路径；WordPress / ThinkPHP / Laravel 预设仍负责默认的 PHP 回退。纯静态站点也会生成这个文件，可用来加跳转或防盗链规则。
+
+```nginx
+rewrite ^/old/(.*)$ /new/$1 permanent;
+location = /healthz { return 200 "ok\n"; }
+```
+
+改完执行 `nginx -t && systemctl reload nginx`。不要写 `try_files`（默认回退已在 `location /` 里），也不要重写 `/.well-known/acme-challenge/`，否则证书续期会失败；想完全关掉预设、只用自己的规则，建站或重建时加 `--rewrite none`。
+
 ## 依赖与软件源排错
 
 清单确认后，脚本才会安装编译依赖。依赖分三档：**必需**（`curl ca-certificates tar gzip`）、**仅编译 Nginx 需要**（`make gcc` + C 库头文件 + `pcre2-devel zlib-devel openssl-devel` / `libpcre2-dev zlib1g-dev libssl-dev`）、**可选**（`socat cronie gnupg2 wget pkgconf-pkg-config openssl xz`）。只装 PHP / 数据库 / Node.js / JDK / Maven 时不会要求 `make` / `gcc`：运行时是官方预编译包，PHP/DB 走仓库包，装一个用不到的编译器只会浪费空间。可选项装不上只告警，不会中止。
@@ -561,7 +579,7 @@ sudo systemctl daemon-reload
 
 | 级别 | 项 |
 |---|---|
-| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-13 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通 **49 个文件全量 `bash -n`、26 个离线测试脚本、1479 项断言全部通过**（`bash tools/selfcheck.sh` 约 20s），并走通 `--version` / `--list-versions` / `--help` / `config show|check|get` / `--set` / `--dry-run --preset java` / `uninstall --with runtime --dry-run`。**但完整安装流程（编译 Nginx / 装包 / 签发证书 / 真实下载运行时）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
+| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-13 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通 **49 个文件全量 `bash -n`、26 个离线测试脚本、1493 项断言全部通过**（`bash tools/selfcheck.sh` 约 20s），并走通 `--version` / `--list-versions` / `--help` / `config show|check|get` / `--set` / `--dry-run --preset java` / `uninstall --with runtime --dry-run`。**但完整安装流程（编译 Nginx / 装包 / 签发证书 / 真实下载运行时）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
 | **Mid** | `upgrade` 默认只做同分支补丁，跨 minor / 大版本（PHP 8.4→8.5、MariaDB 12.3→13.0、Maven 3.9→3.10 等）需显式改配置后 `install`；数据库 / Redis 包升级会短暂重启服务，升级前请备份。
 | **Mid** | Node.js / JDK / Maven 仅适配 Linux x64 / aarch64（Node arm64、JDK aarch64、Maven x64 占位）；无 musl / Alpine、armv7 / 32 位适配，不支持的架构会明确报错。运行时下载走 `config/runtimes.conf` 的候选，不参与 `--mirror` 的系统源改写。 |
 | **Mid** | JDK 的 SHA256 校验默认关闭（每次安装多一次 Adoptium assets API 请求）；设 `JDK_VERIFY_CHECKSUM=yes` 后可校验。内网镜像只提供安装包、不提供 SHASUMS/.sha512 时，需要把 `RUNTIME_VERIFY_STRICT` 设为 `no`，否则会按失败中止。 |

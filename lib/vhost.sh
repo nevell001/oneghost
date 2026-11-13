@@ -45,6 +45,23 @@ vhost_rewrite_snippet_path() {
     printf '%s/rewrite-%s.conf' "$NGINX_SNIPPET_DIR" "$1"
 }
 
+vhost_rewrite_custom_path() {
+    printf '%s/rewrite-%s-custom.conf' "$NGINX_SNIPPET_DIR" "$1"
+}
+
+# 用户自定义伪静态：只在不存在时生成说明文件，之后永不覆盖。
+# 由 vhost 在 server 级 include，规则先于 location / 里的预设执行。
+vhost_rewrite_custom_setup() {
+    local fd=$1 target
+    target=$(vhost_rewrite_custom_path "$fd")
+    if [[ -e $target || -L $target ]]; then
+        log_debug "保留已有自定义伪静态：$target"
+        return 0
+    fi
+    safe_install "$WS_TPL_DIR/rewrite-custom.conf.tpl" "$target" 0644
+    log_info "自定义伪静态：$target（按需填写，重跑不会覆盖）"
+}
+
 # 写出预设片段，输出可直接放进 location / 的指令。
 # none 不写文件，返回「只认真实文件」的 try_files。
 vhost_rewrite_setup() {
@@ -191,6 +208,8 @@ vhost_add() {
     fi
 
     vhost_ensure_root "$domain" "$root"
+    # 所有站点（含纯静态）都生成自定义伪静态说明文件；已存在则原样保留。
+    vhost_rewrite_custom_setup "$fd"
 
     if [[ $no_php -ne 1 ]]; then
         frag=$(vhost_php_setup "$domain" "$root" "$phpver" "$use_pool") || {

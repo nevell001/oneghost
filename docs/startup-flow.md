@@ -750,8 +750,8 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 
 > 历史条目（2026-11-10，15 个离线脚本 / 630 项断言）保留在下方；2026-11-11 增补了
 > 进度引擎、组件注册表与运行时、config 子命令、审计卫生四层测试；2026-11-12 增补
-> 站点伪静态；2026-11-13 增补 acme.sh 供应链、PHP 自定义 ini 位置，并修复测试环境
-> 隔离，全量自检 49 个文件 / 26 个离线脚本 / 1479 项断言全部通过。
+> 站点伪静态；2026-11-13 增补 acme.sh 供应链、PHP 自定义 ini 位置与站点伪静态自定义规则，
+> 并修复测试环境隔离，全量自检 49 个文件 / 26 个离线脚本 / 1493 项断言全部通过。
 
 - 全量 `bash -n`（主入口 + 全部 `lib/*.sh` + `tools/*.sh`）、`--help`、`--list-versions` 通过。
 - `bash webstack.sh preflight` 在 Windows 开发机上按预期阻断（缺 `/etc/os-release` 与包管理器），退出码 3，输出原因/影响/建议。
@@ -768,7 +768,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 卸载入口层（`tests/test-uninstall-cli-offline.sh`，31 项断言）：未探测系统时 `pkg_installed` / `pkg_available` / `pkg_candidates` / `_ws_dep_spec` 全部自愈且不出现 `unbound variable`；`ensure_os` 正确认出 apt（debian）/ dnf（rhel）并在已探测时保持幂等；`--all` 等价于 `--with all`、`--purge-all` 打开全部范围与删除开关；直接跑 `--with all --purge-sites --purge-data` 的规划阶段与 `do_uninstall` dry-run 全流程不崩、计划含文件 / 单元 / `wipedir` 条目、dry-run 不删文件不产备份包；静态护栏确保入口分发前调用 `ensure_os` 且全仓没有裸 `$PKG_MGR`。
 - 完整安装（编译 Nginx / 装包 / 签发证书）仍需在目标 Linux 主机复验。
 - 菜单流程（`tests/test-menu-flow-offline.sh`，42 项断言）：空清单默认动作 = `f`、已有选择默认 = `d`；`f` 恢复 `DEFAULT_COMPONENTS` 且不碰站点 / 证书、数据库类型变化时清掉旧版本；`u` 快照恢复组件 / 自动标注 / 选项键值，不误删无关项且只能撤一步；快速部署三种输入（不留域名 / 建站不开 HTTPS / 开 HTTPS 并填邮箱 + 国内镜像）；`configure_site` 根目录采用派生默认值时不写入 `OPT[web_root]`；PHP / 数据库版本补丁号截断、Nginx 保留完整版本。
-- 站点伪静态（`tests/test-rewrite-offline.sh`，45 项断言）：`wp` / `tp` / `关闭` 等别名归一化、未知档位报错、`REWRITE_DEFAULT` / `REWRITE_CHOICES` 可覆盖；三套模板内容与托管标记；片段写入 `${NGINX_SNIPPET_DIR}/rewrite-<fd>.conf`、`none` 不写文件；HTTPS 重建只引用已有片段（不写盘）、按状态保留 ThinkPHP、`none` 站点仍 `=404`、片段被手工删除时退回通用回退；老站点沿用已有 include 或退回通用回退；静态站点固定 `=404`；`vhost_add` dry-run 预告档位且不建目录；CLI / 向导 / 卸载 / 状态记录接线齐全。
+- 站点伪静态（`tests/test-rewrite-offline.sh`，59 项断言）：`wp` / `tp` / `关闭` 等别名归一化、未知档位报错、`REWRITE_DEFAULT` / `REWRITE_CHOICES` 可覆盖；三套模板内容与托管标记；片段写入 `${NGINX_SNIPPET_DIR}/rewrite-<fd>.conf`、`none` 不写预设文件；所有站点生成 `rewrite-<fd>-custom.conf` 说明文件（只含注释、重跑保留用户规则）；vhost 模板在 server 级引用该文件；HTTPS 重建只引用已有片段（不写盘）、按状态保留 ThinkPHP、`none` 站点仍 `=404`、片段被手工删除时退回通用回退；老站点沿用已有 include 或退回通用回退，且不会把 `-custom.conf` 误当成预设；静态站点固定 `=404`；`vhost_add` dry-run 预告档位且不建目录；CLI / 向导 / 卸载 / 状态记录接线齐全。
 - 预演边界（`tests/test-dry-run-offline.sh`，23 项断言）：`safe_install` 不建目录、`nginx_install` 不报「源码包损坏」也不建安装前缀、`php_install` 不配置仓库、`vhost_add` 不要求 Nginx 二进制也不建站点目录、`mirror_setup_os_repos` 不改写系统源；`--mirror-check` 在 Debian 不列 remi / yum 候选、在 RHEL 不列 sury / apt 候选，没有镜像候选的类型不显示。
 - 编译失败反馈与链接探测（`tests/test-nginx-configure-fail-offline.sh`，19 项断言）：configure 失败回显真实报错、`objs/autoconf.err`（含 `ld: cannot find -lpcre2-8`）、常见原因与「真实输出」标题，不再只说「详见日志」；完整输出仍进日志；make 失败同样回显；链接探测在库链接失败时判为不可用并保留编译器报错，无编译器时返回「退回看头文件」。
 - 安装完成汇总（`tests/test-install-report-offline.sh`，47 项断言）：组件版本与真实二进制一致、程序 / 主配置 / PHP pool / 数据库调优配置与监听地址、站点地址与 Nginx 配置、HTTPS 证书与私钥、自动续期、root 账号与凭据路径、日志与备份清单、常用命令与下一步；汇总不写日志（密码无泄漏路径）、只走 stderr；密码未生效时不展示不可用密码并给重跑命令；数据库未安装时不出现 root 账号与 `db-passwd`；沿用本机已有组件不冒充本次安装；未建站点给创建命令；`do_install` 成功走汇总、dry-run 仍走原摘要。
@@ -788,7 +788,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 升级计划（`tests/test-upgrade-offline.sh`，25 项断言）：同分支补丁识别、只处理托管组件、`--with` 范围、分发参数、dry-run 零动作。
 - 版本体检（`tests/test-version-check-offline.sh`，15 项断言）：上游 JSON 解析（最新版 / EOL / LTS）、报告字段、网络不可达优雅降级、只读退出 0。
 - 入口与危险路径护栏（`tests/test-safety-guards-offline.sh`，84 项断言）：`--domain` / `--config` / `--with` 等 19 个需要值的选项漏写参数时 rc=2 快速失败（不再 `shift 2` 死循环）；`--root /etc|/usr|/var/lib|相对路径|..` 在清单前拒绝且 dry-run 零目录写入；`un_valid_domain` 拒绝 `../` 逃逸；`un_rm_file` 过路径护栏；同目录 `*.local.conf` 真正加载。
-- 当前全量：**49 个文件 `bash -n` 通过、26 个离线测试脚本、1479 项断言全部通过**（2026-11-13，WSL2 / Debian 13 / bash 5.2.37 / x86_64，`bash tools/selfcheck.sh` 约 20s；基线与修复明细见文末「2026-11-13 增补」）。
+- 当前全量：**49 个文件 `bash -n` 通过、26 个离线测试脚本、1493 项断言全部通过**（2026-11-13，WSL2 / Debian 13 / bash 5.2.37 / x86_64，`bash tools/selfcheck.sh` 约 20s；基线与修复明细见文末「2026-11-13 增补」）。
 - 第三轮真机反馈修复（2026-11-11 晚）：新增 PHP/DB 软件源后强制刷新 apt 索引（否则先装依赖置位 APT_UPDATED，新仓库不入索引 → 误报「仓库中找不到 php8.5-cli」）；去掉并不存在的 apt 包 `xz` 伪依赖；卸载 Nginx 后若仍有手工启动的进程占用 80/443，点名 PID 提示；`--set` 白名单、config 注入检测、runtime 归属卸载等回归测试同步。
 - 第二轮审计修复（2026-11-11 晚）：非托管 `/usr/local/node` 不再被 uninstall 删除（状态 + `.webstack-version` 双判定）；`config check` 拦截配置里的命令注入且不执行；`config show/get --config` 位置参数读到正确值；`--set` 只允许覆盖配置文件里定义过的键；运行时校验改为严格模式（清单不可得即失败，可配置放宽）并支持 JDK Adoptium checksum；`config init` 用 `install -m 600` 原子写入。
 - 真机反馈修复（2026-11-11 晚）：`status` / `check` 严格只读（不建目录、不探测 auto 镜像、不写缓存）；卸载按归属执行（非本脚本安装的 MySQL/PHP 不再被停服务 / 卸包 / 删数据，状态里的逗号包清单会被归一化）；向导版本号当场校验（不再拖到阶段 3）、预设后数据库版本不再显示空、root 密码连续失败自动改用随机密码；acme.sh 在官方源不可达时自动尝试 Gitee 备用源（与 `--mirror` 档位无关）。
@@ -838,4 +838,13 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 方案（`lib/php.sh` 的 `php_configure`）：在 `php_conf_dir` 生成 `zz-webstack-custom.ini`，内容只有说明、注释与示例，**只在文件不存在时写入，之后永不覆盖**。`zz-` 前缀保证它排在 `10-webstack-opcache.ini`、`99-webstack.ini` 之后，用户的同名指令能覆盖脚本默认值。
 - 路径：Debian / Ubuntu 为 `/etc/php/<ver>/fpm/conf.d/zz-webstack-custom.ini`；RHEL / remi 为 `/etc/php.d/zz-webstack-custom.ini`。站点级限制（`open_basedir` / `error_log` / 慢日志）仍写独立 FPM pool，不放进全局 ini；CLI 的 `conf.d` 与 FPM 分开，需要在 `php -i` 生效时要另放一份。
 - 文案：文件内直接写明加载顺序、重载命令（`php-fpm -t` + `systemctl reload`）与“不要改 99-webstack.ini”；README「自定义配置」新增「PHP 配置（ini）写在哪」一节。
-- 回归：新增 `tests/test-php-ini-offline.sh`（13 项断言）覆盖说明文件生成、只含注释、`LC_ALL=C` 下的加载顺序、重跑保留用户修改、Debian 与 RHEL 两种路径。全量自检 49 个文件 / 26 个脚本 / **1479 项断言全部通过**（约 20s），无新增提醒。
+- 回归：新增 `tests/test-php-ini-offline.sh`（13 项断言）覆盖说明文件生成、只含注释、`LC_ALL=C` 下的加载顺序、重跑保留用户修改、Debian 与 RHEL 两种路径。全量自检 49 个文件 / 26 个脚本 / **1493 项断言全部通过**（约 20s），无新增提醒。
+
+### 2026-11-13 增补：站点伪静态的固定自定义位置
+
+- 背景：预设片段 `rewrite-<fd>.conf` 由脚本托管，重跑会按预设重新渲染；用户想加自己的跳转 / 重写规则时没有固定落点，直接改预设文件会被覆盖，改 vhost 又可能在下一次 HTTPS 重建时丢失。
+- 方案（`lib/vhost.sh`）：每个站点额外生成 `${NGINX_SNIPPET_DIR}/rewrite-<fd>-custom.conf`，内容只有说明、注释与示例，**文件已存在就永不覆盖**。`vhost-http.tpl` / `vhost-https.tpl` 在 server 级 include 它，规则先于 `location /` 里的预设执行，因此能拦截特定路径；纯静态站点同样生成，可写跳转 / 防盗链。
+- HTTPS 兼容：`https_render_vhost` 在渲染 443 vhost 前补生成该文件，老站点升级后首次重建 HTTPS 不会因 include 缺失导致 `nginx -t` 失败；`https_detect_php_lines` 的老站点回退只认预设片段，不会把 `-custom.conf` 误当成预设。
+- 卸载：自定义文件视为用户内容——填过规则就保留并 `un_keep` 提示，仍为纯说明时才随站点清理。
+- 文案：文件内写明 server 级执行顺序、`nginx -t && systemctl reload nginx`、不要写 `try_files`、不要重写 `/.well-known/acme-challenge/`、以及 `--rewrite none` 可完全关闭预设；README「自定义配置」新增「站点伪静态（rewrite）写在哪」。
+- 回归：`tests/test-rewrite-offline.sh` 由 45 项增至 **59 项断言**，新增说明文件生成 / 只含注释 / 重跑保留用户规则 / 纯静态站点也生成 / 两个 vhost 模板引用 / 老站点不误认自定义片段 / 建站与 HTTPS 重建接线。全量自检 49 个文件 / 26 个脚本 / **1493 项断言全部通过**，无新增提醒。

@@ -3,7 +3,8 @@
 #
 # 锁死几件容易回退的事：
 #   1) 别名归一化：wp / tp / 关闭 / static 都要落到内置四档，未知值必须报错；
-#   2) 片段落盘：只有 PHP 站点写 rewrite-<fd>.conf，none 不写文件；
+#   2) 片段落盘：只有 PHP 站点写 rewrite-<fd>.conf，none 不写预设文件；
+#      所有站点都会生成 rewrite-<fd>-custom.conf 说明文件，重跑不覆盖；
 #   3) HTTPS 重建只引用已有片段，不重新生成（该函数在子 shell 里执行）；
 #   4) 老站点（没有 vhost-<fd>-rewrite 状态）按 vhost 里已有的 include 复用，
 #      再退到通用 try_files，不会被升级脚本改坏；
@@ -94,6 +95,26 @@ grep -qF 'try_files $uri $uri/ /index.php?$query_string;' \
     "$NGINX_SNIPPET_DIR/rewrite-third.com.conf" \
     && ok '默认档内容为通用 PHP 回退' || bad '默认档内容不对'
 
+echo '== 3b) 用户自定义伪静态说明文件 =='
+custom="$NGINX_SNIPPET_DIR/rewrite-example.com-custom.conf"
+eq "$(vhost_rewrite_custom_path example.com)" "$custom" '路径为 rewrite-<fd>-custom.conf'
+vhost_rewrite_custom_setup example.com >/dev/null 2>&1
+[[ -f $custom ]] && ok '首次生成说明文件' || bad "未生成：$custom"
+ACTIVE=$(grep -vE '^[[:space:]]*(#|$)' "$custom" 2>/dev/null | head -n1)
+[[ -z $ACTIVE ]] && ok '文件里只有说明与注释' || bad "存在生效规则：$ACTIVE"
+has '说明 server 级执行顺序' '先于 location 匹配执行' "$custom"
+has '提醒不要重写 ACME 验证路径' 'acme-challenge' "$custom"
+printf 'rewrite ^/old/(.*)$ /new/$1 permanent;\n' >>"$custom"
+vhost_rewrite_custom_setup example.com >/dev/null 2>&1
+grep -qxF 'rewrite ^/old/(.*)$ /new/$1 permanent;' "$custom" \
+    && ok '重跑保留用户规则' || bad '用户规则被覆盖/删除'
+eq "$(grep -cxF 'rewrite ^/old/(.*)$ /new/$1 permanent;' "$custom")" 1 '用户规则未重复追加'
+vhost_rewrite_custom_setup static-only.com >/dev/null 2>&1
+[[ -f $NGINX_SNIPPET_DIR/rewrite-static-only.com-custom.conf ]] \
+    && ok '纯静态站点同样生成说明文件' || bad '纯静态站点未生成说明文件'
+has 'HTTP vhost 引用自定义伪静态' 'rewrite-{{FILE_DOMAIN}}-custom.conf' "$WS_TPL_DIR/vhost-http.tpl"
+has 'HTTPS vhost 引用自定义伪静态' 'rewrite-{{FILE_DOMAIN}}-custom.conf' "$WS_TPL_DIR/vhost-https.tpl"
+
 echo '== 4) HTTPS 重建复用已有片段（只读） =='
 mkdir -p "$NGINX_SNIPPET_DIR" "$TMP/phpfrag"
 frag=$TMP/phpfrag/php-ex.com.conf
@@ -138,6 +159,19 @@ out=$(https_detect_php_lines old.com "$oldconf")
 eq "$(sed -n '3p' <<<"$out")" 'try_files $uri $uri/ /index.php?$query_string;' \
     '老站点没有 include 时退回通用回退规则'
 
+# 新模板在 server 级引用了 rewrite-<fd>-custom.conf；老站点没有状态时不能把它误认成预设片段
+oldconf2=$TMP/nginx/conf.d/old2.com.conf
+cat > "$oldconf2" <<EOF
+server {
+    include $NGINX_SNIPPET_DIR/rewrite-old2.com-custom.conf;
+    location / { try_files \$uri \$uri/ /index.php?\$query_string; }
+}
+EOF
+state_set 'vhost-old2.com-php' "$frag"
+out=$(https_detect_php_lines old2.com "$oldconf2")
+eq "$(sed -n '3p' <<<"$out")" 'try_files $uri $uri/ /index.php?$query_string;' \
+    '只含自定义片段时不会被误当成预设规则'
+
 echo '== 6) 静态站点不受伪静态影响 =='
 out=$(https_detect_php_lines static.com "$TMP/nginx/conf.d/static.com.conf")
 eq "$(sed -n '3p' <<<"$out")" 'try_files $uri $uri/ =404;' '静态站点固定 =404'
@@ -159,6 +193,9 @@ has 'CLI 建站传入伪静态' '"$(opt rewrite)"' "$ROOT/webstack.sh"
 has '向导询问伪静态' 'OPT[rewrite]=$rw' "$ROOT/lib/wizard.sh"
 has '向导清理旧选择' "'OPT[rewrite]'" "$ROOT/lib/wizard.sh"
 has '卸载清理伪静态片段' 'vhost_rewrite_snippet_path' "$ROOT/lib/uninstall.sh"
+has '卸载区分自定义伪静态是否填写' 'vhost_rewrite_custom_path' "$ROOT/lib/uninstall.sh"
+has '建站生成自定义伪静态' 'vhost_rewrite_custom_setup' "$ROOT/lib/vhost.sh"
+has 'HTTPS 重建补生成自定义伪静态' 'vhost_rewrite_custom_setup' "$ROOT/lib/https.sh"
 has '配置含伪静态默认档' 'REWRITE_DEFAULT=' "$ROOT/config/versions.conf"
 has '状态记录伪静态档位' 'vhost-${fd}-rewrite' "$ROOT/lib/vhost.sh"
 

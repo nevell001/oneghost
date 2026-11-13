@@ -290,9 +290,10 @@ https_detect_php_lines() {
                 rules='try_files $uri $uri/ /index.php?$query_string;'
             fi
         else
-            # 老版本站点没有预设记录：原 vhost 里已有片段就沿用，否则保持通用回退
+            # 老版本站点没有预设记录：原 vhost 里已有片段就沿用，否则保持通用回退。
+            # 新模板同时 include 了自定义伪静态，按完整路径排除，避免误当成预设。
             rules=$(grep -oE 'include[[:space:]]+[^;]*/rewrite-[^;]+\.conf;' "$conf" 2>/dev/null \
-                    | head -n1)
+                    | grep -vxF -- "include $(vhost_rewrite_custom_path "$fd");" | head -n1)
             [[ -n $rules ]] || rules='try_files $uri $uri/ /index.php?$query_string;'
         fi
         printf '%s\n' "$rules"
@@ -308,6 +309,9 @@ https_render_vhost() {
     local etc mark tmp_r tmp_s merged params
     etc=$(dirname "$NGINX_CONF")
     mark=${#WS_CHANGED_DST[@]}
+    # 老站点升级后首次开 / 重建 HTTPS：模板已引用自定义伪静态，先补生成说明文件，
+    # 否则 include 指向不存在的文件会让 nginx -t 失败。
+    vhost_rewrite_custom_setup "$fd"
 
     # 兜底：证书为空时绝不生成 443 站点。空值渲染出来就是 `ssl_certificate ;`，
     # nginx -t 只会报 invalid number of arguments，真正的原因（签发失败）被彻底淹掉；

@@ -402,6 +402,15 @@ un_plan_site() {
     if [[ -f $rw ]] && is_managed "$rw"; then
         un_add file "$scope" "$rw" '伪静态规则片段（脚本托管）'
     fi
+    # 自定义伪静态是用户内容：填过规则就保留，仍为纯说明时才随站点清理。
+    custom=$(vhost_rewrite_custom_path "$fd")
+    if [[ -f $custom ]]; then
+        if grep -qvE '^[[:space:]]*(#|$)' "$custom" 2>/dev/null; then
+            un_keep "$custom（含自定义伪静态规则，保留；不需要可手工删除）"
+        else
+            un_add file "$scope" "$custom" '自定义伪静态说明文件（未填写规则）'
+        fi
+    fi
     for pdir in /etc/php/*/fpm/pool.d /etc/php-fpm.d; do
         f="$pdir/${fd}.conf"
         [[ -f $f ]] && is_managed "$f" && un_add file "$scope" "$f" '站点独立 PHP-FPM pool'
