@@ -34,7 +34,7 @@
 - **不覆盖用户配置**：托管标记 + 时间戳备份 + `nginx -t` / `php-fpm -t` 校验通过才 reload + 按阶段回滚
 - **可卸载**：`uninstall` 按组件 / 站点 / 证书分项卸载，只删带托管标记的内容，站点目录与数据库数据默认保留；系统目录有路径护栏，删前打包，支持 `--dry-run` 预演
 - **依赖分级治理**：必需 / 仅编译 Nginx 需要 / 可选三档，装不上时可选项只告警不中止；包名按发行版多候选回落（`pkgconfig → pkgconf-pkg-config`、`pcre2-devel → pcre-devel`），先整批再逐个降级；失败时把 **dnf/apt 的真实报错**回显到终端并给出下一步，而不是只丢一句「退出码 1」
-- **进度可见且自适应**：进度条按**实际工作量**推进 —— 阶段百分比只算已完成的阶段，阶段内再用下载字节、已装包数、已编译目标数继续推外层条，运行中封顶 99%，收尾才显示 100%；每一步标注上一步耗时并估算剩余；下载显示**真实字节 / 百分比 / 速度**（拿不到总大小时至少显示已下载量），装包显示「已装包数 / 总数 · 下载 x/y」，源码编译显示「已生成目标数 / 源文件数」，证书签发 / 长命令每秒刷新日志末行，结束打印总用时；**按终端宽度伸缩条宽、按 CJK 显示宽度截断标签、`NO_COLOR` / 非 UTF-8 时降级字形**，重定向到文件时自动退化为普通行，`--no-progress` 可关闭；vhost / https / renew / backup / db-passwd 等单动作也有心跳
+- **进度可见且自适应**：**一行原地心跳**按**实际工作量**推进，并明确写出此刻在做什么 —— `正在下载` / `正在安装` / `正在配置` / `正在清理` / `正在编译` / `正在安装 Nginx（复制文件）`，不再只显示三个点；阶段百分比只算已完成的阶段，阶段内再用下载字节、已装包数（apt `Get:` / `Unpacking` / `Setting up`，dnf `(n/m)` / `Installing` / `Cleanup`）、已编译目标数继续推外层条，运行中封顶 99%，收尾才显示 100%；每一步标注上一步耗时并估算剩余；下载显示**真实字节 / 百分比 / 速度**（拿不到总大小时至少显示已下载量），装包显示「已装包数 / 总数 · 下载 x/y · 当前包名」，源码编译显示「已生成目标数 / 源文件数 · 日志末行」，证书签发 / 长命令每秒刷新日志末行，结束打印总用时；**心跳按终端宽度截断（列宽未知按 80 列兜底，绝不折行）、按 CJK 显示宽度计算、`NO_COLOR` / 非 UTF-8 时降级字形**，重定向到文件时自动退化为普通行，`--no-progress` 可关闭；有活动心跳时日志先清行再写，不会粘在心跳行尾；vhost / https / renew / backup / db-passwd 等单动作也有心跳
 - **可观测**：全量日志、`status` 严格只读视图（不建任何运行目录；含运行时版本 / 路径、数据库实例归属）、`--dry-run` 真正零写入的预演（不改系统源、不建目录、不触发下载 / 编译 / 签发、缺失命令只告警）、`--debug`、`--trace`
 - **一键自检**：`bash tools/selfcheck.sh` 先 `bash -n` 全部脚本，再顺序跑全部离线测试并汇总；`--list` 列检查项、`--fast` 跳过长测试、`--stop-on-fail` 首个失败即停
 
@@ -333,7 +333,7 @@ tools/
   webstack-completion.bash  bash Tab 补全（动作 / 全局选项 / config 子命令 / --with / preset）
 vendor/                     第三方上游固定副本（acme.sh tag 归档 / 单文件 / GPL 许可证 / 元数据）
 tests/                      离线测试（不需要 root、不联网），由 tools/selfcheck.sh 统一调度
-  test-progress-offline.sh  进度引擎：宽度 / CJK / 颜色降级 / 透明模式 / 既有输出契约（148 项断言）
+  test-progress-offline.sh  进度引擎：宽度 / CJK / 颜色降级 / 透明模式 / 阶段化心跳 / 既有输出契约（167 项断言）
   test-runtime-offline.sh   组件注册表 + Node/JDK/Maven 端到端假安装 / 幂等 / 国内镜像顺序 / 补丁策略 / 卸载项（195 项断言）
   test-config-cmd-offline.sh config show/check/init/get/path + JSON / shell / 来源（129 项断言）
   test-audit-hygiene-offline.sh 静态卫生回归：解释器守卫 / 危险模式 / 文档一致 / 测试有效性（25 项规则）
@@ -415,8 +415,12 @@ source tools/webstack-completion.bash      # Tab 补全（或放进 /etc/bash_co
 
 - **每一步看得见**：启动横幅带代码指纹（git 短哈希 + 未提交标记）与配置文件列表；阶段级进度 + 命令级心跳；
   每步标注上一步耗时并估算剩余；安装结束汇总列出本次写入的每个文件与备份位置。
-- **进度条自适应**：按终端宽度伸缩条宽、按显示宽度（CJK 算 2 列）截断标签、`NO_COLOR` / 非 UTF-8 时
-  不出 ANSI / 降级为 ASCII 条；重定向到文件或 `--no-progress` 时退化为普通行，日志里没有 `\r` 与转义。
+- **进度条自适应**：心跳按终端宽度截断（拿不到列宽时按 80 列兜底再留 1 列余量，确保原地刷新永不折行）、
+  按显示宽度（CJK 算 2 列）计算、`NO_COLOR` / 非 UTF-8 时不出 ANSI / 降级为 ASCII 条；重定向到文件或
+  `--no-progress` 时退化为普通行，日志里没有 `\r` 与转义。
+- **心跳说清在做什么**：下载 / 装包 / 编译 / 复制安装 / 配置 / 清理各有明确动词和计数，
+  `make` 与 `make install` 拆成两个阶段，复制文件时显示「正在安装 Nginx（复制文件）」。原生日志里的
+  `\r` 刷新片段与 TAB 会先折成单行再截断，不会把多帧糊成一行；有活动心跳时日志先清行再写。
 - **`--trace`**：把长命令的 stdout / stderr 实时镜像到终端（不丢行），同时完整写入日志；失败仍回显末尾若干行。
 - **`--dry-run` 零系统写入**：不建日志 / 备份 / 状态目录（日志写临时文件），缺失命令只告警。
 - **失败不猜**：命令失败时回显真实输出末尾、`nginx -t` 逐行、端口占用者 PID / 进程名、数据库临时密码位置与手工修复命令；
@@ -579,7 +583,7 @@ sudo systemctl daemon-reload
 
 | 级别 | 项 |
 |---|---|
-| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-13 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通 **49 个文件全量 `bash -n`、26 个离线测试脚本、1493 项断言全部通过**（`bash tools/selfcheck.sh` 约 20s），并走通 `--version` / `--list-versions` / `--help` / `config show|check|get` / `--set` / `--dry-run --preset java` / `uninstall --with runtime --dry-run`。**但完整安装流程（编译 Nginx / 装包 / 签发证书 / 真实下载运行时）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
+| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-13 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通 **49 个文件全量 `bash -n`、26 个离线测试脚本、1514 项断言全部通过**（`bash tools/selfcheck.sh` 约 20s），并走通 `--version` / `--list-versions` / `--help` / `config show|check|get` / `--set` / `--dry-run --preset java` / `uninstall --with runtime --dry-run`。**但完整安装流程（编译 Nginx / 装包 / 签发证书 / 真实下载运行时）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
 | **Mid** | `upgrade` 默认只做同分支补丁，跨 minor / 大版本（PHP 8.4→8.5、MariaDB 12.3→13.0、Maven 3.9→3.10 等）需显式改配置后 `install`；数据库 / Redis 包升级会短暂重启服务，升级前请备份。
 | **Mid** | Node.js / JDK / Maven 仅适配 Linux x64 / aarch64（Node arm64、JDK aarch64、Maven x64 占位）；无 musl / Alpine、armv7 / 32 位适配，不支持的架构会明确报错。运行时下载走 `config/runtimes.conf` 的候选，不参与 `--mirror` 的系统源改写。 |
 | **Mid** | JDK 的 SHA256 校验默认关闭（每次安装多一次 Adoptium assets API 请求）；设 `JDK_VERIFY_CHECKSUM=yes` 后可校验。内网镜像只提供安装包、不提供 SHASUMS/.sha512 时，需要把 `RUNTIME_VERIFY_STRICT` 设为 `no`，否则会按失败中止。 |

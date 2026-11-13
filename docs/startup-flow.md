@@ -348,11 +348,11 @@ y 确认安装 / e 返回阶段 2 修改 / n 或 q 取消 [n]
 | 级别 | 显示 | 说明 |
 |---|---|---|
 | 阶段级 | `[3/7] ██████░░░░░░  32%  组件：MySQL 8.4（仓库安装 + 初始化）（上一步 1m12s）（预计剩余 ~4m10s）` | 总格数在确认清单后按**组件注册表**计算：依赖准备 1 格 + 注册表里每个入选组件 1 格 + 站点 / 证书各 1 格。新增 Node.js / JDK / Maven 后自动多出对应格数，不再改预算。**百分比只算已完成的阶段**，进入第 N 步不会直接跳到 N/N；阶段内再由下面的真实工作量继续推；运行中封顶 99%，收尾才显示 100%。括号里是上一步耗时；已完成 ≥2 步时按均值估算剩余时间 |
-| 下载心跳 | `  ⋯ 下载 Nginx  ██████████░░░░░░  52%  1.2MB/2.3MB  310KB/s  · 4s` | 直接数 `.part` 文件的真实字节；总大小取远端 `Content-Length`，取不到时退化为「已下载 1.2MB」 |
-| 装包心跳 | `  ⋯ 安装 4 个包  ███████░░░░░░░░  66%  2/4 个包 · 下载 2/4  · 1m08s` | 装包清单取自 `apt-get -s install` 的 `Inst` 行（真实待装总数，不含推荐包），下载总数取 `--print-uris` 的 URI 行数、已完成数取输出里的 `Get:` 行数；每秒用 `dpkg-query` / `rpm -q` 数已装数量。apt 按「下载 60% + 安装 40%」加权，能区分「在下包」与「在跑 postinst」；dnf/yum 没有 `Get:` 计数，改为显示命令日志末行（正在下载 / 安装哪个包） |
-| 仓库元数据心跳 | `  ⋯ 刷新 MySQL 仓库元数据  运行中 2m10s  最后输出：...` | 新写第三方仓库后的 `dnf makecache` 首次要拉整套元数据，弱网下能静默几分钟；统一走 `pkg_makecache`（`tail` 心跳 + 120s 超时 / 3 次重试），失败只告警、由调用方决定是否继续 |
-| 编译 / 签发心跳 | `  ⋯ Nginx make -j8  ██████████████░░░░  78%  24/31 个目标  · 2m41s  最后输出：objs/ngx_modules.o` | 编译按 `src/**/*.c` 总数与 `objs/**/*.o` 完成数推进；同时显示命令日志末行（截断 72 字符），能看出卡在 configure、make 还是 acme.sh 的哪一步验证 |
-| 普通心跳 | `  ⋯ 运行中 1m20s（dnf install -y mysql-community-server）` | 没有专门进度来源的命令，至少证明进程还活着 |
+| 下载心跳 | `[4/4] ██████████░░░░  87%  正在下载 Nginx  50%  1.2MB/2.3MB  310KB/s  · 4s` | 直接数 `.part` 文件的真实字节；总大小取远端 `Content-Length`，取不到时退化为「已下载 1.2MB」；外层条已在走时不再叠一条内层条 |
+| 装包心跳 | `[3/5] ███████░░░░░░░  52%  正在下载 2/4  1m08s  mysql-community-server` | 装包清单取自 `apt-get -s install` 的 `Inst` 行（真实待装总数，不含推荐包），下载总数取 `--print-uris` 的 URI 行数。apt 用 `Get:` / `Unpacking` / `Setting up` 判定阶段；dnf/yum 用 `(n/m):` / `Installing :` / `Cleanup :`。阶段会写进动词：`正在下载`（0–59%）、`正在安装` / `正在配置` / `正在清理`（60–99%），并带上当前包名 |
+| 仓库元数据心跳 | `[3/5] ███████░░░░░░░  52%  刷新 MySQL 仓库元数据  · 2m10s  最后输出：...` | 新写第三方仓库后的 `dnf makecache` 首次要拉整套元数据，弱网下能静默几分钟；统一走 `pkg_makecache`（`tail` 心跳 + 120s 超时 / 3 次重试），失败只告警、由调用方决定是否继续 |
+| 编译 / 签发心跳 | `[4/4] ████████████░░  91%  正在编译 Nginx  24/31 个目标  · 2m41s  最后输出：objs/ngx_modules.o` | 编译按 `src/**/*.c` 总数与 `objs/**/*.o` 完成数推进；`make` 与 `make install` 拆成两个阶段，复制文件时显示 `正在安装 Nginx（复制文件）`；末行取出前先按 `\r` 拆帧、去掉 TAB / 转义再截断，能看出卡在 configure、make 还是 acme.sh 的哪一步验证 |
+| 普通心跳 | `[2/5] ████░░░░░░░░░░  31%  dnf install -y mysql-community-server  · 1m20s` | 没有专门进度来源的命令，至少标出在执行哪条命令、已经跑了多久 |
 | 收尾 | `[done] ██████████████████████  100%  7 个阶段全部完成，总用时 6m42s` | 明确「不是卡住，是自己跑完了」，并给出总耗时 |
 
 心跳每秒刷新一次（命令结束立即清除该行并清空进度来源，避免下一条命令显示上一条的旧数据）。
@@ -360,10 +360,10 @@ y 确认安装 / e 返回阶段 2 修改 / n 或 q 取消 [n]
 
 ### 终端适配（「完美适配」的边界）
 
-1. **宽度自适应**：`_ws_term_width` 依次取 `WS_PROGRESS_WIDTH` > `COLUMNS` > `tput cols`；宽度已知时按显示宽度截断标签 / 心跳正文，条宽在 8..22 之间伸缩，绝不折行。宽度未知（非 tty 且无 `COLUMNS`）时保持旧输出，不截断，避免影响日志与测试。
+1. **宽度自适应**：阶段级普通行走 `_ws_term_width`（`WS_PROGRESS_WIDTH` > `COLUMNS` > `tput cols`）；原地心跳走 `_ws_live_width`，同样按上述顺序取列宽，**拿不到列宽时按 80 列兜底**，上限 100 列并留 1 列余量，正文按显示宽度截断——保证原地刷新永不折行（折行会让 `\r` 只清掉最后一个物理行，屏幕上堆满历史帧）。条宽在 8..22 之间伸缩。
 2. **CJK 宽度**：`_ws_display_width` / `_ws_fit` 按「中文 / 全角 2 列、ASCII 1 列」计算，截断不切断 UTF-8 多字节字符，结尾补 `…`；纯 bash 实现，不依赖 python / perl。
 3. **颜色与字形降级**：`NO_COLOR`、`TERM=dumb` 时不出 ANSI；`LC_ALL` / `LC_CTYPE` 显式为非 UTF-8（如 `LC_ALL=C`）或 `WS_ASCII_BAR=1` 时条用 `#` / `-`、截断符用 `...`。`LANG` 未设置不触发降级。
-4. **心跳不残留**：每次刷新先 `\r\033[K` 清整行再写；ticker 子 shell 在 stderr 已关闭时静默退出；`die` / 取消 / 退出时先收掉心跳行再打印，失败信息不会被 `\r` 覆盖。
+4. **心跳不残留**：每次刷新先 `\r\033[K` 清整行再写；有活动心跳时 `log_raw` 会先清行，日志独占一行而不是粘在心跳行尾；ticker 子 shell 在 stderr 已关闭时静默退出；`die` / 取消 / 退出时先收掉心跳行再打印，失败信息不会被 `\r` 覆盖。
 5. **透明模式**：`--trace`（`WS_TRACE=1`）时 `_ws_run_capture` 不挂心跳，边跑边把命令 stdout+stderr 实时镜像到终端（不丢行、不写 `\r`），同时完整写日志；失败仍回显末尾 `WS_CMD_TAIL_LINES` 行。
 6. **单动作也有反馈**：`vhost` / `https` / `renew` / `backup` / `db-passwd` 也走 `progress_init 1` + 心跳，不再出现「只有安装才有进度条」。
 7. `--no-progress`（或 `WS_NO_PROGRESS=1`）可完全关闭进度条与心跳。
@@ -751,7 +751,8 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 > 历史条目（2026-11-10，15 个离线脚本 / 630 项断言）保留在下方；2026-11-11 增补了
 > 进度引擎、组件注册表与运行时、config 子命令、审计卫生四层测试；2026-11-12 增补
 > 站点伪静态；2026-11-13 增补 acme.sh 供应链、PHP 自定义 ini 位置与站点伪静态自定义规则，
-> 并修复测试环境隔离，全量自检 49 个文件 / 26 个离线脚本 / 1493 项断言全部通过。
+> 并修复测试环境隔离，全量自检 49 个文件 / 26 个离线脚本 / 1514 项断言全部通过；
+> 2026-11-13 晚重构心跳为单行阶段化显示。
 
 - 全量 `bash -n`（主入口 + 全部 `lib/*.sh` + `tools/*.sh`）、`--help`、`--list-versions` 通过。
 - `bash webstack.sh preflight` 在 Windows 开发机上按预期阻断（缺 `/etc/os-release` 与包管理器），退出码 3，输出原因/影响/建议。
@@ -761,7 +762,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 阶段 1 路径校验（`tests/test-cfg-validate-offline.sh`，20 项断言）：目录填进「文件」项被拒、非 `.conf` 被拒、主配置放在安装前缀根下 / 与站点目录同目录被判冲突、两个配置项同值被判冲突、`/usr/localcal` 这类手误被识别为可疑、`conf`/`conf.d` 不误报。
 - 安装期顺序契约（`tests/test-nginx-start-order-offline.sh`，17 项断言）：`nginx -t` 失败 → 不起服务 + 回滚 + 打印真实报错；端口被外部进程占用 → 不起服务 + 回滚；端口被本脚本 nginx 占用（重启场景）→ 正常启动；启动失败 → 打印诊断 + 回滚。
 - 卸载层（`tests/test-uninstall-plan-offline.sh`，59 项断言）：`/`、`/usr/local`、`/etc/nginx`、`/var/lib`、含 `..`、相对路径、带空格路径全部拒绝；托管配置删 / 无标记配置留；站点目录默认保留、`--purge-sites` 才删、记录异常（等于基址）拒绝删；证书目录 + acme 续期表同步摘除；仍有其他证书时保留续期定时器、全清后移除；同一路径被多 scope 命中只登记一次；`--sbin-path` 落在 prefix 外的 Nginx 二进制按文件删且软件包提供时保留、`nginx-<ver>` 状态一并清；PHP 包走 `purge`、托管源文件与有导入记录的公钥进 php scope；数据库无记录时按已安装包探测；`--purge-all` 收走凭据文件、`*.webstack-orig`、状态目录与源码缓存。
-- 数据库单元层（`tests/test-db-unit-offline.sh`，104 项断言）：`text_has` 在长文本里不被 SIGPIPE 误判；单元探测按安装类型排候选（mysql → `mysqld`/`mysql`/`mariadb`）、只有 mariadb 时才回落 mariadb、什么都没探测到时返回空而不是凭空造 `mysqld`；`systemctl` 输出里能定位 `mysqld.service`；既有实例类型不符 / 无服务单元 / 启动失败 / 判断不出类型都只告警并继续安装，不去动别人的实例；凭据读取；重入时已有密码能登录则保持不变、失效时才重新生成并记 STATUS；`启动 → 等就绪（60s）→ 设密码` 的顺序；单元缺失时点名候选并中止、不去启动猜出来的单元；进度条格数 / 百分比 / 时长格式化 / 无总格数时退化 / 上一步耗时 / 下载进度（百分比 + 字节 + 速度、无总大小时只报已下载）/ 装包进度按已装数量推进 / apt 真实待装清单与待下包数 / 外层条按下载字节与编译目标数插值且封顶 99% / 编译日志末行 / 命令结束后清空实时进度来源；安装前识别并停止残留 `mysqld` / `mariadbd`，停不掉时点名 PID 中止且不改系统；systemd 惰性探测在未走 `check_prerequisites` 的动作里也能正确判断并缓存结果；手装实例的客户端从 `/usr/local/mysql/bin` 这类目录解析、socket / datadir 从 `my.cnf` 读取并带进 ping / 登录 / 临时密码搜索；服务已 active 时连不上只做快速探测与诊断、绝不重启，未运行时才启动一次。
+- 数据库单元层（`tests/test-db-unit-offline.sh`，105 项断言）：`text_has` 在长文本里不被 SIGPIPE 误判；单元探测按安装类型排候选（mysql → `mysqld`/`mysql`/`mariadb`）、只有 mariadb 时才回落 mariadb、什么都没探测到时返回空而不是凭空造 `mysqld`；`systemctl` 输出里能定位 `mysqld.service`；既有实例类型不符 / 无服务单元 / 启动失败 / 判断不出类型都只告警并继续安装，不去动别人的实例；凭据读取；重入时已有密码能登录则保持不变、失效时才重新生成并记 STATUS；`启动 → 等就绪（60s）→ 设密码` 的顺序；单元缺失时点名候选并中止、不去启动猜出来的单元；进度条格数 / 百分比 / 时长格式化 / 无总格数时退化 / 上一步耗时 / 下载进度（百分比 + 字节 + 速度、无总大小时只报已下载）/ 装包进度按已装数量推进 / apt 真实待装清单与待下包数 / 外层条按下载字节与编译目标数插值且封顶 99% / 编译日志末行 / 命令结束后清空实时进度来源；安装前识别并停止残留 `mysqld` / `mariadbd`，停不掉时点名 PID 中止且不改系统；systemd 惰性探测在未走 `check_prerequisites` 的动作里也能正确判断并缓存结果；手装实例的客户端从 `/usr/local/mysql/bin` 这类目录解析、socket / datadir 从 `my.cnf` 读取并带进 ping / 登录 / 临时密码搜索；服务已 active 时连不上只做快速探测与诊断、绝不重启，未运行时才启动一次。
 - root 密码层（`tests/test-db-root-password-offline.sh`，110 项断言）：SQL 转义（单引号 / 反斜杠 / 混合）、随机密码长度与字符集、手动密码门槛（空 / 7 位 / 含换行）、auto/manual/config 三种策略落法、清单只显示位数不回显明文、密码来源三层优先、三条改密策略各自生效、兜底只对新装实例开放且临时配置必删、全失败返回 1 不 die、计划阶段拦下空值/过短、收尾结论两种状态、密码不写进日志、dry-run 不落盘；重置动作的密码来源（显式 / 交互两次确认 / `-y` 随机、不沿用旧凭据）、弱密码或不一致时提示重输而不立刻退出（连续 3 次才中止）、改密前健康检查（已就绪不动 / 未就绪先启动 / 启动失败或连不上则中止且不改密）、实例类型与版本识别、重置只换密码不清理匿名用户 / test 库、`db-passwd` 与独立脚本的入口接线（健康检查在问密码之前）。
 - 密码策略层（`tests/test-db-password-policy-offline.sh`，34 项断言）：按 `policy/length/mixed/number/special` 逐条判定并给出具体理由（纯数字点出缺小写/大写/特殊字符，长度不够点出位数）；生成器连抽 100 次全部满足 STRONG/length=12 且不含需转义字符；读策略的三种通道（socket / 临时密码 / 无组件视为放行）；对齐三分支（合规不动 / 凭据里能登录就沿用 / 都没有才换新的）；端到端复现线上那一幕（8 位纯数字 + MEDIUM 策略）最终改密成功且凭据记录 NOTE；合规密码不被替换；重跑不轮换；失败时文案点名 ERROR 1819；门槛默认拒绝弱密码、`--allow-weak-db-password` 才放行。
 - 证书失败路径（`tests/test-https-fail-offline.sh`，23 项断言）：签发成功经 `HTTPS_PRIMARY` 返回、www 解析不到时剔除 www、签发/部署失败退出码为 1（`die` 不再被 `$( )` 吞掉）、主域名为空提前拦截、证书为空或文件不存在时拒绝渲染且不落盘、源码层不含 `$(https_issue ...)`、全链路上 CA 失败时原 HTTP vhost 字节级不变且不生成任何 443 配置、进度条超预算不撑大总数。
@@ -770,7 +771,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 菜单流程（`tests/test-menu-flow-offline.sh`，42 项断言）：空清单默认动作 = `f`、已有选择默认 = `d`；`f` 恢复 `DEFAULT_COMPONENTS` 且不碰站点 / 证书、数据库类型变化时清掉旧版本；`u` 快照恢复组件 / 自动标注 / 选项键值，不误删无关项且只能撤一步；快速部署三种输入（不留域名 / 建站不开 HTTPS / 开 HTTPS 并填邮箱 + 国内镜像）；`configure_site` 根目录采用派生默认值时不写入 `OPT[web_root]`；PHP / 数据库版本补丁号截断、Nginx 保留完整版本。
 - 站点伪静态（`tests/test-rewrite-offline.sh`，59 项断言）：`wp` / `tp` / `关闭` 等别名归一化、未知档位报错、`REWRITE_DEFAULT` / `REWRITE_CHOICES` 可覆盖；三套模板内容与托管标记；片段写入 `${NGINX_SNIPPET_DIR}/rewrite-<fd>.conf`、`none` 不写预设文件；所有站点生成 `rewrite-<fd>-custom.conf` 说明文件（只含注释、重跑保留用户规则）；vhost 模板在 server 级引用该文件；HTTPS 重建只引用已有片段（不写盘）、按状态保留 ThinkPHP、`none` 站点仍 `=404`、片段被手工删除时退回通用回退；老站点沿用已有 include 或退回通用回退，且不会把 `-custom.conf` 误当成预设；静态站点固定 `=404`；`vhost_add` dry-run 预告档位且不建目录；CLI / 向导 / 卸载 / 状态记录接线齐全。
 - 预演边界（`tests/test-dry-run-offline.sh`，23 项断言）：`safe_install` 不建目录、`nginx_install` 不报「源码包损坏」也不建安装前缀、`php_install` 不配置仓库、`vhost_add` 不要求 Nginx 二进制也不建站点目录、`mirror_setup_os_repos` 不改写系统源；`--mirror-check` 在 Debian 不列 remi / yum 候选、在 RHEL 不列 sury / apt 候选，没有镜像候选的类型不显示。
-- 编译失败反馈与链接探测（`tests/test-nginx-configure-fail-offline.sh`，19 项断言）：configure 失败回显真实报错、`objs/autoconf.err`（含 `ld: cannot find -lpcre2-8`）、常见原因与「真实输出」标题，不再只说「详见日志」；完整输出仍进日志；make 失败同样回显；链接探测在库链接失败时判为不可用并保留编译器报错，无编译器时返回「退回看头文件」。
+- 编译失败反馈与链接探测（`tests/test-nginx-configure-fail-offline.sh`，23 项断言）：configure 失败回显真实报错、`objs/autoconf.err`（含 `ld: cannot find -lpcre2-8`）、常见原因与「真实输出」标题，不再只说「详见日志」；完整输出仍进日志；make 失败同样回显；`make` 与 `make install` 分开执行，编译成功但安装失败时精确报「Nginx 安装失败」并回显 `make install` 的真实报错；链接探测在库链接失败时判为不可用并保留编译器报错，无编译器时返回「退回看头文件」。
 - 安装完成汇总（`tests/test-install-report-offline.sh`，47 项断言）：组件版本与真实二进制一致、程序 / 主配置 / PHP pool / 数据库调优配置与监听地址、站点地址与 Nginx 配置、HTTPS 证书与私钥、自动续期、root 账号与凭据路径、日志与备份清单、常用命令与下一步；汇总不写日志（密码无泄漏路径）、只走 stderr；密码未生效时不展示不可用密码并给重跑命令；数据库未安装时不出现 root 账号与 `db-passwd`；沿用本机已有组件不冒充本次安装；未建站点给创建命令；`do_install` 成功走汇总、dry-run 仍走原摘要。
 - 阶段 0 组件现状（`tests/test-preflight-db-offline.sh`，59 项断言）：MariaDB 客户端文本取 `Distrib` 而不是 `Ver 15.1`、apt epoch / 补丁后缀只留 major.minor；数据库类型按「状态记录 → 服务端包 → 服务单元 → 客户端提示」探测，手装 MySQL 的版本取 `mysqld --version` 而不是发行版旧客户端、datadir 读 `my.cnf`，只有客户端时不算服务端；运行 / 自启状态只认 systemctl 白名单输出，其余归 `unknown`；清单处置动作区分「新装 / 只有客户端的新装 / 跳过沿用 / 已就绪 / 冲突」；报告写出类型、版本、来源、服务单元、运行、自启、数据目录与包名，未运行的已有实例给出保护既有密码的 WARN。
 - 真实编译成功路径：Debian 13 arm64 容器内用新包装跑通 Nginx 1.28.3 `configure → make -j2 → make install`，产物 `nginx -v` 正常。
@@ -780,7 +781,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 
 ### 2026-11-11 增补
 
-- 进度引擎（`tests/test-progress-offline.sh`，148 项断言）：宽度截断与显示宽度守恒（`COLUMNS=60` 下每行 ≤60）、CJK 宽度计算、`_ws_fit` / `_ws_display_width`、NO_COLOR / `WS_ASCII_BAR` 降级、`WS_NO_PROGRESS`、`WS_TRACE` 实时输出与退出码 / 尾部回显、ticker 幂等、重复 source 不重置状态、既有输出契约（百分比 / 上一步耗时 / 下载 / 装包 / 编译 / 99% 封顶）。
+- 进度引擎（`tests/test-progress-offline.sh`，167 项断言）：宽度截断与显示宽度守恒（`COLUMNS=60` 下每行 ≤60、列宽未知按 79 列兜底、上限 99）、CJK 宽度计算、`_ws_fit` / `_ws_display_width`、`_ws_tail_last_line`（按 `\r` 拆帧 / 去 TAB / 截断）、NO_COLOR / `WS_ASCII_BAR` 降级、`WS_NO_PROGRESS`、`WS_TRACE` 实时输出与退出码 / 尾部回显、ticker 幂等、日志前清心跳行、重复 source 不重置状态、阶段化心跳（apt 下载 / 安装 / 配置、dnf 下载 / 安装 / 清理、编译、普通 tail）与既有输出契约（百分比 / 上一步耗时 / 下载 / 装包 / 编译 / 99% 封顶）。
 - 组件注册表与运行时（`tests/test-runtime-offline.sh`，195 项断言）：注册顺序与字段、`component_selected_ids` / 版本归一化、URL 与架构映射、dry-run 零写入、Node/JDK/Maven 端到端假安装（解压 / current 软链 / profile.d / bin 软链 / 状态）、幂等不重复下载、版本探测、卸载项与状态键、SHA256 不符中止。
 - config 子命令（`tests/test-config-cmd-offline.sh`，129 项断言）：show 文本 / JSON / shell / 来源（default / file / cli）、check 对语法 / 非法行 / 枚举 / 路径 / 权限的判定、init 权限与防覆盖、get / path、全程不写仓库。
 - 审计卫生（`tests/test-audit-hygiene-offline.sh`，24 项规则）：解释器守卫、禁止 `curl | sh`、密码不得拼进命令行 / `log_*`、`rm -rf` 危险展开、禁止 `set -e` 与 bash 4.3+ 特性、usage 覆盖全部动作、README 与目录结构一致、配置只含赋值、测试有效性底线；另有 `tools/selfcheck.sh` 一条命令跑 `bash -n` + 全部离线测试。
@@ -788,7 +789,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 升级计划（`tests/test-upgrade-offline.sh`，25 项断言）：同分支补丁识别、只处理托管组件、`--with` 范围、分发参数、dry-run 零动作。
 - 版本体检（`tests/test-version-check-offline.sh`，15 项断言）：上游 JSON 解析（最新版 / EOL / LTS）、报告字段、网络不可达优雅降级、只读退出 0。
 - 入口与危险路径护栏（`tests/test-safety-guards-offline.sh`，84 项断言）：`--domain` / `--config` / `--with` 等 19 个需要值的选项漏写参数时 rc=2 快速失败（不再 `shift 2` 死循环）；`--root /etc|/usr|/var/lib|相对路径|..` 在清单前拒绝且 dry-run 零目录写入；`un_valid_domain` 拒绝 `../` 逃逸；`un_rm_file` 过路径护栏；同目录 `*.local.conf` 真正加载。
-- 当前全量：**49 个文件 `bash -n` 通过、26 个离线测试脚本、1493 项断言全部通过**（2026-11-13，WSL2 / Debian 13 / bash 5.2.37 / x86_64，`bash tools/selfcheck.sh` 约 20s；基线与修复明细见文末「2026-11-13 增补」）。
+- 当前全量：**49 个文件 `bash -n` 通过、26 个离线测试脚本、1514 项断言全部通过**（2026-11-13，WSL2 / Debian 13 / bash 5.2.37 / x86_64，`bash tools/selfcheck.sh` 约 20s；基线与修复明细见文末「2026-11-13 增补」）。
 - 第三轮真机反馈修复（2026-11-11 晚）：新增 PHP/DB 软件源后强制刷新 apt 索引（否则先装依赖置位 APT_UPDATED，新仓库不入索引 → 误报「仓库中找不到 php8.5-cli」）；去掉并不存在的 apt 包 `xz` 伪依赖；卸载 Nginx 后若仍有手工启动的进程占用 80/443，点名 PID 提示；`--set` 白名单、config 注入检测、runtime 归属卸载等回归测试同步。
 - 第二轮审计修复（2026-11-11 晚）：非托管 `/usr/local/node` 不再被 uninstall 删除（状态 + `.webstack-version` 双判定）；`config check` 拦截配置里的命令注入且不执行；`config show/get --config` 位置参数读到正确值；`--set` 只允许覆盖配置文件里定义过的键；运行时校验改为严格模式（清单不可得即失败，可配置放宽）并支持 JDK Adoptium checksum；`config init` 用 `install -m 600` 原子写入。
 - 真机反馈修复（2026-11-11 晚）：`status` / `check` 严格只读（不建目录、不探测 auto 镜像、不写缓存）；卸载按归属执行（非本脚本安装的 MySQL/PHP 不再被停服务 / 卸包 / 删数据，状态里的逗号包清单会被归一化）；向导版本号当场校验（不再拖到阶段 3）、预设后数据库版本不再显示空、root 密码连续失败自动改用随机密码；acme.sh 在官方源不可达时自动尝试 Gitee 备用源（与 `--mirror` 档位无关）。
@@ -848,3 +849,11 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 卸载：自定义文件视为用户内容——填过规则就保留并 `un_keep` 提示，仍为纯说明时才随站点清理。
 - 文案：文件内写明 server 级执行顺序、`nginx -t && systemctl reload nginx`、不要写 `try_files`、不要重写 `/.well-known/acme-challenge/`、以及 `--rewrite none` 可完全关闭预设；README「自定义配置」新增「站点伪静态（rewrite）写在哪」。
 - 回归：`tests/test-rewrite-offline.sh` 由 45 项增至 **59 项断言**，新增说明文件生成 / 只含注释 / 重跑保留用户规则 / 纯静态站点也生成 / 两个 vhost 模板引用 / 老站点不误认自定义片段 / 建站与 HTTPS 重建接线。全量自检 49 个文件 / 26 个脚本 / **1493 项断言全部通过**，无新增提醒。
+
+### 2026-11-13 增补：单行阶段化心跳
+
+- 背景：长任务的心跳此前只显示进度来源和「三个点」，看不出正在下载、安装、配置还是复制文件；同时心跳行在窄终端会折行，`\r\033[K` 只能清掉最后一个物理行，屏幕上堆满历史帧。
+- 宽度：原地心跳改走 `_ws_live_width`，拿不到列宽时按 80 列兜底、上限 100 列并留 1 列余量；正文始终按显示宽度截断，原地刷新不再折行（阶段级普通行仍走 `_ws_term_width`，保持既有输出契约）。
+- 阶段：apt 用 `Get:` / `Unpacking` / `Setting up`，dnf/yum 用 `(n/m):` / `Installing :` / `Cleanup :` 判断当前阶段，动词明确为 `正在下载`（0–59%）、`正在安装` / `正在配置` / `正在清理`（60–99%），并带上当前包名；`make` 与 `make install` 拆成两段，复制文件时显示 `正在安装 Nginx（复制文件）`。
+- 日志末行：先按 `\r` 拆帧、去掉 TAB / 转义并压缩空格再截断，dnf 的刷新片段不会被糊成一行；有活动心跳时 `log_raw` 先清行，日志不会粘在心跳行尾。
+- 回归：`tests/test-progress-offline.sh` 增至 **167 项断言**（新增宽兜底、`_ws_tail_last_line`、日志清行与 apt/dnf 阶段化心跳），`test-db-unit-offline.sh` 105 项、`test-nginx-configure-fail-offline.sh` 23 项；全量自检 49 个文件 / 26 个脚本 / **1514 项断言全部通过**。
