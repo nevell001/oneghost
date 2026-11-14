@@ -11,12 +11,16 @@
 ```
 [入口] 参数解析 → --help / --list-versions（无需 root，直接退出）
    │
-   ├─ 首屏  1 快速部署（推荐） / 2 自定义安装
+   ├─ 主菜单  1 安装/修改组件 / 2 卸载全部组件 / 3 升级已安装组件
+   │           ├─ 2 卸载：跳过安装向导体检，直接进入卸载清单确认（数据默认保留）
+   │           └─ 1 安装 / 3 升级：继续下面的阶段 0
    │
    ├─ 阶段 0  自动采集基础信息 → 权限判定 → 前置条件核对  ← 只读、无交互输入（除确认/取消）
    │            └─ 硬性不满足 → 打印原因/影响/建议 → exit 3（不进入阶段 1、2）
    │
    ├─ ws_init  仅加载配置到内存；交互向导【不创建】日志/备份/状态目录
+   │
+   ├─ 首屏（仅安装路径）  1 快速部署（推荐） / 2 自定义安装
    │
    ├─ 快速部署：跳过阶段 1 的 21 项逐项确认 → 只问网络环境 → 可选域名 / HTTPS → 直接进入阶段 3
    ├─ 自定义安装：阶段 1 安装路径与全局配置（逐项确认 / 修改）→ 阶段 2 可选组件清单
@@ -39,8 +43,8 @@
 
 **用户确认方式**：无需逐项确认。体检报告打印后，交互向导给出两个明确入口：
 
-- 无提醒项：`按回车进入部署方式选择，输入 q 取消 > `
-- 有提醒项：`存在提醒项（不阻断安装），继续进入向导？[Y/n] `（**回车默认继续**，输入 `n` 才取消）
+- 无提醒项：`按回车继续，输入 q 取消 > `
+- 有提醒项：`存在提醒项（不阻断），继续？[Y/n] `（**回车默认继续**，输入 `n` 才取消）
 - 非交互 `-y` 自动继续；`Ctrl-C` 随时取消。
 - 独立复核入口（无需 root、零变更）：`bash webstack.sh preflight`。
 
@@ -631,7 +635,8 @@ www 记录不存在就只签主域名（CA 对每个 `-d` 单独做 HTTP-01，�
 
 | 场景 | 入口 | 结果 |
 |---|---|---|
-| 阶段 0 报告后 | 输入 `q`；有提醒时输入 `n`（回车默认继续） | 零变更退出 130 |
+| 主菜单动作选择 | `q` | 零变更退出 130 |
+| 阶段 0 报告后（安装 / 升级路径） | 输入 `q`；有提醒时输入 `n`（回车默认继续） | 零变更退出 130 |
 | 首屏部署方式 | `q` | 零变更退出 130 |
 | 快速部署：网络 / 域名 / HTTPS / 邮箱 | `q` | 零变更退出 130 |
 | 快速部署：域名提示 | 留空 / `s` / `skip` | 只装组件、不建站；继续进入阶段 3 |
@@ -751,7 +756,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 > 历史条目（2026-11-10，15 个离线脚本 / 630 项断言）保留在下方；2026-11-11 增补了
 > 进度引擎、组件注册表与运行时、config 子命令、审计卫生四层测试；2026-11-12 增补
 > 站点伪静态；2026-11-13 增补 acme.sh 供应链、PHP 自定义 ini 位置与站点伪静态自定义规则，
-> 并修复测试环境隔离，全量自检 49 个文件 / 26 个离线脚本 / 1525 项断言全部通过；
+> 并修复测试环境隔离，全量自检 49 个文件 / 26 个离线脚本 / 1538 项断言全部通过；
 > 2026-11-13 晚重构心跳为单行阶段化显示，并给生成文件的中文注释补 vim 编码提示。
 
 - 全量 `bash -n`（主入口 + 全部 `lib/*.sh` + `tools/*.sh`）、`--help`、`--list-versions` 通过。
@@ -768,8 +773,8 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 证书失败路径（`tests/test-https-fail-offline.sh`，23 项断言）：签发成功经 `HTTPS_PRIMARY` 返回、www 解析不到时剔除 www、签发/部署失败退出码为 1（`die` 不再被 `$( )` 吞掉）、主域名为空提前拦截、证书为空或文件不存在时拒绝渲染且不落盘、源码层不含 `$(https_issue ...)`、全链路上 CA 失败时原 HTTP vhost 字节级不变且不生成任何 443 配置、进度条超预算不撑大总数。
 - 卸载入口层（`tests/test-uninstall-cli-offline.sh`，31 项断言）：未探测系统时 `pkg_installed` / `pkg_available` / `pkg_candidates` / `_ws_dep_spec` 全部自愈且不出现 `unbound variable`；`ensure_os` 正确认出 apt（debian）/ dnf（rhel）并在已探测时保持幂等；`--all` 等价于 `--with all`、`--purge-all` 打开全部范围与删除开关；直接跑 `--with all --purge-sites --purge-data` 的规划阶段与 `do_uninstall` dry-run 全流程不崩、计划含文件 / 单元 / `wipedir` 条目、dry-run 不删文件不产备份包；静态护栏确保入口分发前调用 `ensure_os` 且全仓没有裸 `$PKG_MGR`。
 - 完整安装（编译 Nginx / 装包 / 签发证书）仍需在目标 Linux 主机复验。
-- 菜单流程（`tests/test-menu-flow-offline.sh`，42 项断言）：空清单默认动作 = `f`、已有选择默认 = `d`；`f` 恢复 `DEFAULT_COMPONENTS` 且不碰站点 / 证书、数据库类型变化时清掉旧版本；`u` 快照恢复组件 / 自动标注 / 选项键值，不误删无关项且只能撤一步；快速部署三种输入（不留域名 / 建站不开 HTTPS / 开 HTTPS 并填邮箱 + 国内镜像）；`configure_site` 根目录采用派生默认值时不写入 `OPT[web_root]`；PHP / 数据库版本补丁号截断、Nginx 保留完整版本。
-- 站点伪静态（`tests/test-rewrite-offline.sh`，69 项断言）：`wp` / `tp` / `关闭` 等别名归一化、未知档位报错、`REWRITE_DEFAULT` / `REWRITE_CHOICES` 可覆盖；三套模板内容与托管标记；片段写入 `${NGINX_SNIPPET_DIR}/rewrite-<fd>.conf`、`none` 不写预设文件；所有站点生成 `rewrite-<fd>-custom.conf` 说明文件（只含注释、重跑保留用户规则）；vhost 模板在 server 级引用该文件；HTTPS 重建只引用已有片段（不写盘）、按状态保留 ThinkPHP、`none` 站点仍 `=404`、片段被手工删除时退回通用回退；老站点沿用已有 include 或退回通用回退，且不会把 `-custom.conf` 误当成预设；静态站点固定 `=404`；`vhost_add` dry-run 预告档位且不建目录；CLI / 向导 / 卸载 / 状态记录接线齐全；生成文件首行带 ASCII 编码提示，非 UTF-8 locale 安装时给出 `LANG=C.UTF-8 vim` 告警。
+- 菜单流程（`tests/test-menu-flow-offline.sh`，48 项断言）：空清单默认动作 = `f`、已有选择默认 = `d`；`f` 恢复 `DEFAULT_COMPONENTS` 且不碰站点 / 证书、数据库类型变化时清掉旧版本；`u` 快照恢复组件 / 自动标注 / 选项键值，不误删无关项且只能撤一步；快速部署三种输入（不留域名 / 建站不开 HTTPS / 开 HTTPS 并填邮箱 + 国内镜像）；`configure_site` 根目录采用派生默认值时不写入 `OPT[web_root]`；PHP / 数据库版本补丁号截断、Nginx 保留完整版本；主菜单三条路由（安装 / 卸载全部 / 升级）及「主菜单先于阶段 0 体检」的顺序护栏。
+- 站点伪静态（`tests/test-rewrite-offline.sh`，73 项断言）：`wp` / `tp` / `关闭` 等别名归一化、未知档位报错、`REWRITE_DEFAULT` / `REWRITE_CHOICES` 可覆盖；三套模板内容与托管标记；片段写入 `${NGINX_SNIPPET_DIR}/rewrite-<fd>.conf`、`none` 不写预设文件；所有站点生成 `rewrite-<fd>-custom.conf` 说明文件（只含注释、重跑保留用户规则）；vhost 模板在 server 级引用该文件，且位于 managed PHP location 之后；HTTPS 重建只引用已有片段（不写盘）、按状态保留 ThinkPHP、`none` 站点仍 `=404`、片段被手工删除时退回通用回退；老站点沿用已有 include 或退回通用回退，且不会把 `-custom.conf` 误当成预设；静态站点固定 `=404`；`vhost_add` dry-run 预告档位且不建目录；CLI / 向导 / 卸载 / 状态记录接线齐全；生成文件首行带 ASCII 编码提示，非 UTF-8 locale 安装时给出 `LANG=C.UTF-8 vim` 告警；自定义模板禁止 `location /` 与 `location ~ \.php$`。
 - 预演边界（`tests/test-dry-run-offline.sh`，23 项断言）：`safe_install` 不建目录、`nginx_install` 不报「源码包损坏」也不建安装前缀、`php_install` 不配置仓库、`vhost_add` 不要求 Nginx 二进制也不建站点目录、`mirror_setup_os_repos` 不改写系统源；`--mirror-check` 在 Debian 不列 remi / yum 候选、在 RHEL 不列 sury / apt 候选，没有镜像候选的类型不显示。
 - 编译失败反馈与链接探测（`tests/test-nginx-configure-fail-offline.sh`，23 项断言）：configure 失败回显真实报错、`objs/autoconf.err`（含 `ld: cannot find -lpcre2-8`）、常见原因与「真实输出」标题，不再只说「详见日志」；完整输出仍进日志；make 失败同样回显；`make` 与 `make install` 分开执行，编译成功但安装失败时精确报「Nginx 安装失败」并回显 `make install` 的真实报错；链接探测在库链接失败时判为不可用并保留编译器报错，无编译器时返回「退回看头文件」。
 - 安装完成汇总（`tests/test-install-report-offline.sh`，47 项断言）：组件版本与真实二进制一致、程序 / 主配置 / PHP pool / 数据库调优配置与监听地址、站点地址与 Nginx 配置、HTTPS 证书与私钥、自动续期、root 账号与凭据路径、日志与备份清单、常用命令与下一步；汇总不写日志（密码无泄漏路径）、只走 stderr；密码未生效时不展示不可用密码并给重跑命令；数据库未安装时不出现 root 账号与 `db-passwd`；沿用本机已有组件不冒充本次安装；未建站点给创建命令；`do_install` 成功走汇总、dry-run 仍走原摘要。
@@ -789,7 +794,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 升级计划（`tests/test-upgrade-offline.sh`，25 项断言）：同分支补丁识别、只处理托管组件、`--with` 范围、分发参数、dry-run 零动作。
 - 版本体检（`tests/test-version-check-offline.sh`，15 项断言）：上游 JSON 解析（最新版 / EOL / LTS）、报告字段、网络不可达优雅降级、只读退出 0。
 - 入口与危险路径护栏（`tests/test-safety-guards-offline.sh`，84 项断言）：`--domain` / `--config` / `--with` 等 19 个需要值的选项漏写参数时 rc=2 快速失败（不再 `shift 2` 死循环）；`--root /etc|/usr|/var/lib|相对路径|..` 在清单前拒绝且 dry-run 零目录写入；`un_valid_domain` 拒绝 `../` 逃逸；`un_rm_file` 过路径护栏；同目录 `*.local.conf` 真正加载。
-- 当前全量：**49 个文件 `bash -n` 通过、26 个离线测试脚本、1525 项断言全部通过**（2026-11-13，WSL2 / Debian 13 / bash 5.2.37 / x86_64，`bash tools/selfcheck.sh` 约 20s；基线与修复明细见文末「2026-11-13 增补」）。
+- 当前全量：**49 个文件 `bash -n` 通过、26 个离线测试脚本、1538 项断言全部通过**（2026-11-13，WSL2 / Debian 13 / bash 5.2.37 / x86_64，`bash tools/selfcheck.sh` 约 20s；基线与修复明细见文末「2026-11-13 增补」）。
 - 第三轮真机反馈修复（2026-11-11 晚）：新增 PHP/DB 软件源后强制刷新 apt 索引（否则先装依赖置位 APT_UPDATED，新仓库不入索引 → 误报「仓库中找不到 php8.5-cli」）；去掉并不存在的 apt 包 `xz` 伪依赖；卸载 Nginx 后若仍有手工启动的进程占用 80/443，点名 PID 提示；`--set` 白名单、config 注入检测、runtime 归属卸载等回归测试同步。
 - 第二轮审计修复（2026-11-11 晚）：非托管 `/usr/local/node` 不再被 uninstall 删除（状态 + `.webstack-version` 双判定）；`config check` 拦截配置里的命令注入且不执行；`config show/get --config` 位置参数读到正确值；`--set` 只允许覆盖配置文件里定义过的键；运行时校验改为严格模式（清单不可得即失败，可配置放宽）并支持 JDK Adoptium checksum；`config init` 用 `install -m 600` 原子写入。
 - 真机反馈修复（2026-11-11 晚）：`status` / `check` 严格只读（不建目录、不探测 auto 镜像、不写缓存）；卸载按归属执行（非本脚本安装的 MySQL/PHP 不再被停服务 / 卸包 / 删数据，状态里的逗号包清单会被归一化）；向导版本号当场校验（不再拖到阶段 3）、预设后数据库版本不再显示空、root 密码连续失败自动改用随机密码；acme.sh 在官方源不可达时自动尝试 Gitee 备用源（与 `--mirror` 档位无关）。
@@ -866,3 +871,29 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 安装提示：`common.sh` 新增 `warn_non_utf8_locale`，按 `LC_ALL` → `LC_CTYPE` → `LANG` 判定，非 UTF-8 时提示用 `LANG=C.UTF-8 vim` 打开；只告警，不修改系统 locale。
 - 文档：README「站点伪静态（rewrite）写在哪」补充 locale 说明与两种会写坏文件的错误做法。
 - 回归：`tests/test-rewrite-offline.sh` 增至 **69 项断言**（模板 / 生成文件编码提示、C locale 告警、UTF-8 locale 静默、安装流程接线），`test-php-ini-offline.sh` 增至 **14 项断言**；全量自检 49 个文件 / 26 个脚本 / **1525 项断言全部通过**。
+
+### 2026-11-14 增补：PHP 站点自定义伪静态的 location 护栏
+
+- 背景：审计 PHP 站点的「预设片段 + PHP location + 自定义片段」是否存在冲突。用真实 nginx 生成 wordpress / thinkphp / laravel / none 四套 vhost，`nginx -t` 全部通过；运行时 `/hello` 均按预期回退到 `index.php`，静态文件正常，`none` 不回退。默认预设没有冲突。
+- 冲突一：自定义片段写 `location /` 会与 vhost 自带的 `location /` 重复，`nginx -t` 报 `duplicate location "/"`。这是语法级失败。
+- 冲突二：自定义片段原先 include 在 managed PHP location 之前，写 `location ~ \.php$` 时按正则出现顺序先匹配，会静默遮蔽 FPM handler；实测 `/index.php` 与回退请求全部返回自定义规则的结果，PHP 不执行。
+- 方案：`vhost-http.tpl` / `vhost-https.tpl` 把自定义片段移到 `{{PHP_INCLUDE}}` 之后、`location /` 之前。server 级 `rewrite` / `return` 仍先于所有 location 执行；自定义正则不再能遮蔽 managed PHP。自定义模板与 README 明确禁止 `location /` 和 `location ~ \.php$`，推荐 `location = /path` / `location ^~ /path/`。
+- 验证：调整后默认四套配置 `nginx -t` 通过；自定义 `location ~ \.php$` 场景由 403 变回 502（请求进入 managed FPM handler）；`location /` 仍按预期报 duplicate，需要文档层拦截。
+- 回归：`tests/test-rewrite-offline.sh` 增至 **73 项断言**（两个 vhost 模板的 include 顺序、自定义模板两条禁止说明）；全量自检 49 个文件 / 26 个脚本 / **1538 项断言全部通过**。
+
+### 2026-11-14 增补：主菜单加入「卸载全部组件」与「组件升级」
+
+- 背景：卸载与升级原先只能在命令行执行（`uninstall --with all` / `upgrade`），交互入口没有对应菜单项。
+- 方案：`webstack.sh` 在无参数 / `menu` 时先调用 `menu_choose_action`（`lib/wizard.sh`），在阶段 0 体检之前给出三选一：`1` 安装 / 修改组件、`2` 卸载全部组件、`3` 升级已安装组件。
+- 路由：选 `1` 保持 `ACTION=menu`，后续阶段 0 与部署向导不变；选 `2` 设 `ACTION=uninstall` + `OPT[components]=all`，等价 `uninstall --with all`（全部范围，数据默认保留，清单确认需输入 `yes`）；选 `3` 设 `ACTION=upgrade`，先打印升级计划再确认。
+- 顺序：卸载不跑安装向导体检，避免环境残缺（缺包 / 端口占用 / 组件缺失）时反而卸不掉；安装与升级仍走阶段 0。阶段 0 的暂停提示改为中性文案（`按回车继续，输入 q 取消`）。
+- 回归：`tests/test-menu-flow-offline.sh` 增至 **48 项断言**（三条路由 + 主菜单先于体检 + 帮助文本）；全量自检 49 个文件 / 26 个脚本 / **1538 项断言全部通过**。
+
+### 2026-11-14 增补：MySQL 8.4.13 的 GPG「公钥不可信任」
+
+- 现象：Rocky Linux 10.2 aarch64 安装 MySQL 8.4.13，dnf 拒绝 `mysql-community-common/common/icu-data-files/libs/server-8.4.13-1.el10.aarch64.rpm`，报「公钥不可信任 / GPG 检查失败」；仓库已配置 `file://` 的 `RPM-GPG-KEY-mysql-2023` 与 `-2025` 两把公钥。
+- 根因：两个文件是同一把主密钥 `B7B3B788A8D3785C`（`BCA43417C3B485DD128EC6D4B7B3B788A8D3785C`）。2023 文件的自签名创建于 2023-10-23、`keyexpire` 两年，已于 2025-10-22 过期；2025 文件是同一把密钥的续期自签名。rpm 公钥包的 NEVRA 只含「主密钥 ID + 创建时间」，续期前后完全相同，先导入 2023 后 rpm 把 2025 当成「已安装」跳过，dnf 继续按过期自签名验签并整批失败。已在 `rockylinux/rockylinux:10-minimal` + dnf 4.20 复现：只装 2023 或先装 2023 再装 2025 均失败；清掉 rpmdb 条目后只装 2025 成功。
+- 方案（`lib/db.sh`）：公钥列表只保留 `RPM-GPG-KEY-mysql-2025`；新增 `db_mysql_rpm_key_import`，导入前按 Summary 里的 `MySQL Release Engineering` 删除 rpmdb 旧公钥条目，再 `rpm --import`；新增 `db_mysql_rpm_key_expired`，用临时 rpmdb（`rpm --dbpath`）试导入并检测 `expired`，镜像把旧文件响应到 2025 名下时拒绝落盘并换下一个来源。
+- 配置：`MIRROR_MYSQL_KEY_OFFICIAL` 改指 `RPM-GPG-KEY-mysql-2025`；仓库文件 `gpgkey` 只列本地 2025 公钥。
+- 验证：Rocky 10 容器里先导入过期的 2023 公钥（模拟失败主机），再执行新导入逻辑，`dnf install mysql-community-common-8.4.13` 成功；离线用例覆盖只落 2025、过期不落盘、旧 rpmdb 条目先删、回落官方地址。
+- 回归：`tests/test-db-repo-offline.sh` 增至 **94 项断言**；全量自检 49 个文件 / 26 个脚本 / **1538 项断言全部通过**。
