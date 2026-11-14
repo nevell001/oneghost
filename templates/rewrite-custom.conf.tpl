@@ -5,7 +5,9 @@
 # 执行顺序：server 级 rewrite/return 先于 location 匹配执行，因此这里的规则优先于
 #           WordPress / ThinkPHP / Laravel 预设（预设片段在 location / 内生效）。
 #
-# 写法：只写 rewrite / return / if / location 等 server 级指令；
+# 写法：只写 rewrite / return / if，或精确 / 前缀 location（location = /path、location ^~ /path/）。
+#       不要写 location /（与 vhost 自带的重叠，nginx -t 会报 duplicate location）；
+#       不要写 location ~ \.php$（会遮蔽管理的 PHP-FPM handler，导致 PHP 不执行）。
 #       不要写 try_files（默认回退已在 location / 内），也不要再写 server { }。
 # 注意：不要写 ^/(.*)$ 这类全站重写，也不要把 /.well-known/acme-challenge/
 #       重写到别处，否则证书续期会失败。

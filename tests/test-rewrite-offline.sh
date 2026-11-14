@@ -79,6 +79,8 @@ for t in wordpress thinkphp laravel; do
     has "$t 模板带 ASCII 编码提示" 'LANG=C.UTF-8 vim' "$WS_TPL_DIR/rewrite-${t}.conf.tpl"
 done
 has '自定义模板带 ASCII 编码提示' 'LANG=C.UTF-8 vim' "$WS_TPL_DIR/rewrite-custom.conf.tpl"
+has '自定义模板禁止 location /' '不要写 location /' "$WS_TPL_DIR/rewrite-custom.conf.tpl"
+has '自定义模板禁止遮蔽 PHP location' '不要写 location ~ \.php$' "$WS_TPL_DIR/rewrite-custom.conf.tpl"
 
 echo '== 2b) 非 UTF-8 locale 提示 =='
 out=$(LC_ALL=C LANG=C warn_non_utf8_locale 2>&1)
@@ -128,6 +130,15 @@ vhost_rewrite_custom_setup static-only.com >/dev/null 2>&1
     && ok '纯静态站点同样生成说明文件' || bad '纯静态站点未生成说明文件'
 has 'HTTP vhost 引用自定义伪静态' 'rewrite-{{FILE_DOMAIN}}-custom.conf' "$WS_TPL_DIR/vhost-http.tpl"
 has 'HTTPS vhost 引用自定义伪静态' 'rewrite-{{FILE_DOMAIN}}-custom.conf' "$WS_TPL_DIR/vhost-https.tpl"
+for tpl in vhost-http.tpl vhost-https.tpl; do
+    php_line=$(grep -n '{{PHP_INCLUDE}}' "$WS_TPL_DIR/$tpl" | cut -d: -f1)
+    custom_line=$(grep -n 'rewrite-{{FILE_DOMAIN}}-custom.conf' "$WS_TPL_DIR/$tpl" | cut -d: -f1)
+    if [[ -n $php_line && -n $custom_line ]] && (( custom_line > php_line )); then
+        ok "$tpl：自定义伪静态在 PHP location 之后"
+    else
+        bad "$tpl：自定义伪静态应在 managed PHP location 之后（php=$php_line custom=$custom_line）"
+    fi
+done
 
 echo '== 4) HTTPS 重建复用已有片段（只读） =='
 mkdir -p "$NGINX_SNIPPET_DIR" "$TMP/phpfrag"
