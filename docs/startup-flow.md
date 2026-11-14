@@ -756,14 +756,14 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 > 历史条目（2026-11-10，15 个离线脚本 / 630 项断言）保留在下方；2026-11-11 增补了
 > 进度引擎、组件注册表与运行时、config 子命令、审计卫生四层测试；2026-11-12 增补
 > 站点伪静态；2026-11-13 增补 acme.sh 供应链、PHP 自定义 ini 位置与站点伪静态自定义规则，
-> 并修复测试环境隔离，全量自检 49 个文件 / 26 个离线脚本 / 1538 项断言全部通过；
+> 并修复测试环境隔离，全量自检 49 个文件 / 26 个离线脚本 / 1541 项断言全部通过；
 > 2026-11-13 晚重构心跳为单行阶段化显示，并给生成文件的中文注释补 vim 编码提示。
 
 - 全量 `bash -n`（主入口 + 全部 `lib/*.sh` + `tools/*.sh`）、`--help`、`--list-versions` 通过。
 - `bash webstack.sh preflight` 在 Windows 开发机上按预期阻断（缺 `/etc/os-release` 与包管理器），退出码 3，输出原因/影响/建议。
 - 离线驱动模拟合规 Debian 12 / x86_64 主机，覆盖：阶段 0 阻断（i686 → 不进入阶段 1）、完整全套选择、数据库灰显拒绝 + `7` 解锁改选、`u` 撤销 / `c` 清空、阶段 1 逐项改路径、`q`/`n` 取消（各阶段均零安装）、阶段 3 `e` 返回修改后重新出清单、`-y` 非交互默认组合。
 - 依赖层用桩程序模拟 RHEL（`dnf` + `rpm`）验证（`tests/test-deps-offline.sh`，22 项断言）：`pkgconfig` 经 `--whatprovides` 判为已装、`pcre2-devel` 缺失自动回落 `pcre-devel`、必需依赖失败带真实输出中止（exit 1）、可选依赖失败仅 WARN（exit 0）、`pkg_install` 严格失败回显报错；逗号分隔的组件清单（向导写入的 `OPT[components]` 与 `--with nginx,php`）同样会触发编译档，装齐 `pcre-devel` / `zlib-devel` / `ssl-devel`。
-- MySQL/MariaDB 仓库层（`tests/test-db-repo-offline.sh`，91 项断言）：镜像有目录但缺该版本 repodata → 回落官方；脚本托管文件指向旧版本 → 备份重写；用户自建 repo → 不覆盖且 `DB_REPO_SOURCE` 标记为用户自建；MariaDB 新版 `dlm.mariadb.com/repo/mariadb-server/<ver>/repo/<dist>` 与两种旧写法都改写成 `<mirror>/<ver>/<dist>` 且带托管标记；RHEL 的 `dlm.../<ver>/yum/rhel/<el>/<arch>` 改写成 `<mirror>/mariadb/yum/<ver>/rhel/<el>/<arch>`（真实踩坑：旧代码只替换 yum.mariadb.org，12.3 repo_setup 仍走官方 dlm，dnf 卡 10 分钟以上）；**发行版归类**：deb 系按 `debian` / `ubuntu` 分别拼 `<ver>/<distro> <codename> main`（Ubuntu 衍生版用 `UBUNTU_CODENAME`），RHEL 系把发行版版本映射成 EL 主版本（openEuler 22.03 → EL8、Anolis 23 / openEuler 24.03 → EL9 并留 EL8 兜底；RHEL 7 / Fedora 40 不猜，openEuler 不会拼出 `rhel/22`）；**RHEL 系（Anolis / OpenEuler 等）不再运行 `mariadb_repo_setup`，改为探测 repodata 后直接写 yum 源**（镜像优先、`dlm` 官方兜底、带 `module_hotfixes=1` 与本地公钥）；RHEL 失败提示按 EL/架构列出可用版本且不再出现 `Debian n/a`；dnf 下包名优先 `MariaDB-server`；MySQL yum 源同时本地化 2023 / 2025 两把签名公钥（8.4.13 起由 2025 密钥签名，只导入 2023 会被判「公钥不可信任」）并用 `file://` 引用；单钥镜像把同一份公钥响应给两个文件名时不会误存；公钥全不可达时回落官方地址并告警；已有 MariaDB 源在重跑时也会补一次镜像改写；官方仓库不支持当前发行版时点名版本并列出本系统可用版本与 apt 候选；MySQL apt 源组件为 `mysql-<ver>-lts`（不是 `-community`）；arm64 上官方 apt 源无包 → 提前拦截并建议 MariaDB，用户自建源不拦不改；出厂 `nginx.conf`（与 `.default` 一致）→ 走替换分支；vhost 模板按自定义片段目录渲染且无残留占位符。
+- MySQL/MariaDB 仓库层（`tests/test-db-repo-offline.sh`，97 项断言）：镜像有目录但缺该版本 repodata → 回落官方；脚本托管文件指向旧版本 → 备份重写；用户自建 repo → 不覆盖且 `DB_REPO_SOURCE` 标记为用户自建；MariaDB 新版 `dlm.mariadb.com/repo/mariadb-server/<ver>/repo/<dist>` 与两种旧写法都改写成 `<mirror>/<ver>/<dist>` 且带托管标记；RHEL 的 `dlm.../<ver>/yum/rhel/<el>/<arch>` 改写成 `<mirror>/mariadb/yum/<ver>/rhel/<el>/<arch>`（真实踩坑：旧代码只替换 yum.mariadb.org，12.3 repo_setup 仍走官方 dlm，dnf 卡 10 分钟以上）；**发行版归类**：deb 系按 `debian` / `ubuntu` 分别拼 `<ver>/<distro> <codename> main`（Ubuntu 衍生版用 `UBUNTU_CODENAME`），RHEL 系把发行版版本映射成 EL 主版本（openEuler 22.03 → EL8、Anolis 23 / openEuler 24.03 → EL9 并留 EL8 兜底；RHEL 7 / Fedora 40 不猜，openEuler 不会拼出 `rhel/22`）；**RHEL 系（Anolis / OpenEuler 等）不再运行 `mariadb_repo_setup`，改为探测 repodata 后直接写 yum 源**（镜像优先、`dlm` 官方兜底、带 `module_hotfixes=1` 与本地公钥）；RHEL 失败提示按 EL/架构列出可用版本且不再出现 `Debian n/a`；dnf 下包名优先 `MariaDB-server`；MySQL yum 源在配置时自动校验本地公钥是否过期 / 是否 MySQL 签名密钥，失效时从镜像或官方目录索引按年份选最新的有效公钥（索引不可读时按年份探测），存成不带年份的本地文件并用 `file://` 引用；导入前清掉 rpmdb 旧条目，避免续期自签名被当成「已安装」；公钥全不可达时回落官方地址并告警；已有 MariaDB 源在重跑时也会补一次镜像改写；官方仓库不支持当前发行版时点名版本并列出本系统可用版本与 apt 候选；MySQL apt 源组件为 `mysql-<ver>-lts`（不是 `-community`）；arm64 上官方 apt 源无包 → 提前拦截并建议 MariaDB，用户自建源不拦不改；出厂 `nginx.conf`（与 `.default` 一致）→ 走替换分支；vhost 模板按自定义片段目录渲染且无残留占位符。
 - 阶段 1 路径校验（`tests/test-cfg-validate-offline.sh`，20 项断言）：目录填进「文件」项被拒、非 `.conf` 被拒、主配置放在安装前缀根下 / 与站点目录同目录被判冲突、两个配置项同值被判冲突、`/usr/localcal` 这类手误被识别为可疑、`conf`/`conf.d` 不误报。
 - 安装期顺序契约（`tests/test-nginx-start-order-offline.sh`，17 项断言）：`nginx -t` 失败 → 不起服务 + 回滚 + 打印真实报错；端口被外部进程占用 → 不起服务 + 回滚；端口被本脚本 nginx 占用（重启场景）→ 正常启动；启动失败 → 打印诊断 + 回滚。
 - 卸载层（`tests/test-uninstall-plan-offline.sh`，59 项断言）：`/`、`/usr/local`、`/etc/nginx`、`/var/lib`、含 `..`、相对路径、带空格路径全部拒绝；托管配置删 / 无标记配置留；站点目录默认保留、`--purge-sites` 才删、记录异常（等于基址）拒绝删；证书目录 + acme 续期表同步摘除；仍有其他证书时保留续期定时器、全清后移除；同一路径被多 scope 命中只登记一次；`--sbin-path` 落在 prefix 外的 Nginx 二进制按文件删且软件包提供时保留、`nginx-<ver>` 状态一并清；PHP 包走 `purge`、托管源文件与有导入记录的公钥进 php scope；数据库无记录时按已安装包探测；`--purge-all` 收走凭据文件、`*.webstack-orig`、状态目录与源码缓存。
@@ -794,7 +794,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 升级计划（`tests/test-upgrade-offline.sh`，25 项断言）：同分支补丁识别、只处理托管组件、`--with` 范围、分发参数、dry-run 零动作。
 - 版本体检（`tests/test-version-check-offline.sh`，15 项断言）：上游 JSON 解析（最新版 / EOL / LTS）、报告字段、网络不可达优雅降级、只读退出 0。
 - 入口与危险路径护栏（`tests/test-safety-guards-offline.sh`，84 项断言）：`--domain` / `--config` / `--with` 等 19 个需要值的选项漏写参数时 rc=2 快速失败（不再 `shift 2` 死循环）；`--root /etc|/usr|/var/lib|相对路径|..` 在清单前拒绝且 dry-run 零目录写入；`un_valid_domain` 拒绝 `../` 逃逸；`un_rm_file` 过路径护栏；同目录 `*.local.conf` 真正加载。
-- 当前全量：**49 个文件 `bash -n` 通过、26 个离线测试脚本、1538 项断言全部通过**（2026-11-13，WSL2 / Debian 13 / bash 5.2.37 / x86_64，`bash tools/selfcheck.sh` 约 20s；基线与修复明细见文末「2026-11-13 增补」）。
+- 当前全量：**49 个文件 `bash -n` 通过、26 个离线测试脚本、1541 项断言全部通过**（2026-11-13，WSL2 / Debian 13 / bash 5.2.37 / x86_64，`bash tools/selfcheck.sh` 约 20s；基线与修复明细见文末「2026-11-13 增补」）。
 - 第三轮真机反馈修复（2026-11-11 晚）：新增 PHP/DB 软件源后强制刷新 apt 索引（否则先装依赖置位 APT_UPDATED，新仓库不入索引 → 误报「仓库中找不到 php8.5-cli」）；去掉并不存在的 apt 包 `xz` 伪依赖；卸载 Nginx 后若仍有手工启动的进程占用 80/443，点名 PID 提示；`--set` 白名单、config 注入检测、runtime 归属卸载等回归测试同步。
 - 第二轮审计修复（2026-11-11 晚）：非托管 `/usr/local/node` 不再被 uninstall 删除（状态 + `.webstack-version` 双判定）；`config check` 拦截配置里的命令注入且不执行；`config show/get --config` 位置参数读到正确值；`--set` 只允许覆盖配置文件里定义过的键；运行时校验改为严格模式（清单不可得即失败，可配置放宽）并支持 JDK Adoptium checksum；`config init` 用 `install -m 600` 原子写入。
 - 真机反馈修复（2026-11-11 晚）：`status` / `check` 严格只读（不建目录、不探测 auto 镜像、不写缓存）；卸载按归属执行（非本脚本安装的 MySQL/PHP 不再被停服务 / 卸包 / 删数据，状态里的逗号包清单会被归一化）；向导版本号当场校验（不再拖到阶段 3）、预设后数据库版本不再显示空、root 密码连续失败自动改用随机密码；acme.sh 在官方源不可达时自动尝试 Gitee 备用源（与 `--mirror` 档位无关）。
@@ -879,7 +879,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 冲突二：自定义片段原先 include 在 managed PHP location 之前，写 `location ~ \.php$` 时按正则出现顺序先匹配，会静默遮蔽 FPM handler；实测 `/index.php` 与回退请求全部返回自定义规则的结果，PHP 不执行。
 - 方案：`vhost-http.tpl` / `vhost-https.tpl` 把自定义片段移到 `{{PHP_INCLUDE}}` 之后、`location /` 之前。server 级 `rewrite` / `return` 仍先于所有 location 执行；自定义正则不再能遮蔽 managed PHP。自定义模板与 README 明确禁止 `location /` 和 `location ~ \.php$`，推荐 `location = /path` / `location ^~ /path/`。
 - 验证：调整后默认四套配置 `nginx -t` 通过；自定义 `location ~ \.php$` 场景由 403 变回 502（请求进入 managed FPM handler）；`location /` 仍按预期报 duplicate，需要文档层拦截。
-- 回归：`tests/test-rewrite-offline.sh` 增至 **73 项断言**（两个 vhost 模板的 include 顺序、自定义模板两条禁止说明）；全量自检 49 个文件 / 26 个脚本 / **1538 项断言全部通过**。
+- 回归：`tests/test-rewrite-offline.sh` 增至 **73 项断言**（两个 vhost 模板的 include 顺序、自定义模板两条禁止说明）；全量自检 49 个文件 / 26 个脚本 / **1541 项断言全部通过**。
 
 ### 2026-11-14 增补：主菜单加入「卸载全部组件」与「组件升级」
 
@@ -887,13 +887,13 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 方案：`webstack.sh` 在无参数 / `menu` 时先调用 `menu_choose_action`（`lib/wizard.sh`），在阶段 0 体检之前给出三选一：`1` 安装 / 修改组件、`2` 卸载全部组件、`3` 升级已安装组件。
 - 路由：选 `1` 保持 `ACTION=menu`，后续阶段 0 与部署向导不变；选 `2` 设 `ACTION=uninstall` + `OPT[components]=all`，等价 `uninstall --with all`（全部范围，数据默认保留，清单确认需输入 `yes`）；选 `3` 设 `ACTION=upgrade`，先打印升级计划再确认。
 - 顺序：卸载不跑安装向导体检，避免环境残缺（缺包 / 端口占用 / 组件缺失）时反而卸不掉；安装与升级仍走阶段 0。阶段 0 的暂停提示改为中性文案（`按回车继续，输入 q 取消`）。
-- 回归：`tests/test-menu-flow-offline.sh` 增至 **48 项断言**（三条路由 + 主菜单先于体检 + 帮助文本）；全量自检 49 个文件 / 26 个脚本 / **1538 项断言全部通过**。
+- 回归：`tests/test-menu-flow-offline.sh` 增至 **48 项断言**（三条路由 + 主菜单先于体检 + 帮助文本）；全量自检 49 个文件 / 26 个脚本 / **1541 项断言全部通过**。
 
-### 2026-11-14 增补：MySQL 8.4.13 的 GPG「公钥不可信任」
+### 2026-11-14 增补：MySQL 公钥过期与自动校验更新
 
 - 现象：Rocky Linux 10.2 aarch64 安装 MySQL 8.4.13，dnf 拒绝 `mysql-community-common/common/icu-data-files/libs/server-8.4.13-1.el10.aarch64.rpm`，报「公钥不可信任 / GPG 检查失败」；仓库已配置 `file://` 的 `RPM-GPG-KEY-mysql-2023` 与 `-2025` 两把公钥。
 - 根因：两个文件是同一把主密钥 `B7B3B788A8D3785C`（`BCA43417C3B485DD128EC6D4B7B3B788A8D3785C`）。2023 文件的自签名创建于 2023-10-23、`keyexpire` 两年，已于 2025-10-22 过期；2025 文件是同一把密钥的续期自签名。rpm 公钥包的 NEVRA 只含「主密钥 ID + 创建时间」，续期前后完全相同，先导入 2023 后 rpm 把 2025 当成「已安装」跳过，dnf 继续按过期自签名验签并整批失败。已在 `rockylinux/rockylinux:10-minimal` + dnf 4.20 复现：只装 2023 或先装 2023 再装 2025 均失败；清掉 rpmdb 条目后只装 2025 成功。
-- 方案（`lib/db.sh`）：公钥列表只保留 `RPM-GPG-KEY-mysql-2025`；新增 `db_mysql_rpm_key_import`，导入前按 Summary 里的 `MySQL Release Engineering` 删除 rpmdb 旧公钥条目，再 `rpm --import`；新增 `db_mysql_rpm_key_expired`，用临时 rpmdb（`rpm --dbpath`）试导入并检测 `expired`，镜像把旧文件响应到 2025 名下时拒绝落盘并换下一个来源。
-- 配置：`MIRROR_MYSQL_KEY_OFFICIAL` 改指 `RPM-GPG-KEY-mysql-2025`；仓库文件 `gpgkey` 只列本地 2025 公钥。
-- 验证：Rocky 10 容器里先导入过期的 2023 公钥（模拟失败主机），再执行新导入逻辑，`dnf install mysql-community-common-8.4.13` 成功；离线用例覆盖只落 2025、过期不落盘、旧 rpmdb 条目先删、回落官方地址。
-- 回归：`tests/test-db-repo-offline.sh` 增至 **94 项断言**；全量自检 49 个文件 / 26 个脚本 / **1538 项断言全部通过**。
+- 公钥发现：MySQL 按年份发布公钥（`RPM-GPG-KEY-mysql-YYYY`），不带年份的 `RPM-GPG-KEY-mysql` 实测仍是 2019 旧主密钥 `8C718D3B5072E1F5`，rpm 会以 `No binding signature` 拒收，不能当稳定别名。
+- 方案（`lib/db.sh`）：选择 MySQL 时先校验本地公钥——临时 rpmdb 试导入，拒绝过期 / 导入失败 / 非 `MySQL Release Engineering` 的密钥；有效就复用，失效则从镜像与官方目录索引提取年份文件，按年份从新到旧逐个校验（目录索引不可读时按当前年份向前探测），选最新的有效公钥存成固定的 `RPM-GPG-KEY-mysql-current`，repo 的 `gpgkey` 始终引用该本地路径。导入真实 rpmdb 前按 UID 清掉旧的 MySQL 公钥条目，避免同 NEVRA 的续期自签名被当成「已安装」跳过。
+- 验证：Rocky 10 容器中预先导入过期 2023 公钥（模拟失败主机），首次运行自动发现并导入 2025；第二次运行命中缓存复用；把本地文件替换成过期的 2023 内容后再次运行，自动识别并更新回 2025；随后 `dnf install mysql-community-common-8.4.13` 成功。
+- 回归：`tests/test-db-repo-offline.sh` 增至 **97 项断言**（公钥有效性 / 过期 / 导入失败 / 非 MySQL 拒绝、目录索引发现、缓存复用、缓存失效更新、索引不可用时年份探测、全失败回落、rpmdb 旧条目清理）；全量自检 49 个文件 / 26 个脚本 / **1541 项断言全部通过**。
