@@ -832,12 +832,12 @@ preflight_check() {
         if (( nw > 0 )); then
             # 提醒项不阻断：回车默认继续。之前的 [y/N] 让用户读报告时顺手一回车
             # 就把整个向导取消了；真正的取消入口在阶段 3，风险由那一关兜底。
-            read -r -p '存在提醒项（不阻断安装），继续进入向导？[Y/n] ' ans || ws_cancel
+            read -r -p '存在提醒项（不阻断），继续？[Y/n] ' ans || ws_cancel
             case ${ans,,} in
                 n|no) ws_cancel ;;
             esac
         else
-            read -r -p '按回车进入部署方式选择（快速部署 / 自定义安装），输入 q 取消 > ' ans || ws_cancel
+            read -r -p '按回车继续，输入 q 取消 > ' ans || ws_cancel
             case ${ans,,} in
                 q|quit|exit|cancel) ws_cancel ;;
             esac

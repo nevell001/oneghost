@@ -1381,6 +1381,31 @@ quick_deploy() {
     cfg_summary
 }
 
+# 顶层动作菜单：在阶段 0 体检之前运行。
+# 卸载 / 升级是独立的执行路径，不能被安装向导体检里的「端口 / 磁盘 / 组件现状」
+# 检查挡住；选安装时保持 ACTION=menu，后面的体检与部署向导原样执行。
+menu_choose_action() {
+    printf '\n===== webstack 主菜单 =====\n' >&2
+    menu_item 1 '安装 / 修改组件' normal '进入部署向导（阶段 0 体检 → 快速部署 / 自定义安装 → 清单复核）'
+    menu_item 2 '卸载全部组件' normal '移除本脚本托管的组件与站点配置；数据库数据与站点目录默认保留'
+    menu_item 3 '升级已安装组件' normal '只升级已安装且由本脚本托管的组件（同分支补丁）'
+    menu_note '任意提示处输入 q 或按 Ctrl-C 均可取消。'
+    local choice
+    choice=$(menu_pick '请选择要执行的动作' 1 '1 2 3')
+    case $choice in
+        2)
+            ACTION=uninstall
+            # 与 `uninstall --with all` 等价：全部范围，但 purge 开关保持关闭。
+            OPT[components]=all
+            log_info '已选择卸载全部组件：先打印清单，输入 yes 才会执行；数据默认保留' ;;
+        3)
+            ACTION=upgrade
+            log_info '已选择升级已安装组件：先打印升级计划，确认后才执行' ;;
+        *)
+            ACTION=menu ;;
+    esac
+}
+
 interactive_menu() {
     require_root_for_install
     WS_MENU_MODE=1
@@ -1391,7 +1416,7 @@ interactive_menu() {
     printf '\n===== webstack 交互式安装向导 =====\n' >&2
     menu_note '流程：阶段 0 环境体检（已完成）→ 阶段 3 清单复核；确认之前零变更。'
     menu_note '任意提示处输入 q 或按 Ctrl-C 均可取消。'
-    menu_note '要卸载已装组件请用独立入口：sudo bash webstack.sh uninstall（默认不删任何数据）'
+    menu_note '卸载全部组件 / 升级已安装组件可在启动时的主菜单里选择。'
     menu_item 1 '快速部署（推荐）' normal "默认 ${DEFAULT_COMPONENTS:-（未配置）}；只问网络 / 域名，直接生成清单"
     menu_item 2 '自定义安装' normal '逐项确认 21 项路径，再按需挑选组件（含 Node.js / JDK / Maven / Redis）'
     local mode

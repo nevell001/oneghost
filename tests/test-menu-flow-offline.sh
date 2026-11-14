@@ -247,5 +247,36 @@ rc=$?
 [[ -z ${OPT[db_root_password]-} ]] && ok '没有残留不可用的手动密码' || bad '残留了手动密码'
 unset -f menu_pick ask_secret db_password_policy_check 2>/dev/null || true
 
+echo '== 10) 主菜单动作路由（安装 / 卸载全部 / 升级） =='
+for pick in 1 2 3; do
+    ACTION=menu
+    OPT=()
+    menu_pick() { printf '%s' "$pick"; }
+    menu_choose_action >/dev/null 2>&1
+    case $pick in
+        1) [[ $ACTION == menu && -z ${OPT[components]-} ]] \
+               && ok '选 1 保持安装向导（ACTION=menu，不预置组件）' \
+               || bad "选 1 路由错误：ACTION=$ACTION components=${OPT[components]-}" ;;
+        2) [[ $ACTION == uninstall && ${OPT[components]-} == all ]] \
+               && ok '选 2 = 卸载全部范围（与 uninstall --with all 等价）' \
+               || bad "选 2 路由错误：ACTION=$ACTION components=${OPT[components]-}" ;;
+        3) [[ $ACTION == upgrade ]] \
+               && ok '选 3 = 补丁升级' \
+               || bad "选 3 路由错误：ACTION=$ACTION" ;;
+    esac
+done
+unset -f menu_pick
+menu_line=$(grep -n 'menu_choose_action$' "$ROOT/webstack.sh" | cut -d: -f1)
+preflight_line=$(grep -n 'WS_PREFLIGHT_INTERACTIVE=1' "$ROOT/webstack.sh" | cut -d: -f1)
+if [[ -n $menu_line && -n $preflight_line ]] && (( menu_line < preflight_line )); then
+    ok '主菜单在阶段 0 体检之前执行（卸载不被安装向导体检挡住）'
+else
+    bad "主菜单应在体检之前（menu=$menu_line preflight=$preflight_line）"
+fi
+grep -qF '2 卸载全部组件' "$ROOT/webstack.sh" \
+    && ok '帮助文本列出卸载全部组件' || bad '帮助文本未列出卸载全部组件'
+grep -qF '3 升级已安装组件' "$ROOT/webstack.sh" \
+    && ok '帮助文本列出升级' || bad '帮助文本未列出升级'
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
