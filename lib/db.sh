@@ -907,27 +907,52 @@ db_mysql_rpm_key_dir() {
     printf '%s' "${DB_MYSQL_RPM_KEY_DIR:-/etc/pki/rpm-gpg}"
 }
 
-# 2023 / 2025 两个文件是同一把主密钥（B7B3B788A8D3785C）：2023 文件里的
-# 自签名已于 2025-10-22 过期，2025 文件是同一把密钥的续期自签名。rpm 给公钥
-# 包按「主密钥 ID + 创建时间」命名，两者 NEVRA 相同，先导入旧文件后新文件
-# 会被当成「已安装」跳过，dnf 仍按过期密钥验签并整批报「公钥不可信任」。
-# 所以只落地续期后的 2025 文件。
-db_mysql_rpm_key_names() {
-    printf '%s\n' RPM-GPG-KEY-mysql-2025
-}
-
+# 本地固定用不带年份的文件名：公钥更新只替换内容，repo 的 gpgkey 不动。
 db_mysql_rpm_key_path() {
-    printf '%s/%s' "$(db_mysql_rpm_key_dir)" "${1:-RPM-GPG-KEY-mysql-2025}"
+    printf '%s/%s' "$(db_mysql_rpm_key_dir)" "${1:-RPM-GPG-KEY-mysql-current}"
 }
 
-# 用临时 rpmdb 试导入，只看是否报过期，避免把过期公钥写进真实 rpmdb。
-db_mysql_rpm_key_expired() {
-    local keyfile=$1 db out
-    command -v rpm >/dev/null 2>&1 || return 1
+# 校验公钥文件：必须是 MySQL Release Engineering 的密钥，且在当前时间可用。
+# 用临时 rpmdb 试导入，过期 / 旧主密钥 / 非 MySQL 密钥都不会碰真实 rpmdb。
+db_mysql_rpm_key_check() {
+    local keyfile=$1 db out summary
+    grep -q 'BEGIN PGP PUBLIC KEY BLOCK' "$keyfile" 2>/dev/null || return 1
+    command -v rpm >/dev/null 2>&1 || return 0   # 非 RPM 环境无法校验
     db=$(mktemp -d) || return 1
     out=$(LC_ALL=C rpm --dbpath "$db" --import "$keyfile" 2>&1)
+    summary=$(rpm --dbpath "$db" -qa 'gpg-pubkey*' --qf '%{SUMMARY}\n' 2>/dev/null)
     rm -rf "$db"
-    grep -qi 'expired' <<<"$out"
+    grep -qiE 'expired|import failed|not an OpenPGP' <<<"$out" && return 1
+    [[ $summary == *'MySQL Release Engineering'* ]] || return 1
+    return 0
+}
+
+# 从目录索引里找年份命名的公钥；镜像不提供目录索引时返回空，后面用年份探测兜底。
+db_mysql_rpm_key_years() {
+    local dir=${1%/} html
+    [[ -n $dir ]] || return 0
+    html=$(curl -fsSL --connect-timeout 6 --max-time 20 "$dir/" 2>/dev/null) || return 0
+    grep -oE 'RPM-GPG-KEY-mysql-[0-9]{4}' <<<"$html" | sed 's/.*-//' | sort -ru
+}
+
+# 公钥可能放在 yum 目录的上一级（USTC /mysql-repo/）或同级（repo.mysql.com/）。
+db_mysql_rpm_key_dirs() {
+    local base=$1 u official_key
+    local -a dirs=()
+    local -A seen=()
+    [[ -n $base ]] && dirs+=("${base%/yum}" "${base%/}")
+    if mirror_enabled; then
+        for u in ${MIRROR_MYSQL_YUM_URLS:-}; do dirs+=("${u%/yum}"); done
+    fi
+    official_key=${MIRROR_MYSQL_KEY_OFFICIAL:-https://repo.mysql.com/RPM-GPG-KEY-mysql-2025}
+    dirs+=("${official_key%/*}")
+    for u in "${dirs[@]}"; do
+        [[ -n $u ]] || continue
+        u=${u%/}
+        [[ -n ${seen[$u]:-} ]] && continue
+        seen[$u]=1
+        printf '%s\n' "$u"
+    done
 }
 
 # rpm 不覆盖同 NEVRA 的公钥条目，续期自签名必须靠「先删旧条目再导入」生效；
@@ -953,68 +978,78 @@ db_mysql_rpm_key_import() {
     }
 }
 
-# 先落盘、再 rpm --import：国内网络取 repo.mysql.com 的公钥经常超时，dnf 随后
-# 会把所有包判成「公钥不可信任」。镜像通常把公钥放在 yum 目录的上一级
-# （USTC /mysql-repo/RPM-GPG-KEY-mysql-2025），优先从当前仓库同源下载。
-# 成功时把可用的 file:// 列表写入 DB_MYSQL_GPGKEYS，供 repo 文件直接引用。
+# 选择 MySQL 时先验本地公钥：有效就直接复用，过期 / 不可用就自动找最新的
+# 年份公钥（目录索引优先，取不到再按年份探测），校验通过后替换本地文件。
+# 公钥文件名不带年份，repo 的 gpgkey 始终指向同一个本地路径。
 db_mysql_rpm_key_install() {
-    local base=$1 name url tmp keyfile fetched=0
-    local -a urls=()
-    local official_key=${MIRROR_MYSQL_KEY_OFFICIAL:-https://repo.mysql.com/RPM-GPG-KEY-mysql-2025}
-    local official_base=${official_key%/*}
+    local base=$1 url tmp now y d
+    local keyfile official_key
+    local -a years=() dirs=() candidates=() urls=()
+    local -A seen_years=() seen_urls=()
+    keyfile=$(db_mysql_rpm_key_path)
+    official_key=${MIRROR_MYSQL_KEY_OFFICIAL:-https://repo.mysql.com/RPM-GPG-KEY-mysql-2025}
     DB_MYSQL_GPGKEYS=''
-    for name in $(db_mysql_rpm_key_names); do
-        keyfile=$(db_mysql_rpm_key_path "$name")
-        if [[ -f $keyfile ]]; then
-            if grep -q 'BEGIN PGP PUBLIC KEY BLOCK' "$keyfile" 2>/dev/null \
-               && ! db_mysql_rpm_key_expired "$keyfile"; then
-                db_mysql_rpm_key_import "$keyfile"
-                DB_MYSQL_GPGKEYS="$DB_MYSQL_GPGKEYS file://$keyfile"
-                fetched=1
-                continue
-            fi
-            log_warn "MySQL 公钥文件无效或已过期，重新下载：$keyfile"
-            backup_path "$keyfile" >/dev/null 2>&1 || true
-            rm -f "$keyfile"
+
+    if [[ -f $keyfile ]]; then
+        if db_mysql_rpm_key_check "$keyfile"; then
+            db_mysql_rpm_key_import "$keyfile"
+            DB_MYSQL_GPGKEYS="file://$keyfile"
+            log_debug "MySQL 公钥校验通过，复用：$keyfile"
+            return 0
         fi
-        urls=()
-        for url in ${MIRROR_MYSQL_KEY_URLS:-}; do urls+=("$url"); done
-        [[ -n $base ]] && urls+=("${base%/yum}/$name" "${base%/}/$name")
-        if mirror_enabled; then
-            for url in ${MIRROR_MYSQL_YUM_URLS:-}; do
-                urls+=("${url%/yum}/$name")
-            done
-        fi
-        urls+=("$official_base/$name")
-        tmp=$(mktemp) || return 1
-        for url in "${urls[@]}"; do
-            [[ -n $url ]] || continue
-            if curl -fsSL --connect-timeout 6 --max-time 30 "$url" -o "$tmp" 2>/dev/null \
-               && grep -q 'BEGIN PGP PUBLIC KEY BLOCK' "$tmp"; then
-                # 部分镜像会把旧的过期公钥响应到新文件名上，先验再落盘。
-                if db_mysql_rpm_key_expired "$tmp"; then
-                    log_warn "公钥已过期，换下一个来源：$url"
-                    continue
-                fi
-                safe_install "$tmp" "$keyfile" 0644
-                db_mysql_rpm_key_import "$keyfile"
-                log_info "MySQL RPM 签名公钥已导入：$keyfile（来源 $url）"
-                DB_MYSQL_GPGKEYS="$DB_MYSQL_GPGKEYS file://$keyfile"
-                fetched=1
-                break
-            fi
+        log_warn "MySQL 公钥已过期或校验失败，自动更新：$keyfile"
+        backup_path "$keyfile" >/dev/null 2>&1 || true
+        rm -f "$keyfile"
+    fi
+
+    for url in ${MIRROR_MYSQL_KEY_URLS:-}; do candidates+=("$url"); done
+    while IFS= read -r d; do
+        [[ -n $d ]] && dirs+=("$d")
+    done < <(db_mysql_rpm_key_dirs "$base")
+    for d in "${dirs[@]}"; do
+        while IFS= read -r y; do
+            [[ -n $y && -z ${seen_years[$y]:-} ]] || continue
+            seen_years[$y]=1
+            years+=("$y")
+        done < <(db_mysql_rpm_key_years "$d")
+    done
+    now=$(date +%Y 2>/dev/null || printf '2026')
+    for y in $((now + 1)) "$now" $((now - 1)) $((now - 2)) $((now - 3)) \
+             $((now - 4)) $((now - 5)) $((now - 6)) 2025 2023 2022; do
+        [[ -n ${seen_years[$y]:-} ]] && continue
+        seen_years[$y]=1
+        years+=("$y")
+    done
+    years=($(printf '%s\n' "${years[@]}" | sort -ru))
+    for d in "${dirs[@]}"; do
+        for y in "${years[@]}"; do
+            candidates+=("$d/RPM-GPG-KEY-mysql-$y")
         done
+    done
+    for url in "${candidates[@]}"; do
+        [[ -n $url && -z ${seen_urls[$url]:-} ]] || continue
+        seen_urls[$url]=1
+        urls+=("$url")
+    done
+
+    for url in "${urls[@]}"; do
+        tmp=$(mktemp) || continue
+        if curl -fsSL --connect-timeout 6 --max-time 30 "$url" -o "$tmp" 2>/dev/null \
+           && db_mysql_rpm_key_check "$tmp"; then
+            safe_install "$tmp" "$keyfile" 0644
+            db_mysql_rpm_key_import "$keyfile"
+            rm -f "$tmp"
+            DB_MYSQL_GPGKEYS="file://$keyfile"
+            log_info "MySQL RPM 签名公钥已校验并导入：$keyfile（来源 $url）"
+            return 0
+        fi
         rm -f "$tmp"
     done
-    if (( fetched == 0 )); then
-        # 本地没拿到公钥时仓库会指向官方 URL，由 dnf 现场导入；先清掉 rpmdb 里的
-        # 过期旧条目，否则 dnf 同样会把它当成「已安装」而不更新。
-        db_mysql_rpm_key_purge
-        log_warn "MySQL 公钥下载失败；仓库仍指向 $official_key，安装阶段可能报「公钥不可信任」"
-        return 1
-    fi
-    DB_MYSQL_GPGKEYS=${DB_MYSQL_GPGKEYS# }
-    return 0
+    # 本地没拿到公钥时仓库会指向官方 URL，由 dnf 现场导入；先清掉 rpmdb 里的
+    # 过期旧条目，否则 dnf 同样会把它当成「已安装」而不更新。
+    db_mysql_rpm_key_purge
+    log_warn "MySQL 公钥校验/更新失败；仓库仍指向 $official_key，安装阶段可能报「公钥不可信任」"
+    return 1
 }
 
 # 写 repo 文件（safe_install 内部会判断是否脚本托管：托管则备份重写，用户自建则只落 .dist）

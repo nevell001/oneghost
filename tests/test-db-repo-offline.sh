@@ -405,7 +405,7 @@ has '回落写入 EL8 路径' 'baseurl=https://mirrors.ustc.edu.cn/mariadb/yum/1
     "$(cat "$DB_REPO_YUM_DIR/webstack-mariadb.repo")"
 unset -f uname mirror_enabled curl pkg_available
 
-echo '== 14) MySQL GPG 公钥本地化（只用续期后的 2025 密钥） =='
+echo '== 14) MySQL GPG 公钥自动校验与更新 =='
 OS_FAMILY=rhel
 OS_MAJOR=10
 PKG_MGR=dnf
@@ -417,35 +417,30 @@ MIRROR_MYSQL_YUM_URLS='https://mirrors.ustc.edu.cn/mysql-repo/yum'
 MIRROR_MYSQL_YUM_OFFICIAL='https://repo.mysql.com/yum'
 MIRROR_MYSQL_KEY_OFFICIAL='https://repo.mysql.com/RPM-GPG-KEY-mysql-2025'
 MYSQL_MIRROR='https://mirrors.ustc.edu.cn/mysql-repo/yum'
+KEYCUR=$DB_MYSQL_RPM_KEY_DIR/RPM-GPG-KEY-mysql-current
 mirror_enabled() { return 0; }
 mirror_pick() { printf '%s' "$MYSQL_MIRROR"; }
 uname() { printf 'aarch64\n'; }
-# 镜像目录公钥在 yum 的上一级（USTC 实际布局）；repodata 正常
-curl() {
-    local u='' out=''
-    while (($#)); do
-        case $1 in
-            -o) out=$2; shift 2 ;;
-            http://*|https://*) u=$1; shift ;;
-            *) shift ;;
-        esac
-    done
-    [[ $u == *'/repodata/repomd.xml' ]] && return 0
-    [[ $u == *'/mysql-repo/RPM-GPG-KEY-mysql-'* ]] || return 22
-    [[ -n $out && $out != /dev/null ]] && \
-        printf -- '-----BEGIN PGP PUBLIC KEY BLOCK-----\n%s\n-----END PGP PUBLIC KEY BLOCK-----\n' "${u##*/}" > "$out"
-    return 0
-}
-db_mysql_repo_yum 8.4 2>/dev/null
-MYSQL_REPO=$DB_REPO_YUM_DIR/webstack-mysql.repo
-KEY2023=$DB_MYSQL_RPM_KEY_DIR/RPM-GPG-KEY-mysql-2023
-KEY2025=$DB_MYSQL_RPM_KEY_DIR/RPM-GPG-KEY-mysql-2025
-has '2025 公钥从镜像上一级取到' 'RPM-GPG-KEY-mysql-2025' "$(cat "$KEY2025" 2>/dev/null)"
-[[ -f $KEY2023 ]] && bad '不再落盘过期的 2023 公钥' || ok '不再落盘过期的 2023 公钥'
-has 'gpgkey 只指向续期后的本地公钥' "gpgkey=file://$KEY2025" "$(cat "$MYSQL_REPO")"
-has '仍使用镜像 baseurl' "baseurl=$MYSQL_MIRROR/mysql-8.4-community/el/10/" "$(cat "$MYSQL_REPO")"
 
-# rpm 不覆盖同 NEVRA 的公钥：导入续期自签名前必须先删 rpmdb 旧条目
+# 校验函数：过期 / 导入失败 / 非 MySQL 公钥都必须判为不可用
+printf -- '-----BEGIN PGP PUBLIC KEY BLOCK-----\nTEST\n-----END PGP PUBLIC KEY BLOCK-----\n' > "$TMP/key"
+rpm() {
+    case " $* " in
+        *' --import '*) [[ -n ${FAKE_IMPORT_OUT:-} ]] && printf '%s\n' "$FAKE_IMPORT_OUT" >&2 ;;
+        *' -qa '*) printf '%s\n' "${FAKE_SUMMARY:-MySQL Release Engineering <mysql-build@oss.oracle.com> public key}" ;;
+    esac
+}
+FAKE_IMPORT_OUT='' FAKE_SUMMARY=''
+db_mysql_rpm_key_check "$TMP/key" && ok '有效 MySQL 公钥校验通过' || bad '有效 MySQL 公钥被判无效'
+FAKE_IMPORT_OUT='warning: The certificate is expired'
+db_mysql_rpm_key_check "$TMP/key" && bad '过期公钥被判有效' || ok '过期公钥被拒绝'
+FAKE_IMPORT_OUT='error: key 1 import failed.'
+db_mysql_rpm_key_check "$TMP/key" && bad '导入失败的公钥被判有效' || ok '导入失败的公钥被拒绝'
+FAKE_IMPORT_OUT='' FAKE_SUMMARY='Some Other Vendor <other@example.com> public key'
+db_mysql_rpm_key_check "$TMP/key" && bad '非 MySQL 公钥被判有效' || ok '非 MySQL 公钥被拒绝'
+unset FAKE_IMPORT_OUT FAKE_SUMMARY
+
+# rpm 不覆盖同 NEVRA 的公钥：导入前必须先删 rpmdb 旧条目
 RPM_CALLS=$TMP/rpm-calls
 : > "$RPM_CALLS"
 rpm() {
@@ -461,25 +456,78 @@ grep -qx 'rm gpg-pubkey-a8d3785c-6536acda' "$RPM_CALLS" \
     && ok '导入前移除 rpmdb 旧 MySQL 公钥' || bad '未移除 rpmdb 旧 MySQL 公钥'
 grep -qx 'import /tmp/fake-key' "$RPM_CALLS" \
     && ok '随后导入续期后的公钥' || bad '未导入续期后的公钥'
-rpm() { printf 'warning: The certificate is expired\n' >&2; }
-db_mysql_rpm_key_expired /tmp/fake-key && ok '临时 rpmdb 能识别过期公钥' || bad '未识别过期公钥'
 unset -f rpm
 
-# 镜像把旧的过期公钥响应到 2025 名下：验出过期后不落盘，回落官方地址
-rm -f "$KEY2025"
-db_mysql_rpm_key_expired() { return 0; }
+# 镜像目录索引给出 2023 / 2025；公钥只提供这两个年份，repodata 正常
+# 校验用轻量替身：只把损坏标记判为失效，避免依赖容器里是否装了 rpm
+db_mysql_rpm_key_check() { ! grep -q 'OLD-EXPIRED-KEY' "$1"; }
+CURL_LOG=$TMP/curl-calls
+: > "$CURL_LOG"
+curl() {
+    local u='' out=''
+    while (($#)); do
+        case $1 in
+            -o) out=$2; shift 2 ;;
+            http://*|https://*) u=$1; shift ;;
+            *) shift ;;
+        esac
+    done
+    printf '%s\n' "$u" >>"$CURL_LOG"
+    [[ $u == *'/repodata/repomd.xml' ]] && return 0
+    if [[ $u == */mysql-repo/ ]]; then
+        printf '<a href="RPM-GPG-KEY-mysql-2023">2023</a>\n<a href="RPM-GPG-KEY-mysql-2025">2025</a>\n'
+        return 0
+    fi
+    [[ $u =~ RPM-GPG-KEY-mysql-(2023|2025)$ ]] || return 22
+    [[ -n $out && $out != /dev/null ]] && \
+        printf -- '-----BEGIN PGP PUBLIC KEY BLOCK-----\n%s\n-----END PGP PUBLIC KEY BLOCK-----\n' "${u##*/}" > "$out"
+    return 0
+}
 db_mysql_repo_yum 8.4 2>/dev/null
-unset -f db_mysql_rpm_key_expired
-[[ -f $KEY2025 ]] && bad '过期公钥不落盘' || ok '过期公钥不落盘'
-has '过期公钥回落到官方 2025 地址' 'gpgkey=https://repo.mysql.com/RPM-GPG-KEY-mysql-2025' "$(cat "$MYSQL_REPO")"
+MYSQL_REPO=$DB_REPO_YUM_DIR/webstack-mysql.repo
+has '目录索引发现最新公钥并落到不带年份的文件' 'RPM-GPG-KEY-mysql-2025' "$(cat "$KEYCUR" 2>/dev/null)"
+has 'gpgkey 指向不带年份的本地公钥' "gpgkey=file://$KEYCUR" "$(cat "$MYSQL_REPO")"
+has '仍使用镜像 baseurl' "baseurl=$MYSQL_MIRROR/mysql-8.4-community/el/10/" "$(cat "$MYSQL_REPO")"
+
+# 本地公钥有效时复用，不再联网取公钥
+: > "$CURL_LOG"
+db_mysql_repo_yum 8.4 2>/dev/null
+grep -q 'RPM-GPG-KEY-mysql-' "$CURL_LOG" \
+    && bad '缓存有效时仍重新下载公钥' || ok '缓存有效时复用本地公钥'
+
+# 本地公钥损坏 / 过期：自动重新发现并替换
+printf -- '-----BEGIN PGP PUBLIC KEY BLOCK-----\nOLD-EXPIRED-KEY\n-----END PGP PUBLIC KEY BLOCK-----\n' > "$KEYCUR"
+db_mysql_repo_yum 8.4 2>/dev/null
+has '本地公钥失效时自动更新' 'RPM-GPG-KEY-mysql-2025' "$(cat "$KEYCUR" 2>/dev/null)"
+
+# 目录索引不可读：按年份探测仍能找到可用公钥
+rm -f "$KEYCUR"
+curl() {
+    local u='' out=''
+    while (($#)); do
+        case $1 in
+            -o) out=$2; shift 2 ;;
+            http://*|https://*) u=$1; shift ;;
+            *) shift ;;
+        esac
+    done
+    [[ $u == *'/repodata/repomd.xml' ]] && return 0
+    [[ $u =~ RPM-GPG-KEY-mysql-2025$ ]] || return 22
+    [[ -n $out && $out != /dev/null ]] && \
+        printf -- '-----BEGIN PGP PUBLIC KEY BLOCK-----\nRPM-GPG-KEY-mysql-2025\n-----END PGP PUBLIC KEY BLOCK-----\n' > "$out"
+    return 0
+}
+db_mysql_repo_yum 8.4 2>/dev/null
+has '目录索引不可用时按年份探测到公钥' 'RPM-GPG-KEY-mysql-2025' "$(cat "$KEYCUR" 2>/dev/null)"
+unset -f db_mysql_rpm_key_check
 
 # 公钥全不可达：保留官方 gpgkey 地址并告警，不写入半截文件
-rm -f "$KEY2023" "$KEY2025"
+rm -f "$KEYCUR"
 curl() { return 22; }
 out=$(db_mysql_repo_yum 8.4 2>&1)
 has '公钥取不到时回落到官方地址' 'gpgkey=https://repo.mysql.com/RPM-GPG-KEY-mysql-2025' "$(cat "$MYSQL_REPO")"
-has '公钥取不到时给出告警' '公钥下载失败' "$out"
-[[ -f $KEY2023 || -f $KEY2025 ]] && bad '不应留下无效公钥文件' || ok '未留下无效公钥文件'
+has '公钥取不到时给出告警' '公钥校验/更新失败' "$out"
+[[ -f $KEYCUR ]] && bad '不应留下无效公钥文件' || ok '未留下无效公钥文件'
 unset -f uname mirror_enabled mirror_pick curl
 
 # makecache 必须走带心跳的封装：静默 dnf makecache 在弱网下会空白数分钟
