@@ -60,7 +60,7 @@
 
 ## 环境要求
 
-- Debian 11/12/13、Ubuntu 22.04/24.04；RHEL 8/9 及兼容发行版、Fedora
+- Debian 11/12/13、Ubuntu 22.04/24.04；RHEL 8/9/10 及兼容发行版、Fedora（Rocky 10.2 已在 systemd 容器完整走通 LNMP + 站点 + 备份）
 - systemd（无 systemd 时自动续期改用 cron 兜底）
 - root 权限（`sudo bash webstack.sh ...`）：阶段 0 先自动采集发行版、架构、用户身份与权限等信息；普通用户运行安装/修改类动作会立即中止，只输出可直接复制的 `sudo bash ...` 命令，不创建日志/备份目录、不改动系统；`status` / `check` / `preflight` / `mirror --mirror-check` / `--list-versions` 等只读动作无需 root
 - **必须用 `bash` 执行，不要用 `sh`**：`sh webstack.sh` 会绕过 shebang，交给 `/bin/sh`（多数发行版是 dash），而脚本使用了 `[[ ]]`、数组、进程替换 `< <(...)` 等 bash 特性，会报 `syntax error near unexpected token '<'`。脚本已内置解释器守卫 —— 被 `sh` 调用时会自动用 `bash` 重新执行同一脚本与参数；若切换失败会打印明确原因。
@@ -137,7 +137,7 @@ sudo bash webstack.sh install --preset java --jdk-version 21 --maven-version 3.9
 sudo bash webstack.sh install --with node --node-version 24
 sudo bash webstack.sh install --preset full
 
-# 单独装 Redis（发行版仓库；不改发行版配置）
+# 单独装 Redis（发行版仓库，RHEL 10 为 Valkey；不改发行版配置）
 sudo bash webstack.sh install --with redis
 # 扩展组件一起装（含 Redis）
 sudo bash webstack.sh install --preset full
@@ -178,7 +178,7 @@ sudo bash webstack.sh https --domain example.com --issue-mode dns \
 sudo bash webstack.sh db-passwd
 sudo bash webstack.sh db-passwd --force-reset
 
-# 手动续期 / 查看状态 / 只备份配置
+# 手动续期 / 查看状态 / 备份配置与数据库
 sudo bash webstack.sh renew --domain example.com
 sudo bash webstack.sh status
 sudo bash webstack.sh backup
@@ -200,7 +200,7 @@ sudo bash webstack.sh uninstall --with runtime --dry-run     # 运行时（node/
 | `db`（含 `mysql`/`mariadb`） | **只有本脚本安装过的实例**（状态记录 `db-<type>-<ver>`）才停服务、删脚本写的仓库文件、卸载服务端包；检测到本机既有实例（如手装 `/usr/local/mysql`）时整段跳过并在清单点名「不停止服务、不卸载软件包、不删除数据目录」 | **数据目录**（要 `--purge-data`）、`/root/.webstack_db_credentials`、非托管实例的服务与包 |
 | `site` / `--domain` | 删 vhost、站点独立 pool 与伪静态片段；连带该站点的证书 | **站点根目录**（要 `--purge-sites`） |
 | `https` | 删证书目录、从 acme.sh 续期表摘除域名；证书全清后移除续期定时器 | acme.sh 本体（要 `--purge-acme`） |
-| `redis` | **仅本脚本安装过**才处理：`auto` 停托管服务、卸脚本装的 `redis-server`/`redis` 包；`8`/`7` 源码版停 `redis-webstack`、删托管 unit/配置/`/usr/local/redis`；数据目录默认保留 | 非托管 Redis 的服务/包、发行版配置、`/var/lib/redis`、源码版 `/var/lib/redis-webstack` 数据 |
+| `redis` | **仅本脚本安装过**才处理：`auto` 停托管服务、卸脚本装的 `redis-server`/`redis`/`valkey` 包；`8`/`7` 源码版停 `redis-webstack`、删托管 unit/配置/`/usr/local/redis`；数据目录默认保留 | 非托管 Redis/Valkey 的服务/包、发行版配置、`/var/lib/redis`、`/var/lib/valkey`、源码版 `/var/lib/redis-webstack` 数据 |
 | `runtime`（或 `node` / `jdk` / `maven`） | **仅本脚本安装过**（有 `runtime-<id>-*` 状态记录且 `current/.webstack-version` 标记存在）才删 `/usr/local/<id>`（先打包）、托管的 `/etc/profile.d/webstack-<id>.sh`、指向该目录的 `/usr/local/bin` 软链与状态记录 | 非托管安装（用户自己解压的 `/usr/local/node` 等）、无托管标记的同名 profile.d 文件、源码下载缓存 |
 | `webstack` | 脚本自身的状态记录 | 日志与备份（要 `--purge-backup`） |
 
@@ -321,7 +321,7 @@ lib/
   progress.sh               进度引擎：终端宽度 / CJK 自适应、颜色与字形降级、真实工作量心跳、--trace 透明模式
   components.sh             组件注册表：版本键 / 清单名 / 安装分发 / 依赖 / 进度权重
   runtime.sh                Node.js / JDK / Maven：下载、校验、解压、current 软链、profile.d、探测、卸载项
-  redis.sh                  Redis：发行版仓库安装、服务启停、配置/数据只读探测、状态 / 报表 / 卸载信息
+  redis.sh                  Redis / Valkey：发行版仓库安装、服务启停、配置/数据只读探测、状态 / 报表 / 卸载信息
   version_check.sh          只读版本体检：配置 / 本机 / 上游最新 / EOL（endoflife.date，无 jq 依赖）
   upgrade.sh                同分支补丁升级：计划 / 范围过滤 / 包升级 / 源码补丁 / 服务重启
   config_cmd.sh             config 子命令：show（含 JSON / shell / 来源）/ check / init / get / path
@@ -345,14 +345,17 @@ tests/                      离线测试（不需要 root、不联网），由 t
   test-runtime-offline.sh   组件注册表 + Node/JDK/Maven 端到端假安装 / 幂等 / 国内镜像顺序 / 补丁策略 / 卸载项（195 项断言）
   test-config-cmd-offline.sh config show/check/init/get/path + JSON / shell / 来源（129 项断言）
   test-audit-hygiene-offline.sh 静态卫生回归：解释器守卫 / 危险模式 / 文档一致 / 测试有效性（25 项规则）
-  test-redis-offline.sh     Redis 组件：注册 / 版本与配置解析 / dry-run / 假安装 / 大版本源码模式 / 卸载归属（46 项断言）
+  test-redis-offline.sh     Redis 组件：注册 / 版本与配置解析 / dry-run / 假安装 / Valkey 兼容 / 大版本源码模式 / 卸载归属（58 项断言）
   test-version-check-offline.sh 版本体检：JSON 解析 / 最新版 / EOL / LTS / 报告降级（15 项断言）
-  test-upgrade-offline.sh   升级计划：同分支补丁 / 范围过滤 / 分发参数 / dry-run（25 项断言）
+  test-upgrade-offline.sh   升级计划：同分支补丁 / 范围过滤 / remi 只有 php 命令时的版本回退 / 分发参数 / dry-run（27 项断言）
   test-safety-guards-offline.sh  入口 / 危险路径护栏：缺值死循环 / --root / 卸载逃逸 / local.conf / status 只读（84 项断言）
   test-rewrite-offline.sh   伪静态：档位归一化 / 片段生成 / 自定义规则文件 / UTF-8 locale 提示 / 自定义 location 护栏 / HTTPS 重建复用与缺失回退 / 老站点兼容 / CLI 与向导接线（73 项断言）
   test-acme-vendor-offline.sh  acme.sh 供应链：vendor 哈希 / 下载优先级 / 哈希不符中止并清缓存 / tag 路径 / --outdated（50 项断言）
   test-php-ini-offline.sh   PHP 自定义 ini：说明文件 / 加载顺序 / 重跑不覆盖 / Debian 与 RHEL 路径（14 项断言）
-  test-deps-offline.sh、test-db-repo-offline.sh、test-db-unit-offline.sh …（其余 15 个既有脚本）
+  test-supply-chain-offline.sh  下载供应链：Nginx 按版本哈希 / 缺失哈希拒绝编译 / 哈希不符中止 / MariaDB repo_setup 固定哈希（12 项断言）
+  test-syssec-offline.sh    防火墙与 SELinux：firewalld / ufw 幂等放行 / 失败只告警 / 站点目录标签 / 开关关闭（26 项断言）
+  test-db-backup-offline.sh 数据库备份：TCP / socket 凭据选择 / 失败清理半成品 / 无服务端跳过 / 升级前自动备份与失败中止（38 项断言）
+  test-deps-offline.sh、test-db-repo-offline.sh、test-db-unit-offline.sh …（其余 12 个既有脚本）
 templates/                  20 个配置模板：nginx 主配置、systemd unit、日志轮转、HTTP/HTTPS vhost、
                             SSL 参数、ACME 片段、FPM pool、PHP ini（含用户自定义说明）、伪静态预设与
                             自定义说明、DB 调优、续期 service、profile.d
@@ -382,7 +385,7 @@ sudo bash webstack.sh uninstall --with runtime --dry-run
 | 幂等 | 同版本已装则跳过下载；升级只替换目标版本目录与 `current`；失败清理临时目录，不留半个版本 |
 | 依赖 | Maven 自动补齐 JDK；Node / JDK / Maven 都是预编译包，不需要 `make` / `gcc` / C 库 |
 | 卸载 | `uninstall --with runtime`（或 `node` / `jdk` / `maven`）或 `--with redis`：仅删除本脚本安装过的实例；非托管安装保留 |
-| Redis | `auto`：发行版仓库安装包并启动/开机自启，**不改写** `/etc/redis/redis.conf`（默认仅监听 127.0.0.1）；`8`/`7`：源码编译到 `/usr/local/redis/<ver>`，托管配置 `/etc/redis/webstack.conf` + 独立 systemd 服务 `redis-webstack`，安装前要求 `${REDIS_PORT}` 空闲；两种模式的报表都会展示实际版本/端口/绑定/数据目录，卸载只清理脚本托管部分，数据保留 |
+| Redis | `auto`：发行版仓库安装包并启动/开机自启（RHEL 10 起发行版为 Valkey，Redis 协议兼容），**不改写** `/etc/redis/redis.conf` 或 `/etc/valkey/valkey.conf`（默认仅监听 127.0.0.1）；`8`/`7`：源码编译到 `/usr/local/redis/<ver>`，托管配置 `/etc/redis/webstack.conf` + 独立 systemd 服务 `redis-webstack`，安装前要求 `${REDIS_PORT}` 空闲；两种模式的报表都会展示实际版本/端口/绑定/数据目录，卸载只清理脚本托管部分，数据保留 |
 
 ## 版本更新策略（补丁升级怎么跟）
 
@@ -462,7 +465,31 @@ bash tools/selfcheck.sh --stop-on-fail
 - `status` / `check` 是严格只读：不创建日志 / 备份 / 状态目录（日志写临时文件），`auto` 镜像档位也不做联网探测/写缓存
 - **配置文件是 bash 脚本**：`--config` 指定的文件会被 `source`（这是 oneinstack 类工具的通用约定）。只应使用自己控制的文件；`config check` 会拦截明显的命令注入（`; & | < >`、反引号、`$()`），但它不是沙箱，不要对来源不明的文件执行任何动作
 - `--dry-run` 严格零系统写入：不建日志 / 备份 / 状态 / 源码缓存目录，日志写 `mktemp` 临时文件；镜像档位也不落盘
-- 下载后以 root 执行的组件（Nginx 源码、mariadb_repo_setup、acme.sh）支持 SHA256 固定并在校验失败时中止；未配置哈希会明确告警（可追溯性优先于静默）
+- 下载后以 root 执行的组件（Nginx 源码、mariadb_repo_setup、acme.sh）均按 SHA256 固定并在校验失败时中止；Nginx 按 `NGINX_VERSION_DEFAULT` 取 `NGINX_SHA256_<ver>`，未知版本在 `NGINX_DOWNLOAD_CHECKSUM_REQUIRED=yes`（默认）下直接拒绝编译
+- 安装期自动适配系统安全策略：检测到 firewalld / ufw 时永久放行 80/443（`FIREWALL_AUTO_OPEN`），SELinux Enforcing 时打开 `httpd_can_network_connect_db` 并给站点根目录打 `httpd_sys_content_t` 标签（`SELINUX_AUTO_ADAPT`）；适配失败只告警并给出可复制的修复命令，不改动其他 SELinux 策略
+- `backup` 除配置外还做数据库全库逻辑备份（`mariadb-dump` / `mysqldump`，`--single-transaction --routines --events --triggers --all-databases`），目录 700、文件 600；升级计划包含数据库时先自动备份，失败即中止升级
+
+## 备份与恢复
+
+```bash
+# 配置 + 数据库全库逻辑备份（目录 700，.sql.gz 600）
+sudo bash webstack.sh backup
+# 备份位置见输出；默认在 ${BACKUP_ROOT}/<时间戳>/（配置）与 <时间戳>/db/（数据库）
+```
+
+`upgrade` 的计划里包含数据库包升级时，会在确认后、执行前自动做一次全库备份到 `<时间戳>/db-pre-upgrade/`；备份失败则中止升级，数据库保持原状。设置 `DB_BACKUP_BEFORE_UPGRADE=no` 可关闭（不推荐）。备份需要数据库服务正在运行，且本机有 `mariadb-dump` / `mysqldump`；没有数据库服务端时自动跳过。
+
+恢复是破坏性操作，先确认备份文件与目标实例，再执行：
+
+```bash
+# 查看备份内容（不解压恢复）
+gunzip -c /var/backups/webstack/<时间戳>/db/db-mariadb-*.sql.gz | head
+
+# 恢复全库（会覆盖同名库表的对象；建议先在测试实例演练）
+gunzip -c /var/backups/webstack/<时间戳>/db/db-mariadb-*.sql.gz | mysql -uroot -p
+```
+
+恢复后按站点逐个验证连接与页面；备份文件含全部业务数据，按敏感数据管理。
 
 ## HTTPS 与续期
 
@@ -595,19 +622,19 @@ sudo systemctl daemon-reload
 
 | 级别 | 项 |
 |---|---|
-| **High** | 已在真实 Linux 主机验证过 `bash` 启动、配置加载与交互流程（2026-11-10）；2026-11-13 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通 **49 个文件全量 `bash -n`、26 个离线测试脚本、1541 项断言全部通过**（`bash tools/selfcheck.sh` 约 20s），并走通 `--version` / `--list-versions` / `--help` / `config show|check|get` / `--set` / `--dry-run --preset java` / `uninstall --with runtime --dry-run`。**但完整安装流程（编译 Nginx / 装包 / 签发证书 / 真实下载运行时）仍未在目标机跑完**，请务必按「快速开始」第 1～4 步依次自检，再上预发布机。 |
-| **Mid** | `upgrade` 默认只做同分支补丁，跨 minor / 大版本（PHP 8.4→8.5、MariaDB 12.3→13.0、Maven 3.9→3.10 等）需显式改配置后 `install`；数据库 / Redis 包升级会短暂重启服务，升级前请备份。
+| **High** | 2026-11-13 在 Debian 13 / bash 5.2 容器（`--network none`）跑通全量自检；2026-11-15 在 Rocky Linux 10.2 aarch64 systemd 容器（Docker，firewalld active）完整走通：Nginx 1.30.6 源码编译 + SHA256 校验、PHP 8.4.27、MariaDB 12.3.3、Valkey 8.0.11、站点 vhost / PHP-FPM pool、防火墙放行、数据库逻辑备份、容器重启后 Nginx / PHP-FPM / MariaDB / Valkey 全部自恢复且站点与数据库可用。当前全量：**53 个文件 `bash -n`、29 个离线测试脚本、1634 项断言全部通过**。**仍未在真实目标机验证**：SELinux Enforcing 主机、公网 ACME 签发、Debian 上 `mariadb_repo_setup` 的真实下载路径、Rocky 10 上的 MySQL 8.4、Node.js / JDK / Maven 的真实下载安装。上生产前请按「快速开始」第 1～4 步自检，并在与生产同版本的预发布机演练一次完整安装 + 重启 + 备份恢复。 |
+| **Mid** | `upgrade` 默认只做同分支补丁，跨 minor / 大版本（PHP 8.4→8.5、MariaDB 12.3→13.0、Maven 3.9→3.10 等）需显式改配置后 `install`；数据库 / Redis 包升级会短暂重启服务。计划含数据库升级时会先自动备份，失败即中止；仍建议在业务低峰执行并保留一份离线备份。
 | **Mid** | Node.js / JDK / Maven 仅适配 Linux x64 / aarch64（Node arm64、JDK aarch64、Maven x64 占位）；无 musl / Alpine、armv7 / 32 位适配，不支持的架构会明确报错。运行时下载走 `config/runtimes.conf` 的候选，不参与 `--mirror` 的系统源改写。 |
-| **Mid** | JDK 的 SHA256 校验默认关闭（每次安装多一次 Adoptium assets API 请求）；设 `JDK_VERIFY_CHECKSUM=yes` 后可校验。内网镜像只提供安装包、不提供 SHASUMS/.sha512 时，需要把 `RUNTIME_VERIFY_STRICT` 设为 `no`，否则会按失败中止。 |
+| **Mid** | JDK 的 SHA256 校验默认开启（`JDK_VERIFY_CHECKSUM=yes`，每次安装多一次 Adoptium assets API 请求）；内网无法访问该 API 时可设为 `no`，此时只做大小/解压校验。内网镜像只提供安装包、不提供 SHASUMS/.sha512 时，需要把 `RUNTIME_VERIFY_STRICT` 设为 `no`，否则会按失败中止。 |
 | **Mid** | MariaDB 12.3 的官方 `mariadb_repo_setup` 依赖 `dlm.mariadb.com`；国内网络解析不了它时，`--mirror cn` 会直接写国内镜像 APT 源并导入官方签名公钥，不再运行 repo_setup。deb 系按 `<ver>/<debian|ubuntu> <codename> main` 归类：Debian 用 `VERSION_CODENAME`，Ubuntu 及 Mint/Pop!_OS 等衍生版用 `UBUNTU_CODENAME`（缺失时回退 `VERSION_CODENAME`）。仍失败时可选发行版自带的 MariaDB 11.8 LTS。 |
 | **Mid** | RHEL 系（含 Anolis / OpenEuler / TencentOS 等衍生版）不再执行 `mariadb_repo_setup`：该脚本只按发行版 ID 识别 RHEL/Rocky/CentOS，衍生版会报 `Could not identify OS type`。脚本先把发行版映射成 EL 主版本（Anolis 8.x / openEuler 20.03、22.03 / TencentOS 3.x → EL8；Anolis 23 / openEuler 24.03+ / TencentOS 4.x → EL9，并保留 EL8 兜底；映射不出的版本不猜，如 Fedora 40 不会拼成 `rhel/40`），再按版本探测 repodata 后直接写 `/etc/yum.repos.d/webstack-mariadb.repo`（镜像 `<mirror>/mariadb/yum/<ver>/rhel/<el>/<arch>`，官方兜底 `dlm.mariadb.com/.../yum/rhel/<el>/<arch>`），并把签名公钥导入 `/etc/pki/rpm-gpg`；安装包名优先 `MariaDB-server`。重跑时也会修正已有的 dlm/yum.mariadb.org 源。dnf 增加了 120s 连接超时与 3 次重试，网络慢会失败重试而不是无限挂起。 |
 | **Mid** | sury / ondrej / remi / repo.mysql.com 的 URL 与包名随发行版变化；脚本逐包探测，缺包告警跳过。MySQL 9.7 仓库在部分发行版尚未提供，建议用 8.4。RHEL 系写 MySQL yum 源时会自动校验本地公钥：用临时 rpmdb 确认未过期且 UID 是 `MySQL Release Engineering`，有效就复用；失效时从镜像 / 官方目录索引里按年份挑最新的有效公钥（目录索引不可读时按年份探测），存成不带年份的 `/etc/pki/rpm-gpg/RPM-GPG-KEY-mysql-current` 并由仓库 `file://` 引用。导入前会清掉 rpmdb 里的旧 MySQL 公钥条目：rpm 同 NEVRA 只留一份，续期自签名否则不会生效，dnf 会按过期密钥验签并整批报「公钥不可信任」。 |
 | **Mid** | acme.sh 固定为 tag `v3.1.6`（不再跟随 master）；`--mirror cn` 优先从本仓库 Gitee 的 `vendor/` 副本下载，官方 GitHub 同 tag 兜底，下载内容按固定 SHA256 校验。升级需运行 `tools/sync-acme.sh` 并推送 Gitee；首次签发前确认 DNS 已指向本机、80 端口未被占用。 |
-| **Low** | Redis `auto` 走发行版仓库；`8`/`7` 为源码编译（独立服务 `redis-webstack`，需独占 6379、首次编译需 gcc/make，旧目录不自动清理）。两种模式都不改写发行版 `/etc/redis/redis.conf`；源码版数据目录 `/var/lib/redis-webstack` 与发行版 `/var/lib/redis` 相互独立，不做自动迁移。 |
+| **Low** | Redis `auto` 走发行版仓库；RHEL 10 起发行版已用 Valkey 替代 Redis（协议兼容），脚本自动选择可用的 `redis` / `redis-server` / `valkey` 包。`8`/`7` 为源码编译（独立服务 `redis-webstack`，需独占 6379、首次编译需 gcc/make，旧目录不自动清理）。两种模式都不改写发行版 `/etc/redis/redis.conf` 或 `/etc/valkey/valkey.conf`；源码版数据目录 `/var/lib/redis-webstack` 与发行版 `/var/lib/redis`、`/var/lib/valkey` 相互独立，不做自动迁移。 |
 | **Low** | 运行时升级只替换目标版本目录与 `current` 软链，旧版本目录不自动清理（需要时手工删）；`/etc/profile.d` 环境脚本要**重新登录**（或 `source`）才生效。 |
 | **Low** | `--force` 会覆盖无托管标记的用户配置（仍先备份）；`http2 on;` 要求 Nginx ≥ 1.25.1，清单内版本均满足。 |
 | **Low** | Ubuntu 的 launchpad PPA 无可靠国内镜像，启用 `cn` 时改用 sury；Gitee 单文件兜底不含 `dnsapi` 插件，DNS-01 泛域名签发需完整 tarball。 |
-| **Low** | `config check` 的「只允许变量赋值」按行首模式判定；枚举 / 路径校验以 source 后的有效值为准。`config show` 只展示内置的 40 个已知键，其它变量用 `config get KEY` 取。 |
+| **Low** | `config check` 的「只允许变量赋值」按行首模式判定；枚举 / 路径校验以 source 后的有效值为准。`config show` 只展示内置的 43 个已知键，其它变量用 `config get KEY` 取。 |
 
 ## 许可证
 

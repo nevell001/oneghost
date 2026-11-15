@@ -67,7 +67,7 @@
 | 12 | 已有组件现状 | Nginx：`dpkg-query` / `rpm` + `-x ${NGINX_PREFIX}/sbin/nginx` + `nginx -v`；PHP：`/etc/php/*/fpm`、`php -r`；数据库：状态目录 `db-<type>-<ver>` → 服务端包 → 服务单元 → 服务端二进制 `mysqld/mariadbd --version` → 客户端；数据目录读 `my.cnf` 的 `datadir`（外部命令统一 `timeout` 包裹） | 发行版 nginx 包 + 无源码版 Nginx → **FAIL**；数据库单列展示类型 / 版本 / 服务单元 / 运行 / 自启，未运行 → WARN；只有客户端 → WARN；Apache / 宝塔面板 → WARN | — |
 | 13 | 系统时钟 | `timedatectl` 的 `synchronized` | `yes` → OK；`no` / 无 `timedatectl` → WARN | — |
 | 14 | 运行时现状（Node.js / JDK / Maven） | `runtime_detect`：读 `${RUNTIME_PREFIX}/<id>/current/.webstack-version`，再回落执行 `node --version` / `java -version` / `mvn -version`（统一超时） | 未安装 → OK（选择运行时才会下载）；已装 Maven 但没有 JDK / `java` → WARN | Maven 缺 JDK 时提示「--with maven 会自动补齐」 |
-| 15 | Redis 现状 | `redis_present` / `redis_version_installed` / `redis_unit`：包名或源码 current、`redis-server --version`、systemd 单元 | 未安装 → OK（`auto` 发行版仓库；`8`/`7` 源码编译，需 6379 空闲）；已装 → 显示版本与 unit 状态 | 只读探测，不改发行版配置 |
+| 15 | Redis 现状 | `redis_present` / `redis_version_installed` / `redis_unit`：包名或源码 current、`redis-server` / `valkey-server --version`、systemd 单元 | 未安装 → OK（`auto` 发行版仓库，RHEL 10 为 Valkey；`8`/`7` 源码编译，需 6379 空闲）；已装 → 显示版本与 unit 状态 | 只读探测，不改发行版配置 |
 
 **数据库现状为什么单列**：安装阶段对已有实例只做「确保启动」，不重置 root 密码、不改写 `my.cnf`。阶段 0 提前把类型 / 版本 / 运行状态 / 开机自启摆出来，阶段 3 清单再标注「新装 / 跳过沿用 / 已就绪 / 冲突」，避免装到一半才发现 3306 已被占用。探测优先级与 `db_installed_type` 一致：本脚本状态记录 → 服务端包 → 服务单元；只有客户端时只提示，不算服务端。
 
@@ -756,7 +756,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 > 历史条目（2026-11-10，15 个离线脚本 / 630 项断言）保留在下方；2026-11-11 增补了
 > 进度引擎、组件注册表与运行时、config 子命令、审计卫生四层测试；2026-11-12 增补
 > 站点伪静态；2026-11-13 增补 acme.sh 供应链、PHP 自定义 ini 位置与站点伪静态自定义规则，
-> 并修复测试环境隔离，全量自检 49 个文件 / 26 个离线脚本 / 1541 项断言全部通过；
+> 并修复测试环境隔离，全量自检 49 个文件 / 26 个离线脚本 / 1553 项断言全部通过；
 > 2026-11-13 晚重构心跳为单行阶段化显示，并给生成文件的中文注释补 vim 编码提示。
 
 - 全量 `bash -n`（主入口 + 全部 `lib/*.sh` + `tools/*.sh`）、`--help`、`--list-versions` 通过。
@@ -790,11 +790,11 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 组件注册表与运行时（`tests/test-runtime-offline.sh`，195 项断言）：注册顺序与字段、`component_selected_ids` / 版本归一化、URL 与架构映射、dry-run 零写入、Node/JDK/Maven 端到端假安装（解压 / current 软链 / profile.d / bin 软链 / 状态）、幂等不重复下载、版本探测、卸载项与状态键、SHA256 不符中止。
 - config 子命令（`tests/test-config-cmd-offline.sh`，129 项断言）：show 文本 / JSON / shell / 来源（default / file / cli）、check 对语法 / 非法行 / 枚举 / 路径 / 权限的判定、init 权限与防覆盖、get / path、全程不写仓库。
 - 审计卫生（`tests/test-audit-hygiene-offline.sh`，24 项规则）：解释器守卫、禁止 `curl | sh`、密码不得拼进命令行 / `log_*`、`rm -rf` 危险展开、禁止 `set -e` 与 bash 4.3+ 特性、usage 覆盖全部动作、README 与目录结构一致、配置只含赋值、测试有效性底线；另有 `tools/selfcheck.sh` 一条命令跑 `bash -n` + 全部离线测试。
-- Redis 组件（`tests/test-redis-offline.sh`，46 项断言）：注册与主菜单同级、版本/配置解析、dry-run 不写状态、发行版假安装（装包 / 起服务 / 状态）、大版本 8/7 解析与源码模式状态、卸载归属（非托管保留 / 托管停服务卸包清状态 / 源码版停独立服务并删托管目录，数据保留）。
+- Redis 组件（`tests/test-redis-offline.sh`，58 项断言）：注册与主菜单同级、版本/配置解析、dry-run 不写状态、发行版假安装（装包 / 起服务 / 状态）、RHEL 10 Valkey 兼容（候选包 / 二进制 / unit / 配置 / 数据目录 / 报表）、大版本 8/7 解析与源码模式状态、卸载归属（非托管保留 / 托管停服务卸包清状态 / 源码版停独立服务并删托管目录，数据保留）。
 - 升级计划（`tests/test-upgrade-offline.sh`，25 项断言）：同分支补丁识别、只处理托管组件、`--with` 范围、分发参数、dry-run 零动作。
 - 版本体检（`tests/test-version-check-offline.sh`，15 项断言）：上游 JSON 解析（最新版 / EOL / LTS）、报告字段、网络不可达优雅降级、只读退出 0。
 - 入口与危险路径护栏（`tests/test-safety-guards-offline.sh`，84 项断言）：`--domain` / `--config` / `--with` 等 19 个需要值的选项漏写参数时 rc=2 快速失败（不再 `shift 2` 死循环）；`--root /etc|/usr|/var/lib|相对路径|..` 在清单前拒绝且 dry-run 零目录写入；`un_valid_domain` 拒绝 `../` 逃逸；`un_rm_file` 过路径护栏；同目录 `*.local.conf` 真正加载。
-- 当前全量：**49 个文件 `bash -n` 通过、26 个离线测试脚本、1541 项断言全部通过**（2026-11-13，WSL2 / Debian 13 / bash 5.2.37 / x86_64，`bash tools/selfcheck.sh` 约 20s；基线与修复明细见文末「2026-11-13 增补」）。
+- 当前全量：**53 个文件 `bash -n` 通过、29 个离线测试脚本、1634 项断言全部通过**（2026-11-15，Debian 13 / bash 5.2.37 / aarch64，`bash tools/selfcheck.sh` 约 11s；基线与修复明细见文末「2026-11-15 增补」）。
 - 第三轮真机反馈修复（2026-11-11 晚）：新增 PHP/DB 软件源后强制刷新 apt 索引（否则先装依赖置位 APT_UPDATED，新仓库不入索引 → 误报「仓库中找不到 php8.5-cli」）；去掉并不存在的 apt 包 `xz` 伪依赖；卸载 Nginx 后若仍有手工启动的进程占用 80/443，点名 PID 提示；`--set` 白名单、config 注入检测、runtime 归属卸载等回归测试同步。
 - 第二轮审计修复（2026-11-11 晚）：非托管 `/usr/local/node` 不再被 uninstall 删除（状态 + `.webstack-version` 双判定）；`config check` 拦截配置里的命令注入且不执行；`config show/get --config` 位置参数读到正确值；`--set` 只允许覆盖配置文件里定义过的键；运行时校验改为严格模式（清单不可得即失败，可配置放宽）并支持 JDK Adoptium checksum；`config init` 用 `install -m 600` 原子写入。
 - 真机反馈修复（2026-11-11 晚）：`status` / `check` 严格只读（不建目录、不探测 auto 镜像、不写缓存）；卸载按归属执行（非本脚本安装的 MySQL/PHP 不再被停服务 / 卸包 / 删数据，状态里的逗号包清单会被归一化）；向导版本号当场校验（不再拖到阶段 3）、预设后数据库版本不再显示空、root 密码连续失败自动改用随机密码；acme.sh 在官方源不可达时自动尝试 Gitee 备用源（与 `--mirror` 档位无关）。
@@ -897,3 +897,21 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 方案（`lib/db.sh`）：选择 MySQL 时先校验本地公钥——临时 rpmdb 试导入，拒绝过期 / 导入失败 / 非 `MySQL Release Engineering` 的密钥；有效就复用，失效则从镜像与官方目录索引提取年份文件，按年份从新到旧逐个校验（目录索引不可读时按当前年份向前探测），选最新的有效公钥存成固定的 `RPM-GPG-KEY-mysql-current`，repo 的 `gpgkey` 始终引用该本地路径。导入真实 rpmdb 前按 UID 清掉旧的 MySQL 公钥条目，避免同 NEVRA 的续期自签名被当成「已安装」跳过。
 - 验证：Rocky 10 容器中预先导入过期 2023 公钥（模拟失败主机），首次运行自动发现并导入 2025；第二次运行命中缓存复用；把本地文件替换成过期的 2023 内容后再次运行，自动识别并更新回 2025；随后 `dnf install mysql-community-common-8.4.13` 成功。
 - 回归：`tests/test-db-repo-offline.sh` 增至 **97 项断言**（公钥有效性 / 过期 / 导入失败 / 非 MySQL 拒绝、目录索引发现、缓存复用、缓存失效更新、索引不可用时年份探测、全失败回落、rpmdb 旧条目清理）；全量自检 49 个文件 / 26 个脚本 / **1541 项断言全部通过**。
+
+### 2026-11-15 增补：RHEL 10 的 Redis 改由 Valkey 提供
+
+- 现象：Rocky Linux 10.2 aarch64 安装时选择 Redis `auto`，前面组件全部成功，最后一步报「发行版仓库中找不到 Redis 服务端包（候选：redis redis-server ）」并中止。
+- 根因：RHEL / Rocky 10 的 AppStream 已用 Valkey（Redis 协议兼容分支）取代 Redis，仓库里只有 `valkey` 8.0.11，没有 `redis` / `redis-server`；脚本只探测旧包名，因此误判为仓库缺包。
+- 方案（`lib/redis.sh`）：RHEL 系候选包改为 `redis` → `redis-server` → `valkey`，并按实际提供者适配二进制（`valkey-server` / `valkey-cli`）、服务单元（`valkey.service`）、配置（`/etc/valkey/valkey.conf`）、数据目录（`/var/lib/valkey`）与报表标签。Valkey 默认配置的 `dir ./` 会按 unit 的实际工作目录解析为 `/var/lib/valkey`，不再显示 `./`。
+- 附带修复（`lib/uninstall.sh`）：卸载计划原先只按路径去重，服务单元与软件包同名时（`redis-server`、`valkey`）后登记的卸包项会被丢掉；改为按 `kind+path` 去重，确保托管包会被卸载。
+- 验证：真实 `rockylinux/rockylinux:10-minimal` + dnf 4.20 中，`auto` 正确识别只有 `valkey` 可用，安装 `valkey-8.0.11-1.el10_2`，记录包名 / 版本 / unit / 配置 / 数据目录均正确；`valkey-server --version` 解析为 8.0.11。
+- 回归：`tests/test-redis-offline.sh` 增至 **58 项断言**（新增 Valkey 候选、配置与数据目录、安装、版本、unit、报表、卸载）；全量自检 49 个文件 / 26 个脚本 / **1553 项断言全部通过**。
+
+### 2026-11-15 增补：生产阻断项闭环（供应链 / 防火墙 / 数据库备份）
+
+- 供应链校验：Nginx 源码包按版本取 `NGINX_SHA256_<ver>`，缺失哈希时在 `NGINX_DOWNLOAD_CHECKSUM_REQUIRED=yes`（默认）下拒绝编译；`mariadb_repo_setup` 固定 `MARIADB_SETUP_SHA256`；JDK 的 Adoptium checksum 默认开启。校验失败一律中止，不做「告警后继续」。
+- 防火墙 / SELinux：新增 `lib/syssec.sh`。安装、建站、开 HTTPS 前自动放行 80/443（firewalld `--permanent` + `--reload`，或 ufw）；SELinux Enforcing 时打开 `httpd_can_network_connect_db` 并给站点根目录打 `httpd_sys_content_t`。适配失败只告警并打印可复制的修复命令；`preflight` 新增只读的防火墙 / SELinux 现状报告。
+- 数据库备份：新增 `db_backup_dump()`（`backup` 动作与计划含数据库的 `upgrade` 共用）：`--single-transaction --quick --routines --events --triggers --all-databases`，有凭据走 TCP `127.0.0.1`、无凭据走本地 socket，`MYSQL_PWD` 避免密码进入 argv，gzip 后目录 700 / 文件 600；失败会删掉半成品文件，升级前备份失败则中止升级。
+- E2E 实测修复：MariaDB 开启 `skip_name_resolve` 后 TCP `127.0.0.1` 不匹配 `root@localhost`，改密 SQL 现在同时创建 / 更新 `root@127.0.0.1` 并授权；`preflight` 在 remi 环境正确识别 `/etc/php-fpm.conf`，并把 `--sbin-path` 落在 `/usr/sbin/nginx` 的源码版识别为「本脚本源码版」；`status` 不再把无 `server_name` 的 `php-fpm.conf` 列成站点；`upgrade` 在只有 `php` 命令的 remi 环境回退读出当前补丁版本（主版本必须匹配）。
+- 回归：新增 `tests/test-supply-chain-offline.sh`（12 项）、`tests/test-syssec-offline.sh`（26 项）、`tests/test-db-backup-offline.sh`（38 项）；`test-preflight-db-offline.sh` 增至 63 项、`test-upgrade-offline.sh` 增至 27 项、`test-db-root-password-offline.sh` 增至 110 项。全量自检 **53 个文件 / 29 个脚本 / 1634 项断言全部通过**。
+- E2E 范围：Rocky Linux 10.2 aarch64 systemd 容器中完整安装 Nginx 1.30.6（源码 + SHA256）、PHP 8.4.27、MariaDB 12.3.3、Valkey 8.0.11、站点 `example.test`、firewalld 放行、数据库备份；容器重启后四类服务全部自恢复，站点返回 200、PHP 探针正常、数据库可登录。**未验证**：真实 SELinux Enforcing 主机、公网 ACME 签发、Debian 上 `mariadb_repo_setup` 的真实下载路径、Rocky 10 的 MySQL 8.4、Node.js / JDK / Maven 的真实下载安装。
