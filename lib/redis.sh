@@ -97,12 +97,13 @@ redis_source_sha256() {
     esac
 }
 
-# 包名候选：Debian/Ubuntu 是 redis-server；RHEL 系叫 redis（部分版本 redis-server）。
+# 包名候选：Debian/Ubuntu 是 redis-server；RHEL 9 及更早叫 redis（部分版本
+# redis-server）；RHEL 10 起发行版改用 Valkey（Redis 协议兼容分支），只有 valkey。
 redis_pkg_candidates() {
     ensure_os 2>/dev/null || true
     case ${PKG_MGR:-} in
         apt) printf '%s\n' 'redis-server' ;;
-        *)   printf '%s\n' 'redis' 'redis-server' ;;
+        *)   printf '%s\n' 'redis' 'redis-server' 'valkey' ;;
     esac
 }
 
@@ -119,6 +120,8 @@ redis_present() {
     redis_installed_pkg >/dev/null 2>&1 && return 0
     command -v redis-server >/dev/null 2>&1 && return 0
     command -v redis-cli >/dev/null 2>&1 && return 0
+    command -v valkey-server >/dev/null 2>&1 && return 0
+    command -v valkey-cli >/dev/null 2>&1 && return 0
     return 1
 }
 
@@ -137,7 +140,8 @@ redis_version_installed() {
         out=$(redis_source_version)
         [[ -n $out ]] && { printf '%s' "$out"; return 0; }
     fi
-    for bin in "$(command -v redis-server 2>/dev/null)" /usr/bin/redis-server /usr/local/bin/redis-server; do
+    for bin in "$(command -v redis-server 2>/dev/null)" /usr/bin/redis-server /usr/local/bin/redis-server \
+               "$(command -v valkey-server 2>/dev/null)" /usr/bin/valkey-server; do
         [[ -n $bin && -x $bin ]] || continue
         out=$("$bin" --version 2>/dev/null | head -n1 || true)
         [[ -n $out ]] || continue
@@ -165,7 +169,7 @@ redis_unit() {
         printf '%s' "$(redis_source_service)"
         return 0
     fi
-    for u in redis-server redis; do
+    for u in redis-server redis valkey; do
         if [[ -f /etc/systemd/system/$u.service || -f /usr/lib/systemd/system/$u.service \
               || -f /lib/systemd/system/$u.service || -f /etc/init.d/$u ]]; then
             printf '%s' "$u"
@@ -189,7 +193,7 @@ redis_config_file() {
         [[ -n $sc ]] || sc=$REDIS_SOURCE_CONF
         [[ -n $sc && -f $sc ]] && { printf '%s' "$sc"; return 0; }
     fi
-    for f in ${REDIS_CONFIG_FILE:-} /etc/redis/redis.conf /etc/redis.conf; do
+    for f in ${REDIS_CONFIG_FILE:-} /etc/redis/redis.conf /etc/redis.conf /etc/valkey/valkey.conf; do
         [[ -n $f && -f $f ]] && { printf '%s' "$f"; return 0; }
     done
     return 1
@@ -214,14 +218,19 @@ redis_datadir() {
         printf '%s' "$d"
         return 0
     fi
-    d=$(redis_config_value dir '/var/lib/redis')
-    [[ -n $d ]] || d='/var/lib/redis'
+    d=$(redis_config_value dir '')
+    if [[ -z $d || $d == . || $d == ./* ]]; then
+        local base rel=${d#./}
+        [[ $(redis_unit) == valkey ]] && base='/var/lib/valkey' || base='/var/lib/redis'
+        rel=${rel%/}
+        [[ -n $rel ]] && d="$base/$rel" || d=$base
+    fi
     printf '%s' "$d"
 }
 
 redis_ping_check() {
     local cli port host out
-    cli=$(command -v redis-cli 2>/dev/null || printf '')
+    cli=$(command -v redis-cli 2>/dev/null || command -v valkey-cli 2>/dev/null || printf '')
     [[ -n $cli ]] || return 0
     port=$(redis_config_value port "${REDIS_PORT:-6379}")
     host=$(redis_config_value bind "${REDIS_BIND_ADDRESS:-127.0.0.1}")
@@ -233,7 +242,7 @@ redis_ping_check() {
         out=$("$cli" -h "$host" -p "$port" ping 2>/dev/null || true)
     fi
     [[ ${out^^} == *PONG* ]] && return 0
-    log_warn "Redis 已启动，但 redis-cli ping 未返回 PONG（端口 $port）：可能配置了密码/绑定，属正常"
+    log_warn "Redis 已启动，但 $(basename "$cli") ping 未返回 PONG（端口 $port）：可能配置了密码/绑定，属正常"
     return 0
 }
 
@@ -524,9 +533,12 @@ redis_install() {
             pkg_available "$c" && avail+=("$c")
         done
         if ((${#avail[@]} == 0)); then
-            die "发行版仓库中找不到 Redis 服务端包（候选：$(redis_pkg_candidates | tr '\n' ' ')）。请先启用仓库 / 刷新索引后重跑"
+            die "发行版仓库中找不到 Redis/Valkey 服务端包（候选：$(redis_pkg_candidates | tr '\n' ' ')）。请启用仓库 / 刷新索引后重跑，或改选 --redis-version 8 / 7 源码安装"
         fi
         pkg=${avail[0]}
+        if [[ $pkg == valkey ]]; then
+            log_info '该发行版已用 Valkey 替代 Redis（Redis 协议兼容分支），安装发行版包 valkey'
+        fi
         log_info "安装 Redis 服务端包：$pkg"
         pkg_install "$pkg" || die "Redis 软件包安装失败：$pkg"
         state_set redis-pkg "$pkg" 2>/dev/null || true
@@ -556,10 +568,15 @@ redis_status_line() {
         printf 'Redis 未安装'
         return 0
     fi
-    local ver unit state mode=''
+    local ver unit state mode='' pkg=''
     ver=$(redis_version_installed 2>/dev/null || printf '未知版本')
     unit=$(redis_unit)
-    redis_source_mode && mode='（源码）'
+    if redis_source_mode; then
+        mode='（源码）'
+    else
+        pkg=$(redis_installed_pkg 2>/dev/null || printf '')
+        [[ $pkg == valkey ]] && mode='（Valkey，Redis 协议兼容）'
+    fi
     if declare -F has_systemd >/dev/null 2>&1 && has_systemd; then
         state=$(systemctl is-active "$unit" 2>/dev/null || printf 'unknown')
     else
@@ -580,6 +597,8 @@ redis_report_lines() {
     if redis_source_mode; then
         printf '安装方式 源码编译（大版本 %s）\n' "${ver%%.*}"
         printf '安装前缀 %s/%s，current 软链 %s/current\n' "$(redis_source_prefix)" "$ver" "$(redis_source_prefix)"
+    elif [[ $(redis_installed_pkg 2>/dev/null || printf '') == valkey ]]; then
+        printf '安装方式 发行版仓库（auto，Valkey，Redis 协议兼容）\n'
     else
         printf '安装方式 发行版仓库（auto）\n'
     fi

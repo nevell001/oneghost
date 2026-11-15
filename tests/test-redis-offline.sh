@@ -185,5 +185,51 @@ un_plan_redis >/dev/null 2>&1
 [[ $(printf '%s\n' "${UN_STATES[@]-}") == *redis-source-version* ]] && ok '源码版清理状态' || bad '源码版未清理状态'
 [[ $(printf '%s' "${UN_KEEP[*]-}") == *'数据'* ]] && ok '源码版数据登记保留' || bad '源码版缺少数据保留说明'
 
+echo '== 8) RHEL 10：发行版 Redis 由 Valkey 提供 =='
+rm -f "$STATE_DIR/state"/redis-*
+PKG_MGR=dnf OS_FAMILY=rhel
+REDIS_UNIT_OVERRIDE=valkey
+REDIS_CONFIG_FILE=$TMP/valkey.conf
+cat >"$REDIS_CONFIG_FILE" <<'CONF'
+bind 127.0.0.1
+port 6381
+dir ./
+CONF
+unset -f pkg_installed pkg_available pkg_install service_start_soft apt_update_once 2>/dev/null || true
+VALKEY_FLAG=$TMP/valkey-installed
+rm -f "$VALKEY_FLAG"
+rm -rf "$FAKE_BIN"; mkdir -p "$FAKE_BIN"
+pkg_installed() { [[ $1 == valkey && -f $VALKEY_FLAG ]]; }
+pkg_available() { [[ $1 == valkey ]]; }
+apt_update_once() { :; }
+pkg_install() {
+    [[ $1 == valkey ]] || { printf 'unexpected pkg %s\n' "$1" >&2; return 1; }
+    : >"$VALKEY_FLAG"
+    printf '#!/bin/sh\necho "Valkey server v=8.0.11 sha=00000000:0 malloc=jemalloc bits=64"\n' >"$FAKE_BIN/valkey-server"
+    printf '#!/bin/sh\necho PONG\n' >"$FAKE_BIN/valkey-cli"
+    chmod +x "$FAKE_BIN/valkey-server" "$FAKE_BIN/valkey-cli"
+}
+service_start_soft() { printf 'svc:start %s\n' "$1" >>"$TMP/svc-valkey.log"; return 0; }
+: >"$TMP/svc-valkey.log"
+PATH=$FAKE_BIN:$SAVED_PATH
+has 'RHEL 包名候选包含 valkey' 'valkey' "$(redis_pkg_candidates)"
+eq 'Valkey 配置 port 读取' '6381' "$(redis_config_value port 6379)"
+eq 'Valkey 数据目录读取' '/var/lib/valkey' "$(redis_datadir)"
+redis_present && bad '未安装时误判为已存在' || ok '未安装时正确识别为空'
+out=$(redis_install 2>&1); rc=$?
+eq 'Valkey 安装返回 0' "$rc" '0'
+has '安装日志点明 Valkey 替代' 'Valkey' "$out"
+has '启动 valkey 服务' 'svc:start valkey' "$(cat "$TMP/svc-valkey.log")"
+eq 'Valkey 版本解析' '8.0.11' "$(redis_version_installed)"
+has 'Valkey 服务单元' 'valkey' "$(redis_unit)"
+[[ $(cat "$STATE_DIR/state/redis-pkg" 2>/dev/null) == 'valkey' ]] \
+    && ok '记录发行版包名为 valkey' || bad '包名状态不是 valkey'
+has '报表标注 Valkey 兼容' 'Valkey' "$(redis_report_lines)"
+UN_ITEMS=(); UN_KEEP=(); UN_STATES=(); UN_SEEN='|'; UN_SCOPES=(redis); UN_KEEP_PKGS=0
+un_plan_redis >/dev/null 2>&1
+[[ $(printf '%s\n' "${UN_ITEMS[@]-}") == *'pkg|redis|valkey|'* ]] \
+    && ok '托管 Valkey 卸载软件包' || bad "托管 Valkey 未登记卸包：${UN_ITEMS[*]-}"
+PATH=$SAVED_PATH
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

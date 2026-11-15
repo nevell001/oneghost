@@ -85,8 +85,10 @@ un_section() {
 un_add() {
     local kind=$1 scope=$2 path=$3 desc=$4
     [[ -n ${path:-} ]] || return 0
-    [[ $UN_SEEN == *"|$path|"* ]] && return 0
-    UN_SEEN="$UN_SEEN$path|"
+    # 服务单元和软件包可能同名（redis-server、valkey），按 kind+path 去重，
+    # 否则后登记的卸包项会被当成重复项丢掉。
+    [[ $UN_SEEN == *"|$kind|$path|"* ]] && return 0
+    UN_SEEN="$UN_SEEN$kind|$path|"
     UN_ITEMS+=("$kind|$scope|$path|$desc")
 }
 un_keep() { UN_KEEP+=("$*"); }
