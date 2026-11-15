@@ -78,8 +78,9 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
 
 动作:
   (无参数|menu)   主菜单：1 安装/修改组件（阶段 0 体检后进入部署向导）、
-                  2 卸载全部组件（数据默认保留）、3 升级已安装组件、4 更新 webstack 方案、
-                  0 退出；动作完成后自动回到主菜单
+                  2 卸载全部组件（数据默认保留）、3 升级已安装组件、
+                  4 数据库跨大版本升级、5 更新 webstack 方案、0 退出；
+                  动作完成后自动回到主菜单
   preflight       只读环境体检：打印阶段 0 报告，不创建目录、不改任何配置（无需 root）
   install         安装组件（默认动作），可单装或组合安装
   vhost           仅创建/更新站点与虚拟主机（不安装软件）
@@ -87,6 +88,8 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   renew           手动续期证书（不传 --domain 则续期全部）
   uninstall       卸载：不带参数进入卸载向导；带 --with 直接指定范围（默认不删任何数据）
   db-passwd       重置已安装数据库的 root 密码（默认交互输入；-y 时自动生成）
+  db-upgrade      数据库跨大版本升级（显式 --db-version）：备份 → 停服 → 切仓库 → 升级包
+                  → 启动校验；不可逆，需输入 yes（-y 需配合 --force）
   status          查看组件版本、服务状态、站点与证书到期日（只读）
   version-check   只读版本体检：配置基线 / 本机已装 / 上游最新 / EOL（无需 root）
   upgrade         同分支补丁升级：Nginx/PHP/DB/Node/JDK/Maven/Redis（先打印计划）
@@ -198,6 +201,15 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
                               期间正在执行的写入可能失败；完成后立即恢复配置，默认不做
   说明：常规方式按「现有凭据 → socket 免密 → 首次临时密码」依次尝试，成功后用新密码
         真登录一次才认，并更新 /root/.webstack_db_credentials（600）；旧密码立即失效
+
+数据库跨大版本升级（db-upgrade）:
+  --db-version VER            目标分支（必须在 MYSQL/MARIADB_VERSION_CHOICES 内且高于当前）
+  --db TYPE                   可选：与现有实例类型做一致性校验；MySQL ↔ MariaDB 切换不支持
+  说明：先备份配置与全库逻辑数据（gzip 校验），备份失败立即中止；随后停服 → 切换脚本托管
+        的官方仓库 → 升级服务端包 → 启动 → MariaDB 自动执行 mariadb-upgrade → 登录回读校验
+        → 更新状态。数据字典升级不可逆，失败不会自动降级，按日志用备份恢复到新实例。
+        MariaDB 默认要求逐个大版本升级（如 10.11 → 11.4），跳过中间版本需 --force。
+        交互模式必须输入 yes；-y 不足以跳过确认，非交互自动化请同时加 --force。
 
 站点选项:
   --domain NAME       域名（vhost / https 必填）
@@ -329,6 +341,10 @@ HTTPS 选项:
   # 忘记密码、常规方式连不上时，显式允许 skip-grant-tables 临时重启重置
   sudo bash webstack.sh db-passwd --force-reset
 
+  # 数据库跨大版本升级：先预演计划，再执行（自动备份 + 停服 + 切仓库 + 启动校验）
+  sudo bash webstack.sh db-upgrade --db-version 9.7 --dry-run
+  sudo bash webstack.sh db-upgrade --db-version 9.7
+
   # 卸载：先预演（只打印清单，不删任何东西）
   sudo bash webstack.sh uninstall --with all --dry-run
 
@@ -401,7 +417,7 @@ while (($#)); do
         --mirror-os-repos)  OPT[mirror_os_repos]=${2:-yes}; shift 2 ;;
         --mirror-check)     OPT[mirror_check]=1; shift ;;
         --mirror-restore)   OPT[mirror_restore]=1; shift ;;
-        install|vhost|https|renew|status|backup|check|mirror|menu|preflight|uninstall|db-passwd|version-check|upgrade|refresh|self-update)
+        install|vhost|https|renew|status|backup|check|mirror|menu|preflight|uninstall|db-passwd|db-upgrade|version-check|upgrade|refresh|self-update)
                           ACTION=$1; shift ;;
         --to)             OPT[self_update_to]=${2:-}; shift 2 ;;
         --apply)          OPT[self_update_apply]=1; shift ;;
@@ -710,7 +726,7 @@ case $ACTION in
     menu)
         WS_PREFLIGHT_INTERACTIVE=1
         preflight_check normal ;;
-    install|vhost|https|renew|backup|mirror|check|upgrade)
+    install|vhost|https|renew|backup|mirror|check|upgrade|db-upgrade)
         WS_PREFLIGHT_INTERACTIVE=0
         preflight_check quiet ;;
 esac
@@ -1556,6 +1572,23 @@ case $ACTION in
         do_db_passwd || _pw_rc=$?
         progress_finish
         (( _pw_rc == 0 )) || exit "$_pw_rc" ;;
+    db-upgrade)
+        # 备份 / 装包 / 首次启动都可能静默较久：进度条与心跳必须覆盖整段
+        progress_init 1
+        progress_step '数据库跨大版本升级'
+        _dbu_rc=0
+        do_db_upgrade || _dbu_rc=$?
+        progress_finish
+        if (( _dbu_rc != 0 )); then
+            # 交互式主菜单要回到菜单并显示失败；单次命令保持非 0 退出码
+            if (( ${WS_MENU_LOOP:-0} == 1 )); then
+                false
+            else
+                exit "$_dbu_rc"
+            fi
+        else
+            ws_summary
+        fi ;;
     status)
         do_status ;;
     self-update)

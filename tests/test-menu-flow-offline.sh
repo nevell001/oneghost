@@ -247,8 +247,8 @@ rc=$?
 [[ -z ${OPT[db_root_password]-} ]] && ok '没有残留不可用的手动密码' || bad '残留了手动密码'
 unset -f menu_pick ask_secret db_password_policy_check 2>/dev/null || true
 
-echo '== 10) 主菜单动作路由（安装 / 卸载全部 / 升级） =='
-for pick in 1 2 3; do
+echo '== 10) 主菜单动作路由（安装 / 卸载全部 / 升级 / 数据库跨大版本） =='
+for pick in 1 2 3 4; do
     ACTION=menu
     OPT=()
     menu_pick() { printf '%s' "$pick"; }
@@ -263,6 +263,9 @@ for pick in 1 2 3; do
         3) [[ $ACTION == upgrade ]] \
                && ok '选 3 = 补丁升级' \
                || bad "选 3 路由错误：ACTION=$ACTION" ;;
+        4) [[ $ACTION == db-upgrade ]] \
+               && ok '选 4 = 数据库跨大版本升级' \
+               || bad "选 4 路由错误：ACTION=$ACTION" ;;
     esac
 done
 unset -f menu_pick
@@ -277,6 +280,8 @@ grep -qF '2 卸载全部组件' "$ROOT/webstack.sh" \
     && ok '帮助文本列出卸载全部组件' || bad '帮助文本未列出卸载全部组件'
 grep -qF '3 升级已安装组件' "$ROOT/webstack.sh" \
     && ok '帮助文本列出升级' || bad '帮助文本未列出升级'
+grep -qF '4 数据库跨大版本升级' "$ROOT/webstack.sh" \
+    && ok '帮助文本列出数据库跨大版本升级' || bad '帮助文本未列出数据库跨大版本升级'
 
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

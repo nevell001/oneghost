@@ -1389,11 +1389,12 @@ menu_choose_action() {
     menu_item 1 '安装 / 修改组件' normal '进入部署向导（阶段 0 体检 → 快速部署 / 自定义安装 → 清单复核）'
     menu_item 2 '卸载全部组件' normal '移除本脚本托管的组件与站点配置；数据库数据与站点目录默认保留'
     menu_item 3 '升级已安装组件' normal '只升级已安装且由本脚本托管的组件（同分支补丁）'
-    menu_item 4 '更新 webstack 方案' normal '先只读检查代码更新；确认后更新并重建托管系统配置（不装组件）'
+    menu_item 4 '数据库跨大版本升级' normal '显式选择目标分支：先全库备份，再停服、切换仓库、升级并校验（不可逆）'
+    menu_item 5 '更新 webstack 方案' normal '先只读检查代码更新；确认后更新并重建托管系统配置（不装组件）'
     menu_item 0 '退出' normal '不执行任何动作，直接退出'
     menu_note '动作完成后会回到此菜单；输入 0 或 q 可退出。'
     local choice
-    choice=$(menu_pick '请选择要执行的动作' 1 '0 1 2 3 4')
+    choice=$(menu_pick '请选择要执行的动作' 1 '0 1 2 3 4 5')
     case $choice in
         0)
             log_info '已退出 webstack'
@@ -1407,6 +1408,9 @@ menu_choose_action() {
             ACTION=upgrade
             log_info '已选择升级已安装组件：先打印升级计划，确认后才执行' ;;
         4)
+            ACTION=db-upgrade
+            log_info '已选择数据库跨大版本升级：先选择目标分支并打印计划，输入 yes 才会执行' ;;
+        5)
             ACTION=self-update
             OPT[self_update_apply]=1
             log_info '已选择更新 webstack 方案：先打印检查结果，确认后才更新' ;;

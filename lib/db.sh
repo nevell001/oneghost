@@ -134,6 +134,34 @@ db_installed_version() {
     printf ''
 }
 
+# 服务端二进制的真实版本（补丁号）：跨大版本升级必须看实际装上的版本，
+# 状态文件只记录「上次由本脚本装的版本」，手工升级过就会过期。
+db_server_binary_version() {
+    local type=${1:-} bin='' out
+    case $type in
+        mysql)
+            for bin in /usr/sbin/mysqld /usr/libexec/mysqld /usr/local/mysql/bin/mysqld; do
+                [[ -x $bin ]] && break
+                bin=''
+            done ;;
+        mariadb)
+            for bin in /usr/sbin/mariadbd /usr/sbin/mysqld /usr/local/mariadb/bin/mariadbd; do
+                [[ -x $bin ]] && break
+                bin=''
+            done ;;
+    esac
+    if [[ -z $bin ]]; then
+        if [[ $type == mariadb ]]; then
+            bin=$(command -v mariadbd 2>/dev/null || command -v mysqld 2>/dev/null || printf '')
+        else
+            bin=$(command -v mysqld 2>/dev/null || printf '')
+        fi
+    fi
+    [[ -n $bin ]] || return 1
+    out=$("$bin" --version 2>/dev/null) || return 1
+    printf '%s' "$out" | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+'
+}
+
 # 安装清单一句话：目标类型/版本 vs 本机现状 → 本次会怎么处置。
 # 只读，不启动服务、不写状态；参数（依次）：
 #   目标类型 目标版本 本机类型 本机版本 服务端是否存在 是否只有客户端
@@ -190,7 +218,7 @@ db_stop_running_before_install() {
     local pids i unit adm
     pids=$(db_server_pids)
     [[ -n $pids ]] || return 0
-    log_warn "检测到正在运行的数据库进程（PID: $pids）：apt 解包前必须先停掉它"
+    log_warn "检测到正在运行的数据库进程（PID: $pids）：安装 / 升级数据库包前必须先停掉它"
     if has_systemd; then
         for unit in mariadb mysql; do
             db_unit_exists "$unit" || continue
@@ -730,7 +758,10 @@ db_repo_setup() {
             apt_dir=${DB_REPO_APT_DIR:-/etc/apt/sources.list.d}
             yum_dir=${DB_REPO_YUM_DIR:-/etc/yum.repos.d}
             # 官方仓库配置脚本：下载到本地再执行（不管道直跑远端脚本），便于审计与重试
-            if [[ -f $apt_dir/mariadb.list || -f $apt_dir/mariadb.sources \
+            # DB_REPO_FORCE_VERSION=1：跨大版本升级时即使已有源也要按目标版本重写；
+            # 否则旧源（如 12.3）会一直盖住新包，dnf 永远看不到 13.0。
+            if [[ ${DB_REPO_FORCE_VERSION:-0} -ne 1 ]] && \
+               [[ -f $apt_dir/mariadb.list || -f $apt_dir/mariadb.sources \
                   || -f $yum_dir/mariadb.repo ]]; then
                 log_info '检测到已有 MariaDB 仓库配置，跳过配置（不覆盖用户源）'
                 # 上次运行可能留下指向官方 dlm/yum.mariadb.org 的源；国内档位下补一次
@@ -1131,6 +1162,19 @@ db_pick_package() {
     return 1
 }
 
+# 服务端包的首选名（不探测仓库）：状态文件缺失时用于卸载 / 升级计划。
+db_server_pkg() {
+    case ${1:-} in
+        mariadb)
+            case ${PKG_MGR:-} in
+                dnf|yum) printf 'MariaDB-server' ;;
+                *)       printf 'mariadb-server' ;;
+            esac ;;
+        mysql) printf 'mysql-community-server' ;;
+        *) return 1 ;;
+    esac
+}
+
 # 包里找不到时的诊断：只说「找不到包」用户没法判断是版本不对、仓库没生效还是网络问题。
 # 这里把仓库归属、已启用仓库、实际可见的候选包、repodata 可达性一次性摊开。
 db_diag_missing_pkg() {
@@ -1348,6 +1392,7 @@ db_dump_bin() { db_find_bin mariadb-dump mysqldump; }
 # 没有凭据时退回本地 socket。输出 .sql.gz，目录 700、文件 600。
 db_backup_dump() {
     local dir=${1:-} label=${2:-数据库备份} type pass dump file rc=0
+    DB_BACKUP_LAST_FILE=''
     [[ -n $dir ]] || dir="${WS_BACKUP_DIR:-${BACKUP_ROOT:-/root}/backups}/db"
     if ! db_server_present; then
         log_info '未检测到数据库服务端，跳过数据库备份'
@@ -1385,6 +1430,7 @@ db_backup_dump() {
         return 1
     fi
     chmod 600 "$file" 2>/dev/null || true
+    DB_BACKUP_LAST_FILE=$file
     log_info "${label}已生成：$file"
     return 0
 }
@@ -2241,4 +2287,422 @@ db_start_and_secure() {
     # 但必须把状态如实记账（WS_DB_PASSWORD_PENDING），汇总时显著提示。
     db_secure_new "$type" || log_warn 'root 密码未完成设置：请按上方步骤补齐（重跑 install 也会自动重试）'
     log_info "${type} 已启动并设为开机自启（unit=$unit，仅监听 ${DB_BIND_ADDRESS:-127.0.0.1}）"
+}
+
+# ---------------------------------------------------------------------------
+# 跨大版本升级（db-upgrade）
+# ---------------------------------------------------------------------------
+# install 遇到已有实例只会接管；upgrade 只做同分支补丁。本流程是唯一一条
+# 「显式指定目标大版本」的路径：备份 → 停服 → 切仓库 → 换包 → 启动校验 → 记状态。
+# 数据字典升级不可逆：失败时不做自动降级，只给出恢复思路。
+DBU_TYPE=''
+DBU_CUR_BRANCH=''
+DBU_TARGET=''
+DBU_UNIT=''
+DBU_PASS=''
+
+_dbu_ver_gt() {
+    local a=${1:-} b=${2:-}
+    [[ -n $a && -n $b && $a != "$b" ]] || return 1
+    [[ $(printf '%s\n%s\n' "$a" "$b" | sort -V | tail -n1) == "$a" ]]
+}
+
+_dbu_choice_valid() {
+    local want=${1:-} list=${2:-} c
+    local IFS=$' \t\n'
+    for c in $list; do [[ $c == "$want" ]] && return 0; done
+    return 1
+}
+
+# 按版本号升序找「比当前高的第一个分支」：MariaDB 官方要求逐个大版本升级。
+_dbu_next_branch() {
+    local cur=${1:-} choices=${2:-} c
+    while IFS= read -r c; do
+        [[ -n $c ]] || continue
+        _dbu_ver_gt "$c" "$cur" && { printf '%s' "$c"; return 0; }
+    done < <(printf '%s\n' $choices | sort -V)
+    return 1
+}
+
+_dbu_prompt_target() {
+    local type=$1 cur=$2 choices=$3 c ans n=0
+    local -a opts=()
+    while IFS= read -r c; do
+        [[ -n $c ]] || continue
+        _dbu_ver_gt "$c" "$cur" && opts+=("$c")
+    done < <(printf '%s\n' $choices | sort -V)
+    if ((${#opts[@]} == 0)); then
+        log_error "没有比 ${cur} 更高的可选分支（清单：${choices}）"
+        return 1
+    fi
+    printf '  可选目标版本：%s\n' "${opts[*]}" >&2
+    while ((n < 3)); do
+        read -r -p "目标版本分支 [${opts[0]}]：" ans || return 1
+        ans=$(version_branch "${ans:-${opts[0]}}")
+        if _dbu_choice_valid "$ans" "$choices" && _dbu_ver_gt "$ans" "$cur"; then
+            printf '%s' "$ans"
+            return 0
+        fi
+        ((n++))
+        log_warn "版本无效：$ans（可选 ${opts[*]}）"
+    done
+    return 1
+}
+
+# 只读计划：校验类型 / 版本 / 托管归属 / 登录能力，并设置 DBU_* 全局。
+db_upgrade_plan() {
+    local target=${1:-} type='' cur_state='' cur_full='' cur_branch='' choices=''
+    local managed=0 pass='' unit='' next='' label=''
+    DBU_TYPE=''; DBU_CUR_BRANCH=''; DBU_TARGET=''
+    DBU_UNIT=''; DBU_PASS=''
+
+    # 命令行升级不经过安装向导的 detect_os；切仓库需要完整的发行版 / EL 主版本信息，
+    # 只有 ensure_os 的 PKG_MGR 不够（OS_ID 为空会让 EL 仓库候选取不到）。
+    if [[ -z ${OS_ID:-} || -z ${OS_MAJOR:-} ]]; then
+        detect_os
+    fi
+
+    if ! db_server_present; then
+        log_error '未检测到 MySQL / MariaDB 服务端：新装请用 install --with mariadb|mysql'
+        return 1
+    fi
+    type=$(db_installed_type 2>/dev/null) || type=''
+    case $type in
+        mysql|mariadb) ;;
+        *) log_error "无法判断现有数据库类型（${type:-未知}）：请先确认服务单元与安装包"; return 1 ;;
+    esac
+    label=$([[ $type == mysql ]] && printf 'MySQL' || printf 'MariaDB')
+    if [[ $type == mysql ]]; then
+        choices=${MYSQL_VERSION_CHOICES:-}
+    else
+        choices=${MARIADB_VERSION_CHOICES:-}
+    fi
+
+    cur_state=$(db_installed_version 2>/dev/null || printf '')
+    cur_full=$(db_server_binary_version "$type" 2>/dev/null || printf '')
+    cur_branch=$(version_branch "$cur_full")
+    [[ -n $cur_branch ]] || cur_branch=$cur_state
+    if [[ -z $cur_branch ]]; then
+        log_error "无法判断现有 ${label} 版本：请确认服务端已安装，或先用 install / status 校准状态"
+        return 1
+    fi
+    if [[ -n $cur_state && -n $cur_full && $cur_state != "$cur_branch" ]]; then
+        log_warn "状态记录为 ${cur_state}，服务端实际为 ${cur_full}：按实际版本 ${cur_branch} 判断"
+    fi
+
+    target=$(version_branch "${target:-${OPT[db_version]:-}}")
+    if [[ -z $target ]]; then
+        if [[ -t 0 ]]; then
+            target=$(_dbu_prompt_target "$type" "$cur_branch" "$choices") || return 1
+        else
+            log_error 'db-upgrade 需要 --db-version（例：--db-version 9.7）'
+            return 1
+        fi
+    fi
+
+    if [[ -n ${OPT[db]:-} && ${OPT[db]} != "$type" && ${OPT[db]} != none ]]; then
+        log_error "现有实例是 ${label}，--db ${OPT[db]} 与它不一致；MySQL ↔ MariaDB 切换需备份后重装，不在本动作范围内"
+        return 1
+    fi
+    if ! _dbu_choice_valid "$target" "$choices"; then
+        log_error "目标版本 ${target} 不在允许清单内：${choices:-（空）}"
+        log_error '  可在 versions.conf 的 MYSQL_VERSION_CHOICES / MARIADB_VERSION_CHOICES 里扩展，但需自行验证仓库与升级路径'
+        return 1
+    fi
+    if [[ $target == "$cur_branch" ]]; then
+        log_error "目标 ${target} 与当前同分支：补丁升级请用 upgrade（本动作只处理跨大版本）"
+        return 1
+    fi
+    if ! _dbu_ver_gt "$target" "$cur_branch"; then
+        log_error "目标 ${target} 低于当前 ${cur_branch}：不支持降级（数据字典可能已升级）"
+        return 1
+    fi
+
+    if [[ $type == mariadb ]]; then
+        next=$(_dbu_next_branch "$cur_branch" "$choices" || printf '')
+        if [[ -n $next && $target != "$next" ]]; then
+            if (( ${FORCE:-0} )); then
+                log_warn "MariaDB 官方建议逐个大版本升级（${cur_branch} → ${next} → …）：已按 --force 允许直接到 ${target}"
+            else
+                log_error "MariaDB 需逐个大版本升级：当前 ${cur_branch} 的下一站是 ${next}"
+                log_error '  已自行验证跨版本路径时可加 --force 跳过中间版本'
+                return 1
+            fi
+        fi
+    fi
+
+    state_has "db-${type}-${cur_branch}" && managed=1
+    state_has "db-${type}-unit" && managed=1
+    if (( ! managed )); then
+        if (( ${FORCE:-0} )); then
+            log_warn '该实例不是本脚本安装：已按 --force 继续，升级成功后状态会标记为本脚本托管'
+        else
+            log_error '该实例不是本脚本安装 / 托管：为避免误改他人实例，默认不允许升级'
+            log_error '  确认要接管并升级时，先备份，再加 --force 重跑'
+            return 1
+        fi
+    fi
+
+    unit=$(db_detect_unit "$type" 2>/dev/null) || unit=''
+    if [[ -z $unit ]]; then
+        log_error "找不到 ${label} 的服务单元（候选：$(db_unit_candidates "$type" | tr '\n' ' ')）"
+        return 1
+    fi
+
+    printf '\n===== 数据库跨大版本升级计划 =====\n'
+    printf '  实例：%s %s（%s）\n' "$label" "${cur_full:-$cur_branch}" \
+        "$([[ $managed -eq 1 ]] && printf '脚本托管' || printf '非脚本安装')"
+    printf '  目标：%s %s\n' "$label" "$target"
+    printf '  步骤：逻辑备份 → 停服 → 切换仓库 → 升级软件包 → 启动 → 系统表升级 / 登录校验 → 更新状态\n'
+    printf '  停机：停服到新版本就绪之间数据库不可用（分钟级，取决于数据量与首次启动）\n'
+    printf '  备份：%s\n' "${WS_BACKUP_DIR:-（运行目录）}/db-pre-upgrade"
+    printf '  注意：数据字典升级不可逆；失败时不能简单降级回旧版本，只能从逻辑备份恢复到新实例。\n'
+    printf '  仓库：脚本托管的源会按目标版本重写；用户自建同名源默认不动（可能找不到目标包）。\n'
+    printf '        加 --force 时允许覆盖用户源（覆盖前会备份）。\n'
+
+    pass=$(db_cred_password 2>/dev/null || printf '')
+    if [[ -n $pass ]]; then
+        if ! db_root_login_ok "$pass"; then
+            log_error '凭据文件里的 root 密码无法登录：升级前的逻辑备份会失败，已中止'
+            log_error "  先修复密码：sudo bash ${SCRIPT_DIR:-.}/webstack.sh db-passwd"
+            return 1
+        fi
+    elif ! db_root_socket_ok; then
+        log_error '既没有可用凭据、socket 免密也登录不了：无法保证升级前备份，已中止'
+        log_error "  先修复密码：sudo bash ${SCRIPT_DIR:-.}/webstack.sh db-passwd"
+        return 1
+    fi
+
+    DBU_TYPE=$type
+    DBU_CUR_BRANCH=$cur_branch
+    DBU_TARGET=$target
+    DBU_UNIT=$unit
+    DBU_PASS=$pass
+    return 0
+}
+
+_dbu_restore_service() {
+    log_warn "尝试重新启动原数据库服务（unit=${DBU_UNIT:-?}）以恢复可用性"
+    if [[ -n ${DBU_UNIT:-} ]] && service_start_soft "$DBU_UNIT" && db_wait_ready 60; then
+        log_info '数据库已恢复运行；请按上面的日志处理仓库 / 软件包问题后重试'
+        return 0
+    fi
+    log_error '数据库未能自动恢复运行'
+    [[ -n ${DBU_UNIT:-} ]] && db_show_start_failure "$DBU_UNIT"
+    return 1
+}
+
+_dbu_restore_hint() {
+    log_error "升级前备份：${DB_BACKUP_LAST_FILE:-（未生成）}"
+    log_error '恢复思路：在目标版本的空实例上恢复备份（zcat 备份.sql.gz | mysql -uroot -p），'
+    log_error '          不要直接把旧版本二进制指回可能已升级的数据目录。'
+    if [[ ${PKG_MGR:-} == apt ]]; then
+        log_error '  若在装包阶段就失败、新版本尚未启动过，可先 apt 重装旧版本包再启动旧实例。'
+    else
+        log_error '  若在装包阶段就失败、新版本尚未启动过，可先 dnf history undo last 再启动旧实例。'
+    fi
+}
+
+# MariaDB 的 RPM %prein 会拒绝跨大版本原地升级（提示 dump/restore 或先移除旧包）。
+# 数据已在前面做过逻辑备份；这里按官方路径移除旧服务端栈，数据目录不在 RPM 的删除范围。
+_dbu_remove_mariadb_rpm_stack() {
+    local names name
+    local -a pkgs=()
+    names=$(rpm -qa --qf '%{NAME}\n' 2>/dev/null \
+        | grep -iE '^(MariaDB-(server|client|common|shared|compat|server-compat|client-compat)|mariadb|mariadb-server|mariadb-client|mariadb-common|mariadb-shared|mariadb-connector-c|galera|galera-4)$' \
+        | sort -u)
+    [[ -n $names ]] || return 0
+    while IFS= read -r name; do
+        [[ -n $name ]] && pkgs+=("$name")
+    done <<<"$names"
+    ((${#pkgs[@]})) || return 0
+    log_warn "RPM 不接受 MariaDB 跨大版本原地升级，先移除旧包（数据目录保留）：${pkgs[*]}"
+    WS_CMD_LABEL='移除旧 MariaDB 服务端包'
+    if ! _ws_run_capture rpm -e --nodeps --allmatches "${pkgs[@]}"; then
+        log_error '旧 MariaDB 包移除失败：软件包状态可能不完整'
+        ws_show_cmd_tail
+        return 1
+    fi
+    return 0
+}
+
+_dbu_start_and_verify() {
+    local up='' pass=${DBU_PASS:-}
+    if ! service_start_soft "$DBU_UNIT"; then
+        log_error "数据库启动失败（unit=${DBU_UNIT}）"
+        db_show_start_failure "$DBU_UNIT"
+        return 1
+    fi
+    state_set "db-${DBU_TYPE}-unit" "$DBU_UNIT"
+
+    if ! { db_wait_ready 60 || db_wait_ready 60; }; then
+        log_error '数据库在 120 秒内未能连接：首次启动可能仍在升级数据字典'
+        db_show_start_failure "$DBU_UNIT"
+        return 1
+    fi
+
+    if [[ -n $pass ]]; then
+        if ! db_root_login_ok "$pass"; then
+            log_error '数据库已启动，但凭据文件中的 root 密码无法登录'
+            log_error '  密码本身未改动；先排查认证插件 / root@127.0.0.1，再执行 db-passwd'
+            return 1
+        fi
+    elif ! db_root_socket_ok; then
+        log_error '数据库已启动，但 socket 免密登录失败：请检查 socket 路径与 root 认证方式'
+        return 1
+    fi
+
+    # MySQL 8.4+ 已移除 mysql_upgrade（启动时自动升级字典）；MariaDB 仍需 mariadb-upgrade。
+    if [[ $DBU_TYPE == mariadb ]]; then
+        up=$(db_find_bin mariadb-upgrade mysql_upgrade 2>/dev/null || printf '')
+        if [[ -n $up ]]; then
+            log_info "执行系统表升级：$up"
+            if [[ -n $pass ]]; then
+                if ! MYSQL_PWD=$pass "$up" --protocol=tcp -h127.0.0.1 -P "${DB_PORT:-3306}" -uroot \
+                        >>"${WS_LOG:-/dev/null}" 2>&1; then
+                    log_error 'mariadb-upgrade 失败：系统表可能未完全升级（详见日志）'
+                    return 1
+                fi
+            else
+                if ! "$up" $(db_socket_opt) --protocol=socket -uroot >>"${WS_LOG:-/dev/null}" 2>&1; then
+                    log_error 'mariadb-upgrade 失败：系统表可能未完全升级（详见日志）'
+                    return 1
+                fi
+            fi
+        else
+            log_warn '未找到 mariadb-upgrade：跳过系统表升级（新版服务端通常会在启动时自动处理）'
+        fi
+    fi
+    return 0
+}
+
+_dbu_commit_state() {
+    local pkg=$1 old=$DBU_CUR_BRANCH cur_state='' b
+    cur_state=$(db_installed_version 2>/dev/null || printf '')
+    for b in "$old" "$cur_state"; do
+        [[ -n $b && $b != "$DBU_TARGET" ]] || continue
+        rm -f "$STATE_DIR/state/$(state_key "db-${DBU_TYPE}-${b}")" \
+              "$STATE_DIR/state/$(state_key "db-${DBU_TYPE}-${b}-pkg")" \
+              "$STATE_DIR/state/$(state_key "db-${DBU_TYPE}-${b}-unit")"
+    done
+    state_set "db-${DBU_TYPE}-${DBU_TARGET}" "$DBU_TARGET"
+    state_set "db-${DBU_TYPE}-${DBU_TARGET}-pkg" "$pkg"
+    state_set "db-${DBU_TYPE}-unit" "$DBU_UNIT"
+}
+
+_dbu_execute() {
+    local p pkg='' newfull='' newbranch=''
+    log_step "1/6 备份数据库配置（/etc/mysql、/etc/my.cnf）"
+    for p in /etc/mysql /etc/my.cnf /etc/my.cnf.d; do
+        [[ -e $p ]] || continue
+        backup_path "$p" >/dev/null || return 1
+    done
+
+    log_step '2/6 逻辑全库备份（升级前必须成功）'
+    if ! db_backup_dump "${WS_BACKUP_DIR:+$WS_BACKUP_DIR/db-pre-upgrade}" '升级前数据库备份'; then
+        log_error '升级前数据库备份失败，已中止：服务未停、仓库与软件包均未改动'
+        return 1
+    fi
+    if [[ -z ${DB_BACKUP_LAST_FILE:-} || ! -s ${DB_BACKUP_LAST_FILE:-} ]]; then
+        log_error '未生成有效的数据库备份文件，升级中止'
+        return 1
+    fi
+    if ! gzip -t "$DB_BACKUP_LAST_FILE" 2>/dev/null; then
+        log_error "备份文件校验失败：$DB_BACKUP_LAST_FILE"
+        return 1
+    fi
+    log_info "备份校验通过：$DB_BACKUP_LAST_FILE"
+
+    log_step "3/6 停止数据库服务（unit=${DBU_UNIT}）"
+    db_stop_running_before_install || return 1
+
+    log_step "4/6 切换 ${DBU_TYPE} 仓库到 ${DBU_TARGET}"
+    DB_REPO_FORCE_VERSION=1
+    # 仓库配置内部用 die 收尾；这里放子 shell 里跑，失败只结束子 shell，
+    # 父流程才能走到恢复服务，不至于把已经停掉的数据库丢在那里。
+    if ! ( db_repo_setup "$DBU_TYPE" "$DBU_TARGET" ); then
+        DB_REPO_FORCE_VERSION=0
+        log_error '仓库切换失败：软件包未改动'
+        _dbu_restore_service
+        return 1
+    fi
+    DB_REPO_FORCE_VERSION=0
+    [[ ${PKG_MGR:-} == apt ]] && apt_update_once force
+
+    if [[ $DBU_TYPE == mariadb && (${PKG_MGR:-} == dnf || ${PKG_MGR:-} == yum) ]]; then
+        if ! _dbu_remove_mariadb_rpm_stack; then
+            log_error '旧包未完全移除，升级已中止；数据目录与升级前备份均未改动'
+            _dbu_restore_service || true
+            _dbu_restore_hint
+            return 1
+        fi
+    fi
+
+    pkg=$(db_pick_package "$DBU_TYPE" 2>/dev/null || printf '')
+    if [[ -z $pkg ]]; then
+        log_error "目标仓库中找不到 ${DBU_TYPE} ${DBU_TARGET} 的服务端包"
+        _dbu_restore_service || true
+        _dbu_restore_hint
+        return 1
+    fi
+
+    log_step "5/6 升级软件包：$pkg → ${DBU_TARGET}"
+    WS_LIVE_KIND=pkgs
+    WS_LIVE_LABEL="升级 $pkg 到 ${DBU_TARGET}"
+    if ! _ws_run_capture pkg_install_raw "$pkg"; then
+        log_error "软件包升级失败：$pkg（详见 ${WS_LOG:-日志}）"
+        ws_show_cmd_tail
+        _dbu_restore_service || true
+        _dbu_restore_hint
+        return 1
+    fi
+
+    newfull=$(db_server_binary_version "$DBU_TYPE" 2>/dev/null || printf '')
+    newbranch=$(version_branch "$newfull")
+    if [[ -z $newbranch ]]; then
+        log_warn '升级后无法读取服务端版本：继续启动，由登录校验兜底'
+    elif [[ $newbranch != "$DBU_TARGET" ]]; then
+        log_error "升级后服务端实际为 ${newfull}，不是目标 ${DBU_TARGET}"
+        log_error '  仓库可能未提供该版本，或用户自建源仍指向旧版本'
+        _dbu_restore_service || true
+        _dbu_restore_hint
+        return 1
+    fi
+
+    log_step '6/6 启动数据库并完成系统表升级 / 登录校验'
+    if ! _dbu_start_and_verify; then
+        log_error '升级后的数据库未能就绪'
+        _dbu_restore_hint
+        return 1
+    fi
+
+    _dbu_commit_state "$pkg"
+    log_info "数据库已升级：${DBU_TYPE} ${DBU_CUR_BRANCH} → ${DBU_TARGET}（数据目录未重建）"
+    log_info "升级前备份：${DB_BACKUP_LAST_FILE}"
+    return 0
+}
+
+do_db_upgrade() {
+    local target=${1:-} ans=''
+    db_upgrade_plan "$target" || return 1
+
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        log_info '[dry-run] 升级计划已打印，未做任何变更'
+        return 0
+    fi
+
+    if (( ${ASSUME_YES:-0} )) && (( ${FORCE:-0} )); then
+        log_warn '--yes --force：跳过跨大版本升级确认（数据字典升级不可逆）'
+    else
+        if (( ${ASSUME_YES:-0} )); then
+            log_warn '-y 不足以跳过数据库跨大版本升级确认：请追加 --force，或去掉 -y 后手工输入 yes'
+        fi
+        read -r -p "输入 yes 确认升级 ${DBU_TYPE} ${DBU_CUR_BRANCH} → ${DBU_TARGET}（不可逆）：" ans || true
+        if [[ ${ans,,} != yes ]]; then
+            log_info '已取消，未做任何变更'
+            return 1
+        fi
+    fi
+
+    _dbu_execute
 }
