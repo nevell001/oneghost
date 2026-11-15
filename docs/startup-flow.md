@@ -11,10 +11,11 @@
 ```
 [入口] 参数解析 → --help / --list-versions（无需 root，直接退出）
    │
-   ├─ 主菜单  1 安装/修改组件 / 2 卸载全部组件 / 3 升级已安装组件 / 4 更新 webstack 方案
+   ├─ 主菜单  1 安装/修改组件 / 2 卸载全部组件 / 3 升级已安装组件 / 4 更新 webstack 方案 / 0 退出
    │           ├─ 2 卸载：跳过安装向导体检，直接进入卸载清单确认（数据默认保留）
    │           ├─ 4 更新方案：先只读检查，确认后 self-update + refresh（不装组件）
-   │           └─ 1 安装 / 3 升级：继续下面的阶段 0
+   │           ├─ 1 安装 / 3 升级：继续下面的阶段 0
+   │           └─ 动作完成后 exec 重新启动自己，回到主菜单（0 / q 退出；非交互 / -y 不循环）
    │
    ├─ 阶段 0  自动采集基础信息 → 权限判定 → 前置条件核对  ← 只读、无交互输入（除确认/取消）
    │            └─ 硬性不满足 → 打印原因/影响/建议 → exit 3（不进入阶段 1、2）
@@ -962,6 +963,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 安全边界：工作区有受跟踪改动或本地与远端分叉时拒绝执行；更新前备份配置（600）并用 `git archive` 生成代码快照（600），记录 `self-update-prev`；`flock` 防止并发；merge 后**由新代码启动子进程执行 refresh**，回滚后同理；`refresh` 不安装组件、不改软件源、不重写站点 vhost；`config/local.conf` 作为本机覆盖层不随代码更新。
 - 配置层：新增 `VERSION` 与可选 `config/local.conf`（加载顺序最后、优先级低于 `--set`，`config show --sources` 标为 `local`，已加入 `.gitignore`）；托管配置 schema 版本记录在 `$STATE_DIR/state/schema_version`，`refresh` 只跑增量迁移。
 - 站点重跑：已开 HTTPS 的托管站点再次执行 `vhost --domain` 时，从证书元数据重建 80→443 配置并保留证书（不重签）；证书文件缺失时拒绝执行，避免 HTTP 配置覆盖 443。
+- 主菜单：交互式运行时动作完成后用 `exec` 重新启动自己回到主菜单（新增 `0` 退出；非交互 / `-y` 保持一次性执行）。用新进程而不是进程内循环，既让自更新合并的新代码立即生效，也避免动作之间共享 OPT / 运行时目录状态；重入前关闭 self-update 的 `flock` fd（9）。
 - 回归：新增 `tests/test-self-update-offline.sh`（40 项：VERSION / local.conf / schema 迁移 / 只读检查 / 分叉与脏工作区拒绝 / dry-run / 配置备份与代码快照 / refresh 边界 / vhost 保留 443）。Debian 13 + bash 5.2.37 全量自检 **56 个文件 / 30 个脚本 / 1675 项断言全部通过**。
-- E2E 范围：Debian 13 一次性容器中构造本地 bare 远端，实测「只读检查 → `self-update -y`（ff-only merge + 配置备份 + 代码快照 + 新代码 refresh + schema 0→1）→ `--rollback`（回到 1.0.0 + refresh）」全链路。**未验证**：真实 Gitee 远端与网络失败分支、更新时正在运行 Nginx/PHP 的主机上的配置热重载、真实数据库的 `--backup-db` 备份内容。
+- E2E 范围：Debian 13 一次性容器中构造本地 bare 远端，实测「只读检查 → `self-update -y`（ff-only merge + 配置备份 + 代码快照 + 新代码 refresh + schema 0→1）→ `--rollback`（回到 1.0.0 + refresh）」全链路；另用 PTY 实测主菜单选 `4`（已是最新）后自动回到主菜单、`0` 正常退出（`menu` 动作同样生效）。**未验证**：真实 Gitee 远端与网络失败分支、更新时正在运行 Nginx/PHP 的主机上的配置热重载、真实数据库的 `--backup-db` 备份内容。
 - 环境说明：同一套测试在 Rocky 10.2 容器（`ws-e2e`）中运行 `test-redis` / `test-syssec` / `test-preflight-db` / `test-safety-guards` 会有 4 个与本次改动无关的环境性失败（容器自带 firewalld、MariaDB 客户端 12.3 等）；用 HEAD 原始代码在同一容器复跑同样失败，属既有环境差异，不是本次回归。
