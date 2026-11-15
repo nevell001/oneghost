@@ -48,6 +48,9 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/lib/common.sh"
+# 防火墙 / SELinux 适配：阶段 0 只读报告与安装期写入都要用；顶层只定义函数。
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/lib/syssec.sh"
 # 启动阶段模块：阶段 0 只读体检 + 阶段 1/2 交互向导。两者顶层只定义函数，
 # 必须在 ws_init 之前加载，才能在任何目录创建动作之前完成前置校验。
 # shellcheck disable=SC1091
@@ -85,7 +88,7 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   status          查看组件版本、服务状态、站点与证书到期日（只读）
   version-check   只读版本体检：配置基线 / 本机已装 / 上游最新 / EOL（无需 root）
   upgrade         同分支补丁升级：Nginx/PHP/DB/Node/JDK/Maven/Redis（先打印计划）
-  backup          仅备份现有配置，不做任何变更
+  backup          备份现有配置与数据库（全库逻辑备份），不做任何变更
   check           仅做系统前提 / 权限 / 依赖检测
   mirror          镜像加速：状态 / 候选探测 / 切换档位 / 恢复系统源
   config          配置工具：show 查看有效配置与来源 / check 校验 / init 生成副本 /
@@ -1250,6 +1253,9 @@ do_install() {
 
     progress_step '准备依赖与软件源（镜像 / 基础工具）'
     check_prerequisites
+    # RHEL 系默认 firewalld 只放行 SSH、SELinux 强制：不处理会出现「装好了但站点不可达 / PHP 连不上库」
+    syssec_firewall_open_web || log_warn '防火墙放行失败，请按提示手工处理'
+    syssec_selinux_apply || log_warn 'SELinux 适配失败，请按提示手工处理'
 
     # 组件彼此独立：前一步失败不会重复安装已完成的组件。
     # 顺序与注册顺序一致（Nginx → PHP → 数据库 → Node.js → JDK → Maven），
@@ -1528,13 +1534,16 @@ case $ACTION in
         check_prerequisites; log_info '阶段 0 体检 + 前提检查通过' ;;
     backup)
         check_prerequisites
-        progress_init 1
-        progress_step '仅备份现有配置（不做任何安装 / 修改）'
-        log_step '仅备份现有配置（不做任何安装/修改）'
+        progress_init 2
+        progress_step '备份现有配置'
+        log_step '备份现有配置与数据库（不做任何安装/修改）'
         backup_targets=("$NGINX_CONF" "$NGINX_VHOST_DIR" "/etc/mysql" "/etc/my.cnf" "/etc/php")
         for p in "${backup_targets[@]}"; do
             [[ -e $p ]] && backup_path "$p" >/dev/null || true
         done
+        progress_step '备份数据库（逻辑全库）'
+        db_backup_dump "$WS_BACKUP_DIR/db" '数据库备份' \
+            || die "数据库备份失败；配置备份在 $WS_BACKUP_DIR，数据库未备份，请勿据此做恢复"
         progress_finish
         log_info "备份清单：$WS_BACKUP_DIR/MANIFEST.txt" ;;
     renew)

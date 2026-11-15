@@ -1342,6 +1342,53 @@ db_cred_status() {
     sed -n 's/^DB_ROOT_PASSWORD_STATUS=//p' "$f" 2>/dev/null | head -n1
 }
 
+db_dump_bin() { db_find_bin mariadb-dump mysqldump; }
+
+# 全库逻辑备份：优先用 600 凭据走 TCP（与改密回读同一条认证路径），
+# 没有凭据时退回本地 socket。输出 .sql.gz，目录 700、文件 600。
+db_backup_dump() {
+    local dir=${1:-} label=${2:-数据库备份} type pass dump file rc=0
+    [[ -n $dir ]] || dir="${WS_BACKUP_DIR:-${BACKUP_ROOT:-/root}/backups}/db"
+    if ! db_server_present; then
+        log_info '未检测到数据库服务端，跳过数据库备份'
+        return 0
+    fi
+    dump=$(db_dump_bin 2>/dev/null || printf '')
+    if [[ -z $dump ]]; then
+        log_warn '未找到 mariadb-dump / mysqldump，无法备份数据库'
+        return 1
+    fi
+    type=$(db_installed_type 2>/dev/null || printf 'database')
+    pass=$(db_cred_password 2>/dev/null || printf '')
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        log_info "[dry-run] 将备份数据库到 $dir（$dump）"
+        return 0
+    fi
+    mkdir -p "$dir" || { log_error "无法创建数据库备份目录：$dir"; return 1; }
+    chmod 700 "$dir" 2>/dev/null || true
+    file="$dir/db-${type}-$(date +%Y%m%d-%H%M%S).sql.gz"
+    # shellcheck disable=SC2046
+    if [[ -n $pass ]]; then
+        MYSQL_PWD=$pass "$dump" --protocol=tcp -h127.0.0.1 -P "${DB_PORT:-3306}" -uroot \
+            --single-transaction --quick --routines --events --triggers \
+            --default-character-set=utf8mb4 --all-databases 2>>"${WS_LOG:-/dev/null}" \
+            | gzip -c >"$file" || rc=$?
+    else
+        "$dump" $(db_socket_opt) --protocol=socket -uroot \
+            --single-transaction --quick --routines --events --triggers \
+            --default-character-set=utf8mb4 --all-databases 2>>"${WS_LOG:-/dev/null}" \
+            | gzip -c >"$file" || rc=$?
+    fi
+    if (( rc != 0 )) || [[ ! -s $file ]]; then
+        rm -f "$file"
+        log_error "数据库备份失败（$dump 退出码 $rc）；详见 ${WS_LOG:-日志}"
+        return 1
+    fi
+    chmod 600 "$file" 2>/dev/null || true
+    log_info "${label}已生成：$file"
+    return 0
+}
+
 # SQL 字面量转义：反斜杠和单引号都要处理，否则密码带 ' 时 ALTER 语句语法错误，
 # 日志里只有一条 ERROR 1064，用户完全看不出是密码字符的问题。
 db_sql_escape() {
@@ -1639,14 +1686,22 @@ db_root_socket_ok() { db_root_login_ok ''; }
 #           其它值 = 当作现有密码登录
 # MariaDB root 默认 unix_socket：只执行 IDENTIFIED BY 后插件可能仍是 unix_socket，
 # 密码登录仍不通。改成多认证：unix_socket（sudo 免密）+ mysql_native_password（密码）。
+# 另外建 root@127.0.0.1：脚本开启 skip_name_resolve 后 TCP 的 127.0.0.1 不会匹配
+# root@localhost，回读验证和应用连本机都会报 ERROR 1130。
 db_root_password_sql() {
     local pass=$1 flavor=${2:-mysql} esc
     esc=$(db_sql_escape "$pass")
     case ${flavor,,} in
         mariadb)
-            printf "ALTER USER 'root'@'localhost' IDENTIFIED VIA unix_socket OR mysql_native_password USING PASSWORD('%s');" "$esc" ;;
+            printf "ALTER USER 'root'@'localhost' IDENTIFIED VIA unix_socket OR mysql_native_password USING PASSWORD('%s');\n" "$esc"
+            printf "CREATE USER IF NOT EXISTS 'root'@'127.0.0.1' IDENTIFIED BY '%s';\n" "$esc"
+            printf "ALTER USER 'root'@'127.0.0.1' IDENTIFIED BY '%s';\n" "$esc"
+            printf "GRANT ALL PRIVILEGES ON *.* TO 'root'@'127.0.0.1' WITH GRANT OPTION;\n" ;;
         *)
-            printf "ALTER USER 'root'@'localhost' IDENTIFIED BY '%s';" "$esc" ;;
+            printf "ALTER USER 'root'@'localhost' IDENTIFIED BY '%s';\n" "$esc"
+            printf "CREATE USER IF NOT EXISTS 'root'@'127.0.0.1' IDENTIFIED BY '%s';\n" "$esc"
+            printf "ALTER USER 'root'@'127.0.0.1' IDENTIFIED BY '%s';\n" "$esc"
+            printf "GRANT ALL PRIVILEGES ON *.* TO 'root'@'127.0.0.1' WITH GRANT OPTION;\n" ;;
     esac
 }
 
@@ -1701,7 +1756,7 @@ db_write_credentials() {
 db_report_credentials() {
     local cred=$1 pass=$2
     printf '\n  ┌─ 数据库 root 账号已就绪 ───────────────────────────────\n' >&2
-    printf '  │ 账号    ： root@localhost（仅本地 socket / 127.0.0.1）\n' >&2
+    printf '  │ 账号    ： root@localhost（socket）/ root@127.0.0.1（TCP 本机）\n' >&2
     printf '  │ 密码    ： %s\n' "$pass" >&2
     printf '  │ 凭据文件： %s（600）\n' "$cred" >&2
     printf '  │ 连接    ： mysql -uroot -p"$(sed -n "s/^DB_ROOT_PASSWORD=//p" %s)"\n' "$cred" >&2

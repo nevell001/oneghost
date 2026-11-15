@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# ===========================================================================
+# 离线回归：防火墙放行 / SELinux 适配
+# ---------------------------------------------------------------------------
+# 用桩程序模拟 firewalld、ufw、getenforce / getsebool / setsebool：
+#   1) 能识别活动防火墙与 80/443 缺口，且只读函数不产生写入；
+#   2) FIREWALL_AUTO_OPEN=yes 时永久放行并 reload，关闭时不写；
+#   3) SELinux Enforcing 时开启 httpd_can_network_connect_db、登记并恢复站点标签；
+#   4) Permissive / Disabled 不做任何写入。
+# 用法：bash tests/test-syssec-offline.sh
+# ===========================================================================
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck disable=SC1091
+. "$ROOT/lib/common.sh"
+# shellcheck disable=SC1091
+. "$ROOT/lib/syssec.sh"
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-syssec.XXXXXX")
+trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
+BIN=$TMP/bin; mkdir -p "$BIN"
+CALLS=$TMP/calls.log; : >"$CALLS"
+WS_LOG=$TMP/ws.log; : >"$WS_LOG"
+SAVED_PATH=$PATH
+PATH=$BIN:$PATH
+
+PASS=0; FAIL=0
+ok()   { PASS=$((PASS + 1)); printf '  \033[32mPASS\033[0m %s\n' "$1"; }
+bad()  { FAIL=$((FAIL + 1)); printf '  \033[31mFAIL\033[0m %s\n' "$1"; }
+has()  { case ${3:-} in *"$2"*) ok "$1" ;; *) bad "$1（未出现：$2）" ;; esac; }
+hasnt(){ case ${3:-} in *"$2"*) bad "$1（不应出现：$2）" ;; *) ok "$1" ;; esac; }
+eq()   { if [[ $2 == "$3" ]]; then ok "$1"; else bad "$1（期望 '$3'，实际 '$2'）"; fi; }
+
+mkstub() {
+    local name=$1 body=$2
+    printf '#!/bin/sh\n%s\n' "$body" >"$BIN/$name"
+    chmod +x "$BIN/$name"
+}
+
+clear_stubs() { rm -f "$BIN"/*; : >"$CALLS"; }
+DRY_RUN=0
+FIREWALL_AUTO_OPEN=yes
+SELINUX_AUTO_ADAPT=yes
+
+echo '== 1) 无活动防火墙 =='
+clear_stubs
+eq '识别为 none' "$(syssec_firewall_backend)" 'none'
+syssec_firewall_web_allowed; eq '无防火墙返回 2' "$?" '2'
+has '状态点明云安全组/nftables' '云安全组' "$(syssec_firewall_status_text)"
+syssec_firewall_open_web >/dev/null 2>&1
+eq '无防火墙不产生写入' "$(wc -l <"$CALLS" | tr -d ' ')" '0'
+
+echo '== 2) firewalld：检测缺口并放行 =='
+clear_stubs
+mkstub systemctl 'echo active'
+mkstub firewall-cmd 'echo "firewall-cmd $*" >>"$WS_CALL_LOG"'
+export WS_CALL_LOG=$CALLS
+export FIREWALL_HTTP_OPEN=0 FIREWALL_HTTPS_OPEN=0
+# 查询按文件开关返回，便于模拟缺口
+cat >"$BIN/firewall-cmd" <<'STUB'
+#!/bin/sh
+echo "firewall-cmd $*" >>"$WS_CALL_LOG"
+case "$*" in
+    *--query-service=http*)  [ "${FIREWALL_HTTP_OPEN:-0}" = 1 ] ;;
+    *--query-service=https*) [ "${FIREWALL_HTTPS_OPEN:-0}" = 1 ] ;;
+    *) exit 0 ;;
+esac
+STUB
+chmod +x "$BIN/firewall-cmd"
+eq '识别 firewalld' "$(syssec_firewall_backend)" 'firewalld'
+syssec_firewall_web_allowed; eq '缺口返回 1' "$?" '1'
+: >"$CALLS"
+syssec_firewall_open_web >/dev/null 2>&1
+has '放行 http' '--permanent --add-service=http' "$(cat "$CALLS")"
+has '放行 https' '--permanent --add-service=https' "$(cat "$CALLS")"
+has 'reload 生效' '--reload' "$(cat "$CALLS")"
+FIREWALL_HTTP_OPEN=1 FIREWALL_HTTPS_OPEN=1
+syssec_firewall_web_allowed; eq '已放行返回 0' "$?" '0'
+: >"$CALLS"
+syssec_firewall_open_web >/dev/null 2>&1
+hasnt '重复执行不再 add' '--add-service' "$(cat "$CALLS")"
+FIREWALL_HTTP_OPEN=0 FIREWALL_HTTPS_OPEN=0
+FIREWALL_AUTO_OPEN=no
+: >"$CALLS"
+syssec_firewall_open_web >/dev/null 2>&1
+eq '关闭自动放行后不写' "$(wc -l <"$CALLS" | tr -d ' ')" '0'
+FIREWALL_AUTO_OPEN=yes
+
+echo '== 3) ufw：识别与放行 =='
+clear_stubs
+cat >"$BIN/ufw" <<'STUB'
+#!/bin/sh
+echo "ufw $*" >>"$WS_CALL_LOG"
+if [ "$1" = status ]; then
+    echo 'Status: active'
+    [ "${UFW_WEB_OPEN:-0}" = 1 ] && printf '80/tcp ALLOW Anywhere\n443/tcp ALLOW Anywhere\n'
+fi
+exit 0
+STUB
+chmod +x "$BIN/ufw"
+eq '识别 ufw' "$(syssec_firewall_backend)" 'ufw'
+export UFW_WEB_OPEN=0
+syssec_firewall_web_allowed; eq 'ufw 缺口返回 1' "$?" '1'
+: >"$CALLS"
+syssec_firewall_open_web >/dev/null 2>&1
+has 'ufw 放行 80' 'allow 80/tcp' "$(cat "$CALLS")"
+has 'ufw 放行 443' 'allow 443/tcp' "$(cat "$CALLS")"
+export UFW_WEB_OPEN=1
+syssec_firewall_web_allowed; eq 'ufw 已放行返回 0' "$?" '0'
+
+echo '== 4) SELinux Enforcing：布尔值 + 站点标签 =='
+clear_stubs
+mkstub getenforce 'echo Enforcing'
+mkstub getsebool 'echo "httpd_can_network_connect_db --> ${SEBOOL_STATE:-off}"'
+mkstub setsebool 'echo "setsebool $*" >>"$WS_CALL_LOG"'
+mkstub semanage 'echo "semanage $*" >>"$WS_CALL_LOG"'
+mkstub restorecon 'echo "restorecon $*" >>"$WS_CALL_LOG"'
+export WS_CALL_LOG=$CALLS
+export SEBOOL_STATE=off
+eq '识别 Enforcing' "$(syssec_selinux_state)" 'Enforcing'
+syssec_selinux_enforcing && ok 'enforcing 判定为真' || bad 'enforcing 判定失败'
+eq '读取布尔值' "$(syssec_selinux_db_boolean)" 'off'
+: >"$CALLS"
+syssec_selinux_apply >/dev/null 2>&1
+has '开启 DB 连接布尔值' 'setsebool -P httpd_can_network_connect_db on' "$(cat "$CALLS")"
+: >"$CALLS"
+syssec_selinux_label_root /var/www/example.com >/dev/null 2>&1
+has '登记站点目录上下文' 'httpd_sys_content_t /var/www/example.com(/.*)?' "$(cat "$CALLS")"
+has 'restorecon 立即生效' 'restorecon -R /var/www/example.com' "$(cat "$CALLS")"
+export SEBOOL_STATE=on
+: >"$CALLS"
+syssec_selinux_apply >/dev/null 2>&1
+hasnt '已开启时不重复 setsebool' 'setsebool' "$(cat "$CALLS")"
+
+echo '== 5) Permissive / Disabled 不写入 =='
+clear_stubs
+mkstub getenforce 'echo Permissive'
+mkstub setsebool 'echo "setsebool $*" >>"$WS_CALL_LOG"'
+mkstub semanage 'echo "semanage $*" >>"$WS_CALL_LOG"'
+mkstub restorecon 'echo "restorecon $*" >>"$WS_CALL_LOG"'
+export WS_CALL_LOG=$CALLS
+: >"$CALLS"
+syssec_selinux_apply >/dev/null 2>&1
+syssec_selinux_label_root /var/www/example.com >/dev/null 2>&1
+eq 'Permissive 不做写入' "$(wc -l <"$CALLS" | tr -d ' ')" '0'
+clear_stubs
+mkstub getenforce 'echo Disabled'
+: >"$CALLS"
+syssec_selinux_apply >/dev/null 2>&1
+eq 'Disabled 不做写入' "$(wc -l <"$CALLS" | tr -d ' ')" '0'
+
+PATH=$SAVED_PATH
+printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
+(( FAIL == 0 )) || exit 1

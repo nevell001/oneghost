@@ -93,6 +93,27 @@ out=$(upgrade_plan 2>&1)
 ((${#UP_ACTIONS[@]} == 0)) && ok '无可用更新时动作数为 0' || bad "无更新仍产生动作：${UP_ACTIONS[*]-}"
 has "$out" '无需升级' '明确提示无需升级'
 
+echo '== 3b) remi 只有 php 命令时也能读出当前补丁版本（主版本必须匹配） =='
+FAKE_BIN=$TMP/bin; mkdir -p "$FAKE_BIN"
+cat >"$FAKE_BIN/php" <<'EOS'
+#!/usr/bin/env bash
+if [[ ${1:-} == -v ]]; then
+    printf 'PHP %s (cli) (built: test)\n' "${FAKE_PHP_VER:-8.4.20}"
+fi
+EOS
+chmod +x "$FAKE_BIN/php"
+PATH=$FAKE_BIN:$PATH
+export PATH
+UP_ACTIONS=(); UP_ROWS=()
+out=$(FAKE_PHP_VER=8.4.20 upgrade_plan php 2>&1)
+has "$out" '8.4.20' '分支 8.4 + php 8.4.20 → 回退读出真实补丁'
+UP_ACTIONS=(); UP_ROWS=()
+out=$(FAKE_PHP_VER=8.5.1 upgrade_plan php 2>&1)
+case $out in
+    *8.5.1*) bad 'php 主版本不匹配时仍被当成 8.4 的当前版本' ;;
+    *) ok 'php 主版本不匹配时不张冠李戴' ;;
+esac
+
 echo '== 4) 分发执行：函数 / 包 / 服务重启参数正确 =='
 # 恢复上游桩，构造 7 项动作后只调 upgrade_apply（不真实安装）
 version_check_latest() {

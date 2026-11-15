@@ -87,8 +87,19 @@ nginx_show_autoconf_err() {
     done < <(tail -n 40 "$f")
 }
 
+# 按版本取源码包哈希：优先 NGINX_SHA256_<ver>，其次 NGINX_SHA256 兜底。
+nginx_sha256_for() {
+    local ver=${1:-} var val=''
+    [[ -n $ver ]] || return 1
+    var="NGINX_SHA256_${ver//./_}"
+    [[ -n ${!var:-} ]] && val=${!var}
+    [[ -n $val ]] || val=${NGINX_SHA256:-}
+    [[ -n $val ]] || return 1
+    printf '%s' "$val"
+}
+
 nginx_compile() {
-    local ver=$1 tarball src jobs etc
+    local ver=$1 tarball src jobs etc sha
     tarball="$SRC_CACHE_DIR/nginx-${ver}.tar.gz"
     src="$SRC_CACHE_DIR/nginx-${ver}"
 
@@ -105,14 +116,15 @@ nginx_compile() {
         rm -f "$tarball"
         die "源码包损坏，已删除缓存以便下次重新下载：$tarball"
     fi
-    if [[ -n ${NGINX_SHA256:-} ]]; then
-        printf '%s  %s\n' "$NGINX_SHA256" "$tarball" | sha256sum -c - >>"$WS_LOG" 2>&1 \
-            || die "Nginx 源码包 SHA256 校验不通过，请核对 NGINX_SHA256"
-        log_info 'Nginx 源码包 SHA256 校验通过'
+    sha=$(nginx_sha256_for "$ver" 2>/dev/null || printf '')
+    if [[ -n $sha ]]; then
+        printf '%s  %s\n' "$sha" "$tarball" | sha256sum -c - >>"$WS_LOG" 2>&1 \
+            || die "Nginx ${ver} 源码包 SHA256 校验不通过（期望 ${sha:0:12}…）：请核对 NGINX_SHA256_${ver//./_}"
+        log_info "Nginx ${ver} 源码包 SHA256 校验通过"
     elif is_true "${NGINX_DOWNLOAD_CHECKSUM_REQUIRED:-no}"; then
-        die 'NGINX_DOWNLOAD_CHECKSUM_REQUIRED=yes 但 NGINX_SHA256 为空：拒绝编译来源不可验证的源码包'
+        die "缺少 Nginx ${ver} 的官方 SHA256：请在 config/versions.conf 填 NGINX_SHA256_${ver//./_} 后重跑（拒绝编译来源不可验证的源码包）"
     else
-        log_warn "未配置 NGINX_SHA256：$tarball 仅做 tar 完整性校验。生产建议在 config/versions.conf 填入官方 sha256"
+        log_warn "未配置 Nginx ${ver} 的 SHA256：$tarball 仅做 tar 完整性校验。生产建议在 config/versions.conf 填入官方 sha256"
     fi
 
     rm -rf "$src"

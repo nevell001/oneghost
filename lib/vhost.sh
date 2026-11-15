@@ -197,6 +197,7 @@ vhost_add() {
         return 0
     fi
     [[ -x $NGINX_BIN ]] || die 'Nginx 尚未安装，请先执行 install --with nginx'
+    declare -F syssec_firewall_open_web >/dev/null 2>&1 && syssec_firewall_open_web || true
     local etc conf frag php_include="# 静态站点：未启用 PHP"
     local index_line try_line
     etc=$(dirname "$NGINX_CONF")
@@ -208,6 +209,7 @@ vhost_add() {
     fi
 
     vhost_ensure_root "$domain" "$root"
+    declare -F syssec_selinux_label_root >/dev/null 2>&1 && syssec_selinux_label_root "$root" || true
     # 所有站点（含纯静态）都生成自定义伪静态说明文件；已存在则原样保留。
     vhost_rewrite_custom_setup "$fd"
 
@@ -267,7 +269,9 @@ vhost_list() {
     for f in "$NGINX_VHOST_DIR"/*.conf; do
         [[ -f $f ]] || continue
         name=$(grep -m1 -E '^\s*server_name\s+' "$f" 2>/dev/null | sed -E 's/.*server_name\s+([^;]+);.*/\1/')
-        printf '  %-28s %s\n' "$(basename "$f")" "${name:-?}"
+        # 发行版 / remi 会在 conf.d 放 php-fpm.conf 之类无 server_name 的片段，不是站点
+        [[ -n $name ]] || continue
+        printf '  %-28s %s\n' "$(basename "$f")" "$name"
         found=1
     done
     (( found == 1 )) || return 1

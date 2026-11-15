@@ -479,6 +479,7 @@ https_enable() {
     fi
 
     https_precheck "$domain" "$mode" "$dns_plugin"
+    declare -F syssec_firewall_open_web >/dev/null 2>&1 && syssec_firewall_open_web || true
     https_install_acme "$email"
     [[ -n $email ]] && run_nofail acme --register-account -m "$email" || true
 

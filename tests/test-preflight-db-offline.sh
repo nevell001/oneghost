@@ -270,5 +270,21 @@ out=$(report) || true
 has "$out" '[FAIL]' '仓库版 nginx 仍按硬性冲突处理'
 has "$out" '已有软件' '冲突项点名已有软件'
 
+echo '== 7) 源码版 Nginx 识别：--sbin-path 落在 /usr/sbin 时不许误报未安装 =='
+NGINX_BIN=$FAKE_BIN/nginx
+NGINX_PREFIX=$TMP/prefix
+NGINX_CONF=$TMP/nginx.conf
+printf '#!/bin/sh\nexit 0\n' >"$NGINX_BIN"
+chmod +x "$NGINX_BIN"
+_ws_nginx_source_installed && bad '没有托管配置时不该判为源码版' || ok '无托管配置时不算源码版'
+printf '# %s\n' "$MANAGED_MARKER" >"$NGINX_CONF"
+_ws_nginx_source_installed && ok '二进制 + 托管标记即识别为源码版' \
+    || bad 'NGINX_BIN 存在且有托管标记时应识别为源码版'
+stub_env
+WS_ENV_NGINX_SRC=yes WS_ENV_NGINX_VER=1.30.6
+out=$(report) || true
+has "$out" '本脚本源码版 1.30.6' '报告把源码版 Nginx 写清楚'
+hasnt "$out" '[FAIL]' '源码版存在时不误判为「已有软件」冲突'
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

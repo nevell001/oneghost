@@ -133,6 +133,10 @@ _up_collect_plan() {
         while IFS= read -r b; do
             [[ -n $b ]] || continue
             cur=$(command -v "php${b}" >/dev/null 2>&1 && "php${b}" -v 2>/dev/null | head -n1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)
+            if [[ -z $cur ]] && command -v php >/dev/null 2>&1; then
+                local v; v=$(php -v 2>/dev/null | head -n1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1) || v=''
+                [[ ${v%.*} == "$b" ]] && cur=$v
+            fi
             pkgs=$(state_get "php-${b}-pkgs" 2>/dev/null || printf '')
             [[ -n $pkgs ]] || pkgs="php${b}-cli php${b}-fpm php${b}-common"
             tgt=$(_up_pkg_candidate "php${b}-cli" 2>/dev/null || printf '')
@@ -290,7 +294,7 @@ upgrade_apply() {
 }
 
 do_upgrade() {
-    local want=${OPT[components]:-} rc=0
+    local want=${OPT[components]:-} rc=0 step need_db_backup=0
     upgrade_plan "$want"
     ((${#UP_ACTIONS[@]} == 0)) && { log_info '无需升级'; return 0; }
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
@@ -303,6 +307,17 @@ do_upgrade() {
     if (( ! ASSUME_YES )); then
         confirm '确认执行以上补丁升级？（数据库 / Redis 包升级可能短暂重启服务）' || {
             log_info '已取消，未做任何变更'; ws_cancel; }
+    fi
+    for step in "${UP_ACTIONS[@]}"; do
+        [[ ${step%%|*} == db ]] && need_db_backup=1
+    done
+    if (( need_db_backup )); then
+        if is_true "${DB_BACKUP_BEFORE_UPGRADE:-yes}"; then
+            db_backup_dump "${WS_BACKUP_DIR:+$WS_BACKUP_DIR/db-pre-upgrade}" '升级前数据库备份' \
+                || { log_error "升级前数据库备份失败，已中止升级；数据库未被改动。手工备份：mariadb-dump -uroot -p --all-databases | gzip > /root/db.sql.gz"; return 1; }
+        else
+            log_warn 'DB_BACKUP_BEFORE_UPGRADE=no：跳过升级前数据库备份'
+        fi
     fi
     upgrade_apply || rc=$?
     if (( rc == 0 )); then

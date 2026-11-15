@@ -163,13 +163,13 @@ unset DB_PW_ALLOW_WEAK
 # 否则“密码已设置”仍是假成功（线上 Mac / Rocky 都踩过）
 eq 'MariaDB 多认证 SQL 保留 unix_socket' \
     "$(db_root_password_sql 'Passw0rd!' mariadb)" \
-    "ALTER USER 'root'@'localhost' IDENTIFIED VIA unix_socket OR mysql_native_password USING PASSWORD('Passw0rd!');"
+    $'ALTER USER \'root\'@\'localhost\' IDENTIFIED VIA unix_socket OR mysql_native_password USING PASSWORD(\'Passw0rd!\');\nCREATE USER IF NOT EXISTS \'root\'@\'127.0.0.1\' IDENTIFIED BY \'Passw0rd!\';\nALTER USER \'root\'@\'127.0.0.1\' IDENTIFIED BY \'Passw0rd!\';\nGRANT ALL PRIVILEGES ON *.* TO \'root\'@\'127.0.0.1\' WITH GRANT OPTION;'
 eq 'MariaDB 多认证 SQL 转义密码' \
     "$(db_root_password_sql "a'b" mariadb)" \
-    "ALTER USER 'root'@'localhost' IDENTIFIED VIA unix_socket OR mysql_native_password USING PASSWORD('a''b');"
+    $'ALTER USER \'root\'@\'localhost\' IDENTIFIED VIA unix_socket OR mysql_native_password USING PASSWORD(\'a\'\'b\');\nCREATE USER IF NOT EXISTS \'root\'@\'127.0.0.1\' IDENTIFIED BY \'a\'\'b\';\nALTER USER \'root\'@\'127.0.0.1\' IDENTIFIED BY \'a\'\'b\';\nGRANT ALL PRIVILEGES ON *.* TO \'root\'@\'127.0.0.1\' WITH GRANT OPTION;'
 eq 'MySQL 仍用标准 IDENTIFIED BY' \
     "$(db_root_password_sql 'Passw0rd!' mysql)" \
-    "ALTER USER 'root'@'localhost' IDENTIFIED BY 'Passw0rd!';"
+    $'ALTER USER \'root\'@\'localhost\' IDENTIFIED BY \'Passw0rd!\';\nCREATE USER IF NOT EXISTS \'root\'@\'127.0.0.1\' IDENTIFIED BY \'Passw0rd!\';\nALTER USER \'root\'@\'127.0.0.1\' IDENTIFIED BY \'Passw0rd!\';\nGRANT ALL PRIVILEGES ON *.* TO \'root\'@\'127.0.0.1\' WITH GRANT OPTION;'
 
 echo '== 4) 策略选择：auto / manual / config 三种落法 =='
 declare -A OPT=()

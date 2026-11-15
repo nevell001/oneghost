@@ -330,6 +330,15 @@ _ws_probe_db_state() {
     return 0
 }
 
+# 源码安装按 configure --sbin-path 落到 NGINX_BIN（通常是 /usr/sbin/nginx），
+# 不一定在 $NGINX_PREFIX/sbin；再用主配置的托管标记确认，避免误报「未安装」。
+_ws_nginx_source_installed() {
+    [[ -x ${NGINX_BIN:-/usr/sbin/nginx} ]] || return 1
+    [[ -x ${NGINX_PREFIX:-/usr/local/nginx}/sbin/nginx ]] && return 0
+    [[ -n ${MANAGED_MARKER:-} ]] \
+        && grep -qF "$MANAGED_MARKER" "${NGINX_CONF:-/nonexistent}" 2>/dev/null
+}
+
 _ws_nginx_version() {
     local out='' b=${NGINX_BIN:-}
     if [[ -n $b && -x $b ]]; then
@@ -343,11 +352,16 @@ _ws_nginx_version() {
 }
 
 _ws_php_fpm_versions() {
-    local d
+    local d v
     for d in "${WS_PHP_ETC:-/etc/php}"/*/fpm; do
         [[ -d $d ]] || continue
         printf '%s\n' "$(basename "$(dirname "$d")")"
     done
+    # RHEL 系（remi）只有一个 php-fpm，版本跟当前 php 二进制一致
+    if [[ -f ${WS_PHP_FPM_CONF:-/etc/php-fpm.conf} ]]; then
+        v=$(php -v 2>/dev/null | head -n1 | grep -oE '[0-9]+\.[0-9]+' | head -n1) || v=''
+        printf '%s\n' "${v:-php-fpm}"
+    fi
 }
 
 _ws_state_cn() {
@@ -450,7 +464,7 @@ ws_probe_env() {
     WS_ENV_OS_TESTED=no
     case "${WS_ENV_OS_ID,,}:${WS_ENV_OS_VER}" in
         debian:11|debian:12|debian:13|ubuntu:22.04|ubuntu:24.04|ubuntu:26.04| \
-        rhel:8*|rhel:9*|rocky:8*|rocky:9*|almalinux:8*|almalinux:9*| \
+        rhel:8*|rhel:9*|rocky:8*|rocky:9*|rocky:10*|almalinux:8*|almalinux:9*| \
         centos:8*|centos:9*|ol:8*|ol:9*|fedora:*) WS_ENV_OS_TESTED=yes ;;
     esac
 
@@ -519,7 +533,7 @@ ws_probe_env() {
     WS_ENV_NGINX_PKG=no
     _ws_pkg_installed nginx && WS_ENV_NGINX_PKG=yes
     WS_ENV_NGINX_SRC=no
-    [[ -x ${NGINX_PREFIX:-/usr/local/nginx}/sbin/nginx ]] && WS_ENV_NGINX_SRC=yes
+    _ws_nginx_source_installed && WS_ENV_NGINX_SRC=yes
     WS_ENV_NGINX_VER=$(_ws_nginx_version 2>/dev/null) || WS_ENV_NGINX_VER=''
 
     WS_ENV_PHP_FPM=''
@@ -563,6 +577,7 @@ ws_probe_env() {
 # ---------------------------------------------------------------------------
 preflight_check() {
     local mode=${1:-normal} i nf nw ans osline identity repos=0 dbdesc db_label
+    local fwbe selinux selbool fw
     PF_FAIL_ITEM=();  PF_FAIL_REASON=();  PF_FAIL_FIX=()
     PF_WARN_ITEM=();  PF_WARN_REASON=();  PF_WARN_FIX=()
 
@@ -680,6 +695,43 @@ preflight_check() {
         pf_ok '端口 80/443' '空闲（或无法探测，安装时仍会复查）'
     fi
 
+    # 8b) 防火墙 / SELinux：RHEL 系默认只放行 SSH、强制 SELinux，
+    #     必须在装完之前就让用户知道 80/443 和 PHP→DB 是否会被拦。
+    if declare -F syssec_firewall_backend >/dev/null 2>&1; then
+        fwbe=$(syssec_firewall_backend)
+        if [[ $fwbe == none ]]; then
+            pf_ok '防火墙' "$(syssec_firewall_status_text)"
+        elif syssec_firewall_web_allowed; then
+            pf_ok '防火墙' "$(syssec_firewall_status_text)"
+        else
+            case $fwbe in
+                firewalld) fw='firewall-cmd --permanent --add-service=http --add-service=https && firewall-cmd --reload' ;;
+                ufw)       fw='ufw allow 80/tcp && ufw allow 443/tcp' ;;
+                *)         fw='手工放行 80/443' ;;
+            esac
+            pf_warn '防火墙' "$(syssec_firewall_status_text)" \
+                "安装/建站时会自动放行（FIREWALL_AUTO_OPEN=yes）；也可手工执行：$fw"
+        fi
+        selinux=$(syssec_selinux_state)
+        case $selinux in
+            Enforcing)
+                selbool=$(syssec_selinux_db_boolean 2>/dev/null || printf 'unknown')
+                if [[ $WS_ENV_DB_SERVER == yes && $selbool == off ]]; then
+                    pf_warn 'SELinux' 'Enforcing，且 httpd_can_network_connect_db=off' \
+                        'PHP-FPM 可能无法连接本机数据库；安装时会自动执行 setsebool -P httpd_can_network_connect_db on'
+                elif [[ $selbool == unknown ]]; then
+                    pf_warn 'SELinux' 'Enforcing，但无法读取布尔值（缺 getsebool）' \
+                        '安装时需要 policycoreutils 才能自动适配；也可手工确认站点目录标签与 PHP→DB 连接'
+                else
+                    pf_ok 'SELinux' "Enforcing（httpd_can_network_connect_db=${selbool}）"
+                fi ;;
+            Permissive)
+                pf_warn 'SELinux' 'Permissive（未强制）' \
+                    '生产建议设为 Enforcing 并复测；脚本会按 Enforcing 逻辑设置布尔值与站点标签。' ;;
+            *) pf_ok 'SELinux' "$selinux（未启用）" ;;
+        esac
+    fi
+
     # 9) 必需命令 / 可自动补齐的编译依赖
     if [[ -n $WS_ENV_CORE_MISSING ]]; then
         pf_fail '核心命令' "缺少：$WS_ENV_CORE_MISSING" \
@@ -701,7 +753,7 @@ preflight_check() {
         pf_fail '已有软件' '检测到发行版仓库安装的 nginx 包，且未发现本脚本编译的 Nginx' \
             '源码版会与仓库版争抢 /etc/nginx 与 80 端口：请先卸载仓库版，或本次只装 php / 数据库；脚本不会自动删除已有软件。'
     elif [[ $WS_ENV_NGINX_SRC == yes ]]; then
-        pf_ok 'Nginx 现状' "本脚本源码版${WS_ENV_NGINX_VER:+ ${WS_ENV_NGINX_VER}}（${NGINX_PREFIX:-/usr/local/nginx}/sbin/nginx）"
+        pf_ok 'Nginx 现状' "本脚本源码版${WS_ENV_NGINX_VER:+ ${WS_ENV_NGINX_VER}}（${NGINX_BIN:-/usr/sbin/nginx}）"
     elif [[ $WS_ENV_NGINX_PKG == yes ]]; then
         pf_ok 'Nginx 现状' "发行版仓库版${WS_ENV_NGINX_VER:+ ${WS_ENV_NGINX_VER}}（${NGINX_BIN:-/usr/sbin/nginx}）"
     else
