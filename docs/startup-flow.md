@@ -11,10 +11,12 @@
 ```
 [入口] 参数解析 → --help / --list-versions（无需 root，直接退出）
    │
-   ├─ 主菜单  1 安装/修改组件 / 2 卸载全部组件 / 3 升级已安装组件 / 4 更新 webstack 方案 / 0 退出
+   ├─ 主菜单  1 安装/修改组件 / 2 卸载全部组件 / 3 升级已安装组件 / 4 数据库跨大版本升级 / 5 更新 webstack 方案 / 0 退出
    │           ├─ 2 卸载：跳过安装向导体检，直接进入卸载清单确认（数据默认保留）
-   │           ├─ 4 更新方案：先只读检查，确认后 self-update + refresh（不装组件）
-   │           ├─ 1 安装 / 3 升级：继续下面的阶段 0
+   │           ├─ 3 升级：只做同分支补丁，进入阶段 0 体检后打印计划
+   │           ├─ 4 数据库升级：选择目标版本 → 登录 / 版本预检 → 全库备份 → 停服升包（交互输入 yes）
+   │           ├─ 5 更新方案：先只读检查，确认后 self-update + refresh（不装组件）
+   │           ├─ 1 安装：继续下面的阶段 0
    │           └─ 动作完成后 exec 重新启动自己，回到主菜单（0 / q 退出；非交互 / -y 不循环）
    │
    ├─ 阶段 0  自动采集基础信息 → 权限判定 → 前置条件核对  ← 只读、无交互输入（除确认/取消）
@@ -676,6 +678,39 @@ www 记录不存在就只签主域名（CA 对每个 `-d` 单独做 HTTP-01，�
 
 ---
 
+## 数据库跨大版本升级流程（`db-upgrade`）
+
+`upgrade` 只做同分支补丁；跨版本线（MySQL 8.4→9.7、MariaDB 12.3→13.x）必须显式走 `db-upgrade`，因为它会停库、替换软件包并升级数据字典，和补丁升级的风险等级不同。
+
+```
+db-upgrade --db-version <目标>
+  → 预检（只读）
+       ├─ 服务端存在 / 类型可识别（--db 传入时校验一致）
+       ├─ 当前版本 → 目标版本必须更高且在版本清单内
+       ├─ MariaDB 默认只允许下一个大版本（跳版需 --force）
+       ├─ 实例由本脚本托管（没有状态记录时需 --force，避免接管手装库）
+       └─ 用现有凭据或 socket 真登录一次（凭据失效立即中止）
+  → DRY_RUN 到此为止；交互模式打印计划并要求输入 yes（-y 不够）
+  → 配置备份
+  → 全库逻辑备份到 <时间戳>/db-pre-upgrade/ + gzip -t 校验（失败即中止，未停服）
+  → 停库
+  → 强制切到目标分支的脚本托管仓库（DB_REPO_FORCE_VERSION=1，仅本次生效）
+  → RHEL 系 MariaDB：先移除旧服务端包（数据目录与配置保留；RPM 的 %prein 拒绝跨大版本原地升级）
+  → 安装目标服务端包 → 校验二进制分支
+  → 启动 + 等待就绪 + 登录回读
+  → MariaDB 执行 mariadb-upgrade 更新系统表
+  → 状态迁移：删旧分支标记，写 db-<类型>-<目标> / -pkg / -unit
+```
+
+边界与失败处理：
+
+- 目标版本不能低于当前版本，MySQL ↔ MariaDB 切换不支持；MariaDB 官方建议逐个大版本升级，默认强制该规则，`--force` 只是跳过检查，不改变风险。
+- 数据字典升级不可逆：**不会自动降级**。升级失败时服务保持停止，终端给出备份路径和恢复命令；恢复是「用备份导入新实例」，不是把旧二进制装回去。
+- `--dry-run` 零写入，也不会调用 dump；备份失败发生在停服之前，数据库保持原状。
+- 备份是强制项，不受 `DB_BACKUP_BEFORE_UPGRADE` 影响；需要数据库正在运行且本机有 `mariadb-dump` / `mysqldump`。
+
+---
+
 ## 方案自更新流程（`self-update` / `refresh`）
 
 `upgrade` 升级组件，`self-update` 升级脚本自身（代码、模板、文档），两者分开执行、互不替代。
@@ -813,7 +848,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 证书失败路径（`tests/test-https-fail-offline.sh`，23 项断言）：签发成功经 `HTTPS_PRIMARY` 返回、www 解析不到时剔除 www、签发/部署失败退出码为 1（`die` 不再被 `$( )` 吞掉）、主域名为空提前拦截、证书为空或文件不存在时拒绝渲染且不落盘、源码层不含 `$(https_issue ...)`、全链路上 CA 失败时原 HTTP vhost 字节级不变且不生成任何 443 配置、进度条超预算不撑大总数。
 - 卸载入口层（`tests/test-uninstall-cli-offline.sh`，31 项断言）：未探测系统时 `pkg_installed` / `pkg_available` / `pkg_candidates` / `_ws_dep_spec` 全部自愈且不出现 `unbound variable`；`ensure_os` 正确认出 apt（debian）/ dnf（rhel）并在已探测时保持幂等；`--all` 等价于 `--with all`、`--purge-all` 打开全部范围与删除开关；直接跑 `--with all --purge-sites --purge-data` 的规划阶段与 `do_uninstall` dry-run 全流程不崩、计划含文件 / 单元 / `wipedir` 条目、dry-run 不删文件不产备份包；静态护栏确保入口分发前调用 `ensure_os` 且全仓没有裸 `$PKG_MGR`。
 - 完整安装（编译 Nginx / 装包 / 签发证书）仍需在目标 Linux 主机复验。
-- 菜单流程（`tests/test-menu-flow-offline.sh`，48 项断言）：空清单默认动作 = `f`、已有选择默认 = `d`；`f` 恢复 `DEFAULT_COMPONENTS` 且不碰站点 / 证书、数据库类型变化时清掉旧版本；`u` 快照恢复组件 / 自动标注 / 选项键值，不误删无关项且只能撤一步；快速部署三种输入（不留域名 / 建站不开 HTTPS / 开 HTTPS 并填邮箱 + 国内镜像）；`configure_site` 根目录采用派生默认值时不写入 `OPT[web_root]`；PHP / 数据库版本补丁号截断、Nginx 保留完整版本；主菜单三条路由（安装 / 卸载全部 / 升级）及「主菜单先于阶段 0 体检」的顺序护栏。
+- 菜单流程（`tests/test-menu-flow-offline.sh`，50 项断言）：空清单默认动作 = `f`、已有选择默认 = `d`；`f` 恢复 `DEFAULT_COMPONENTS` 且不碰站点 / 证书、数据库类型变化时清掉旧版本；`u` 快照恢复组件 / 自动标注 / 选项键值，不误删无关项且只能撤一步；快速部署三种输入（不留域名 / 建站不开 HTTPS / 开 HTTPS 并填邮箱 + 国内镜像）；`configure_site` 根目录采用派生默认值时不写入 `OPT[web_root]`；PHP / 数据库版本补丁号截断、Nginx 保留完整版本；主菜单四条路由（安装 / 卸载全部 / 补丁升级 / 数据库跨大版本）及「主菜单先于阶段 0 体检」的顺序护栏。
 - 站点伪静态（`tests/test-rewrite-offline.sh`，73 项断言）：`wp` / `tp` / `关闭` 等别名归一化、未知档位报错、`REWRITE_DEFAULT` / `REWRITE_CHOICES` 可覆盖；三套模板内容与托管标记；片段写入 `${NGINX_SNIPPET_DIR}/rewrite-<fd>.conf`、`none` 不写预设文件；所有站点生成 `rewrite-<fd>-custom.conf` 说明文件（只含注释、重跑保留用户规则）；vhost 模板在 server 级引用该文件，且位于 managed PHP location 之后；HTTPS 重建只引用已有片段（不写盘）、按状态保留 ThinkPHP、`none` 站点仍 `=404`、片段被手工删除时退回通用回退；老站点沿用已有 include 或退回通用回退，且不会把 `-custom.conf` 误当成预设；静态站点固定 `=404`；`vhost_add` dry-run 预告档位且不建目录；CLI / 向导 / 卸载 / 状态记录接线齐全；生成文件首行带 ASCII 编码提示，非 UTF-8 locale 安装时给出 `LANG=C.UTF-8 vim` 告警；自定义模板禁止 `location /` 与 `location ~ \.php$`。
 - 预演边界（`tests/test-dry-run-offline.sh`，23 项断言）：`safe_install` 不建目录、`nginx_install` 不报「源码包损坏」也不建安装前缀、`php_install` 不配置仓库、`vhost_add` 不要求 Nginx 二进制也不建站点目录、`mirror_setup_os_repos` 不改写系统源；`--mirror-check` 在 Debian 不列 remi / yum 候选、在 RHEL 不列 sury / apt 候选，没有镜像候选的类型不显示。
 - 编译失败反馈与链接探测（`tests/test-nginx-configure-fail-offline.sh`，23 项断言）：configure 失败回显真实报错、`objs/autoconf.err`（含 `ld: cannot find -lpcre2-8`）、常见原因与「真实输出」标题，不再只说「详见日志」；完整输出仍进日志；make 失败同样回显；`make` 与 `make install` 分开执行，编译成功但安装失败时精确报「Nginx 安装失败」并回显 `make install` 的真实报错；链接探测在库链接失败时判为不可用并保留编译器报错，无编译器时返回「退回看头文件」。
@@ -831,7 +866,8 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - config 子命令（`tests/test-config-cmd-offline.sh`，129 项断言）：show 文本 / JSON / shell / 来源（default / file / cli）、check 对语法 / 非法行 / 枚举 / 路径 / 权限的判定、init 权限与防覆盖、get / path、全程不写仓库。
 - 审计卫生（`tests/test-audit-hygiene-offline.sh`，24 项规则）：解释器守卫、禁止 `curl | sh`、密码不得拼进命令行 / `log_*`、`rm -rf` 危险展开、禁止 `set -e` 与 bash 4.3+ 特性、usage 覆盖全部动作、README 与目录结构一致、配置只含赋值、测试有效性底线；另有 `tools/selfcheck.sh` 一条命令跑 `bash -n` + 全部离线测试。
 - Redis 组件（`tests/test-redis-offline.sh`，58 项断言）：注册与主菜单同级、版本/配置解析、dry-run 不写状态、发行版假安装（装包 / 起服务 / 状态）、RHEL 10 Valkey 兼容（候选包 / 二进制 / unit / 配置 / 数据目录 / 报表）、大版本 8/7 解析与源码模式状态、卸载归属（非托管保留 / 托管停服务卸包清状态 / 源码版停独立服务并删托管目录，数据保留）。
-- 升级计划（`tests/test-upgrade-offline.sh`，25 项断言）：同分支补丁识别、只处理托管组件、`--with` 范围、分发参数、dry-run 零动作。
+- 升级计划（`tests/test-upgrade-offline.sh`，27 项断言）：同分支补丁识别、只处理托管组件、`--with` 范围、分发参数、dry-run 零动作。
+- 数据库跨大版本（`tests/test-db-upgrade-offline.sh`，73 项断言）：目标版本白名单与必须更高、类型不符拒绝、MariaDB 逐个大版本与 `--force`、未托管实例与失效凭据拦截、dry-run 零写入、MySQL / MariaDB 执行顺序、备份失败在停服前中止、仓库切换失败恢复原服务、RPM 旧包移除失败恢复原服务、RPM 先移除旧包再装新包、MySQL 不误删 RPM、包版本不符恢复原服务、状态标记迁移、`db_server_pkg` 分发。
 - 版本体检（`tests/test-version-check-offline.sh`，15 项断言）：上游 JSON 解析（最新版 / EOL / LTS）、报告字段、网络不可达优雅降级、只读退出 0。
 - 入口与危险路径护栏（`tests/test-safety-guards-offline.sh`，84 项断言）：`--domain` / `--config` / `--with` 等 19 个需要值的选项漏写参数时 rc=2 快速失败（不再 `shift 2` 死循环）；`--root /etc|/usr|/var/lib|相对路径|..` 在清单前拒绝且 dry-run 零目录写入；`un_valid_domain` 拒绝 `../` 逃逸；`un_rm_file` 过路径护栏；同目录 `*.local.conf` 真正加载。
 - 当前全量：**56 个文件 `bash -n` 通过、30 个离线测试脚本、1675 项断言全部通过**（2026-11-15，Debian 13 / bash 5.2.37 / aarch64，`bash tools/selfcheck.sh` 约 12s；基线与修复明细见文末「2026-11-15 增补」）。
@@ -965,5 +1001,17 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 站点重跑：已开 HTTPS 的托管站点再次执行 `vhost --domain` 时，从证书元数据重建 80→443 配置并保留证书（不重签）；证书文件缺失时拒绝执行，避免 HTTP 配置覆盖 443。
 - 主菜单：交互式运行时动作完成后用 `exec` 重新启动自己回到主菜单（新增 `0` 退出；非交互 / `-y` 保持一次性执行）。用新进程而不是进程内循环，既让自更新合并的新代码立即生效，也避免动作之间共享 OPT / 运行时目录状态；重入前关闭 self-update 的 `flock` fd（9）。
 - 回归：新增 `tests/test-self-update-offline.sh`（40 项：VERSION / local.conf / schema 迁移 / 只读检查 / 分叉与脏工作区拒绝 / dry-run / 配置备份与代码快照 / refresh 边界 / vhost 保留 443）。Debian 13 + bash 5.2.37 全量自检 **56 个文件 / 30 个脚本 / 1675 项断言全部通过**。
-- E2E 范围：Debian 13 一次性容器中构造本地 bare 远端，实测「只读检查 → `self-update -y`（ff-only merge + 配置备份 + 代码快照 + 新代码 refresh + schema 0→1）→ `--rollback`（回到 1.0.0 + refresh）」全链路；另用 PTY 实测主菜单选 `4`（已是最新）后自动回到主菜单、`0` 正常退出（`menu` 动作同样生效）。**未验证**：真实 Gitee 远端与网络失败分支、更新时正在运行 Nginx/PHP 的主机上的配置热重载、真实数据库的 `--backup-db` 备份内容。
+- E2E 范围：Debian 13 一次性容器中构造本地 bare 远端，实测「只读检查 → `self-update -y`（ff-only merge + 配置备份 + 代码快照 + 新代码 refresh + schema 0→1）→ `--rollback`（回到 1.0.0 + refresh）」全链路；另用 PTY 实测主菜单选 `5`（已是最新）后自动回到主菜单、`0` 正常退出（`menu` 动作同样生效）。**未验证**：真实 Gitee 远端与网络失败分支、更新时正在运行 Nginx/PHP 的主机上的配置热重载、真实数据库的 `--backup-db` 备份内容。
 - 环境说明：同一套测试在 Rocky 10.2 容器（`ws-e2e`）中运行 `test-redis` / `test-syssec` / `test-preflight-db` / `test-safety-guards` 会有 4 个与本次改动无关的环境性失败（容器自带 firewalld、MariaDB 客户端 12.3 等）；用 HEAD 原始代码在同一容器复跑同样失败，属既有环境差异，不是本次回归。
+
+### 2026-11-15 增补：数据库跨大版本升级（`db-upgrade`）
+
+- 背景：`install` 对已有数据库一律「跳过安装、沿用本机实例」，`upgrade` 又只做同分支补丁，MySQL 8.4→9.7 / MariaDB 12.3→13.x 这类升级没有安全入口；手工改仓库再 `install` 会绕过备份、凭据校验与状态迁移。
+- 新增动作：`db-upgrade --db-version <目标> [--db TYPE] [--force] [--dry-run]`。预检阶段只读：类型一致、目标在版本清单内且更高、MariaDB 默认只允许下一个大版本、实例必须由本脚本托管（无状态记录需 `--force`）、用现有凭据或 socket 真登录一次。
+- 执行顺序：配置备份 → 全库逻辑备份 + `gzip -t`（失败在停服前中止）→ 停库 → `DB_REPO_FORCE_VERSION=1` 强制切到目标分支的脚本托管仓库（仅本次生效，避免既有源导致跳过切换）→ RHEL 系 MariaDB 先移除旧服务端包（数据目录保留）→ 装包 → 校验二进制分支 → 启动并登录回读 → MariaDB 执行 `mariadb-upgrade` → 迁移状态标记（删旧分支，写新 `db-<类型>-<版本>` / `-pkg` / `-unit`）。
+- 真实环境踩坑：命令行升级不经过安装向导的 `detect_os`，最初只有 `ensure_os` 填了 `PKG_MGR`，切 yum 源时 `OS_ID/OS_MAJOR` 为空、EL 版本判定成 `?`；现计划阶段主动补 `detect_os`。MariaDB 12.3 的 RPM `%prein` 会直接拒绝从 11.x 原地升级（提示需 dump/restore 或先移除旧包），现按官方路径先 `rpm -e --nodeps` 移除旧服务端栈再安装目标包，数据目录不在 RPM 删除范围。
+- 安全边界：交互模式必须输入 `yes`（`-y` 不够，自动化需同时 `--force`）；数据字典升级不可逆，失败不自动降级，只给备份路径与恢复命令；`--dry-run` 零写入且不调用 dump；MariaDB 跳版只跳过检查，不改变风险。
+- 顺带修复：`upgrade.sh` 调用的 `db_server_pkg()` 之前未定义（数据库补丁升级计划会失败），现补在 `lib/db.sh`；安装 / 升级前停库提示改为通用措辞，不再只提 apt。另修复非交互 `install` 首次执行时在状态目录创建前写 `schema_version` 失败的问题（`--dry-run` 同样会失败），现在缺失目录会自动创建，dry-run 仍保持零写入。
+- 主菜单：新增 `4 数据库跨大版本升级`（等价 `db-upgrade`），原 `4 更新 webstack 方案` 顺延为 `5`；Tab 补全与帮助文本同步。
+- 回归：新增 `tests/test-db-upgrade-offline.sh`（73 项）；`test-menu-flow-offline.sh` 增至 50 项（四条路由）、`test-self-update-offline.sh` 增至 44 项（缺目录迁移 / dry-run 零写入）。Debian 13 + bash 5.2.37 全量自检 **57 个文件 / 31 个脚本 / 1754 项断言全部通过**。
+- E2E 实测：一次性 Rocky Linux 10.2 aarch64 systemd 容器中先装 MariaDB 11.8.9，写入测试表后执行 `db-upgrade --db-version 12.3`：自动备份（gzip 校验 + 备份内含测试数据）→ 停服 → 切 12.3 仓库 → 移除 11.8 的 MariaDB 包 → 安装 12.3.3 → `mariadb-upgrade` → 状态迁移为 `db-mariadb-12.3`；升级后测试表数据、root 登录、`systemctl restart mariadb` 后读写均正常。**未验证**：MySQL 8.4→9.7 真实升级、Debian apt 跨大版本原地升级、大数据量与长停机窗口。

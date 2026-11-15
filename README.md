@@ -17,6 +17,7 @@
 - **版本可选**：Nginx 精确到补丁号（源码编译），PHP 与数据库按分支选（官方/第三方仓库），Node/JDK 按 LTS 主版本自动取最新补丁
 - **版本体检 / 补丁策略**：`version-check` 只读对比「配置基线 / 本机已装 / 上游最新 / EOL」；`RUNTIME_PATCH_POLICY=latest` 让重跑 install 时同一 LTS 主版本的 Node/JDK 补丁自动跟上（`keep` 可锁定）
 - **半年/一年后的补丁升级**：`upgrade` 只处理已安装且脚本托管的组件，默认只做**同分支补丁**（Nginx 1.30.x、PHP 8.4.x、DB 同版本线、Node 24.x、JDK 21.x、Maven 3.9.x、Redis 同大版本）；先打印计划，`--dry-run` 零写入，`-y` 直接执行
+- **数据库跨大版本升级**：`db-upgrade --db-version 9.7` 处理 MySQL 8.4→9.7、MariaDB 12.3→13.x 这类跨版本线升级：先做可登录性与目标版本预检 → 备份配置与全库数据（gzip 校验）→ 停服 → 切换脚本托管的官方仓库 → 升级服务端包 → 启动并登录回读，MariaDB 还会自动执行 `mariadb-upgrade`；备份失败立即中止，且不会把旧实例改到一半。数据字典升级不可逆，失败时按日志用备份恢复，不自动降级
 - **方案自更新**：`self-update` 默认只读检查，`-y` / `--apply` 执行（ff-only 合并 + 配置备份 + 代码快照 + 用新代码 refresh），`--rollback` 回退；工作区脏或与远端分叉时拒绝执行；`refresh` 只重建托管系统配置，不装组件、不改站点 vhost；`config/local.conf` 作为本机覆盖层不随更新丢失
 - **缓存与扩展**：opcache / apcu / redis / memcached，以及 11 项常用 PHP 扩展
 - **站点**：独立 PHP-FPM pool、fastcgi 片段、纯静态站点、HTTP→HTTPS 跳转、独立日志
@@ -150,6 +151,12 @@ bash webstack.sh version-check
 sudo bash webstack.sh upgrade --dry-run
 sudo bash webstack.sh upgrade -y --with nginx,php,db,node,jdk,maven,redis
 
+# 数据库跨大版本（如 MySQL 8.4 → 9.7）：先预演，再按提示输入 yes
+sudo bash webstack.sh db-upgrade --db-version 9.7 --dry-run
+sudo bash webstack.sh db-upgrade --db-version 9.7
+# MariaDB 默认逐个大版本（10.11 → 11.4 → 11.8 → 12.3）；确有把握时才 --force 跳版
+sudo bash webstack.sh db-upgrade --db-version 12.3
+
 # 更新 webstack 方案本身（代码 / 模板）：默认只读检查，-y 执行并自动 refresh
 bash webstack.sh self-update
 sudo bash webstack.sh self-update -y
@@ -243,7 +250,8 @@ sudo bash webstack.sh uninstall --purge-all               # 一键清空（现�
 | `1` 安装 / 修改组件（默认） | 进入下面的部署向导：阶段 0 体检 → 快速部署 / 自定义安装 → 阶段 3 清单复核 |
 | `2` 卸载全部组件 | 等价 `uninstall --with all`：移除本脚本托管的组件、站点配置与证书，**数据库数据与站点目录默认保留**；先打印清单，输入 `yes` 才执行 |
 | `3` 升级已安装组件 | 等价 `upgrade`：只升级已安装且由本脚本托管的组件（同分支补丁），先打印计划再确认 |
-| `4` 更新 webstack 方案 | 等价 `self-update --apply`：先只读检查，确认后更新代码并 `refresh`（不装组件、不改站点 vhost） |
+| `4` 数据库跨大版本升级 | 等价 `db-upgrade`：按当前实例提示目标分支，先备份再停服升级；交互输入 `yes` 才执行，MariaDB 默认逐个大版本 |
+| `5` 更新 webstack 方案 | 等价 `self-update --apply`：先只读检查，确认后更新代码并 `refresh`（不装组件、不改站点 vhost） |
 | `0` 退出 | 不执行动作直接退出（`q` 同样退出） |
 
 交互式运行时，动作执行完成后自动回到主菜单继续选择；每个动作在独立进程中执行，自更新合并的新代码会立即生效。非交互 / `-y` 运行仍保持一次性执行。
@@ -344,7 +352,7 @@ lib/
   preflight.sh              阶段 0：基础信息采集 + 体检报告 + 前置条件判定
   wizard.sh                 阶段 1 配置确认、阶段 2 组件清单、取消/撤销/互斥交互
   mirror.sh                 镜像探活、候选回落、下载、系统源替换与恢复
-  nginx.sh php.sh db.sh     三个组件的安装与调优
+  nginx.sh php.sh db.sh     三个组件的安装与调优；db.sh 另含备份与跨大版本升级（db-upgrade）
   vhost.sh                  虚拟主机 + 独立 PHP-FPM pool + 伪静态片段（WordPress / ThinkPHP / Laravel）
   https.sh                  证书签发/部署/SSL vhost/续期定时任务
   syssec.sh                 防火墙放行（firewalld / ufw）与 SELinux 适配
@@ -365,7 +373,8 @@ tests/                      离线测试（不需要 root、不联网），由 t
   test-redis-offline.sh     Redis 组件：注册 / 版本与配置解析 / dry-run / 假安装 / Valkey 兼容 / 大版本源码模式 / 卸载归属（58 项断言）
   test-version-check-offline.sh 版本体检：JSON 解析 / 最新版 / EOL / LTS / 报告降级（15 项断言）
   test-upgrade-offline.sh   升级计划：同分支补丁 / 范围过滤 / remi 只有 php 命令时的版本回退 / 分发参数 / dry-run（27 项断言）
-  test-self-update-offline.sh 方案自更新：VERSION / 本机覆盖层 / schema 迁移 / 只读检查 / 分叉与脏工作区拒绝 / dry-run / 配置备份与代码快照 / refresh 边界 / vhost 重跑保留 443（40 项断言）
+  test-db-upgrade-offline.sh 数据库跨大版本：计划校验 / 类型不符 / MariaDB 逐版与 --force / 未托管与凭据失效拦截 / dry-run 零写入 / 执行顺序与状态迁移 / 备份、仓库、旧包移除失败恢复原服务 / RPM 旧包替换顺序 / 包版本不符恢复（73 项断言）
+  test-self-update-offline.sh 方案自更新：VERSION / 本机覆盖层 / schema 迁移（缺目录自动创建、dry-run 零写入）/ 只读检查 / 分叉与脏工作区拒绝 / dry-run / 配置备份与代码快照 / refresh 边界 / vhost 重跑保留 443（44 项断言）
   test-safety-guards-offline.sh  入口 / 危险路径护栏：缺值死循环 / --root / 卸载逃逸 / 本机覆盖层加载 / status 只读（84 项断言）
   test-rewrite-offline.sh   伪静态：档位归一化 / 片段生成 / 自定义规则文件 / UTF-8 locale 提示 / 自定义 location 护栏 / HTTPS 重建复用与缺失回退 / 老站点兼容 / CLI 与向导接线（73 项断言）
   test-acme-vendor-offline.sh  acme.sh 供应链：vendor 哈希 / 下载优先级 / 哈希不符中止并清缓存 / tag 路径 / --outdated（50 项断言）
@@ -410,12 +419,14 @@ sudo bash webstack.sh uninstall --with runtime --dry-run
 `version-check` 会拉取 endoflife.date 的上游发布 / EOL 数据，和「配置基线 / 本机已装」逐项对比；网络不可达时只显示本机信息，退出 0，不改任何东西。
 `upgrade` 在此基础上只对**已安装且脚本托管**的组件做**同分支补丁升级**：先打印计划；`--dry-run` 零写入；`-y` 执行；`--with` 限定范围。跨 minor / 大版本不会自动做。
 
+数据库的跨大版本（MySQL 8.4→9.7、MariaDB 12.3→13.x）走独立动作 `db-upgrade`，不混在 `upgrade` 里：它先验证当前实例类型与登录凭据，再把全库逻辑备份写到 `<时间戳>/db-pre-upgrade/`（备份失败直接中止），之后才停服、把脚本托管的仓库切到目标分支并升级服务端包；启动后登录回读版本，MariaDB 还会执行 `mariadb-upgrade` 更新系统表。RHEL 系的 MariaDB 包会主动拒绝跨大版本原地升级，脚本按官方路径先移除旧服务端包（数据目录与配置保留）再安装目标包；Debian 系走包管理器原地升级。目标版本必须在 `MYSQL_VERSION_CHOICES` / `MARIADB_VERSION_CHOICES` 内且高于当前版本；MySQL ↔ MariaDB 切换不支持。MariaDB 官方建议逐个大版本升级，脚本默认强制该规则，确需跳版时显式 `--force`。数据字典升级不可逆，失败不会自动降级，按日志用刚生成的备份恢复到新实例即可。
+
 | 组件 | 版本怎么跟 | 补丁升级动作 |
 |---|---|---|
 | Node.js / JDK | 配置里是 **LTS 主版本**（Node 26/24/22，JDK 25/21/17），安装时联网解析最新补丁 | `RUNTIME_PATCH_POLICY=latest`（默认）下重跑 `install --with node` / `--with jdk`：主版本相同但补丁落后会自动装新补丁；设 `keep` 可锁定 |
 | Nginx | 完整版本号（如 1.30.6 / 1.31.8），源码编译 | 上游发新补丁后改 `NGINX_VERSION_DEFAULT` 或 `--nginx-version`，重跑 `install --with nginx`；旧前缀会按新版本目录处理 |
 | Maven | 完整版本号（3.10.0 / 3.9.16…） | 改 `MAVEN_VERSION_DEFAULT` 或 `--maven-version` 重跑；Maven 无 LTS，3.10.0 为 2026-09 新稳定线 |
-| PHP / MariaDB / MySQL | 分支（如 8.4 / 12.3 / 8.4），走发行版仓库 | 分支内补丁随 apt 仓库更新：`apt-get --only-upgrade install <包>` 或系统常规升级后重启服务；`version-check` 会显示本机 / 上游最新 |
+| PHP / MariaDB / MySQL | 分支（如 8.4 / 12.3 / 8.4），走发行版仓库 | 分支内补丁随 apt 仓库更新：`apt-get --only-upgrade install <包>` 或系统常规升级后重启服务；数据库跨分支用 `db-upgrade --db-version <目标>`；`version-check` 会显示本机 / 上游最新 |
 | Redis | `auto` 发行版稳定版；`8` / `7` 源码编译（基线 `REDIS_PATCH_8` / `REDIS_PATCH_7`） | `auto` 随系统 apt 升级；源码版改 `REDIS_PATCH_8` / `REDIS_PATCH_7` 与对应 SHA256 后重跑，会停旧服务、装新版本、保留旧目录与数据。源码版与发行版 Redis 不能同时占用 6379 |
 
 EOL 数据（2026-11 核对）：Nginx 1.28 已于 2026-04-14 EOL；PHP 8.2 于 2026-12-31 EOL、8.3/8.4 仅安全维护；MariaDB 10.11/11.4/11.8/12.3 均为 LTS；MySQL 8.4/9.7 为 LTS；Node 26/24/22 为 LTS。`version-check` 的分支明细会实时显示这些日期。
@@ -528,7 +539,7 @@ sudo bash webstack.sh backup
 # 备份位置见输出；默认在 ${BACKUP_ROOT}/<时间戳>/（配置）与 <时间戳>/db/（数据库）
 ```
 
-`upgrade` 的计划里包含数据库包升级时，会在确认后、执行前自动做一次全库备份到 `<时间戳>/db-pre-upgrade/`；备份失败则中止升级，数据库保持原状。设置 `DB_BACKUP_BEFORE_UPGRADE=no` 可关闭（不推荐）。备份需要数据库服务正在运行，且本机有 `mariadb-dump` / `mysqldump`；没有数据库服务端时自动跳过。
+`upgrade` 的计划里包含数据库包升级时，会在确认后、执行前自动做一次全库备份到 `<时间戳>/db-pre-upgrade/`；备份失败则中止升级，数据库保持原状。设置 `DB_BACKUP_BEFORE_UPGRADE=no` 可关闭（不推荐）。`db-upgrade` 的备份是强制项，不受该开关影响：备份失败、gzip 校验不通过都会在停服前中止。备份需要数据库服务正在运行，且本机有 `mariadb-dump` / `mysqldump`；没有数据库服务端时自动跳过。
 
 恢复是破坏性操作，先确认备份文件与目标实例，再执行：
 
@@ -679,8 +690,8 @@ sudo systemctl daemon-reload
 
 | 级别 | 项 |
 |---|---|
-| **High** | 2026-11-13 在 Debian 13 / bash 5.2 容器（`--network none`）跑通全量自检；2026-11-15 在 Rocky Linux 10.2 aarch64 systemd 容器（Docker，firewalld active）完整走通：Nginx 1.30.6 源码编译 + SHA256 校验、PHP 8.4.27、MariaDB 12.3.3、Valkey 8.0.11、站点 vhost / PHP-FPM pool、防火墙放行、数据库逻辑备份、容器重启后 Nginx / PHP-FPM / MariaDB / Valkey 全部自恢复且站点与数据库可用。当前全量：**56 个文件 `bash -n`、30 个离线测试脚本、1675 项断言全部通过**（Debian 13 / bash 5.2.37）；方案自更新的 merge / refresh / rollback 全链路另在一次性容器中实测通过。**仍未在真实目标机验证**：SELinux Enforcing 主机、公网 ACME 签发、Debian 上 `mariadb_repo_setup` 的真实下载路径、Rocky 10 上的 MySQL 8.4、Node.js / JDK / Maven 的真实下载安装。上生产前请按「快速开始」第 1～4 步自检，并在与生产同版本的预发布机演练一次完整安装 + 重启 + 备份恢复。 |
-| **Mid** | `upgrade` 默认只做同分支补丁，跨 minor / 大版本（PHP 8.4→8.5、MariaDB 12.3→13.0、Maven 3.9→3.10 等）需显式改配置后 `install`；数据库 / Redis 包升级会短暂重启服务。计划含数据库升级时会先自动备份，失败即中止；仍建议在业务低峰执行并保留一份离线备份。
+| **High** | 2026-11-13 在 Debian 13 / bash 5.2 容器（`--network none`）跑通全量自检；2026-11-15 在 Rocky Linux 10.2 aarch64 systemd 容器（Docker，firewalld active）完整走通：Nginx 1.30.6 源码编译 + SHA256 校验、PHP 8.4.27、MariaDB 12.3.3、Valkey 8.0.11、站点 vhost / PHP-FPM pool、防火墙放行、数据库逻辑备份、容器重启后 Nginx / PHP-FPM / MariaDB / Valkey 全部自恢复且站点与数据库可用。当前全量：**57 个文件 `bash -n`、31 个离线测试脚本、1754 项断言全部通过**（Debian 13 / bash 5.2.37）；方案自更新的 merge / refresh / rollback 全链路另在一次性容器中实测通过。`db-upgrade` 已在一次性 Rocky Linux 10.2 aarch64 容器中实测 MariaDB 11.8.9 → 12.3.3：自动备份、停服、切 12.3 仓库、移除旧 RPM 包、安装新包、`mariadb-upgrade`、数据与状态迁移、服务重启后读写均正常。**仍未在真实目标机验证**：MySQL 8.4→9.7 的真实数据目录升级、Debian 系 MariaDB 跨大版本的原地包升级、大数据量/长停机窗口下的升级、SELinux Enforcing 主机、公网 ACME 签发、Debian 上 `mariadb_repo_setup` 的真实下载路径、Rocky 10 上的 MySQL 8.4、Node.js / JDK / Maven 的真实下载安装。上生产前请按「快速开始」第 1～4 步自检，并在与生产同版本的预发布机演练一次完整安装 + 重启 + 备份恢复（数据库升级前额外做一次全库备份）。 |
+| **Mid** | `upgrade` 默认只做同分支补丁；数据库跨 minor / 大版本（MySQL 8.4→9.7、MariaDB 12.3→13.x）用 `db-upgrade --db-version <目标>`，PHP / Maven 等其它组件跨分支仍需显式改配置后 `install`。`db-upgrade` 会强制做全库逻辑备份，备份失败即中止；升级中数据库停机，且数据字典升级不可逆（失败只能按备份恢复，不能二进制降级）。MariaDB 默认要求逐个大版本，跳版需 `--force`；仍建议在业务低峰执行并保留一份离线备份。
 | **Mid** | Node.js / JDK / Maven 仅适配 Linux x64 / aarch64（Node arm64、JDK aarch64、Maven x64 占位）；无 musl / Alpine、armv7 / 32 位适配，不支持的架构会明确报错。运行时下载走 `config/runtimes.conf` 的候选，不参与 `--mirror` 的系统源改写。 |
 | **Mid** | JDK 的 SHA256 校验默认开启（`JDK_VERIFY_CHECKSUM=yes`，每次安装多一次 Adoptium assets API 请求）；内网无法访问该 API 时可设为 `no`，此时只做大小/解压校验。内网镜像只提供安装包、不提供 SHASUMS/.sha512 时，需要把 `RUNTIME_VERIFY_STRICT` 设为 `no`，否则会按失败中止。 |
 | **Mid** | MariaDB 12.3 的官方 `mariadb_repo_setup` 依赖 `dlm.mariadb.com`；国内网络解析不了它时，`--mirror cn` 会直接写国内镜像 APT 源并导入官方签名公钥，不再运行 repo_setup。deb 系按 `<ver>/<debian|ubuntu> <codename> main` 归类：Debian 用 `VERSION_CODENAME`，Ubuntu 及 Mint/Pop!_OS 等衍生版用 `UBUNTU_CODENAME`（缺失时回退 `VERSION_CODENAME`）。仍失败时可选发行版自带的 MariaDB 11.8 LTS。 |
