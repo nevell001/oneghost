@@ -1,6 +1,7 @@
 # ===== 本地配置副本（可能含 webhook / 邮箱 / 私有镜像地址）=====
 *.local.conf
 config/*.local.conf
+config/local.conf
 
 # ===== 本机生成的凭据与运行时状态 =====
 *.cred

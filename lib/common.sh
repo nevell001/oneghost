@@ -1184,7 +1184,7 @@ ws_init() {
     [[ -f $cfg ]] || die "找不到版本配置文件：$cfg"
     # shellcheck disable=SC1090
     . "$cfg"
-    local cfgdir ncfg mcfg rcfg
+    local cfgdir ncfg mcfg rcfg lcfg
     cfgdir=$(dirname "$cfg")
     ncfg="$WS_CONFIG_DIR/notify.conf"
     mcfg="$WS_CONFIG_DIR/mirrors.conf"
@@ -1201,12 +1201,16 @@ ws_init() {
     for cand in "$cfgdir/runtimes.conf" "$cfgdir/runtimes.local.conf"; do
         [[ -f $cand ]] && rcfg=$cand
     done
+    # local.conf 是「只写要改的键」的覆盖层，最后加载、优先级最高（仅低于 --set）。
+    # 与整文件复制的 *.local.conf 不同：它不需要包含全部键，可直接留空。
+    lcfg="$cfgdir/local.conf"
     WS_LOADED_CONFIGS=("$cfg")
     # 运行时配置（Node.js / JDK / Maven）独立成文件：与 versions.conf 一起加载，
     # 默认值全部可被 --set / --config 副本覆盖。
     if [[ -f $rcfg ]]; then . "$rcfg"; WS_LOADED_CONFIGS+=("$rcfg"); fi
     if [[ -f $ncfg ]]; then . "$ncfg"; WS_LOADED_CONFIGS+=("$ncfg"); fi
     if [[ -f $mcfg ]]; then . "$mcfg"; WS_LOADED_CONFIGS+=("$mcfg"); fi
+    if [[ -f $lcfg ]]; then . "$lcfg"; WS_LOADED_CONFIGS+=("$lcfg"); fi
     # --set 覆盖在配置加载之后、任何路径计算之前应用，保证 LOG_DIR 之类的覆盖真实生效。
     ws_apply_cli_sets
 
@@ -1252,18 +1256,38 @@ ws_init() {
     fi
 }
 
-# 当前代码版本（短哈希）。服务器上最常见的一类误判是「其实在跑旧代码」，
-# 启动横幅带上版本号，比对一眼就知道有没有 git pull 到位。
+# 当前代码版本（VERSION + git 短哈希）。服务器上最常见的一类误判是
+# 「其实在跑旧代码」，启动横幅带上版本号，比对一眼就知道有没有更新到位。
+# VERSION 取文件里的第一行；离线包没有 .git 时仍能显示版本号。
+ws_version_value() {
+    local f="$WS_ROOT/VERSION" v=''
+    if [[ -f $f ]]; then
+        v=$(sed -n '1{s/[[:space:]]//g;p;q;}' "$f" 2>/dev/null) || v=''
+    fi
+    printf '%s' "${v:-未标注版本}"
+}
+
 ws_code_version() {
-    local v='' dirty=''
+    local ver v='' dirty=''
+    ver=$(ws_version_value)
     if [[ -d $WS_ROOT/.git ]] && command -v git >/dev/null 2>&1; then
-        v=$(git -C "$WS_ROOT" rev-parse --short HEAD 2>/dev/null || printf '')
+        v=$(git -C "$WS_ROOT" rev-parse --short HEAD 2>/dev/null) || v=''
         if [[ -n $v ]]; then
-            dirty=$(git -C "$WS_ROOT" status --porcelain 2>/dev/null | head -n 1)
-            [[ -n $dirty ]] && v="$v+改动未提交"
+            # 用 sed 读第一行而不是 `| head`：pipefail 下 git 写满管道会 SIGPIPE。
+            dirty=$(git -C "$WS_ROOT" status --porcelain --untracked-files=no 2>/dev/null | sed -n '1p') || dirty=''
+            if [[ -n $dirty ]]; then
+                printf '%s+改动未提交 (%s)' "$ver" "$v"
+                return 0
+            fi
+            printf '%s (%s)' "$ver" "$v"
+            return 0
         fi
     fi
-    printf '%s' "${v:-未纳入 git（离线包）}"
+    if [[ -d $WS_ROOT/.git ]] && ! command -v git >/dev/null 2>&1; then
+        printf '%s（未检测到 git）' "$ver"
+        return 0
+    fi
+    printf '%s（离线包）' "$ver"
 }
 
 ws_summary() {

@@ -453,6 +453,8 @@ if (( WANT_LIST || WANT_LATEST )); then
         . "$WS_CONFIG_DIR/runtimes.conf"
     fi
     [[ -f "$_lv_dir/mirrors.conf" ]]  && . "$_lv_dir/mirrors.conf"
+    # local.conf 覆盖层最后加载：与 ws_init 的优先级保持一致
+    [[ -f "$_lv_dir/local.conf" ]]    && . "$_lv_dir/local.conf"
 fi
 
 list_versions() {
@@ -530,6 +532,10 @@ if [[ -f $CONFIG_FILE ]]; then
         # shellcheck disable=SC1090
         . "$_early_cfg_dir/runtimes.conf" 2>/dev/null || true
     fi
+    if [[ -f "$_early_cfg_dir/local.conf" ]]; then
+        # shellcheck disable=SC1090
+        . "$_early_cfg_dir/local.conf" 2>/dev/null || true
+    fi
 fi
 # 加载运行时探针模块：阶段 0 的现状体检要用，先于 ws_probe_env / preflight_check。
 if [[ -f "$WS_LIB_DIR/runtime.sh" ]]; then
@@ -577,6 +583,8 @@ if [[ $ACTION == config ]]; then
         [[ -f "$_cfg_dir/$_cf" ]] && _cfg_pick="$_cfg_dir/$_cf"
     done
     [[ -n $_cfg_pick ]] && _cfg_files+=("$_cfg_pick")
+    # local.conf 是可选覆盖层：不需要与 versions.conf 同时存在
+    [[ -f "$_cfg_dir/local.conf" ]] && _cfg_files+=("$_cfg_dir/local.conf")
     for _cf in "${_cfg_files[@]}"; do
         if [[ ! -f $_cf ]]; then
             printf '[FAIL] 配置文件不存在：%s\n' "$_cf" >&2

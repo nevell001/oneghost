@@ -121,13 +121,13 @@ _cc_log() {
 }
 
 # 配置文件候选清单（低优先级 → 高优先级，后者覆盖前者）。
-# 顺序：仓库默认目录的 versions/mirrors/notify/runtimes → --config 副本同目录
+# 顺序：仓库默认目录的 versions/mirrors/notify/runtimes/local → --config 副本同目录
 #       → 主配置本身 → WS_LOADED_CONFIGS（common.sh 实际加载顺序）
 #       → LOADED_CONFIG_FILES（空格分隔的兼容接口）。
 _cc_config_candidates() {
     local dir main mdir f seen=' '
     dir=$(_cc_config_dir)
-    for f in "$dir/versions.conf" "$dir/mirrors.conf" "$dir/notify.conf" "$dir/runtimes.conf"; do
+    for f in "$dir/versions.conf" "$dir/mirrors.conf" "$dir/notify.conf" "$dir/runtimes.conf" "$dir/local.conf"; do
         [[ -f $f ]] || continue
         case $seen in *" $f "*) continue ;; esac
         seen+="$f "
@@ -137,7 +137,7 @@ _cc_config_candidates() {
     main=$(_cc_config_file)
     mdir=$(dirname "$main" 2>/dev/null || printf '.')
     if [[ $mdir != "$dir" ]]; then
-        for f in "$mdir/versions.conf" "$mdir/mirrors.conf" "$mdir/notify.conf" "$mdir/runtimes.conf"; do
+        for f in "$mdir/versions.conf" "$mdir/mirrors.conf" "$mdir/notify.conf" "$mdir/runtimes.conf" "$mdir/local.conf"; do
             [[ -f $f ]] || continue
             case $seen in *" $f "*) continue ;; esac
             seen+="$f "
@@ -224,6 +224,12 @@ _cc_source_label() {
 
     if [[ -z $found ]]; then
         printf 'default'
+        return 0
+    fi
+
+    # local.conf 是覆盖层：来源直接标 local，便于区分「默认值」与「本机覆盖」。
+    if [[ ${found##*/} == local.conf ]]; then
+        printf 'local'
         return 0
     fi
 
@@ -825,6 +831,10 @@ _cc_cmd_check() {
         files=("$@")
     else
         files=("$(_cc_config_file)")
+        # 存在覆盖层时一并检查：语法错误会让所有动作在启动阶段失败。
+        local _lc
+        _lc="$(dirname "$(_cc_config_file)")/local.conf"
+        [[ -f $_lc ]] && files+=("$_lc")
     fi
     local file
     for file in "${files[@]}"; do
@@ -934,11 +944,13 @@ _cc_cmd_path() {
 
     printf '配置解析顺序（只读，不创建任何目录）：\n'
     printf '  仓库默认目录：%s\n' "$dir"
-    for f in versions.conf mirrors.conf notify.conf runtimes.conf; do
+    for f in versions.conf mirrors.conf notify.conf runtimes.conf local.conf; do
         if [[ -f "$dir/$f" ]]; then
             printf '    [ OK ] %s\n' "$dir/$f"
         elif [[ $f == 'runtimes.conf' ]]; then
             printf '    [WARN] %s（不存在，可选；Node.js/JDK/Maven 用内置默认值）\n' "$dir/$f"
+        elif [[ $f == 'local.conf' ]]; then
+            printf '    [ -- ] %s（不存在，可选；用于只写要覆盖的键）\n' "$dir/$f"
         else
             printf '    [WARN] %s（不存在）\n' "$dir/$f"
         fi
@@ -951,7 +963,7 @@ _cc_cmd_path() {
         printf '（不存在）\n'
     fi
     if [[ -n ${_CC_CFG_OVERRIDE:-} || ( -n ${CONFIG_FILE:-} && ${CONFIG_FILE} != "$dir/versions.conf" ) ]]; then
-        printf '    同目录优先：%s 下的 mirrors.conf / notify.conf / runtimes.conf 会覆盖仓库默认\n' "$(dirname "$main")"
+        printf '    同目录优先：%s 下的 mirrors.conf / notify.conf / runtimes.conf / local.conf 会覆盖仓库默认\n' "$(dirname "$main")"
     fi
 
     if declare -p WS_LOADED_CONFIGS >/dev/null 2>&1 && (( ${#WS_LOADED_CONFIGS[@]} )); then
@@ -960,7 +972,7 @@ _cc_cmd_path() {
             [[ -n $f ]] && printf '    %s\n' "$f"
         done
     fi
-    printf '\n说明：按 仓库默认 → 自定义副本同目录 → 主配置 的顺序加载，后者覆盖前者。\n'
+    printf '\n说明：按 仓库默认 → 自定义副本同目录 → 主配置 → local.conf 的顺序加载，后者覆盖前者。\n'
     return 0
 }
 
