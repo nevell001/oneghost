@@ -236,19 +236,34 @@ vhost_add() {
 
     local server_name=$domain
     [[ $domain == \*.* ]] && server_name=$domain
-    local tmp; tmp=$(mktemp)
-    render_tpl "$WS_TPL_DIR/vhost-http.tpl" "$tmp" \
-        "SERVER_NAME=$server_name" \
-        "FILE_DOMAIN=$fd" \
-        "WEB_ROOT=$root" \
-        "NGINX_ETC=$etc" \
-        "NGINX_SNIPPET_DIR=$NGINX_SNIPPET_DIR" \
-        "NGINX_LOG_DIR=$NGINX_LOG_DIR" \
-        "PHP_INCLUDE=$php_include" \
-        "INDEX_LINE=$index_line" \
-        "TRY_FILES_LINE=$try_line"
-    safe_install "$tmp" "$conf" 0644
-    rm -f "$tmp"
+    if declare -F https_site_cert_paths >/dev/null 2>&1 \
+       && https_site_cert_paths "$fd" \
+       && { [[ ! -f $conf ]] || grep -qF "$MANAGED_MARKER" "$conf"; }; then
+        # 站点已开 HTTPS：重跑 vhost 只更新 PHP/静态/伪静态，证书不重签，
+        # 同时把 80→443 跳转和 443 server 一起按新参数重建。
+        log_info '站点已启用 HTTPS：按新参数重建 80→443 配置（证书不重签）'
+        https_render_ssl_params
+        https_render_conf_files "$domain" "$fd" "$conf" "$HTTPS_SITE_CERT" "$HTTPS_SITE_KEY" \
+            "$root" "$php_include" "$index_line" "$try_line"
+    else
+        # 已是 HTTPS 但证书文件缺失：绝不回退成 HTTP 覆盖，否则 443 会被整段删掉。
+        if [[ -f $conf ]] && grep -qE 'listen[[:space:]]+443' "$conf"; then
+            die "站点 $domain 已是 HTTPS，但证书元数据/证书文件不可用：请先执行 https --domain $domain 修复证书；脚本不会用 HTTP 配置覆盖 443"
+        fi
+        local tmp; tmp=$(mktemp)
+        render_tpl "$WS_TPL_DIR/vhost-http.tpl" "$tmp" \
+            "SERVER_NAME=$server_name" \
+            "FILE_DOMAIN=$fd" \
+            "WEB_ROOT=$root" \
+            "NGINX_ETC=$etc" \
+            "NGINX_SNIPPET_DIR=$NGINX_SNIPPET_DIR" \
+            "NGINX_LOG_DIR=$NGINX_LOG_DIR" \
+            "PHP_INCLUDE=$php_include" \
+            "INDEX_LINE=$index_line" \
+            "TRY_FILES_LINE=$try_line"
+        safe_install "$tmp" "$conf" 0644
+        rm -f "$tmp"
+    fi
 
     if ! nginx_test_and_reload; then
         rollback_since "$mark"

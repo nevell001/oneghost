@@ -304,24 +304,9 @@ https_detect_php_lines() {
     fi
 }
 
-https_render_vhost() {
-    local domain=$1 fd=$2 cert=$3 key=$4 conf=$5
-    local etc mark tmp_r tmp_s merged params
-    etc=$(dirname "$NGINX_CONF")
-    mark=${#WS_CHANGED_DST[@]}
-    # 老站点升级后首次开 / 重建 HTTPS：模板已引用自定义伪静态，先补生成说明文件，
-    # 否则 include 指向不存在的文件会让 nginx -t 失败。
-    vhost_rewrite_custom_setup "$fd"
-
-    # 兜底：证书为空时绝不生成 443 站点。空值渲染出来就是 `ssl_certificate ;`，
-    # nginx -t 只会报 invalid number of arguments，真正的原因（签发失败）被彻底淹掉；
-    # 而且 80 跳转 443 会被一起写进去，等于把还活着的 HTTP 站点也一起打挂。
-    [[ -n $cert && -n $key ]] \
-        || die "拒绝生成 SSL 配置：证书/私钥路径为空（签发或部署步骤没有成功）"
-    [[ -s $cert ]] || die "拒绝生成 SSL 配置：证书文件不存在或为空 —— $cert"
-    [[ -s $key ]]  || die "拒绝生成 SSL 配置：私钥文件不存在或为空 —— $key"
-
-    # 全站共用 TLS 参数；HSTS 默认关闭（开了不好回退）
+# 全站共用 TLS 参数；HSTS 默认关闭（开了不好回退）
+https_render_ssl_params() {
+    local params
     params=$(mktemp)
     if is_true "${OPT[hsts]-${NGINX_HSTS:-no}}"; then
         render_tpl "$WS_TPL_DIR/ssl-params.conf" "$params" \
@@ -333,20 +318,35 @@ https_render_vhost() {
     fi
     safe_install "$params" "$NGINX_SNIPPET_DIR/ssl-params.conf" 0644
     rm -f "$params"
+}
 
-    local server_name=$domain root php_include index_line try_line
-    server_name=$domain
-    root=$(state_get "vhost-${fd}-root")
-    [[ -n $root ]] || root="${WEB_ROOT_BASE}/${fd}"
-    # 从原 vhost 复用 PHP/静态设置，避免开 HTTPS 后把 PHP 站点变成静态
-    local -a lines=()
-    mapfile -t lines < <(https_detect_php_lines "$fd" "$conf")
-    php_include=${lines[0]:-'# 未启用 PHP'}
-    index_line=${lines[1]:-'index index.html index.htm;'}
-    try_line=${lines[2]:-'try_files $uri $uri/ =404;'}
+# 读取站点证书元数据；成功时设置 HTTPS_SITE_CERT / HTTPS_SITE_KEY。
+HTTPS_SITE_CERT=''
+HTTPS_SITE_KEY=''
+https_site_cert_paths() {
+    local fd=$1 meta cert key
+    HTTPS_SITE_CERT=''
+    HTTPS_SITE_KEY=''
+    [[ -n ${STATE_DIR:-} ]] || return 1
+    meta="$STATE_DIR/certs/$fd"
+    [[ -f $meta ]] || return 1
+    cert=$(sed -n 's/^fullchain=//p' "$meta" 2>/dev/null | sed -n '1p') || cert=''
+    key=$(sed -n 's/^privkey=//p' "$meta" 2>/dev/null | sed -n '1p') || key=''
+    [[ -n $cert && -n $key && -s $cert && -s $key ]] || return 1
+    HTTPS_SITE_CERT=$cert
+    HTTPS_SITE_KEY=$key
+    return 0
+}
 
+# 按调用方算好的 PHP / 静态参数写入托管的 80→443 vhost。
+# 调用方负责先执行 https_render_ssl_params。
+https_render_conf_files() {
+    local domain=$1 fd=$2 conf=$3 cert=$4 key=$5 root=$6 \
+          php_include=$7 index_line=$8 try_line=$9
+    local etc tmp_r tmp_s merged
+    etc=$(dirname "$NGINX_CONF")
     local common_kv=(
-        "SERVER_NAME=$server_name"
+        "SERVER_NAME=$domain"
         "FILE_DOMAIN=$fd"
         "WEB_ROOT=$root"
         "NGINX_ETC=$etc"
@@ -361,23 +361,70 @@ https_render_vhost() {
     tmp_r=$(mktemp); tmp_s=$(mktemp); merged=$(mktemp)
     render_tpl "$WS_TPL_DIR/vhost-redirect.tpl" "$tmp_r" "${common_kv[@]}"
     render_tpl "$WS_TPL_DIR/vhost-https.tpl" "$tmp_s" "${common_kv[@]}"
+    cat "$tmp_r" "$tmp_s" > "$merged"
+    safe_install "$merged" "$conf" 0644
+    rm -f "$tmp_r" "$tmp_s" "$merged"
+    log_info "已生成 80 跳转 + 443 站点：$conf"
+}
+
+https_render_vhost() {
+    local domain=$1 fd=$2 cert=$3 key=$4 conf=$5
+    local mark tmp_s merged
+    mark=${#WS_CHANGED_DST[@]}
+    # 老站点升级后首次开 / 重建 HTTPS：模板已引用自定义伪静态，先补生成说明文件，
+    # 否则 include 指向不存在的文件会让 nginx -t 失败。
+    vhost_rewrite_custom_setup "$fd"
+
+    # 兜底：证书为空时绝不生成 443 站点。空值渲染出来就是 `ssl_certificate ;`，
+    # nginx -t 只会报 invalid number of arguments，真正的原因（签发失败）被彻底淹掉；
+    # 而且 80 跳转 443 会被一起写进去，等于把还活着的 HTTP 站点也一起打挂。
+    [[ -n $cert && -n $key ]] \
+        || die "拒绝生成 SSL 配置：证书/私钥路径为空（签发或部署步骤没有成功）"
+    [[ -s $cert ]] || die "拒绝生成 SSL 配置：证书文件不存在或为空 —— $cert"
+    [[ -s $key ]]  || die "拒绝生成 SSL 配置：私钥文件不存在或为空 —— $key"
+
+    https_render_ssl_params
+
+    local root php_include index_line try_line
+    root=$(state_get "vhost-${fd}-root")
+    [[ -n $root ]] || root="${WEB_ROOT_BASE}/${fd}"
+    # 从原 vhost 复用 PHP/静态设置，避免开 HTTPS 后把 PHP 站点变成静态
+    local -a lines=()
+    mapfile -t lines < <(https_detect_php_lines "$fd" "$conf")
+    php_include=${lines[0]:-'# 未启用 PHP'}
+    index_line=${lines[1]:-'index index.html index.htm;'}
+    try_line=${lines[2]:-'try_files $uri $uri/ =404;'}
 
     if [[ -f $conf ]] && ! grep -qF "$MANAGED_MARKER" "$conf"; then
         # 用户手写 vhost：绝不改写，只追加一个独立的 443 server 文件
         if grep -qE 'listen[[:space:]]+443' "$conf"; then
             die "$conf 已包含 443 监听且是用户自定义配置，请手工合并 SSL 配置（脚本不会覆盖）"
         fi
+        local common_kv=(
+            "SERVER_NAME=$domain"
+            "FILE_DOMAIN=$fd"
+            "WEB_ROOT=$root"
+            "NGINX_ETC=$(dirname "$NGINX_CONF")"
+            "NGINX_SNIPPET_DIR=$NGINX_SNIPPET_DIR"
+            "NGINX_LOG_DIR=$NGINX_LOG_DIR"
+            "PHP_INCLUDE=$php_include"
+            "INDEX_LINE=$index_line"
+            "TRY_FILES_LINE=$try_line"
+            "SSL_FULLCHAIN=$cert"
+            "SSL_KEY=$key"
+        )
+        tmp_s=$(mktemp); merged=$(mktemp)
+        render_tpl "$WS_TPL_DIR/vhost-https.tpl" "$tmp_s" "${common_kv[@]}"
         cat "$tmp_s" > "$merged"
         local target="$NGINX_VHOST_DIR/${fd}-ssl.conf"
         safe_install "$merged" "$target" 0644
+        rm -f "$tmp_s" "$merged"
         log_warn "原 vhost 为用户自定义，未做任何修改：$conf"
         log_warn "已单独生成 443 配置：$target；如需 80→443 跳转，请在原配置里手动加 return 301"
     else
-        cat "$tmp_r" "$tmp_s" > "$merged"
-        safe_install "$merged" "$conf" 0644
-        log_info "已生成 80 跳转 + 443 站点：$conf"
+        https_render_conf_files "$domain" "$fd" "$conf" "$cert" "$key" \
+            "$root" "$php_include" "$index_line" "$try_line"
     fi
-    rm -f "$tmp_r" "$tmp_s" "$merged"
 
     if ! nginx_test_and_reload; then
         rollback_since "$mark"
