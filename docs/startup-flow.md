@@ -11,8 +11,9 @@
 ```
 [入口] 参数解析 → --help / --list-versions（无需 root，直接退出）
    │
-   ├─ 主菜单  1 安装/修改组件 / 2 卸载全部组件 / 3 升级已安装组件
+   ├─ 主菜单  1 安装/修改组件 / 2 卸载全部组件 / 3 升级已安装组件 / 4 更新 webstack 方案
    │           ├─ 2 卸载：跳过安装向导体检，直接进入卸载清单确认（数据默认保留）
+   │           ├─ 4 更新方案：先只读检查，确认后 self-update + refresh（不装组件）
    │           └─ 1 安装 / 3 升级：继续下面的阶段 0
    │
    ├─ 阶段 0  自动采集基础信息 → 权限判定 → 前置条件核对  ← 只读、无交互输入（除确认/取消）
@@ -674,6 +675,44 @@ www 记录不存在就只签主域名（CA 对每个 `-d` 单独做 HTTP-01，�
 
 ---
 
+## 方案自更新流程（`self-update` / `refresh`）
+
+`upgrade` 升级组件，`self-update` 升级脚本自身（代码、模板、文档），两者分开执行、互不替代。
+
+```
+self-update（默认）
+  └─ 只读检查：git fetch → 当前/远端版本 → ahead/behind → 新提交 → 待迁移 schema → 工作区改动
+       ├─ 非 git 目录（离线包）→ 提示解压新版后执行 refresh，直接返回
+       ├─ 已最新 / 本地领先 → 结束，不写系统
+       ├─ 分叉 / 工作区脏 → 打印原因与处理方式，拒绝自动更新
+       └─ 可更新 → 打印下一步命令（self-update -y）
+
+self-update -y / --apply
+  → 重新检查 → 工作区脏则中止 → 分叉则中止 → DRY_RUN 则到此为止
+  → 确认（-y 跳过）→ flock 防并发
+  → [--backup-db] 数据库逻辑备份
+  → 配置备份（600，versions/runtimes/mirrors/notify/local 及其 .local）
+  → 当前代码快照（git archive，600）
+  → git merge --ff-only
+  → 记录 self-update-prev / snapshot / config-backup / from / to / at
+  → 用新代码启动子进程执行 refresh
+       ├─ schema 增量迁移（$STATE_DIR/state/schema_version）
+       ├─ Nginx 主配置 / snippets / systemd / 日志轮转
+       ├─ PHP ini + 各分支 FPM 单元
+       ├─ 防火墙 / SELinux 适配
+       └─ 证书续期计划（存在证书元数据时）
+```
+
+边界：`refresh` **不安装组件、不改软件源、不重写站点 vhost、不覆盖用户手写文件**；没有检测到任何托管组件时只告警。代码更新成功但 `refresh` 失败时，终端直接给出重跑 `refresh` 或 `--rollback` 的命令。
+
+`self-update --rollback` 只对**本命令执行过**的更新有效：要求状态目录里记录了 `self-update-prev`、工作区干净、目标提交仍存在；`git reset --hard` 到该提交后再用回退后的代码执行 `refresh`。
+
+配置覆盖层：`config/local.conf` 与本机配置副本不随代码更新；加载顺序为默认值 → `versions.conf` → `runtimes.conf` → `mirrors.conf` → `notify.conf` → `local.conf` → `--set`。
+
+站点重跑：已开 HTTPS 的托管站点再次执行 `vhost --domain` 时，从 `$STATE_DIR/certs/<域名>` 读取证书路径，按新参数重建 80→443 配置（不重签）；证书文件缺失时拒绝执行，避免 HTTP 配置覆盖掉 443。
+
+---
+
 ## 卸载流程（`uninstall` 动作，独立的 3 步）
 
 安装讲究「确认前零变更」，卸载讲究「只删自己写的东西」。两者共用同一套路径变量与状态目录，但流程分开，避免把破坏性动作混进安装向导。
@@ -794,7 +833,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 升级计划（`tests/test-upgrade-offline.sh`，25 项断言）：同分支补丁识别、只处理托管组件、`--with` 范围、分发参数、dry-run 零动作。
 - 版本体检（`tests/test-version-check-offline.sh`，15 项断言）：上游 JSON 解析（最新版 / EOL / LTS）、报告字段、网络不可达优雅降级、只读退出 0。
 - 入口与危险路径护栏（`tests/test-safety-guards-offline.sh`，84 项断言）：`--domain` / `--config` / `--with` 等 19 个需要值的选项漏写参数时 rc=2 快速失败（不再 `shift 2` 死循环）；`--root /etc|/usr|/var/lib|相对路径|..` 在清单前拒绝且 dry-run 零目录写入；`un_valid_domain` 拒绝 `../` 逃逸；`un_rm_file` 过路径护栏；同目录 `*.local.conf` 真正加载。
-- 当前全量：**53 个文件 `bash -n` 通过、29 个离线测试脚本、1634 项断言全部通过**（2026-11-15，Debian 13 / bash 5.2.37 / aarch64，`bash tools/selfcheck.sh` 约 11s；基线与修复明细见文末「2026-11-15 增补」）。
+- 当前全量：**56 个文件 `bash -n` 通过、30 个离线测试脚本、1675 项断言全部通过**（2026-11-15，Debian 13 / bash 5.2.37 / aarch64，`bash tools/selfcheck.sh` 约 12s；基线与修复明细见文末「2026-11-15 增补」）。
 - 第三轮真机反馈修复（2026-11-11 晚）：新增 PHP/DB 软件源后强制刷新 apt 索引（否则先装依赖置位 APT_UPDATED，新仓库不入索引 → 误报「仓库中找不到 php8.5-cli」）；去掉并不存在的 apt 包 `xz` 伪依赖；卸载 Nginx 后若仍有手工启动的进程占用 80/443，点名 PID 提示；`--set` 白名单、config 注入检测、runtime 归属卸载等回归测试同步。
 - 第二轮审计修复（2026-11-11 晚）：非托管 `/usr/local/node` 不再被 uninstall 删除（状态 + `.webstack-version` 双判定）；`config check` 拦截配置里的命令注入且不执行；`config show/get --config` 位置参数读到正确值；`--set` 只允许覆盖配置文件里定义过的键；运行时校验改为严格模式（清单不可得即失败，可配置放宽）并支持 JDK Adoptium checksum；`config init` 用 `install -m 600` 原子写入。
 - 真机反馈修复（2026-11-11 晚）：`status` / `check` 严格只读（不建目录、不探测 auto 镜像、不写缓存）；卸载按归属执行（非本脚本安装的 MySQL/PHP 不再被停服务 / 卸包 / 删数据，状态里的逗号包清单会被归一化）；向导版本号当场校验（不再拖到阶段 3）、预设后数据库版本不再显示空、root 密码连续失败自动改用随机密码；acme.sh 在官方源不可达时自动尝试 Gitee 备用源（与 `--mirror` 档位无关）。
@@ -915,3 +954,14 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - E2E 实测修复：MariaDB 开启 `skip_name_resolve` 后 TCP `127.0.0.1` 不匹配 `root@localhost`，改密 SQL 现在同时创建 / 更新 `root@127.0.0.1` 并授权；`preflight` 在 remi 环境正确识别 `/etc/php-fpm.conf`，并把 `--sbin-path` 落在 `/usr/sbin/nginx` 的源码版识别为「本脚本源码版」；`status` 不再把无 `server_name` 的 `php-fpm.conf` 列成站点；`upgrade` 在只有 `php` 命令的 remi 环境回退读出当前补丁版本（主版本必须匹配）。
 - 回归：新增 `tests/test-supply-chain-offline.sh`（12 项）、`tests/test-syssec-offline.sh`（26 项）、`tests/test-db-backup-offline.sh`（38 项）；`test-preflight-db-offline.sh` 增至 63 项、`test-upgrade-offline.sh` 增至 27 项、`test-db-root-password-offline.sh` 增至 110 项。全量自检 **53 个文件 / 29 个脚本 / 1634 项断言全部通过**。
 - E2E 范围：Rocky Linux 10.2 aarch64 systemd 容器中完整安装 Nginx 1.30.6（源码 + SHA256）、PHP 8.4.27、MariaDB 12.3.3、Valkey 8.0.11、站点 `example.test`、firewalld 放行、数据库备份；容器重启后四类服务全部自恢复，站点返回 200、PHP 探针正常、数据库可登录。**未验证**：真实 SELinux Enforcing 主机、公网 ACME 签发、Debian 上 `mariadb_repo_setup` 的真实下载路径、Rocky 10 的 MySQL 8.4、Node.js / JDK / Maven 的真实下载安装。
+
+### 2026-11-15 增补：方案自更新（self-update / refresh）
+
+- 背景：已有 `upgrade` 只升级组件，脚本自身（代码、模板、文档）没有升级通道；手工 `git pull` 会踩到「改过配置冲突」「跑到一半代码被换掉」「重跑 vhost 把 443 覆盖成 HTTP」。
+- 新增动作：`self-update` 默认只读检查（当前/远端版本、ahead/behind、新提交、待迁移 schema、工作区改动），`-y` / `--apply` 执行，`--to` 指定 ref，`--rollback` 回退，`--backup-db` 更新前备份数据库；`refresh` 只重建脚本托管的系统级配置（Nginx / PHP / systemd / 日志轮转 / 防火墙 / SELinux / 证书续期）。
+- 安全边界：工作区有受跟踪改动或本地与远端分叉时拒绝执行；更新前备份配置（600）并用 `git archive` 生成代码快照（600），记录 `self-update-prev`；`flock` 防止并发；merge 后**由新代码启动子进程执行 refresh**，回滚后同理；`refresh` 不安装组件、不改软件源、不重写站点 vhost；`config/local.conf` 作为本机覆盖层不随代码更新。
+- 配置层：新增 `VERSION` 与可选 `config/local.conf`（加载顺序最后、优先级低于 `--set`，`config show --sources` 标为 `local`，已加入 `.gitignore`）；托管配置 schema 版本记录在 `$STATE_DIR/state/schema_version`，`refresh` 只跑增量迁移。
+- 站点重跑：已开 HTTPS 的托管站点再次执行 `vhost --domain` 时，从证书元数据重建 80→443 配置并保留证书（不重签）；证书文件缺失时拒绝执行，避免 HTTP 配置覆盖 443。
+- 回归：新增 `tests/test-self-update-offline.sh`（40 项：VERSION / local.conf / schema 迁移 / 只读检查 / 分叉与脏工作区拒绝 / dry-run / 配置备份与代码快照 / refresh 边界 / vhost 保留 443）。Debian 13 + bash 5.2.37 全量自检 **56 个文件 / 30 个脚本 / 1675 项断言全部通过**。
+- E2E 范围：Debian 13 一次性容器中构造本地 bare 远端，实测「只读检查 → `self-update -y`（ff-only merge + 配置备份 + 代码快照 + 新代码 refresh + schema 0→1）→ `--rollback`（回到 1.0.0 + refresh）」全链路。**未验证**：真实 Gitee 远端与网络失败分支、更新时正在运行 Nginx/PHP 的主机上的配置热重载、真实数据库的 `--backup-db` 备份内容。
+- 环境说明：同一套测试在 Rocky 10.2 容器（`ws-e2e`）中运行 `test-redis` / `test-syssec` / `test-preflight-db` / `test-safety-guards` 会有 4 个与本次改动无关的环境性失败（容器自带 firewalld、MariaDB 客户端 12.3 等）；用 HEAD 原始代码在同一容器复跑同样失败，属既有环境差异，不是本次回归。

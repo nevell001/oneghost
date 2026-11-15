@@ -17,6 +17,7 @@
 - **版本可选**：Nginx 精确到补丁号（源码编译），PHP 与数据库按分支选（官方/第三方仓库），Node/JDK 按 LTS 主版本自动取最新补丁
 - **版本体检 / 补丁策略**：`version-check` 只读对比「配置基线 / 本机已装 / 上游最新 / EOL」；`RUNTIME_PATCH_POLICY=latest` 让重跑 install 时同一 LTS 主版本的 Node/JDK 补丁自动跟上（`keep` 可锁定）
 - **半年/一年后的补丁升级**：`upgrade` 只处理已安装且脚本托管的组件，默认只做**同分支补丁**（Nginx 1.30.x、PHP 8.4.x、DB 同版本线、Node 24.x、JDK 21.x、Maven 3.9.x、Redis 同大版本）；先打印计划，`--dry-run` 零写入，`-y` 直接执行
+- **方案自更新**：`self-update` 默认只读检查，`-y` / `--apply` 执行（ff-only 合并 + 配置备份 + 代码快照 + 用新代码 refresh），`--rollback` 回退；工作区脏或与远端分叉时拒绝执行；`refresh` 只重建托管系统配置，不装组件、不改站点 vhost；`config/local.conf` 作为本机覆盖层不随更新丢失
 - **缓存与扩展**：opcache / apcu / redis / memcached，以及 11 项常用 PHP 扩展
 - **站点**：独立 PHP-FPM pool、fastcgi 片段、纯静态站点、HTTP→HTTPS 跳转、独立日志
 - **HTTPS**：acme.sh 签发（webroot / standalone / DNS-01 泛域名）、部署、每日自动续期、续期失败告警（企微/钉钉/飞书/Slack webhook 或邮件）
@@ -148,6 +149,14 @@ bash webstack.sh version-check
 # 已部署环境半年 / 一年后：补丁升级（先看计划，再执行；只做同分支补丁）
 sudo bash webstack.sh upgrade --dry-run
 sudo bash webstack.sh upgrade -y --with nginx,php,db,node,jdk,maven,redis
+
+# 更新 webstack 方案本身（代码 / 模板）：默认只读检查，-y 执行并自动 refresh
+bash webstack.sh self-update
+sudo bash webstack.sh self-update -y
+sudo bash webstack.sh self-update --rollback
+
+# 只重建脚本托管的系统级配置（换模板 / 改 local.conf 后；不装组件、不改站点 vhost）
+sudo bash webstack.sh refresh
 
 # 透明模式：实时看长命令输出（同时仍写日志）；脚本指纹
 sudo bash webstack.sh --trace install --with nginx
@@ -308,6 +317,7 @@ MySQL 的 yum 镜像还多一层**版本化探针**：镜像站普遍镜像了 `
 
 ```
 webstack.sh                 主入口：参数解析、阶段 0 调度、动作分发、阶段 3 清单复核、config 子命令入口
+VERSION                     方案版本号（self-update / --version 展示）
 config/
   versions.conf             版本基线、路径、组件默认组合、--preset 预设
   runtimes.conf             运行时（Node.js / JDK / Maven）版本、下载源（含国内镜像候选）、安装前缀、校验开关
@@ -324,6 +334,8 @@ lib/
   redis.sh                  Redis / Valkey：发行版仓库安装、服务启停、配置/数据只读探测、状态 / 报表 / 卸载信息
   version_check.sh          只读版本体检：配置 / 本机 / 上游最新 / EOL（endoflife.date，无 jq 依赖）
   upgrade.sh                同分支补丁升级：计划 / 范围过滤 / 包升级 / 源码补丁 / 服务重启
+  selfupdate.sh             方案自更新：只读检查 / merge --ff-only / 配置备份 / 代码快照 / 回滚 / refresh
+  migrations.sh             托管配置 schema 版本与增量迁移
   config_cmd.sh             config 子命令：show（含 JSON / shell / 来源）/ check / init / get / path
   preflight.sh              阶段 0：基础信息采集 + 体检报告 + 前置条件判定
   wizard.sh                 阶段 1 配置确认、阶段 2 组件清单、取消/撤销/互斥交互
@@ -331,6 +343,7 @@ lib/
   nginx.sh php.sh db.sh     三个组件的安装与调优
   vhost.sh                  虚拟主机 + 独立 PHP-FPM pool + 伪静态片段（WordPress / ThinkPHP / Laravel）
   https.sh                  证书签发/部署/SSL vhost/续期定时任务
+  syssec.sh                 防火墙放行（firewalld / ufw）与 SELinux 适配
   uninstall.sh              卸载：路径护栏、托管判定、计划生成、打包备份、按序执行（含运行时）
   notify.sh                 告警推送（12 小时节流）
 tools/
@@ -348,7 +361,8 @@ tests/                      离线测试（不需要 root、不联网），由 t
   test-redis-offline.sh     Redis 组件：注册 / 版本与配置解析 / dry-run / 假安装 / Valkey 兼容 / 大版本源码模式 / 卸载归属（58 项断言）
   test-version-check-offline.sh 版本体检：JSON 解析 / 最新版 / EOL / LTS / 报告降级（15 项断言）
   test-upgrade-offline.sh   升级计划：同分支补丁 / 范围过滤 / remi 只有 php 命令时的版本回退 / 分发参数 / dry-run（27 项断言）
-  test-safety-guards-offline.sh  入口 / 危险路径护栏：缺值死循环 / --root / 卸载逃逸 / local.conf / status 只读（84 项断言）
+  test-self-update-offline.sh 方案自更新：VERSION / 本机覆盖层 / schema 迁移 / 只读检查 / 分叉与脏工作区拒绝 / dry-run / 配置备份与代码快照 / refresh 边界 / vhost 重跑保留 443（40 项断言）
+  test-safety-guards-offline.sh  入口 / 危险路径护栏：缺值死循环 / --root / 卸载逃逸 / 本机覆盖层加载 / status 只读（84 项断言）
   test-rewrite-offline.sh   伪静态：档位归一化 / 片段生成 / 自定义规则文件 / UTF-8 locale 提示 / 自定义 location 护栏 / HTTPS 重建复用与缺失回退 / 老站点兼容 / CLI 与向导接线（73 项断言）
   test-acme-vendor-offline.sh  acme.sh 供应链：vendor 哈希 / 下载优先级 / 哈希不符中止并清缓存 / tag 路径 / --outdated（50 项断言）
   test-php-ini-offline.sh   PHP 自定义 ini：说明文件 / 加载顺序 / 重跑不覆盖 / Debian 与 RHEL 路径（14 项断言）
@@ -401,6 +415,39 @@ sudo bash webstack.sh uninstall --with runtime --dry-run
 | Redis | `auto` 发行版稳定版；`8` / `7` 源码编译（基线 `REDIS_PATCH_8` / `REDIS_PATCH_7`） | `auto` 随系统 apt 升级；源码版改 `REDIS_PATCH_8` / `REDIS_PATCH_7` 与对应 SHA256 后重跑，会停旧服务、装新版本、保留旧目录与数据。源码版与发行版 Redis 不能同时占用 6379 |
 
 EOL 数据（2026-11 核对）：Nginx 1.28 已于 2026-04-14 EOL；PHP 8.2 于 2026-12-31 EOL、8.3/8.4 仅安全维护；MariaDB 10.11/11.4/11.8/12.3 均为 LTS；MySQL 8.4/9.7 为 LTS；Node 26/24/22 为 LTS。`version-check` 的分支明细会实时显示这些日期。
+
+## 方案自更新（self-update / refresh）
+
+`upgrade` 升的是**组件**（Nginx / PHP / DB / 运行时），`self-update` 升的是**脚本自身**（代码、模板、文档）。两者互不替代。
+
+```bash
+bash webstack.sh self-update                     # 只读：当前/远端版本、新提交、待迁移 schema、工作区改动
+sudo bash webstack.sh self-update -y             # 执行：git merge --ff-only → 用新代码 refresh
+sudo bash webstack.sh self-update --apply        # 同上，但逐项确认
+sudo bash webstack.sh self-update --to v1.2.0    # 指定分支 / 标签 / 提交（默认跟踪上游）
+sudo bash webstack.sh self-update -y --backup-db # 更新前额外做一次数据库逻辑备份
+sudo bash webstack.sh self-update --rollback     # 回退到上一次自动更新前的提交并 refresh
+sudo bash webstack.sh refresh                    # 只重建托管系统配置，不跑更新
+```
+
+边界与安全约定：
+
+| 项目 | 行为 |
+|---|---|
+| 会做 | 快进合并上游代码；备份配置；生成当前代码快照（`git archive`，600）；记录更新前后提交；用**新代码**启动子进程执行 `refresh` |
+| 不会做 | 安装 / 升级组件；重写站点 vhost；改软件源；动 `config/local.conf`；覆盖用户手写配置 |
+| 拒绝条件 | 工作区有未提交的受跟踪改动；本地与远端分叉（需先手工 rebase / 合并）；远端不可达（除非 `--to` 指向本机已有 ref） |
+| 回滚 | `--rollback` 仅在**本命令执行过**更新时可用（记录在状态目录），要求工作区干净，`git reset --hard` 到记录的前一提交后 refresh |
+| 离线包 | 非 git 目录不会自动更新；解压新版覆盖后执行 `refresh` 即可 |
+| 并发 | 用 `flock` 防止两个 self-update / refresh 同时改配置；拿不到锁直接中止 |
+
+`refresh` 只重建脚本托管的系统级配置：Nginx 主配置 / snippets / systemd 单元 / 日志轮转、PHP ini 与 FPM 单元、防火墙与 SELinux 适配、证书续期计划；**不重装组件、不改站点 vhost、不碰用户自定义文件**。没有检测到任何托管组件时只告警。
+
+配置迁移用 `$STATE_DIR/state/schema_version` 记录已完成的最高版本，`refresh` 只跑增量迁移；自更新检查里会显示「待迁移 schema N → M」。更新代码后如果 `refresh` 失败，终端会直接给出重跑 `refresh` 或 `--rollback` 的命令，不会停在「新代码 + 旧托管配置」而不提示。
+
+重复执行 `vhost --domain` 时，已开 HTTPS 的托管站点会按证书元数据（`$STATE_DIR/certs/<域名>`）重建 80→443 配置并保留证书，**不会重签**；证书文件缺失时拒绝执行，避免用 HTTP 配置把 443 整段覆盖掉。
+
+`VERSION` 记录方案版本；`--version` / 启动横幅显示「版本号（git 短哈希）」，有未提交改动时标注 `+改动未提交`。
 
 ## 配置工具（config / --set / Tab 补全）
 
@@ -517,6 +564,12 @@ cp config/versions.conf config/versions.local.conf
 cp config/runtimes.conf config/runtimes.local.conf
 sudo bash webstack.sh --config /path/to/versions.local.conf install --all
 
+# 推荐：在配置目录写一个只含覆盖键的 local.conf（被 .gitignore 排除，self-update 不会动它）
+cat > config/local.conf <<'EOF'
+PHP_VERSION_DEFAULT="8.5"
+MIRROR_PROFILE="cn"
+EOF
+
 # 临时覆盖，不落盘（优先级最高）
 sudo bash webstack.sh --set NGINX_MAKE_JOBS=2 --set PHP_MEMORY_LIMIT=512M install --preset web
 
@@ -525,9 +578,9 @@ bash webstack.sh config check /etc/webstack-conf/versions.conf
 bash webstack.sh config show --sources
 ```
 
-`--config` 指定副本时，会优先读取**该副本所在目录**的 `runtimes.conf` / `mirrors.conf` / `notify.conf`。配置文件只允许变量赋值与注释，不要写命令；`config check` 会拦下非法行、非法枚举与相对路径。
+`--config` 指定副本时，会优先读取**该副本所在目录**的 `runtimes.conf` / `mirrors.conf` / `notify.conf` / `local.conf`。加载顺序为：默认值 → `versions.conf` → `runtimes.conf` → `mirrors.conf` → `notify.conf` → `local.conf`（可选覆盖层，只写要改的键）→ `--set`（仅本次）。`config show --sources` 会把来自覆盖层的项标为 `local`。配置文件只允许变量赋值与注释，不要写命令；`config check` 会拦下非法行、非法枚举与相对路径。
 
-> ⚠️ `notify.conf` 里的 webhook 地址属于凭据，**不要提交到公开仓库**；`.gitignore` 已排除 `*.local.conf`。
+> ⚠️ `notify.conf` 里的 webhook 地址属于凭据，**不要提交到公开仓库**；`.gitignore` 已排除 `*.local.conf` 与 `config/local.conf`。
 
 ### PHP 配置（ini）写在哪
 
@@ -622,7 +675,7 @@ sudo systemctl daemon-reload
 
 | 级别 | 项 |
 |---|---|
-| **High** | 2026-11-13 在 Debian 13 / bash 5.2 容器（`--network none`）跑通全量自检；2026-11-15 在 Rocky Linux 10.2 aarch64 systemd 容器（Docker，firewalld active）完整走通：Nginx 1.30.6 源码编译 + SHA256 校验、PHP 8.4.27、MariaDB 12.3.3、Valkey 8.0.11、站点 vhost / PHP-FPM pool、防火墙放行、数据库逻辑备份、容器重启后 Nginx / PHP-FPM / MariaDB / Valkey 全部自恢复且站点与数据库可用。当前全量：**53 个文件 `bash -n`、29 个离线测试脚本、1634 项断言全部通过**。**仍未在真实目标机验证**：SELinux Enforcing 主机、公网 ACME 签发、Debian 上 `mariadb_repo_setup` 的真实下载路径、Rocky 10 上的 MySQL 8.4、Node.js / JDK / Maven 的真实下载安装。上生产前请按「快速开始」第 1～4 步自检，并在与生产同版本的预发布机演练一次完整安装 + 重启 + 备份恢复。 |
+| **High** | 2026-11-13 在 Debian 13 / bash 5.2 容器（`--network none`）跑通全量自检；2026-11-15 在 Rocky Linux 10.2 aarch64 systemd 容器（Docker，firewalld active）完整走通：Nginx 1.30.6 源码编译 + SHA256 校验、PHP 8.4.27、MariaDB 12.3.3、Valkey 8.0.11、站点 vhost / PHP-FPM pool、防火墙放行、数据库逻辑备份、容器重启后 Nginx / PHP-FPM / MariaDB / Valkey 全部自恢复且站点与数据库可用。当前全量：**56 个文件 `bash -n`、30 个离线测试脚本、1675 项断言全部通过**（Debian 13 / bash 5.2.37）；方案自更新的 merge / refresh / rollback 全链路另在一次性容器中实测通过。**仍未在真实目标机验证**：SELinux Enforcing 主机、公网 ACME 签发、Debian 上 `mariadb_repo_setup` 的真实下载路径、Rocky 10 上的 MySQL 8.4、Node.js / JDK / Maven 的真实下载安装。上生产前请按「快速开始」第 1～4 步自检，并在与生产同版本的预发布机演练一次完整安装 + 重启 + 备份恢复。 |
 | **Mid** | `upgrade` 默认只做同分支补丁，跨 minor / 大版本（PHP 8.4→8.5、MariaDB 12.3→13.0、Maven 3.9→3.10 等）需显式改配置后 `install`；数据库 / Redis 包升级会短暂重启服务。计划含数据库升级时会先自动备份，失败即中止；仍建议在业务低峰执行并保留一份离线备份。
 | **Mid** | Node.js / JDK / Maven 仅适配 Linux x64 / aarch64（Node arm64、JDK aarch64、Maven x64 占位）；无 musl / Alpine、armv7 / 32 位适配，不支持的架构会明确报错。运行时下载走 `config/runtimes.conf` 的候选，不参与 `--mirror` 的系统源改写。 |
 | **Mid** | JDK 的 SHA256 校验默认开启（`JDK_VERIFY_CHECKSUM=yes`，每次安装多一次 Adoptium assets API 请求）；内网无法访问该 API 时可设为 `no`，此时只做大小/解压校验。内网镜像只提供安装包、不提供 SHASUMS/.sha512 时，需要把 `RUNTIME_VERIFY_STRICT` 设为 `no`，否则会按失败中止。 |
