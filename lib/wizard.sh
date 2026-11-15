@@ -1390,10 +1390,14 @@ menu_choose_action() {
     menu_item 2 '卸载全部组件' normal '移除本脚本托管的组件与站点配置；数据库数据与站点目录默认保留'
     menu_item 3 '升级已安装组件' normal '只升级已安装且由本脚本托管的组件（同分支补丁）'
     menu_item 4 '更新 webstack 方案' normal '先只读检查代码更新；确认后更新并重建托管系统配置（不装组件）'
-    menu_note '任意提示处输入 q 或按 Ctrl-C 均可取消。'
+    menu_item 0 '退出' normal '不执行任何动作，直接退出'
+    menu_note '动作完成后会回到此菜单；输入 0 或 q 可退出。'
     local choice
-    choice=$(menu_pick '请选择要执行的动作' 1 '1 2 3 4')
+    choice=$(menu_pick '请选择要执行的动作' 1 '0 1 2 3 4')
     case $choice in
+        0)
+            log_info '已退出 webstack'
+            exit 0 ;;
         2)
             ACTION=uninstall
             # 与 `uninstall --with all` 等价：全部范围，但 purge 开关保持关闭。

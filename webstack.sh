@@ -78,7 +78,8 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
 
 动作:
   (无参数|menu)   主菜单：1 安装/修改组件（阶段 0 体检后进入部署向导）、
-                  2 卸载全部组件（数据默认保留）、3 升级已安装组件、4 更新 webstack 方案
+                  2 卸载全部组件（数据默认保留）、3 升级已安装组件、4 更新 webstack 方案、
+                  0 退出；动作完成后自动回到主菜单
   preflight       只读环境体检：打印阶段 0 报告，不创建目录、不改任何配置（无需 root）
   install         安装组件（默认动作），可单装或组合安装
   vhost           仅创建/更新站点与虚拟主机（不安装软件）
@@ -691,7 +692,13 @@ require_root_or_exit
 
 # 无参数 / menu：先选动作，再按动作决定是否跑安装向导体检。
 # 卸载不跑安装向导体检（环境残缺时仍要能卸）；安装 / 升级照常体检。
-[[ $ACTION == menu ]] && menu_choose_action
+# 交互式进入时记下标记，动作执行完后重新启动自己回到主菜单。
+if [[ $ACTION == menu ]]; then
+    if [[ -t 0 && -t 2 ]] && (( ! ASSUME_YES )); then
+        WS_MENU_LOOP=1
+    fi
+    menu_choose_action
+fi
 
 # 3) 前置条件核对。硬性不满足 → 退出码 3 终止，绝不进入阶段 1 / 2。
 #    只有交互向导在体检报告后设置暂停点与提醒确认；命令行动作只报告不打断，
@@ -1648,3 +1655,20 @@ case $ACTION in
     *)
         die "未知动作：$ACTION" ;;
 esac
+
+# 交互式主菜单：动作完成后重新启动自己，回到主菜单继续选择。
+# 必须用 exec 而不是进程内循环：self-update 合并进来的新代码要由新进程接管；
+# 同时关闭 self-update 的 flock fd（9），否则新进程会一直持有上一次的锁。
+_ws_menu_rc=$?
+if (( ${WS_MENU_LOOP:-0} == 1 )); then
+    if (( _ws_menu_rc != 0 )); then
+        printf '\n[WARN] 动作退出码 %d，已返回主菜单。\n' "$_ws_menu_rc" >&2
+    else
+        printf '\n[ OK ] 动作已完成，返回主菜单（输入 0 或 q 退出）。\n' >&2
+    fi
+    { exec 9>&-; } 2>/dev/null || true
+    if (( ${#WS_ARGV[@]} )); then
+        exec bash "$SCRIPT_DIR/webstack.sh" "${WS_ARGV[@]}"
+    fi
+    exec bash "$SCRIPT_DIR/webstack.sh"
+fi
