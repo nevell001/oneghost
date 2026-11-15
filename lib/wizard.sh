@@ -1389,9 +1389,10 @@ menu_choose_action() {
     menu_item 1 '安装 / 修改组件' normal '进入部署向导（阶段 0 体检 → 快速部署 / 自定义安装 → 清单复核）'
     menu_item 2 '卸载全部组件' normal '移除本脚本托管的组件与站点配置；数据库数据与站点目录默认保留'
     menu_item 3 '升级已安装组件' normal '只升级已安装且由本脚本托管的组件（同分支补丁）'
+    menu_item 4 '更新 webstack 方案' normal '先只读检查代码更新；确认后更新并重建托管系统配置（不装组件）'
     menu_note '任意提示处输入 q 或按 Ctrl-C 均可取消。'
     local choice
-    choice=$(menu_pick '请选择要执行的动作' 1 '1 2 3')
+    choice=$(menu_pick '请选择要执行的动作' 1 '1 2 3 4')
     case $choice in
         2)
             ACTION=uninstall
@@ -1401,6 +1402,10 @@ menu_choose_action() {
         3)
             ACTION=upgrade
             log_info '已选择升级已安装组件：先打印升级计划，确认后才执行' ;;
+        4)
+            ACTION=self-update
+            OPT[self_update_apply]=1
+            log_info '已选择更新 webstack 方案：先打印检查结果，确认后才更新' ;;
         *)
             ACTION=menu ;;
     esac

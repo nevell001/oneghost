@@ -70,14 +70,15 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
 用法: sudo bash webstack.sh [全局选项] <动作> [动作选项]
 注意: 必须用 bash 执行，不要用 sh；误用 sh 时脚本会自动切换到 bash。
 注意: 安装/修改类动作必须 root；普通用户运行时脚本立即中止并给出可直接复制的 sudo 命令
-      （status / check / preflight / config / mirror --mirror-check / --list-versions 等只读动作无需 root）。
-注意: 交互向导先在主菜单选动作（安装 / 卸载全部组件 / 升级）；安装路径按
+      （status / check / preflight / config / mirror --mirror-check / self-update 只读检查 /
+      --list-versions 等只读动作无需 root）。
+注意: 交互向导先在主菜单选动作（安装 / 卸载全部组件 / 升级 / 更新方案）；安装路径按
       「阶段 0 环境体检 → 阶段 1 配置确认 → 阶段 2 组件清单 → 阶段 3 清单复核」执行；
       任何提示处输入 q 或按 Ctrl-C 均可取消，确认清单之前零变更。
 
 动作:
   (无参数|menu)   主菜单：1 安装/修改组件（阶段 0 体检后进入部署向导）、
-                  2 卸载全部组件（数据默认保留）、3 升级已安装组件
+                  2 卸载全部组件（数据默认保留）、3 升级已安装组件、4 更新 webstack 方案
   preflight       只读环境体检：打印阶段 0 报告，不创建目录、不改任何配置（无需 root）
   install         安装组件（默认动作），可单装或组合安装
   vhost           仅创建/更新站点与虚拟主机（不安装软件）
@@ -88,6 +89,9 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   status          查看组件版本、服务状态、站点与证书到期日（只读）
   version-check   只读版本体检：配置基线 / 本机已装 / 上游最新 / EOL（无需 root）
   upgrade         同分支补丁升级：Nginx/PHP/DB/Node/JDK/Maven/Redis（先打印计划）
+  self-update     更新 webstack 方案本身：默认只读检查；--apply 执行、-y 免确认
+                  （更新代码/模板后自动 refresh；不装组件、不改站点 vhost）
+  refresh         只重建脚本托管的系统级配置（Nginx/PHP/systemd/证书续期），不装组件
   backup          备份现有配置与数据库（全库逻辑备份），不做任何变更
   check           仅做系统前提 / 权限 / 依赖检测
   mirror          镜像加速：状态 / 候选探测 / 切换档位 / 恢复系统源
@@ -109,6 +113,17 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   --debug             输出 DEBUG 级日志并挂 ERR trap
   -V, --version       打印代码版本、配置路径与 bash 版本（无需 root）
   -h, --help          显示本帮助
+
+方案自更新（self-update / refresh）:
+  sudo bash webstack.sh self-update              只读检查：当前版本 / 远端版本 / 新提交 / 待迁移 schema
+  sudo bash webstack.sh self-update -y           执行更新：git merge --ff-only + 用新代码 refresh
+  sudo bash webstack.sh self-update --apply      同上，但逐项确认（适合交互终端）
+  sudo bash webstack.sh self-update --to REF     指定目标分支 / 标签 / 提交（默认跟踪上游）
+  sudo bash webstack.sh self-update --rollback   回退到上一次自动更新前的提交并 refresh
+  sudo bash webstack.sh refresh                  只重建托管系统配置（不装组件、不改站点 vhost）
+  说明：更新前会备份配置文件并生成当前代码快照；工作区有未提交改动时拒绝执行。
+        config/local.conf 是本机覆盖层，不随代码更新（只写要改的键即可）。
+  --backup-db          self-update 应用前额外做一次数据库逻辑备份
 
 网络环境 / 镜像加速（交互式向导在「阶段 1」的最后一项询问国内 / 国际，与组件清单完全分开）:
   --mirror PROFILE    off(默认) | cn | auto；设置后持久化，后续命令自动沿用
@@ -281,6 +296,13 @@ HTTPS 选项:
   # 透明模式：实时看长命令输出（同时仍写日志）；免 TTY 环境建议配合 --no-progress
   sudo bash webstack.sh --trace install --with nginx
 
+  # 更新 webstack 方案本身：先只读检查，再执行（自动备份配置 + 代码快照）
+  sudo bash webstack.sh self-update
+  sudo bash webstack.sh self-update -y
+
+  # 只重建脚本托管的系统配置（不装组件、不改站点 vhost）
+  sudo bash webstack.sh refresh
+
   # 单独给已有站点开 HTTPS，并配置每日自动续期 + 失败提醒
   sudo bash webstack.sh https --domain example.com --email admin@example.com
 
@@ -348,7 +370,7 @@ _opt_takes_value() {
         --config|--set|--preset|--mirror|--mirror-provider|--mirror-os-repos|\
         --with|--components|--nginx-version|--php-version|--node-version|--jdk-version|\
         --maven-version|--redis-version|--db|--db-version|--db-root-password|--php-cache|--php-ext|\
-        --domain|--root|--rewrite|--php-pool|--email|--issue-mode|--dns-plugin) return 0 ;;
+        --domain|--root|--rewrite|--php-pool|--email|--issue-mode|--dns-plugin|--to) return 0 ;;
     esac
     return 1
 }
@@ -378,8 +400,12 @@ while (($#)); do
         --mirror-os-repos)  OPT[mirror_os_repos]=${2:-yes}; shift 2 ;;
         --mirror-check)     OPT[mirror_check]=1; shift ;;
         --mirror-restore)   OPT[mirror_restore]=1; shift ;;
-        install|vhost|https|renew|status|backup|check|mirror|menu|preflight|uninstall|db-passwd|version-check|upgrade)
+        install|vhost|https|renew|status|backup|check|mirror|menu|preflight|uninstall|db-passwd|version-check|upgrade|refresh|self-update)
                           ACTION=$1; shift ;;
+        --to)             OPT[self_update_to]=${2:-}; shift 2 ;;
+        --apply)          OPT[self_update_apply]=1; shift ;;
+        --rollback)       OPT[rollback]=1; shift ;;
+        --backup-db)      OPT[backup_db]=1; shift ;;
         config)
                           # 配置子命令自成一个参数空间：`config show --json` 里的开关
                           # 由 lib/config_cmd.sh 解析，主入口不再把它们当未知选项。
@@ -606,8 +632,13 @@ if [[ $ACTION == config ]]; then
 fi
 
 # status / check 是只读动作：连日志/备份/状态目录都不创建（日志写临时文件）。
+# self-update 默认只检查；只有 --apply / -y / --rollback 才写系统。
 case $ACTION in
     status|check|version-check) WS_READONLY_RUN=1 ;;
+    self-update)
+        if (( ! ASSUME_YES )) && ! flag self_update_apply && ! flag rollback; then
+            WS_READONLY_RUN=1
+        fi ;;
 esac
 
 # 1) 自动采集（纯只读，不创建任何目录、不产生输出）
@@ -616,6 +647,12 @@ ws_probe_env
 # 只读动作是否允许普通用户：决定阶段 0 报告里「用户与权限」是 OK 还是 WARN
 case $ACTION in
     status|check|preflight|version-check) WS_PREFLIGHT_NEED_ROOT=0 ;;
+    self-update)
+        if (( ASSUME_YES )) || flag self_update_apply || flag rollback; then
+            WS_PREFLIGHT_NEED_ROOT=1
+        else
+            WS_PREFLIGHT_NEED_ROOT=0
+        fi ;;
     mirror)
         if flag mirror_check && ! flag mirror_restore && [[ -z $(opt mirror) ]]; then
             WS_PREFLIGHT_NEED_ROOT=0
@@ -631,6 +668,11 @@ require_root_or_exit() {
     (( EUID == 0 )) && return 0
     case $ACTION in
         status|check|preflight|config|version-check) return 0 ;;
+        self-update)
+            # 默认 self-update 只检查；--apply / -y / --rollback 才需要 root。
+            if (( ! ASSUME_YES )) && ! flag self_update_apply && ! flag rollback; then
+                return 0
+            fi ;;
         mirror)
             # mirror --mirror-check 是纯只读探测，允许普通用户执行
             if flag mirror_check && ! flag mirror_restore && [[ -z $(opt mirror) ]]; then
@@ -642,7 +684,7 @@ require_root_or_exit() {
     printf '%s\n' \
         "[FAIL] 权限不足：当前用户 ${WS_ENV_USER:-?}（uid=${WS_ENV_UID:-$EUID}, gid=${WS_ENV_GID:-?}, ${WS_ENV_SUDO:-unknown}），动作 $ACTION 需要 root，脚本已中止，未对系统做任何变更。" \
         "       请改用 root 运行：$cmd" \
-        '       只读动作无需 root：bash webstack.sh status | check | preflight | version-check | --list-versions' >&2
+        '       只读动作无需 root：bash webstack.sh status | check | preflight | version-check | self-update | --list-versions' >&2
     exit 1
 }
 require_root_or_exit
@@ -689,7 +731,7 @@ fi
 WS_DB_PASSWORD_CONF=${DB_ROOT_PASSWORD:-}
 
 # 加载功能模块（顶层仅定义函数，无副作用）
-for m in components runtime redis notify nginx php db vhost https uninstall upgrade version_check; do
+for m in components runtime redis notify nginx php db vhost https uninstall upgrade version_check migrations selfupdate; do
     [[ -f "$WS_LIB_DIR/$m.sh" ]] || die "缺少模块：$WS_LIB_DIR/$m.sh"
     # shellcheck disable=SC1091
     . "$WS_LIB_DIR/$m.sh" || die "加载模块失败：$m.sh"
@@ -1243,6 +1285,8 @@ do_install() {
     # 交互向导的运行时目录此刻才创建：阶段 1 允许改 LOG_DIR / BACKUP_ROOT，
     # 且确认清单之前必须保持零变更。
     if [[ ${WS_DEFER_DIRS:-0} -eq 1 ]]; then ws_prepare_runtime_dirs; fi
+    # 旧版本升级到新脚本后首次 install：先把托管配置 schema 迁到当前代码要求。
+    ws_schema_migrate || die '配置 schema 迁移失败'
     # 仅安装流程允许改写系统软件源；vhost/https/check/status 均保持只读
     WS_APPLY_MIRROR=1
 
@@ -1507,6 +1551,16 @@ case $ACTION in
         (( _pw_rc == 0 )) || exit "$_pw_rc" ;;
     status)
         do_status ;;
+    self-update)
+        if flag rollback; then
+            ws_self_update_rollback
+        elif (( ASSUME_YES )) || flag self_update_apply; then
+            ws_self_update_apply
+        else
+            ws_self_update_check
+        fi ;;
+    refresh)
+        ws_refresh ;;
     version-check)
         version_check_report ;;
     upgrade)

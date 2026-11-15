@@ -1,0 +1,479 @@
+#!/usr/bin/env bash
+# 被非 bash 解释器 source 时尽早给出明确报错（主入口另有自动 re-exec 守卫）。
+if [ -z "${BASH_VERSION:-}" ]; then
+    printf '%s\n' '[FAIL] webstack 自更新模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
+    exit 1
+fi
+# 方案自更新（self-update）与托管配置重建（refresh）。
+#
+# 边界：
+#   * self-update 只更新 webstack 代码 / 模板 / 文档，不改组件版本、不安装组件；
+#   * 代码更新成功后由新入口启动子进程执行 refresh，重建脚本托管的系统级配置；
+#   * refresh 不重写站点 vhost、不碰用户手写文件、不改软件源；
+#   * 工作区有受跟踪改动时拒绝更新；配置覆盖层 config/local.conf 不随代码更新。
+
+WS_SU_TARGET=''
+WS_SU_AHEAD=0
+WS_SU_BEHIND=0
+WS_SU_REMOTE_VER=''
+WS_SU_FETCH_NEEDED=1
+WS_SU_APPLYING=0
+WS_SELF_UPDATE_LOCK_FILE=''
+
+ws_su_git_ok() { [[ -d $WS_ROOT/.git ]] && command -v git >/dev/null 2>&1; }
+
+ws_su_git() { git -C "$WS_ROOT" "$@"; }
+
+# 上游分支：优先跟踪分支；没有 upstream 时回落到 origin/main、origin/master。
+ws_su_upstream() {
+    local up=''
+    up=$(git -C "$WS_ROOT" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null) || up=''
+    if [[ -z $up ]]; then
+        if git -C "$WS_ROOT" show-ref --verify --quiet refs/remotes/origin/main; then
+            up=origin/main
+        elif git -C "$WS_ROOT" show-ref --verify --quiet refs/remotes/origin/master; then
+            up=origin/master
+        fi
+    fi
+    printf '%s' "$up"
+}
+
+ws_su_target() {
+    local to
+    to=$(opt self_update_to)
+    if [[ -n $to ]]; then printf '%s' "$to"; else ws_su_upstream; fi
+}
+
+ws_su_fetch() {
+    local out=''
+    # 禁止 git 在无 TTY 时等待账号密码，否则 self-update 会静默挂住。
+    if ! out=$(GIT_TERMINAL_PROMPT=0 git -C "$WS_ROOT" fetch --prune --tags origin 2>&1); then
+        log_warn "git fetch 失败：请检查网络 / 远端地址（手工排查：git -C $WS_ROOT fetch origin）"
+        [[ -n $out ]] && log_debug "git fetch 输出：${out:0:300}"
+        return 1
+    fi
+    return 0
+}
+
+ws_su_remote_version() {
+    local target=$1 v=''
+    v=$(git -C "$WS_ROOT" show "$target:VERSION" 2>/dev/null \
+        | sed -n '1{s/[[:space:]]//g;p;q;}') || v=''
+    printf '%s' "$v"
+}
+
+# 远端代码里的 schema 目标版本；拿不到时按 0 处理。
+ws_su_remote_schema() {
+    local target=$1 v=''
+    v=$(git -C "$WS_ROOT" show "$target:lib/migrations.sh" 2>/dev/null \
+        | sed -n 's/^WS_SCHEMA_TARGET=\([0-9][0-9]*\).*/\1/p' | sed -n '1p') || v=''
+    [[ $v =~ ^[0-9]+$ ]] || v=0
+    printf '%s' "$v"
+}
+
+# 计算 ahead/behind；失败（无共同祖先、目标不存在等）返回 1。
+ws_su_counts() {
+    local target=$1 out ahead behind
+    out=$(git -C "$WS_ROOT" rev-list --left-right --count "HEAD...$target" 2>/dev/null) || return 1
+    ahead=${out%%[[:space:]]*}
+    behind=${out##*[[:space:]]}
+    [[ $ahead =~ ^[0-9]+$ && $behind =~ ^[0-9]+$ ]] || return 1
+    WS_SU_AHEAD=$ahead
+    WS_SU_BEHIND=$behind
+    return 0
+}
+
+ws_su_dirty() { git -C "$WS_ROOT" status --porcelain --untracked-files=no 2>/dev/null; }
+
+# 解析目标 ref；WS_SU_FETCH_NEEDED=1 时先 fetch（整个进程只 fetch 一次）。
+ws_su_inspect() {
+    WS_SU_TARGET=$(ws_su_target)
+    if [[ -z $WS_SU_TARGET ]]; then
+        log_warn '未找到上游分支（没有 origin/main 或 origin/master），也没有用 --to 指定目标'
+        return 1
+    fi
+    if (( WS_SU_FETCH_NEEDED )); then
+        if ! ws_su_fetch; then
+            # --to 指定的 ref 若本地已存在，允许离线检查 / 更新；
+            # 默认上游分支不做这种回落，避免把上次 fetch 的旧状态当成远端最新。
+            if [[ -n $(opt self_update_to) ]] \
+               && git -C "$WS_ROOT" rev-parse --verify --quiet "$WS_SU_TARGET^{commit}" >/dev/null; then
+                log_warn "远端不可达：改用本机已有的 $WS_SU_TARGET（可能不是最新）"
+            else
+                return 1
+            fi
+        fi
+        WS_SU_FETCH_NEEDED=0
+    fi
+    if ! git -C "$WS_ROOT" rev-parse --verify --quiet "$WS_SU_TARGET^{commit}" >/dev/null; then
+        log_warn "目标 ref 不存在：$WS_SU_TARGET（可先 git fetch，或改用 --to <分支/标签/提交>）"
+        return 1
+    fi
+    if ! ws_su_counts "$WS_SU_TARGET"; then
+        log_warn "无法比较 HEAD 与 $WS_SU_TARGET（可能没有共同祖先）"
+        return 1
+    fi
+    WS_SU_REMOTE_VER=$(ws_su_remote_version "$WS_SU_TARGET")
+    return 0
+}
+
+ws_su_print_dirty() {
+    local dirty=$1
+    printf '\n  工作区有未提交的受跟踪改动（自动更新会拒绝执行）：\n'
+    printf '%s\n' "$dirty" | sed -n -e '1,20{s/^/    /;p}'
+    printf '  处理方式：提交 / 还原这些文件后重试；未跟踪文件（如 config/local.conf）不影响更新。\n'
+}
+
+ws_self_update_check() {
+    local dirty cur_schema remote_schema local_conf
+    printf '\n===== webstack 方案升级检查（只读，不改系统）=====\n'
+    printf '  当前版本   %s\n' "$(ws_code_version)"
+    printf '  代码目录   %s\n' "$WS_ROOT"
+    if (( EUID == 0 )); then
+        printf '  运行用户   %s（root）\n' "${WS_ENV_USER:-root}"
+    else
+        printf '  运行用户   %s（普通用户：只做检查，不写系统）\n' "${WS_ENV_USER:-?}"
+    fi
+
+    if ! command -v git >/dev/null 2>&1; then
+        printf '  更新方式   当前环境未安装 git，无法自动检查更新\n'
+        printf '\n  请先安装 git（apt install git / dnf install git），或下载新版本解压覆盖后执行：\n'
+        printf '    sudo bash %s/webstack.sh refresh\n' "$WS_ROOT"
+        return 0
+    fi
+    if ! ws_su_git_ok; then
+        printf '  更新方式   非 git 目录（离线包）\n'
+        printf '\n  离线包无法自动比较版本：请下载新版本解压覆盖，再执行：\n'
+        printf '    sudo bash %s/webstack.sh refresh\n' "$WS_ROOT"
+        return 0
+    fi
+    if ! git -C "$WS_ROOT" rev-parse HEAD >/dev/null 2>&1; then
+        printf '  检查失败   当前用户无法读取 git 仓库（常见原因：仓库属主为 root）\n'
+        printf '  处理建议   sudo bash %s/webstack.sh self-update\n' "$WS_ROOT"
+        return 1
+    fi
+
+    WS_SU_FETCH_NEEDED=1
+    if ! ws_su_inspect; then
+        printf '\n  检查结果   无法完成（见上方提示）\n'
+        return 1
+    fi
+
+    printf '  远端来源   %s\n' "$WS_SU_TARGET"
+    printf '  远端版本   %s\n' "${WS_SU_REMOTE_VER:-未标注版本}"
+
+    if (( WS_SU_AHEAD == 0 && WS_SU_BEHIND == 0 )); then
+        printf '  检查结果   已是最新\n'
+        return 0
+    fi
+    if (( WS_SU_AHEAD > 0 && WS_SU_BEHIND > 0 )); then
+        printf '  检查结果   本地与远端分叉（本地 %d / 远端 %d 个提交）\n' "$WS_SU_AHEAD" "$WS_SU_BEHIND"
+        printf '  处理建议   先手工 git pull --rebase 或合并；本命令拒绝自动处理分叉\n'
+        return 0
+    fi
+    if (( WS_SU_AHEAD > 0 )); then
+        printf '  检查结果   本地领先远端 %d 个提交（未推送），无需更新\n' "$WS_SU_AHEAD"
+        return 0
+    fi
+
+    printf '  检查结果   可更新：%d 个新提交\n' "$WS_SU_BEHIND"
+    printf '\n  更新内容（HEAD..%s，最多显示 25 条）：\n' "$WS_SU_TARGET"
+    git -C "$WS_ROOT" log --oneline --no-decorate -n 25 "HEAD..$WS_SU_TARGET" 2>/dev/null | sed 's/^/    /'
+    if (( WS_SU_BEHIND > 25 )); then
+        printf '    ...（其余 %d 个提交略）\n' "$((WS_SU_BEHIND - 25))"
+    fi
+
+    cur_schema=$(ws_schema_current)
+    remote_schema=$(ws_su_remote_schema "$WS_SU_TARGET")
+    if (( remote_schema > cur_schema )); then
+        printf '\n  配置迁移   refresh 时执行 schema %s → %s\n' "$cur_schema" "$remote_schema"
+    fi
+
+    dirty=$(ws_su_dirty)
+    if [[ -n $dirty ]]; then
+        ws_su_print_dirty "$dirty"
+    fi
+
+    local_conf="$(dirname "$CONFIG_FILE")/local.conf"
+    if [[ -f $local_conf ]]; then
+        printf '\n  配置覆盖   保留 %s（不随代码更新）\n' "$local_conf"
+    fi
+
+    printf '\n  更新方式   git merge --ff-only + refresh（重建 Nginx/PHP 托管配置）\n'
+    printf '  不会做     安装/升级组件、重写站点 vhost、修改软件源\n'
+    if (( ! WS_SU_APPLYING )); then
+        printf '\n  执行更新：sudo bash %s/webstack.sh self-update -y\n' "$WS_ROOT"
+    fi
+    return 0
+}
+
+ws_su_lock() {
+    local dir=/run/lock
+    command -v flock >/dev/null 2>&1 || { log_warn '未找到 flock，跳过并发锁'; return 0; }
+    mkdir -p "$dir" 2>/dev/null || dir=${TMPDIR:-/tmp}
+    WS_SELF_UPDATE_LOCK_FILE="$dir/webstack-self-update.lock"
+    exec 9>"$WS_SELF_UPDATE_LOCK_FILE" || {
+        log_warn "无法创建锁文件 $WS_SELF_UPDATE_LOCK_FILE，跳过并发锁"
+        return 0
+    }
+    flock -n 9 || die '另一个 self-update / refresh 正在执行（锁：'"$WS_SELF_UPDATE_LOCK_FILE"')'
+    return 0
+}
+
+ws_su_backup_config() {
+    local cfgdir=$1 dest f
+    dest="${BACKUP_ROOT}/self-update-config-$(date +%Y%m%d-%H%M%S)"
+    mkdir -p "$dest" 2>/dev/null || { log_error "无法创建配置备份目录：$dest"; return 1; }
+    chmod 700 "$dest" 2>/dev/null || true
+    for f in versions.conf versions.local.conf local.conf \
+             runtimes.conf runtimes.local.conf mirrors.conf mirrors.local.conf \
+             notify.conf notify.local.conf; do
+        [[ -f "$cfgdir/$f" ]] || continue
+        install -m 600 -- "$cfgdir/$f" "$dest/$f" 2>/dev/null || {
+            log_error "配置备份失败：$cfgdir/$f → $dest/$f"
+            return 1
+        }
+    done
+    log_info "配置已备份：$dest"
+    printf '%s' "$dest"
+}
+
+ws_su_snapshot() {
+    local old=$1 dir snap
+    dir="${BACKUP_ROOT}/self-update"
+    mkdir -p "$dir" 2>/dev/null || { log_error "无法创建代码快照目录：$dir"; return 1; }
+    snap="$dir/webstack-code-$old-$(date +%Y%m%d-%H%M%S).tar.gz"
+    if ! git -C "$WS_ROOT" archive --format=tar.gz -o "$snap" "$old" >>"${WS_LOG:-/dev/null}" 2>&1; then
+        rm -f "$snap"
+        log_error "代码快照失败：$snap"
+        return 1
+    fi
+    chmod 600 "$snap" 2>/dev/null || true
+    log_info "当前代码快照：$snap"
+    printf '%s' "$snap"
+}
+
+# 用当前目录下的入口执行 refresh。self-update 合并代码后，当前进程仍持有旧函数，
+# 因此必须启动子进程读取新代码；回滚同理。
+ws_su_run_refresh() {
+    local -a args=(refresh --no-progress)
+    if [[ $CONFIG_FILE != "$WS_CONFIG_DIR/versions.conf" ]]; then
+        args=(--config "$CONFIG_FILE" "${args[@]}")
+    fi
+    if ((${#WS_SET_KVS[@]})); then
+        local kv
+        for kv in "${WS_SET_KVS[@]}"; do
+            args=(--set "$kv" "${args[@]}")
+        done
+    fi
+    bash "$WS_ROOT/webstack.sh" "${args[@]}"
+}
+
+ws_self_update_apply() {
+    local old oldshort snap cfg_backup out
+    ws_su_git_ok || die '当前目录不是 git 仓库：离线包请解压新版后执行 refresh'
+    # check 已完成 fetch / 目标解析，并把计划打印出来；这里只做执行前复核。
+    WS_SU_APPLYING=1
+    ws_self_update_check || die '升级检查未通过，未对系统做任何变更'
+
+    out=$(ws_su_dirty)
+    if [[ -n $out ]]; then
+        ws_su_print_dirty "$out"
+        die '工作区不干净，拒绝自动更新'
+    fi
+    if (( WS_SU_BEHIND == 0 )); then
+        log_info '已是最新版本，无需更新'
+        return 0
+    fi
+    if (( WS_SU_AHEAD > 0 )); then
+        die "本地与远端分叉（本地领先 $WS_SU_AHEAD 个提交），拒绝自动更新"
+    fi
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        log_info "[dry-run] 将更新 $WS_SU_TARGET（$WS_SU_REMOTE_VER）并执行 refresh；本次不做任何变更"
+        return 0
+    fi
+    if ! confirm "确认更新到 $WS_SU_TARGET（${WS_SU_REMOTE_VER:-未标注版本}）？"; then
+        log_info '已取消，未对系统做任何变更'
+        return 0
+    fi
+
+    ws_su_lock
+    old=$(git -C "$WS_ROOT" rev-parse HEAD) || die '无法读取当前提交'
+    oldshort=${old:0:7}
+
+    if flag backup_db && declare -F db_backup_dump >/dev/null 2>&1; then
+        log_step '更新前备份数据库（--backup-db）'
+        db_backup_dump "$WS_BACKUP_DIR/db" '方案更新前数据库备份' \
+            || die '数据库备份失败，已中止更新（代码未变更）'
+    fi
+
+    cfg_backup=$(ws_su_backup_config "$(dirname "$CONFIG_FILE")") \
+        || die '配置备份失败，已中止更新（代码未变更）'
+    snap=$(ws_su_snapshot "$old") || die '代码快照失败，已中止更新（代码未变更）'
+
+    if ! out=$(git -C "$WS_ROOT" merge --ff-only "$WS_SU_TARGET" 2>&1); then
+        log_error 'git merge --ff-only 失败，代码未变更'
+        [[ -n $out ]] && printf '%s\n' "$out" >> "${WS_LOG:-/dev/null}"
+        return 1
+    fi
+
+    state_set self-update-prev "$old"
+    state_set self-update-snapshot "$snap"
+    state_set self-update-config-backup "$cfg_backup"
+    state_set self-update-from "$oldshort"
+    state_set self-update-to "$(git -C "$WS_ROOT" rev-parse --short HEAD)"
+    state_set self-update-at "$(date -Iseconds)"
+
+    log_info "代码已更新：$oldshort → $(git -C "$WS_ROOT" rev-parse --short HEAD)（VERSION $(ws_version_value)）"
+    log_step '用新代码重建脚本托管的系统配置（refresh）'
+    if ! ws_su_run_refresh; then
+        log_error '代码已更新，但 refresh 失败；系统可能处于「新代码 + 旧托管配置」状态'
+        log_error "排查后重跑：sudo bash $WS_ROOT/webstack.sh refresh"
+        log_error "或回退代码：sudo bash $WS_ROOT/webstack.sh self-update --rollback"
+        return 1
+    fi
+    log_info '方案更新完成（组件版本、站点 vhost、用户自定义配置均未改动）'
+    return 0
+}
+
+ws_self_update_rollback() {
+    local prev prevver dirty
+    ws_su_git_ok || die '当前目录不是 git 仓库，无法回滚'
+    prev=$(state_get self-update-prev)
+    if [[ -z $prev ]]; then
+        die '没有可回滚的方案更新记录（只记录本命令执行过的自动更新）'
+    fi
+    git -C "$WS_ROOT" cat-file -e "$prev^{commit}" 2>/dev/null \
+        || die "回滚目标提交不存在：$prev（可能已被清理）"
+
+    dirty=$(ws_su_dirty)
+    if [[ -n $dirty ]]; then
+        ws_su_print_dirty "$dirty"
+        die '工作区不干净，拒绝回滚'
+    fi
+
+    prevver=$(ws_su_remote_version "$prev")
+    printf '\n===== 回滚方案更新 =====\n'
+    printf '  当前版本   %s\n' "$(ws_code_version)"
+    printf '  回滚到     %s（%s）\n' "${prevver:-未标注版本}" "${prev:0:7}"
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        log_info '[dry-run] 将执行 git reset --hard 并 refresh；本次不做任何变更'
+        return 0
+    fi
+    if ! confirm '确认回滚代码并重建托管配置？'; then
+        log_info '已取消，代码未变更'
+        return 0
+    fi
+
+    ws_su_lock
+    if ! git -C "$WS_ROOT" reset --hard "$prev" >>"${WS_LOG:-/dev/null}" 2>&1; then
+        die '回滚失败（git reset --hard）'
+    fi
+    rm -f "$STATE_DIR/state/$(state_key self-update-prev)"
+    log_info "代码已回退：$(ws_code_version)"
+    log_step '用回退后的代码重建托管配置（refresh）'
+    if ! ws_su_run_refresh; then
+        log_error '代码已回退，但 refresh 失败；请手工执行 refresh 并检查日志'
+        return 1
+    fi
+    log_info '回滚完成'
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# refresh：只重建脚本托管的系统级配置
+# ---------------------------------------------------------------------------
+ws_refresh_php_versions() {
+    local d b seen=' ' v
+    for d in /etc/php/*/fpm; do
+        [[ -d $d ]] || continue
+        b=${d#/etc/php/}; b=${b%%/*}
+        [[ -n $b ]] || continue
+        case $seen in *" $b "*) continue ;; esac
+        seen+="$b "
+        printf '%s\n' "$b"
+    done
+    # RHEL 系 remi 只有一个 PHP 分支，且包名无版本后缀。
+    if [[ -f /etc/php-fpm.conf || -d /etc/php-fpm.d ]]; then
+        v=$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;' 2>/dev/null) || v=''
+        if [[ -n $v ]]; then
+            case $seen in *" $v "*) ;; *) printf '%s\n' "$v" ;; esac
+        fi
+    fi
+    return 0
+}
+
+ws_refresh_php_branch() {
+    local b=$1 fpm unit
+    log_step "刷新 PHP ${b} 托管配置"
+    php_configure "$b" ''
+    case ${OS_FAMILY:-debian} in
+        debian) fpm="php-fpm${b}" ;;
+        *)      fpm=php-fpm ;;
+    esac
+    if command -v "$fpm" >/dev/null 2>&1; then
+        if ! "$fpm" -t >>"${WS_LOG:-/dev/null}" 2>&1; then
+            die "PHP ${b} 配置校验失败（$fpm -t），详见 ${WS_LOG:-日志}"
+        fi
+    fi
+    unit=$(php_fpm_unit "$b")
+    if has_systemd; then
+        if systemctl is-active --quiet "$unit" 2>/dev/null; then
+            systemctl reload "$unit" 2>/dev/null \
+                || systemctl restart "$unit" 2>/dev/null \
+                || log_warn "PHP-FPM 重载失败：$unit（请手工 systemctl status $unit）"
+        else
+            systemctl start "$unit" 2>/dev/null \
+                || log_warn "PHP-FPM 启动失败：$unit（请手工 systemctl status $unit）"
+        fi
+    fi
+    return 0
+}
+
+ws_refresh() {
+    local b nginx_present=0 php_found=0 cert_found=0
+
+    log_step 'refresh：重建脚本托管的系统级配置（不安装组件、不改站点 vhost）'
+    detect_os
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        log_info '[dry-run] 将执行 schema 迁移并重建 Nginx / PHP / systemd / 证书续期配置；本次不做任何变更'
+        return 0
+    fi
+    # 新代码可能带来新的 schema 迁移；必须在重渲染配置之前执行。
+    ws_schema_migrate || die '配置 schema 迁移失败'
+
+    if [[ -x ${NGINX_BIN:-} ]] || command -v nginx >/dev/null 2>&1; then
+        nginx_present=1
+        log_step '刷新 Nginx 主配置 / snippets / systemd / 日志轮转'
+        nginx_configure
+        nginx_test_and_reload || die 'Nginx 配置校验失败，托管配置未重载（详见日志）'
+    else
+        log_info '未检测到 Nginx，跳过 Nginx 配置刷新'
+    fi
+
+    while IFS= read -r b; do
+        [[ -n $b ]] || continue
+        php_found=1
+        ws_refresh_php_branch "$b"
+    done < <(ws_refresh_php_versions)
+
+    if declare -F syssec_firewall_open_web >/dev/null 2>&1; then
+        syssec_firewall_open_web || log_warn '防火墙放行检查未通过，请按提示手工处理'
+    fi
+    if declare -F syssec_selinux_apply >/dev/null 2>&1; then
+        syssec_selinux_apply || log_warn 'SELinux 适配检查未通过，请按提示手工处理'
+    fi
+
+    if [[ -d $STATE_DIR/certs ]] && compgen -G "$STATE_DIR/certs/*" >/dev/null; then
+        cert_found=1
+        if declare -F https_install_renew_schedule >/dev/null 2>&1; then
+            https_install_renew_schedule
+        fi
+    fi
+
+    if (( nginx_present == 0 )) && (( php_found == 0 )) && (( cert_found == 0 )); then
+        log_warn '未检测到本脚本安装的组件，refresh 未重建任何配置'
+    fi
+    log_info 'refresh 完成：站点 vhost、用户自定义文件、软件源均未改动'
+    return 0
+}
