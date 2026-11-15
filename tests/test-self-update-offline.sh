@@ -102,6 +102,17 @@ ws_schema_migrate
 eq "$(ws_schema_current)" '2' '重复迁移幂等'
 WS_SCHEMA_TARGET=1
 
+# 非交互 install 首次运行：状态目录尚未创建时也要能落盘；dry-run 仍零写入。
+STATE_DIR=$TMP/state-nodir
+ws_schema_migrate && ok '状态目录缺失时迁移不失败' || bad '状态目录缺失导致迁移失败'
+eq "$(ws_schema_current)" '1' '缺目录时自动创建并写入 schema'
+STATE_DIR=$TMP/state-dry
+DRY_RUN=1
+ws_schema_migrate && ok 'dry-run 迁移返回 0' || bad 'dry-run 迁移失败'
+[[ ! -e $STATE_DIR ]] && ok 'dry-run 不创建状态目录' || bad 'dry-run 创建了状态目录'
+DRY_RUN=0
+STATE_DIR=$TMP/state
+
 echo '== 3) self-update 只读检查 =='
 # 用独立的 state 目录，避免第 2 节已写到 schema 2 导致「待迁移」判断消失
 STATE_DIR=$TMP/check-state

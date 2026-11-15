@@ -27,6 +27,12 @@ ws_schema_migrate() {
         return 0
     fi
     log_step "配置 schema 升级：$cur → $WS_SCHEMA_TARGET"
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        log_info "[dry-run] 将记录配置 schema 版本：$WS_SCHEMA_TARGET"
+        return 0
+    fi
+    # 非交互 install 走到这里时运行时目录还没创建；dry-run 已在上面提前返回。
+    mkdir -p "$STATE_DIR/state" || { log_error "无法创建状态目录：$STATE_DIR/state"; return 1; }
     for ((v = cur + 1; v <= WS_SCHEMA_TARGET; v++)); do
         if declare -F "ws_migrate_$v" >/dev/null 2>&1; then
             "ws_migrate_$v" || {
