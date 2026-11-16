@@ -31,6 +31,7 @@
 - **数据库 root 密码**：安装时就要设好 —— 向导里紧跟「选数据库类型/版本」问一次（自动生成 / 手动指定 / 沿用配置），输入隐藏但**每位显示一个 `*`**（退格同步回删，Ctrl-U 清空）；自动生成的是 24 位、大小写+数字+特殊字符齐备（满足 MySQL 8.4 默认的 `validate_password`）；改密前先读实例实际策略，不达标就换合规密码或沿用已生效的旧密码，改完**用新密码真登录一次**才认；密码只显示在终端、不写入日志，落 `/root/.webstack_db_credentials`（600）；忘记或需要轮换时用 `db-passwd` 单独重置，不改组件、不碰站点
   - MariaDB root 默认走 `unix_socket`：脚本会同时配置 `unix_socket + mysql_native_password`（`sudo mariadb` 免密仍可用，密码登录也可用），并用 TCP 回读验证密码——避免“socket 忽略密码”导致的假成功。
 - **忘记密码可自助重置**：`sudo bash webstack.sh db-passwd`（或 `tools/reset-db-password.sh`）改密前先确认实例已启动且可连接（没起来会先启动，起不来就打印诊断并中止、不改密码）；按「现有凭据 → socket 免密 → 首次临时密码」依次尝试，交互输入的密码不达标或两次不一致会提示重输而不退出；成功后回读验证并更新凭据文件；确实无法登录时显式加 `--force-reset`，才允许临时 `skip-grant-tables` 重启重置，期间会短暂中断数据库连接
+- **备份闭环**：`backup` 统一备份配置、数据库（可选站点目录），生成 `.backup-meta` / `MANIFEST` / `SHA256SUMS` 并按天数与份数保留；`BACKUP_SCHEDULE=yes` 时 install / refresh 维护每日 systemd timer（cron 兜底）；`restore` 支持 `--list` / `--from` / `--latest-backup` / `--only all|db|config|sites`，恢复前先做安全备份，配置恢复会跑 `nginx -t` 并在失败时自动回滚
 - **安装完成信息汇总**：成功收尾时不再只给日志路径，而是一次列出本次安装的组件与版本、程序 / 主配置 / 数据目录、站点地址与 Nginx 配置、证书与私钥路径、root 账号与凭据文件、日志 / 备份位置、常用命令与下一步；数据库密码只在该终端显示，不写入日志文件；密码未生效、数据库未安装、沿用本机已有组件等情况会如实标注，不冒充成功
 - **装库前先停旧库**：安装 MySQL/MariaDB 前先检测残留的 `mysqld` / `mariadbd` 进程并优雅停止（systemd / service → `mysqladmin shutdown`）；停不下来就点名 PID 给出手工命令并中止，不带着运行中的旧库硬解包
 - **不覆盖用户配置**：托管标记 + 时间戳备份 + `nginx -t` / `php-fpm -t` 校验通过才 reload + 按阶段回滚
@@ -199,6 +200,11 @@ sudo bash webstack.sh renew --domain example.com
 sudo bash webstack.sh status
 sudo bash webstack.sh backup
 
+# 查看 / 预演 / 执行恢复（恢复前自动做安全备份；交互输入 yes）
+sudo bash webstack.sh restore --list
+sudo bash webstack.sh restore --latest-backup --only db --dry-run
+sudo bash webstack.sh restore --from /var/backups/webstack/run-20261116-024000 --only db
+
 # 卸载（先预演，再动手）
 sudo bash webstack.sh uninstall --with all --dry-run
 sudo bash webstack.sh uninstall --with site --domain old.example.com
@@ -353,6 +359,7 @@ lib/
   wizard.sh                 阶段 1 配置确认、阶段 2 组件清单、取消/撤销/互斥交互
   mirror.sh                 镜像探活、候选回落、下载、系统源替换与恢复
   nginx.sh php.sh db.sh     三个组件的安装与调优；db.sh 另含备份与跨大版本升级（db-upgrade）
+  backup.sh                 备份范围 / 清单校验 / 保留策略 / 定时任务 / restore
   vhost.sh                  虚拟主机 + 独立 PHP-FPM pool + 伪静态片段（WordPress / ThinkPHP / Laravel）
   https.sh                  证书签发/部署/SSL vhost/续期定时任务
   syssec.sh                 防火墙放行（firewalld / ufw）与 SELinux 适配
@@ -382,6 +389,7 @@ tests/                      离线测试（不需要 root、不联网），由 t
   test-supply-chain-offline.sh  下载供应链：Nginx 按版本哈希 / 缺失哈希拒绝编译 / 哈希不符中止 / MariaDB repo_setup 固定哈希（12 项断言）
   test-syssec-offline.sh    防火墙与 SELinux：firewalld / ufw 幂等放行 / 失败只告警 / 站点目录标签 / 开关关闭（26 项断言）
   test-db-backup-offline.sh 数据库备份：TCP / socket 凭据选择 / 失败清理半成品 / 无服务端跳过 / 升级前自动备份与失败中止（38 项断言）
+  test-backup-restore-offline.sh 备份闭环：范围与站点排除 / 元数据与 SHA256 / 保留策略 / dry-run / 恢复前安全备份 / db / sites / config 回滚 / timer 与 cron / 权限收紧（49 项断言）
   test-deps-offline.sh、test-db-repo-offline.sh、test-db-unit-offline.sh …（其余 12 个既有脚本）
 templates/                  20 个配置模板：nginx 主配置、systemd unit、日志轮转、HTTP/HTTPS vhost、
                             SSL 参数、ACME 片段、FPM pool、PHP ini（含用户自定义说明）、伪静态预设与
@@ -535,24 +543,27 @@ bash tools/selfcheck.sh --stop-on-fail
 ## 备份与恢复
 
 ```bash
-# 配置 + 数据库全库逻辑备份（目录 700，.sql.gz 600）
+# 配置 + 数据库全库逻辑备份；站点目录由 BACKUP_INCLUDE_SITES=yes 打开
 sudo bash webstack.sh backup
-# 备份位置见输出；默认在 ${BACKUP_ROOT}/<时间戳>/（配置）与 <时间戳>/db/（数据库）
+# 默认在 ${BACKUP_ROOT}/run-<时间戳>/：MANIFEST / .backup-meta / SHA256SUMS / db/
 ```
+
+`BACKUP_SCHEDULE=yes`（默认）时，`install` / `refresh` 会维护每日备份任务：systemd 用 `webstack-backup.timer`，无 systemd 时写 `/etc/cron.d/webstack-backup`。`BACKUP_TIME` 同时支持 OnCalendar（`*-*-* 02:40:00`）和 `HH:MM`；`BACKUP_KEEP_DAYS` / `BACKUP_KEEP_COUNT` 控制保留，`BACKUP_INCLUDE_SITES` 决定是否打包 `${WEB_ROOT_BASE}`，`BACKUP_SITE_EXCLUDES` 默认排除 `_acme`、`cache`、`logs`、`node_modules`。
+
+`restore` 只接受 `${BACKUP_ROOT}/run-*` 下带 `.backup-meta` 的完整备份，并先校验 `SHA256SUMS`：
+
+```bash
+sudo bash webstack.sh restore --list
+sudo bash webstack.sh restore --latest-backup --only db --dry-run
+sudo bash webstack.sh restore --from /var/backups/webstack/run-20261116-024000 --only db
+# --only 可选 all（默认）/ db / config / sites
+```
+
+恢复前会自动做一份安全备份。`db` 用现有凭据或 socket 导入；`sites` 解压到 `${WEB_ROOT_BASE}`；`config` 回写清单里的配置并执行 `nginx -t`，校验失败会自动回滚配置。交互模式必须输入 `yes`，`-y` 需同时加 `--force`；`--dry-run` 零写入。
 
 `upgrade` 的计划里包含数据库包升级时，会在确认后、执行前自动做一次全库备份到 `<时间戳>/db-pre-upgrade/`；备份失败则中止升级，数据库保持原状。设置 `DB_BACKUP_BEFORE_UPGRADE=no` 可关闭（不推荐）。`db-upgrade` 的备份是强制项，不受该开关影响：备份失败、gzip 校验不通过都会在停服前中止。备份需要数据库服务正在运行，且本机有 `mariadb-dump` / `mysqldump`；没有数据库服务端时自动跳过。
 
-恢复是破坏性操作，先确认备份文件与目标实例，再执行：
-
-```bash
-# 查看备份内容（不解压恢复）
-gunzip -c /var/backups/webstack/<时间戳>/db/db-mariadb-*.sql.gz | head
-
-# 恢复全库（会覆盖同名库表的对象；建议先在测试实例演练）
-gunzip -c /var/backups/webstack/<时间戳>/db/db-mariadb-*.sql.gz | mysql -uroot -p
-```
-
-恢复后按站点逐个验证连接与页面；备份文件含全部业务数据，按敏感数据管理。
+恢复是破坏性操作，建议先在测试实例演练；恢复后按站点逐个验证连接与页面。备份文件含全部业务数据，按敏感数据管理。
 
 ## HTTPS 与续期
 
@@ -691,7 +702,7 @@ sudo systemctl daemon-reload
 
 | 级别 | 项 |
 |---|---|
-| **High** | 2026-11-13 在 Debian 13 / bash 5.2 容器（`--network none`）跑通全量自检；2026-11-15 在 Rocky Linux 10.2 aarch64 systemd 容器（Docker，firewalld active）完整走通：Nginx 1.30.6 源码编译 + SHA256 校验、PHP 8.4.27、MariaDB 12.3.3、Valkey 8.0.11、站点 vhost / PHP-FPM pool、防火墙放行、数据库逻辑备份、容器重启后 Nginx / PHP-FPM / MariaDB / Valkey 全部自恢复且站点与数据库可用。当前全量：**57 个文件 `bash -n`、31 个离线测试脚本、1782 项断言全部通过**（Debian 13 / bash 5.2.37）；方案自更新的 merge / refresh / rollback 全链路另在一次性容器中实测通过。`db-upgrade` 已在一次性 Rocky Linux 10.2 aarch64 容器中实测 MariaDB 11.8.9 → 12.3.3：自动备份、停服、切 12.3 仓库、移除旧 RPM 包、安装新包、`mariadb-upgrade`、数据与状态迁移、服务重启后读写均正常。**仍未在真实目标机验证**：MySQL 8.4→9.7 的真实数据目录升级、Debian 系 MariaDB 跨大版本的原地包升级、大数据量/长停机窗口下的升级、SELinux Enforcing 主机、公网 ACME 签发、Debian 上 `mariadb_repo_setup` 的真实下载路径、Rocky 10 上的 MySQL 8.4、Node.js / JDK / Maven 的真实下载安装。上生产前请按「快速开始」第 1～4 步自检，并在与生产同版本的预发布机演练一次完整安装 + 重启 + 备份恢复（数据库升级前额外做一次全库备份）。 |
+| **High** | 2026-11-13 在 Debian 13 / bash 5.2 容器（`--network none`）跑通全量自检；2026-11-15 在 Rocky Linux 10.2 aarch64 systemd 容器（Docker，firewalld active）完整走通：Nginx 1.30.6 源码编译 + SHA256 校验、PHP 8.4.27、MariaDB 12.3.3、Valkey 8.0.11、站点 vhost / PHP-FPM pool、防火墙放行、数据库逻辑备份、容器重启后 Nginx / PHP-FPM / MariaDB / Valkey 全部自恢复且站点与数据库可用。当前全量：**59 个文件 `bash -n`、32 个离线测试脚本、1831 项断言全部通过**（Debian 13 / bash 5.2.37）；方案自更新的 merge / refresh / rollback 全链路另在一次性容器中实测通过。`db-upgrade` 已在一次性 Rocky Linux 10.2 aarch64 容器中实测 MariaDB 11.8.9 → 12.3.3：自动备份、停服、切 12.3 仓库、移除旧 RPM 包、安装新包、`mariadb-upgrade`、数据与状态迁移、服务重启后读写均正常。**仍未在真实目标机验证**：MySQL 8.4→9.7 的真实数据目录升级、Debian 系 MariaDB 跨大版本的原地包升级、大数据量/长停机窗口下的升级、SELinux Enforcing 主机、公网 ACME 签发、Debian 上 `mariadb_repo_setup` 的真实下载路径、Rocky 10 上的 MySQL 8.4、Node.js / JDK / Maven 的真实下载安装。上生产前请按「快速开始」第 1～4 步自检，并在与生产同版本的预发布机演练一次完整安装 + 重启 + 备份恢复（数据库升级前额外做一次全库备份）。 |
 | **Mid** | `upgrade` 默认只做同分支补丁；数据库跨 minor / 大版本（MySQL 8.4→9.7、MariaDB 12.3→13.x）用 `db-upgrade --db-version <目标>`，PHP / Maven 等其它组件跨分支仍需显式改配置后 `install`。`db-upgrade` 会强制做全库逻辑备份，备份失败即中止；升级中数据库停机，且数据字典升级不可逆（失败只能按备份恢复，不能二进制降级）。MariaDB 默认要求逐个大版本，跳版需 `--force`；仍建议在业务低峰执行并保留一份离线备份。
 | **Mid** | Node.js / JDK / Maven 仅适配 Linux x64 / aarch64（Node arm64、JDK aarch64、Maven x64 占位）；无 musl / Alpine、armv7 / 32 位适配，不支持的架构会明确报错。运行时下载走 `config/runtimes.conf` 的候选，不参与 `--mirror` 的系统源改写。 |
 | **Mid** | JDK 的 SHA256 校验默认开启（`JDK_VERIFY_CHECKSUM=yes`，每次安装多一次 Adoptium assets API 请求）；内网无法访问该 API 时可设为 `no`，此时只做大小/解压校验。内网镜像只提供安装包、不提供 SHASUMS/.sha512 时，需要把 `RUNTIME_VERIFY_STRICT` 设为 `no`，否则会按失败中止。 |

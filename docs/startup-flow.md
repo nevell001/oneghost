@@ -870,7 +870,8 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 数据库跨大版本（`tests/test-db-upgrade-offline.sh`，73 项断言）：目标版本白名单与必须更高、类型不符拒绝、MariaDB 逐个大版本与 `--force`、未托管实例与失效凭据拦截、dry-run 零写入、MySQL / MariaDB 执行顺序、备份失败在停服前中止、仓库切换失败恢复原服务、RPM 旧包移除失败恢复原服务、RPM 先移除旧包再装新包、MySQL 不误删 RPM、包版本不符恢复原服务、状态标记迁移、`db_server_pkg` 分发。
 - 版本体检（`tests/test-version-check-offline.sh`，15 项断言）：上游 JSON 解析（最新版 / EOL / LTS）、报告字段、网络不可达优雅降级、只读退出 0。
 - 入口与危险路径护栏（`tests/test-safety-guards-offline.sh`，84 项断言）：`--domain` / `--config` / `--with` 等 19 个需要值的选项漏写参数时 rc=2 快速失败（不再 `shift 2` 死循环）；`--root /etc|/usr|/var/lib|相对路径|..` 在清单前拒绝且 dry-run 零目录写入；`un_valid_domain` 拒绝 `../` 逃逸；`un_rm_file` 过路径护栏；同目录 `*.local.conf` 真正加载。
-- 当前全量：**56 个文件 `bash -n` 通过、30 个离线测试脚本、1675 项断言全部通过**（2026-11-15，Debian 13 / bash 5.2.37 / aarch64，`bash tools/selfcheck.sh` 约 12s；基线与修复明细见文末「2026-11-15 增补」）。
+- 备份与恢复（`tests/test-backup-restore-offline.sh`，49 项断言）：配置 / 数据库 / 站点归档与排除、`.backup-meta` / `MANIFEST` / `SHA256SUMS`、dry-run 零写入、按份数保留、恢复源路径与哈希校验、恢复前安全备份、`--only db/sites/config`、Nginx 校验失败自动回滚、cron 与 systemd timer 渲染。
+- 当前全量：**59 个文件 `bash -n` 通过、32 个离线测试脚本、1831 项断言全部通过**（2026-11-16，Debian 13 / bash 5.2.37 / aarch64，`bash tools/selfcheck.sh` 约 22s；基线与修复明细见文末「2026-11-16 增补」）。
 - 第三轮真机反馈修复（2026-11-11 晚）：新增 PHP/DB 软件源后强制刷新 apt 索引（否则先装依赖置位 APT_UPDATED，新仓库不入索引 → 误报「仓库中找不到 php8.5-cli」）；去掉并不存在的 apt 包 `xz` 伪依赖；卸载 Nginx 后若仍有手工启动的进程占用 80/443，点名 PID 提示；`--set` 白名单、config 注入检测、runtime 归属卸载等回归测试同步。
 - 第二轮审计修复（2026-11-11 晚）：非托管 `/usr/local/node` 不再被 uninstall 删除（状态 + `.webstack-version` 双判定）；`config check` 拦截配置里的命令注入且不执行；`config show/get --config` 位置参数读到正确值；`--set` 只允许覆盖配置文件里定义过的键；运行时校验改为严格模式（清单不可得即失败，可配置放宽）并支持 JDK Adoptium checksum；`config init` 用 `install -m 600` 原子写入。
 - 真机反馈修复（2026-11-11 晚）：`status` / `check` 严格只读（不建目录、不探测 auto 镜像、不写缓存）；卸载按归属执行（非本脚本安装的 MySQL/PHP 不再被停服务 / 卸包 / 删数据，状态里的逗号包清单会被归一化）；向导版本号当场校验（不再拖到阶段 3）、预设后数据库版本不再显示空、root 密码连续失败自动改用随机密码；acme.sh 在官方源不可达时自动尝试 Gitee 备用源（与 `--mirror` 档位无关）。
@@ -1027,3 +1028,14 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 回归：`test-db-unit-offline.sh` 112 项、`test-db-root-password-offline.sh` 111 项、`test-preflight-db-offline.sh` 68 项、`test-install-report-offline.sh` 51 项、`test-acme-vendor-offline.sh` 54 项；全量自检 **57 个文件 / 31 个脚本 / 1782 项断言全部通过**。另在干净 Debian 13 容器中构造「只剩 `/etc/init.d/mariadb` + 非空 `/var/lib/mysql`」场景，预检输出与上面一致。
 - Redis 源码编译：`find "$build" -maxdepth 1` 会把 `redis-<ver>.build` 目录自身也匹配成源码目录，导致 `make` 在无 Makefile 的父目录立即失败；改为 `-mindepth 1 -print -quit`。同时在编译前探测 C 工具链（`gcc` 存在但缺 `libc6-dev` 时自动补 `build-essential`），失败时回显真实编译输出、保留源码目录并给出依赖 / `MALLOC=libc` 提示。
 - acme 同步：`sync-acme.sh` 仅在 tag / commit / 哈希变化时重写 `vendor/` 与 `mirrors.conf`；内容一致时保留原 `SYNCED_AT` 与文件 mtime，避免“只有日期变化”的提交。
+
+### 2026-11-16 增补：备份闭环（迭代 1）
+
+- 备份范围：配置、数据库、可选站点目录统一写入 `BACKUP_ROOT/run-<时间戳>/`；生成 `MANIFEST.txt`、`.backup-meta`（类型 / 时间 / DB / 站点 / 配置条目数）与 `SHA256SUMS`。站点归档按 `BACKUP_SITE_EXCLUDES` 排除 `_acme`、cache、logs、node_modules 等。
+- 保留策略：`BACKUP_KEEP_DAYS` 与 `BACKUP_KEEP_COUNT` 先按天、再按份数清理，只处理 `run-*`，不删本次目录。
+- 定时任务：`BACKUP_SCHEDULE=yes` 时 `install` / `refresh` 维护 `webstack-backup.timer`（systemd）或 `/etc/cron.d/webstack-backup`（cron 兜底）；`BACKUP_TIME` 支持 OnCalendar 与 `HH:MM`，定时失败走 `notify.sh`。
+- 恢复：新增 `restore --list / --from DIR / --latest-backup / --only all|db|config|sites`；只接受 `${BACKUP_ROOT}/run-*` 且通过 `.backup-meta` / SHA256 校验的备份；恢复前自动安全备份，交互输入 `yes`，`-y` 需配合 `--force`，`--dry-run` 零写入。`db` 导入、`sites` 解压、`config` 回写后跑 `nginx -t`，失败自动回滚配置。
+- 配置：`config/versions.conf` 新增 `BACKUP_SCHEDULE` / `BACKUP_TIME` / `BACKUP_KEEP_DAYS` / `BACKUP_KEEP_COUNT` / `BACKUP_INCLUDE_SITES` / `BACKUP_SITE_EXCLUDES`；新增 `lib/backup.sh`。
+- 卸载：`webstack` 范围会停止并删除备份 timer / cron 文件，备份数据仍按 `--purge-backup` 决定是否删除。
+- 回归：新增 `tests/test-backup-restore-offline.sh`（49 项）；全量自检 **59 个文件 / 32 个脚本 / 1831 项断言全部通过**。
+- Smoke：Rocky 10 容器中用真实入口备份现有库 → 删除测试表 → `restore --only db` 恢复，表数据回读一致；另行验证 `webstack-backup.timer` 可 enable、手动启动 service 后生成 `BACKUP_KIND=scheduled` 的完整备份并通过 SHA256 校验。
