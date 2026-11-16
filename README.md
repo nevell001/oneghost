@@ -342,6 +342,7 @@ config/
   mirrors.conf              国内镜像档位 / 供应商 / URL 候选
   notify.conf               续期失败告警（webhook / 邮件）
 docs/
+  roadmap.md                迭代路线图：备份闭环 / 健康检查 / 系统基线 / Composer / 应用服务 / fail2ban / 生态扩展
   startup-flow.md           启动阶段分阶段说明（检测项 / 默认值 / 确认方式 / 异常 / 文案 / 进度适配）
   audit-2026-11-11.md       全项目审计报告（P0–P3 分级 + file:line + 复现 + 修复建议）
 lib/
