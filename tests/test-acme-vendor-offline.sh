@@ -232,5 +232,29 @@ has '查询失败给出原因' "$out" '无法获取 GitHub 最新 tag'
 PATH="$STUB:$PATH" bash "$ROOT/tools/sync-acme.sh" --outdated --tag v3.1.6 >/dev/null 2>&1
 eq '--outdated 与 --tag 互斥' "$?" '2'
 
+echo '== 10) 同 tag / 同哈希时不重写固定文件 =='
+SYNC_REPO=$TMP/sync-repo
+mkdir -p "$SYNC_REPO/tools" "$SYNC_REPO/config"
+cp "$ROOT/tools/sync-acme.sh" "$SYNC_REPO/tools/"
+cp "$ROOT/config/mirrors.conf" "$SYNC_REPO/config/"
+cp -a "$VENDOR" "$SYNC_REPO/vendor"
+tag_cur=$(sed -n 's/^ACME_VENDOR_TAG="\(.*\)"$/\1/p' "$SYNC_REPO/vendor/acme.sh.version" | head -n1)
+before=$(stat -c '%y %n' \
+    "$SYNC_REPO/vendor/$(basename "$TARBALL")" "$SYNC_REPO/vendor/acme.sh" \
+    "$SYNC_REPO/vendor/acme.sh.version" "$SYNC_REPO/config/mirrors.conf")
+out=$(PATH="$STUB:$PATH" bash "$SYNC_REPO/tools/sync-acme.sh" \
+    --tag "$tag_cur" --tarball "$SYNC_REPO/vendor/$(basename "$TARBALL")" 2>&1); rc=$?
+eq '同内容同步返回 0' "$rc" '0'
+has '明确说明内容未变化' "$out" '内容未变化'
+has '说明固定文件未重写' "$out" '未重写'
+after=$(stat -c '%y %n' \
+    "$SYNC_REPO/vendor/$(basename "$TARBALL")" "$SYNC_REPO/vendor/acme.sh" \
+    "$SYNC_REPO/vendor/acme.sh.version" "$SYNC_REPO/config/mirrors.conf")
+if [[ $before == "$after" ]]; then
+    ok '归档 / 单文件 / 元数据 / mirrors.conf 的 mtime 均未变化'
+else
+    bad "同内容同步仍改写了文件：$(printf '%s' "$after" | tr '\n' ' ')"
+fi
+
 printf '\n合计：%d 通过 / %d 失败\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

@@ -161,7 +161,20 @@ conf_set() {
         { print }
         END { if (!done) print key "=\"" val "\"" }
     ' "$file" > "$tmp" || { rm -f -- "$tmp"; return 1; }
+    # 内容无变化时不替换文件：避免仅仅重跑同步就改动 mtime / 产生无意义 diff。
+    if cmp -s -- "$tmp" "$file"; then
+        rm -f -- "$tmp"
+        return 0
+    fi
     mv -f -- "$tmp" "$file"
+}
+
+# 写 .sha256 辅助文件；内容一致时不重写。
+write_sha_file() {
+    local file=$1 hash=$2 name=$3 want
+    want=$(printf '%s  %s' "$hash" "$name")
+    [[ -f $file && $(cat "$file" 2>/dev/null) == "$want" ]] && return 0
+    printf '%s\n' "$want" >"$file"
 }
 
 # 只读校验：vendor/ 与 config/mirrors.conf 是否一致
@@ -323,23 +336,77 @@ trap 'rm -rf -- "$work"' EXIT
 
 tarball="$VENDOR/acme.sh-${TAG}.tar.gz"
 single="$VENDOR/acme.sh"
+license="$VENDOR/LICENSE.acme.sh"
 mkdir -p "$VENDOR" || die "无法创建目录：$VENDOR"
 
+new_tarball="$work/acme.sh-${TAG}.tar.gz"
 info "准备归档：$tarball"
-fetch_tarball "$TAG" "$tarball" "$LOCAL_TARBALL"
-top=$(tarball_top "$tarball") || die '归档结构异常'
-tar xzf "$tarball" -C "$work" || die '解压归档失败'
-cp -f -- "$work/${top}/acme.sh" "$single" || die '提取 acme.sh 单文件失败'
-cp -f -- "$work/${top}/LICENSE.md" "$VENDOR/LICENSE.acme.sh" || die '提取 LICENSE.md 失败'
-chmod 644 "$tarball" "$single" "$VENDOR/LICENSE.acme.sh"
-grep -qE "^VER=${VERSION//./\\.}$" "$single" \
+fetch_tarball "$TAG" "$new_tarball" "$LOCAL_TARBALL"
+top=$(tarball_top "$new_tarball") || die '归档结构异常'
+tar xzf "$new_tarball" -C "$work" || die '解压归档失败'
+new_single="$work/${top}/acme.sh"
+new_license="$work/${top}/LICENSE.md"
+[[ -f $new_single ]] || die '归档里没有 acme.sh'
+[[ -f $new_license ]] || die '归档里没有 LICENSE.md'
+grep -qE "^VER=${VERSION//./\\.}$" "$new_single" \
     || die "下载内容与目标 tag 不一致：没有找到 VER=${VERSION}"
 
-tarball_sha=$(sha256_of "$tarball")
-single_sha=$(sha256_of "$single")
+tarball_sha=$(sha256_of "$new_tarball")
+single_sha=$(sha256_of "$new_single")
 [[ -n $tarball_sha && -n $single_sha ]] || die '计算 SHA256 失败'
-printf '%s  %s\n' "$tarball_sha" "acme.sh-${TAG}.tar.gz" > "${tarball}.sha256" || die '写入归档 .sha256 失败'
-printf '%s  %s\n' "$single_sha" 'acme.sh' > "${single}.sha256" || die '写入单文件 .sha256 失败'
+
+# 目标 tag / 两个哈希都与现有 vendor 完全一致：保留原文件与原 SYNCED_AT，
+# 只补缺失的辅助文件；conf_set 自身也会在内容相同时跳过写入。
+unchanged=0
+if [[ -f $VENDOR/acme.sh.version && -f $tarball && -f $single ]] \
+   && ( . "$VENDOR/acme.sh.version"
+        [[ ${ACME_VENDOR_TAG:-} == "$TAG" ]] &&
+        [[ ${ACME_VENDOR_VERSION:-} == "$VERSION" ]] &&
+        [[ ${ACME_VENDOR_TARBALL:-} == "acme.sh-${TAG}.tar.gz" ]] &&
+        [[ ${ACME_VENDOR_TARBALL_SHA256:-} == "$tarball_sha" ]] &&
+        [[ ${ACME_VENDOR_SINGLE_SHA256:-} == "$single_sha" ]]) \
+   && [[ $(sha256_of "$tarball") == "$tarball_sha" ]] \
+   && [[ $(sha256_of "$single") == "$single_sha" ]]; then
+    unchanged=1
+fi
+
+if ((unchanged)); then
+    # shellcheck disable=SC1091
+    . "$VENDOR/acme.sh.version"
+    commit=${ACME_VENDOR_COMMIT:-$commit}
+    if [[ ! -f $license ]] || ! cmp -s -- "$new_license" "$license"; then
+        cp -f -- "$new_license" "$license" || die '写入 LICENSE.acme.sh 失败'
+        chmod 644 "$license"
+    fi
+    write_sha_file "${tarball}.sha256" "$tarball_sha" "acme.sh-${TAG}.tar.gz" || die '写入归档 .sha256 失败'
+    write_sha_file "${single}.sha256" "$single_sha" 'acme.sh' || die '写入单文件 .sha256 失败'
+    conf_set ACME_TARBALL_URL \
+        "https://codeload.github.com/${UPSTREAM_REPO}/tar.gz/refs/tags/${TAG}" "$CONF" \
+        || die "更新 ACME_TARBALL_URL 失败"
+    conf_set MIRROR_ACME_URLS "${GITEE_RAW_BASE}/acme.sh-${TAG}.tar.gz" "$CONF" \
+        || die "更新 MIRROR_ACME_URLS 失败"
+    conf_set MIRROR_ACME_SINGLE_URLS "${GITEE_RAW_BASE}/acme.sh" "$CONF" \
+        || die "更新 MIRROR_ACME_SINGLE_URLS 失败"
+    conf_set MIRROR_ACME_SINGLE_OFFICIAL \
+        "https://raw.githubusercontent.com/${UPSTREAM_REPO}/${TAG}/acme.sh" "$CONF" \
+        || die "更新 MIRROR_ACME_SINGLE_OFFICIAL 失败"
+    conf_set ACME_TARBALL_SHA256 "$tarball_sha" "$CONF" || die "更新 ACME_TARBALL_SHA256 失败"
+    conf_set ACME_SINGLE_SHA256 "$single_sha" "$CONF" || die "更新 ACME_SINGLE_SHA256 失败"
+    say "内容未变化：acme.sh ${TAG}（commit ${commit}）"
+    say "  vendor/acme.sh-${TAG}.tar.gz  ${tarball_sha}（未重写）"
+    say "  vendor/acme.sh                ${single_sha}（未重写）"
+    say "${CONF} 无变化"
+    info '固定文件与元数据均未重写，无需提交'
+    exit 0
+fi
+
+cp -f -- "$new_tarball" "$tarball" || die '写入归档失败'
+cp -f -- "$new_single" "$single" || die '提取 acme.sh 单文件失败'
+cp -f -- "$new_license" "$license" || die '提取 LICENSE.md 失败'
+chmod 644 "$tarball" "$single" "$license"
+
+write_sha_file "${tarball}.sha256" "$tarball_sha" "acme.sh-${TAG}.tar.gz" || die '写入归档 .sha256 失败'
+write_sha_file "${single}.sha256" "$single_sha" 'acme.sh' || die '写入单文件 .sha256 失败'
 
 cat > "${VENDOR}/acme.sh.version" <<EOF
 # webstack vendor 元数据（由 tools/sync-acme.sh 生成/更新，请勿手工编辑）
