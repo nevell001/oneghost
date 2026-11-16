@@ -163,6 +163,21 @@ out=$(redis_install redis 8 2>&1)
 has '源码安装按解析后的完整版本分发' "SRC-INSTALL:${REDIS_PATCH_8}" "$out"
 unset -f _redis_source_install
 
+echo '== 6b) 编译工具链探测与失败诊断 =='
+( gcc() { return 1; }; _redis_cc_probe ) && bad '缺 C 头文件时探测未失败' || ok '缺 C 头文件时探测失败'
+( gcc() { return 0; }; _redis_cc_probe ) && ok 'C 工具链可用时探测通过' || bad 'C 工具链可用时探测失败'
+BUILDROOT=$TMP/rbuild/redis-7.4.12.build
+mkdir -p "$BUILDROOT/redis-7.4.12"
+eq '源码目录不选中 build 自身' "$(_redis_extracted_src "$BUILDROOT")" "$BUILDROOT/redis-7.4.12"
+mkdir -p "$TMP/bsrc"
+WS_CMD_TAIL=$'cc: fatal error: stdio.h: No such file or directory\nmake: *** [all] Error 2'
+out=$(_redis_show_build_failure '编译' "$TMP/bsrc" 2>&1)
+has '回显真实编译错误' 'stdio.h' "$out"
+has '说明源码目录保留' "$TMP/bsrc" "$out"
+has '给出 Debian 依赖命令' 'build-essential' "$out"
+has '给出 jemalloc 回退提示' 'MALLOC=libc' "$out"
+WS_CMD_TAIL=''
+
 echo '== 7) 源码模式状态 / 卸载归属 =='
 state_set redis-mode source
 state_set redis-source-version "$REDIS_PATCH_8"

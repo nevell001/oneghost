@@ -307,6 +307,44 @@ _redis_source_download() {
     return 1
 }
 
+# 编译前探测 C 工具链：gcc 命令存在不代表 libc 头文件齐全（Debian 上
+# `apt install --no-install-recommends gcc` 就可能没有 stdio.h）。
+_redis_cc_probe() {
+    local d rc
+    d=$(mktemp -d) || return 1
+    printf '#include <stdio.h>\nint main(void){return 0;}\n' >"$d/t.c"
+    gcc -x c "$d/t.c" -o "$d/t" >/dev/null 2>&1
+    rc=$?
+    rm -rf -- "$d"
+    return $rc
+}
+
+_redis_make() {
+    local src=$1; shift
+    if declare -F _ws_run_capture >/dev/null 2>&1; then
+        _ws_run_capture make -C "$src" "$@"
+    else
+        make -C "$src" "$@" >>"${WS_LOG:-/dev/null}" 2>&1
+    fi
+}
+
+_redis_show_build_failure() {
+    local label=${1:-编译} src=${2:-}
+    log_error "Redis ${label}失败（完整日志：${WS_LOG:-未初始化}）"
+    if declare -F ws_show_cmd_tail >/dev/null 2>&1; then
+        ws_show_cmd_tail
+    fi
+    [[ -n $src ]] && log_error "  源码目录保留：$src（可进去手工 make 排查）"
+    log_error '  Debian/Ubuntu：sudo apt-get install -y build-essential'
+    log_error '  RHEL 系：sudo dnf install -y gcc gcc-c++ make'
+    log_error '  若错误来自 jemalloc，可手工重试：make MALLOC=libc'
+}
+
+_redis_extracted_src() {
+    # -mindepth 1 必须保留：build 目录本身叫 redis-<ver>.build，也会匹配 redis-*。
+    find "$1" -mindepth 1 -maxdepth 1 -type d -name 'redis-*' -print -quit 2>/dev/null
+}
+
 # 源码编译安装：独占端口；不碰发行版 redis 的包 / 配置 / 数据
 _redis_source_install() {
     local ver=${1:-} rev='' bin='' service='' port='' host='' build='' src='' jobs='' conf='' unit='' data=''
@@ -357,6 +395,17 @@ _redis_source_install() {
         log_info "补齐 Redis 编译依赖：${miss# }"
         pkg_install $miss || { log_error "Redis 编译依赖安装失败：${miss# }"; return 1; }
     fi
+    if ! _redis_cc_probe; then
+        log_warn 'gcc 存在但无法编译 C 程序（通常缺 libc 开发头文件）'
+        case ${OS_FAMILY:-} in
+            debian) pkg_install build-essential ;;
+            *)      pkg_install gcc gcc-c++ make ;;
+        esac || { log_error 'Redis 编译工具链安装失败'; return 1; }
+        if ! _redis_cc_probe; then
+            log_error 'C 工具链仍不可用：请手工安装 build-essential 后重跑'
+            return 1
+        fi
+    fi
 
     if ! mkdir -p -- "${REDIS_SOURCE_PREFIX%/}/${ver}" "$data" 2>/dev/null; then
         log_error "无法创建 Redis 源码安装目录"
@@ -374,16 +423,18 @@ _redis_source_install() {
     log_info "解压 Redis 源码"
     tar -xzf "${SRC_CACHE_DIR:-/var/cache/webstack/src}/redis-${ver}.tar.gz" -C "$build" --no-same-owner --no-same-permissions || {
         log_error "Redis 源码解压失败"; return 1; }
-    src=$(find "$build" -maxdepth 1 -type d -name 'redis-*' | head -n1)
+    src=$(_redis_extracted_src "$build")
     [[ -n $src ]] || { log_error "Redis 源码目录结构异常：$build"; return 1; }
     jobs=${BUILD_JOBS:-$(nproc 2>/dev/null || printf '2')}
     log_info "编译 Redis ${ver}（make -j${jobs}，日志见 $WS_LOG）"
-    if declare -F _ws_run_capture >/dev/null 2>&1; then
-        ( cd "$src" && _ws_run_capture make -j"$jobs" ) || { log_error "Redis 编译失败"; return 1; }
-        ( cd "$src" && _ws_run_capture make PREFIX="${REDIS_SOURCE_PREFIX%/}/${ver}" install ) || { log_error "Redis 安装失败"; return 1; }
-    else
-        ( cd "$src" && make -j"$jobs" >>"${WS_LOG:-/dev/null}" 2>&1 ) || { log_error "Redis 编译失败"; return 1; }
-        ( cd "$src" && make PREFIX="${REDIS_SOURCE_PREFIX%/}/${ver}" install >>"${WS_LOG:-/dev/null}" 2>&1 ) || { log_error "Redis 安装失败"; return 1; }
+    # 不用子 shell：_ws_run_capture 的 WS_CMD_TAIL 要留在当前 shell，失败时才能回显。
+    if ! _redis_make "$src" -j"$jobs"; then
+        _redis_show_build_failure '编译' "$src"
+        return 1
+    fi
+    if ! _redis_make "$src" PREFIX="${REDIS_SOURCE_PREFIX%/}/${ver}" install; then
+        _redis_show_build_failure '安装' "$src"
+        return 1
     fi
     rm -rf -- "$build" 2>/dev/null || true
 
