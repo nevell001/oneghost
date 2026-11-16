@@ -6,8 +6,8 @@
 #  1) 只升级本脚本安装 / 托管、且本机确实存在的组件，不安装缺失组件；
 #  2) 默认只做「同一分支内的补丁升级」（Nginx 1.30.x、PHP 8.4.x、MariaDB 12.3.x、
 #     MySQL 8.4.x、Node 24.x、JDK 21.x、Maven 3.9.x、Redis 源码 8.x / 7.x）；
-#     跨 minor / 大版本（如 PHP 8.4→8.5、MariaDB 12.3→13.0、Maven 3.9→3.10）
-#     必须显式改配置或命令行，upgrade 不会擅自做；
+#     跨 minor / 大版本（如 PHP 8.4→8.5、Maven 3.9→3.10）必须显式改配置或命令行；
+#     数据库跨大版本走 db-upgrade，upgrade 不会擅自做；
 #  3) 默认先打印计划；`-y` 直接执行；`--dry-run` 只打印、零写入；
 #  4) 数据库 / 缓存升级前提示先备份；升级只走发行版包管理或源码重编译，
 #     不重置密码、不改写配置、不动数据目录。
@@ -225,7 +225,7 @@ _up_collect_plan() {
 upgrade_plan() {
     local want=${1:-}
     printf '\n===== 升级计划（只升级已安装、由本脚本托管的组件） =====\n'
-    printf '  策略：只做同一分支内的补丁升级；跨 minor / 大版本请显式改配置后重新 install。\n'
+    printf '  策略：只做同一分支内的补丁升级；数据库跨大版本用 db-upgrade，其它组件改配置后重新 install。\n'
     printf '  范围：%s\n\n' "${want:-全部已装组件}"
     _up_collect_plan "$want"
     if ((${#UP_ROWS[@]} == 0)); then

@@ -436,7 +436,11 @@ rm -f "$STATE_DIR/state/db-mariadb-11.8"
   db_server_present ) && bad '只有客户端时不应判为服务端已安装' || ok '没有服务端时判为未安装'
 : >"$TMP/units/mariadb.service"
 ( DB_UNIT_DIRS=$TMP/units; pkg_installed() { return 1; }; has_systemd() { return 1; }
-  db_server_present ) && ok '只有服务单元时也判为已安装' || bad '有服务单元应判为已安装'
+  db_server_bin() { return 1; }
+  db_server_present ) && bad '只有残留单元时不应判为服务端已安装' || ok '只有残留单元时判为未安装'
+( DB_UNIT_DIRS=$TMP/units; pkg_installed() { return 1; }; has_systemd() { return 1; }
+  db_server_bin() { printf '/usr/sbin/mariadbd'; }
+  db_server_present ) && ok '有服务端二进制时判为已安装' || bad '有服务端二进制应判为已安装'
 
 echo '== 18) 重置只换密码：不清理匿名用户 / test 库 =='
 reset_db

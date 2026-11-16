@@ -96,12 +96,14 @@ db_installed() {
 # 服务端是否真的装了：db_installed 把「只有客户端」也算已安装，
 # 重置密码这类动作必须区分开，否则会在没有实例的机器上白忙一场。
 db_server_present() {
-    local u
-    if pkg_installed mariadb-server || pkg_installed mysql-community-server || pkg_installed mysql-server; then
-        return 0
-    fi
-    u=$(db_detect_unit 2>/dev/null) || u=''
-    [[ -n $u ]]
+    pkg_installed mariadb-server && return 0
+    pkg_installed mysql-community-server && return 0
+    pkg_installed mysql-server && return 0
+    # 只剩 /etc/init.d 脚本、状态文件或残留数据目录不算服务端：
+    # 单元可能来自已卸载的包，systemctl 根本找不到它。
+    db_server_bin mariadb >/dev/null 2>&1 && return 0
+    db_server_bin mysql >/dev/null 2>&1 && return 0
+    return 1
 }
 
 # 已安装实例的类型 / 版本：优先读本脚本的状态记录（db-mariadb-11.8），
@@ -134,10 +136,9 @@ db_installed_version() {
     printf ''
 }
 
-# 服务端二进制的真实版本（补丁号）：跨大版本升级必须看实际装上的版本，
-# 状态文件只记录「上次由本脚本装的版本」，手工升级过就会过期。
-db_server_binary_version() {
-    local type=${1:-} bin='' out
+# 服务端二进制的真实路径（不执行）：既用于版本探测，也用于判断服务端是否真的存在。
+db_server_bin() {
+    local type=${1:-} bin=''
     case $type in
         mysql)
             for bin in /usr/sbin/mysqld /usr/libexec/mysqld /usr/local/mysql/bin/mysqld; do
@@ -158,8 +159,33 @@ db_server_binary_version() {
         fi
     fi
     [[ -n $bin ]] || return 1
+    printf '%s' "$bin"
+}
+
+# 服务端二进制的真实版本（补丁号）：跨大版本升级必须看实际装上的版本，
+# 状态文件只记录「上次由本脚本装的版本」，手工升级过就会过期。
+db_server_binary_version() {
+    local bin out
+    bin=$(db_server_bin "${1:-}") || return 1
     out=$("$bin" --version 2>/dev/null) || return 1
     printf '%s' "$out" | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+'
+}
+
+# 没有服务端、却残留了非空数据目录：直接装新库可能和旧数据字典版本不兼容。
+db_residual_datadir() {
+    local d=''
+    db_server_present && return 1
+    d=$(db_datadir_path 2>/dev/null || printf '')
+    if [[ -z $d || ! -d $d ]]; then
+        d=''
+        for d in /var/lib/mysql /var/lib/mariadb; do
+            [[ -d $d ]] && break
+            d=''
+        done
+    fi
+    [[ -n $d ]] || return 1
+    [[ -n $(find "$d" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) ]] || return 1
+    printf '%s' "$d"
 }
 
 # 安装清单一句话：目标类型/版本 vs 本机现状 → 本次会怎么处置。
@@ -191,15 +217,22 @@ db_plan_action() {
 # systemd 只回「control process exited with error code」时，真正的根因在 status / journal
 # 末尾（端口占用、datadir 权限、配置语法…）。只读诊断，不改变任何状态。
 db_show_start_failure() {
-    local unit=$1 line
+    local unit=$1 line jout
     [[ -n $unit ]] || return 0
     if has_systemd; then
-        while IFS= read -r line; do
-            [[ -n $line ]] && log_error "  journal: $line"
-        done < <(journalctl -u "$unit" -n 15 --no-pager 2>/dev/null | tail -n 15)
+        # 只看最近 10 分钟：包已卸载时单元可能根本不存在，旧 journal 会把排查带偏。
+        jout=$(journalctl -u "$unit" --since '10 min ago' --no-pager 2>&1 || true)
+        if [[ -z ${jout//[[:space:]]/} || $jout == *'-- No entries --'* ]]; then
+            log_error '  journal: 最近 10 分钟没有记录（启动未到达服务端，或 unit 不存在）'
+            log_error "  unit: $(systemctl show "$unit" -p LoadState,ActiveState,SubState,Result,ExecMainStatus 2>&1 | tr '\n' ' ')"
+        else
+            while IFS= read -r line; do
+                [[ -n $line ]] && log_error "  journal: $line"
+            done <<<"$jout"
+        fi
         while IFS= read -r line; do
             [[ -n $line ]] && log_error "  status: $line"
-        done < <(systemctl status "$unit" --no-pager -l 2>/dev/null | head -n 15)
+        done < <(systemctl status "$unit" --no-pager -l 2>&1 | sed -n '1,12p')
     fi
     log_error "手工排查：systemctl status $unit；journalctl -xeu $unit；修复后重跑（已完成的步骤会跳过）"
 }
@@ -1361,6 +1394,10 @@ db_password_plan_check() {
 # 执行结束时的一行结论（ws_summary / status 共用）
 db_cred_brief() {
     local cred status
+    if [[ ${DB_ADOPTED:-0} -eq 1 ]]; then
+        log_info '数据库 root 凭据：沿用本机已有实例，本次未改动密码'
+        return 0
+    fi
     cred=$(db_cred_file)
     [[ -f $cred ]] || return 0
     status=$(db_cred_status "$cred" 2>/dev/null || printf '')
@@ -2158,9 +2195,15 @@ db_temp_password() {
 # 类型不匹配、找不到单元、启动失败都只告警——这些都是既有实例自己的问题，
 # 不能因为它们让已经装好的 Nginx / PHP / 站点陪葬（线上事故：mysqld 启动失败整轮中止）。
 db_adopt_existing() {
-    local type=$1 found unit
+    local type=$1 found unit actual branch
+    DB_ADOPTED=1
     log_warn '检测到已有数据库实例（非本脚本安装）：跳过安装与配置、不重置 root 密码（保护既有数据）'
     log_warn "如需由本脚本接管密码：先备份数据，再用 --db-root-password 或 DB_ROOT_PASSWORD 显式指定"
+
+    # 沿用实例时报告真实版本，不能拿本次目标版本冒充现状。
+    actual=$(db_server_binary_version "$type" 2>/dev/null || printf '')
+    branch=$(version_branch "$actual")
+    DB_INSTALLED_VERSION=$branch
 
     found=$(db_installed_type 2>/dev/null) || found=''
     if [[ -z $found ]]; then
@@ -2194,14 +2237,28 @@ db_adopt_existing() {
 }
 
 db_install() {
-    local type=$1 ver=$2 pkg
+    local type=$1 ver=$2 pkg residual=''
     progress_step "组件：${type} ${ver}（仓库安装 + 初始化）"
     [[ $type == none ]] && { log_info '按配置跳过数据库安装'; return 0; }
+    DB_ADOPTED=0
     DB_INSTALLED_VERSION=$ver
 
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
         log_info "[dry-run] 将安装 ${type} ${ver}、启动服务并设置 root 密码（凭据写入 $(db_cred_file) 600）"
         return 0
+    fi
+
+    # 只剩数据目录（包 / 二进制 / unit 都没了）时不能直接按目标版本安装：
+    # 旧数据字典可能来自更高版本，装低版本会启动失败甚至损坏数据。
+    if ! db_server_present; then
+        residual=$(db_residual_datadir 2>/dev/null || printf '')
+        if [[ -n $residual ]]; then
+            log_error "检测到残留数据目录 ${residual}，但未找到数据库服务端（包 / 二进制 / unit）"
+            log_error '  这份数据可能来自已卸载的旧实例，数据字典版本可能高于本次目标版本。'
+            log_error "  先备份：sudo cp -a ${residual} ${residual}.bak-$(date +%Y%m%d-%H%M%S)"
+            log_error '  再二选一：恢复原版本服务端并使用这份数据；或移走数据目录后重跑安装。'
+            die '为保护既有数据，已中止数据库安装'
+        fi
     fi
 
     # 已有服务端但状态里没有「本脚本装过」的标记 → 别人装的，只保证服务在跑，

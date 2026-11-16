@@ -991,6 +991,8 @@ service_start_soft() {
     local unit=$1
     if has_systemd; then
         run_nofail systemctl daemon-reload
+        # 失败计数 / start-limit 命中时 systemctl 会直接拒绝启动，看起来像“没有原因”。
+        run_nofail systemctl reset-failed "$unit" || true
         run_nofail systemctl enable "$unit" || log_warn "设置开机自启失败：$unit（服务仍会尝试启动）"
         if systemctl is-active --quiet "$unit"; then
             run_nofail systemctl restart "$unit" || return 1
@@ -1384,7 +1386,9 @@ ws_install_report() {
     fi
     db_ver=${DB_INSTALLED_VERSION:-}
     [[ -n $db_ver ]] || db_ver=$(db_installed_version 2>/dev/null || printf '')
-    [[ -n $db_ver ]] || db_ver=${WS_PLAN_DBVER:-}
+    if [[ -z $db_ver && ${DB_ADOPTED:-0} -ne 1 ]]; then
+        db_ver=${WS_PLAN_DBVER:-}
+    fi
     case $db_type in
         mariadb) db_label='MariaDB' ;;
         mysql)   db_label='MySQL' ;;
@@ -1533,7 +1537,9 @@ ws_install_report() {
     printf '  数据库 root 账号\n' >&2
     if (( db_present )); then
         cred=$(db_cred_file)
-        if [[ -f $cred ]]; then
+        if [[ ${DB_ADOPTED:-0} -eq 1 ]]; then
+            printf '    本脚本未管理 root 密码（沿用既有实例，本次未改动）\n' >&2
+        elif [[ -f $cred ]]; then
             cred_status=$(db_cred_status "$cred" 2>/dev/null || printf '')
             if [[ $cred_status == ok* ]]; then
                 cred_pass=$(db_cred_password "$cred" 2>/dev/null || printf '')

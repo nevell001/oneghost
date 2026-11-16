@@ -991,8 +991,15 @@ show_plan() {
         fi
     fi
     if [[ $db_label != '不安装' ]]; then
+        # 沿用本机实例时，现状版本以服务端二进制为准；拿不到就不猜，避免把目标版本当现状。
+        local _db_cur_ver=${WS_ENV_DB_VER:-}
+        if [[ -z $_db_cur_ver && ${WS_ENV_DB_SERVER:-no} == yes ]]; then
+            _db_cur_ver=$(db_server_binary_version "${WS_ENV_DB_TYPE:-}" 2>/dev/null || printf '')
+            _db_cur_ver=$(version_branch "$_db_cur_ver")
+            [[ -n $_db_cur_ver ]] && WS_ENV_DB_VER=$_db_cur_ver
+        fi
         db_label="$db_label  →  $(db_plan_action "$want_db_type" "$want_db_ver" \
-            "${WS_ENV_DB_TYPE:-}" "${WS_ENV_DB_VER:-}" "${WS_ENV_DB_SERVER:-no}" "${WS_ENV_DB_CLIENT:-no}")"
+            "${WS_ENV_DB_TYPE:-}" "$_db_cur_ver" "${WS_ENV_DB_SERVER:-no}" "${WS_ENV_DB_CLIENT:-no}")"
     fi
 
     # 运行时组件（Node.js / JDK / Maven）：按注册表逐项展示版本与处置动作，

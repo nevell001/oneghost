@@ -35,7 +35,7 @@ php_fpm_unit()     { printf 'php%s-fpm' "$1"; }
 php_pool_dir()     { printf '/etc/php/%s/fpm/pool.d' "$1"; }
 db_server_present(){ [[ -f $TMP/db-present ]]; }
 db_installed_type(){ printf 'mariadb'; }
-db_installed_version(){ printf '11.8'; }
+db_installed_version(){ [[ ${FAKE_NO_DB_VER:-0} == 1 ]] || printf '11.8'; }
 db_detect_unit()   { printf 'mariadb'; }
 db_config_dir()    { printf '/etc/mysql/mariadb.conf.d'; }
 db_cred_file()     { printf '%s' "$TMP/cred"; }
@@ -65,6 +65,7 @@ setup() {
     WS_PLAN_DBTYPE=mariadb
     WS_PLAN_DBVER=11.8
     DB_INSTALLED_VERSION=11.8
+    DB_ADOPTED=0; FAKE_NO_DB_VER=0
     NGINX_BIN=$TMP/bin/nginx
     NGINX_CONF=$TMP/etc/nginx/nginx.conf
     NGINX_VHOST_DIR=$TMP/etc/nginx/conf.d
@@ -168,6 +169,23 @@ run_report
 has '明确提示未生效' 'root 密码未生效'
 hasnt '不把失败的新密码当结果展示' 'NotWorking!9'
 has '给出重跑命令' 'webstack.sh install --with mariadb'
+
+echo '== 3b) 沿用既有实例：不误报自动改密失败，也不用目标版本冒充现状 =='
+setup
+DB_ADOPTED=1
+DB_INSTALLED_VERSION=''
+FAKE_NO_DB_VER=1
+WS_PLAN_DBVER=10.11
+cat > "$TMP/cred" <<'EOS'
+DB_ROOT_PASSWORD=OldNotWorking!9
+DB_ROOT_PASSWORD_STATUS=未生效（旧记录）
+EOS
+chmod 600 "$TMP/cred"
+run_report
+has '沿用实例说明密码未改动' '本脚本未管理 root 密码（沿用既有实例，本次未改动）'
+hasnt '不误报自动改密失败' '自动改密失败'
+hasnt '不提示重跑 install 改密' 'webstack.sh install --with mariadb'
+hasnt '不拿目标版本冒充实际版本' 'MariaDB 10.11'
 
 echo '== 4) 数据库未安装：不能出现 root 账号与重置命令 =='
 setup

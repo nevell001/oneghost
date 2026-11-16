@@ -104,11 +104,17 @@ eq '没有单元时输出为空' "$out" ''
 echo '== 3) 数据库现状采集 =='
 reset_db
 : >"$WS_DB_STATE_DIR/db-mariadb-11.8"
+SRV_FAKE=$TMP/srvbin/mariadbd
+mkdir -p "${SRV_FAKE%/*}"
+printf '#!/usr/bin/env bash\nprintf "mariadbd  Ver 11.8.2-MariaDB\\n"\n' >"$SRV_FAKE"
+chmod +x "$SRV_FAKE"
+WS_DB_SERVER_BINS=$SRV_FAKE
 _ws_probe_db_state
 eq '状态记录 → 类型' "$WS_ENV_DB_TYPE" 'mariadb'
 eq '状态记录 → 版本' "$WS_ENV_DB_VER" '11.8'
 eq '状态记录 → 来源' "$WS_ENV_DB_SRC" 'state'
-eq '状态记录 → 服务端存在' "$WS_ENV_DB_SERVER" 'yes'
+eq '状态记录 + 服务端二进制 → 服务端存在' "$WS_ENV_DB_SERVER" 'yes'
+unset WS_DB_SERVER_BINS
 
 reset_db
 FAKE_PKG=mariadb-server
@@ -125,6 +131,22 @@ _ws_probe_db_state
 eq '只有服务单元 → 类型' "$WS_ENV_DB_TYPE" 'mariadb'
 eq '只有服务单元 → 来源' "$WS_ENV_DB_SRC" 'unit'
 eq '只有服务单元 → 单元名' "$WS_ENV_DB_UNIT" 'mariadb'
+eq '只有服务单元（无包 / 二进制）→ 不算服务端' "$WS_ENV_DB_SERVER" 'no'
+
+# 包卸载后常见：unit / init.d 残留 + 数据目录还在，必须提示而不是当成已有实例。
+reset_db
+: >"$WS_DB_UNIT_DIRS/mariadb.service"
+RESID=$TMP/residual-mysql
+mkdir -p "$RESID/old"
+printf 'x\n' >"$RESID/old/data"
+RESID_CNF=$TMP/residual.cnf
+printf '[mysqld]\ndatadir=%s\n' "$RESID" >"$RESID_CNF"
+WS_DB_CONFIG_FILE=$RESID_CNF
+WS_DB_SERVER_BINS=$TMP/no-such-mariadbd
+_ws_probe_db_state
+eq '残留 unit + 数据目录 → 不算服务端' "$WS_ENV_DB_SERVER" 'no'
+eq '残留数据目录仍被记录' "$WS_ENV_DB_DATADIR" "$RESID"
+unset WS_DB_CONFIG_FILE WS_DB_SERVER_BINS
 
 reset_db
 WS_DB_CLIENTS=mariadb
@@ -263,6 +285,12 @@ stub_env
 WS_ENV_DB_CLIENT=yes
 out=$(report) || true
 has "$out" '只检测到 mysql / mariadb 客户端' '只有客户端时不冒充服务端'
+
+stub_env
+WS_ENV_DB_DATADIR=$TMP/residual-mysql
+out=$(report) || true
+has "$out" '检测到残留数据目录' '残留数据目录单独提示'
+has "$out" '不要直接用低版本安装覆盖' '残留数据目录给出保护建议'
 
 stub_env
 WS_ENV_NGINX_PKG=yes WS_ENV_NGINX_SRC=no

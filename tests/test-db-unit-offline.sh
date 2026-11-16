@@ -626,6 +626,37 @@ has '说明已就绪与 socket' '数据库已就绪（socket=/usr/local/mysql/da
 (( $? == 0 )) && ok '未运行实例启动后继续' || bad '未运行实例应启动并继续'
 has '未运行实例仍会启动一次' 'start:mysqld'
 
+echo '== 13) 服务端存在判定与残留数据目录 =='
+out=$( ( pkg_installed() { return 1; }; db_server_bin() { return 1; }
+         db_server_present && printf 'yes' || printf 'no' ) )
+eq '没有包 / 二进制时不算服务端' "$out" 'no'
+
+RESID=$TMP/residual-data
+mkdir -p "$RESID/old"; printf 'x\n' >"$RESID/old/f"
+out=$( ( pkg_installed() { return 1; }; db_server_bin() { return 1; }
+         DB_DATADIR=$RESID; db_residual_datadir ) )
+eq '非空残留数据目录可识别' "$out" "$RESID"
+
+EMPTY=$TMP/empty-data; mkdir -p "$EMPTY"
+out=$( ( pkg_installed() { return 1; }; db_server_bin() { return 1; }
+         DB_DATADIR=$EMPTY; db_residual_datadir || printf 'none' ) )
+eq '空数据目录不算残留' "$out" 'none'
+
+out=$( ( pkg_installed() { return 1; }; db_server_bin() { printf '/usr/sbin/mariadbd'; }
+         DB_DATADIR=$RESID; db_residual_datadir || printf 'none' ) )
+eq '有服务端二进制时不算残留' "$out" 'none'
+
+: >"$LOG"
+DB_ADOPTED=1
+db_cred_brief
+has '沿用实例时说明密码未改动' '沿用本机已有实例，本次未改动密码'
+
+: >"$LOG"
+( DB_DATADIR=$RESID; db_server_present() { return 1; }
+  db_install mariadb 10.11 ) >/dev/null 2>&1; rc=$?
+(( rc != 0 )) && ok '残留数据目录时中止安装' || bad '残留数据目录仍继续安装'
+has '中止原因点名残留数据目录' '检测到残留数据目录'
+
 echo
 printf ' 结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

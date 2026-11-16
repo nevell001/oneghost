@@ -182,6 +182,15 @@ _ws_db_server_bins() {
     printf '%s\n' ${WS_DB_SERVER_BINS:-/usr/local/mysql/bin/mysqld /usr/local/mariadb/bin/mariadbd /usr/sbin/mysqld /usr/sbin/mariadbd /usr/local/sbin/mysqld /usr/local/sbin/mariadbd}
 }
 
+# 单元文件 / init.d 脚本可能是包卸载后的残留；服务端存在必须有可执行二进制或包记录。
+_ws_db_server_bin_present() {
+    local b
+    for b in $(_ws_db_server_bins); do
+        [[ -x $b ]] && return 0
+    done
+    command -v mariadbd >/dev/null 2>&1 || command -v mysqld >/dev/null 2>&1
+}
+
 _ws_db_server_ver() {
     local b out
     for b in $(_ws_db_server_bins); do
@@ -265,7 +274,7 @@ _ws_db_unit_enabled() {
 #   本脚本状态记录 → 服务端包 → 服务单元；最后用客户端补版本。
 # 「只有客户端」单独标记，避免把客户端误报成已装服务端。
 _ws_probe_db_state() {
-    local sd f base pkg='' cand type='' ver='' unit='' src='' server=no client=no b datadir='' d
+    local sd f base pkg='' cand type='' ver='' unit='' src='' server=no client=no b datadir='' d bin_present=no
     sd=$(_ws_db_state_dir)
     for f in "$sd"/db-mariadb-* "$sd"/db-mysql-*; do
         [[ -f $f ]] || continue
@@ -286,7 +295,11 @@ _ws_probe_db_state() {
         [[ $unit == mariadb ]] && type=mariadb || type=mysql
         src=unit
     fi
-    [[ -n $type ]] && server=yes
+    _ws_db_server_bin_present && bin_present=yes
+    # 只有单元 / init.d 残留不算服务端：包和二进制都没了，systemctl 会报 unit not found。
+    if [[ -n $type && ( -n $pkg || $bin_present == yes ) ]]; then
+        server=yes
+    fi
 
     # 版本优先级：包记录 → 服务端二进制 → 客户端。手装实例没有包记录，
     # 发行版客户端又可能是另一个大版本（例如 MySQL 8.4 装着 MariaDB 10.11 客户端）。
@@ -307,15 +320,13 @@ _ws_probe_db_state() {
         src=client
     fi
 
-    if [[ $server == yes ]]; then
-        # 手装实例的数据目录只写在 my.cnf 里（如 /usr/local/mysql/data）
-        datadir=$(_ws_db_cnf_value datadir 2>/dev/null) || datadir=''
-        if [[ -z $datadir || ! -d $datadir ]]; then
-            datadir=''
-            for d in /var/lib/mysql /var/lib/mariadb; do
-                [[ -d $d ]] && { datadir=$d; break; }
-            done
-        fi
+    # 数据目录即使没有服务端也记录：可能是卸载后残留，安装前必须让用户知道。
+    datadir=$(_ws_db_cnf_value datadir 2>/dev/null) || datadir=''
+    if [[ -z $datadir || ! -d $datadir ]]; then
+        datadir=''
+        for d in /var/lib/mysql /var/lib/mariadb; do
+            [[ -d $d ]] && { datadir=$d; break; }
+        done
     fi
 
     WS_ENV_DB_TYPE=$type
@@ -793,6 +804,9 @@ preflight_check() {
             pf_warn '数据库现状' "$dbdesc" \
                 '已有实例当前未运行：若本次安装数据库，脚本只会确保它启动，绝不重置 root 密码或改写 my.cnf；若本次不装数据库，请自行启动后再使用。'
         fi
+    elif [[ -n $WS_ENV_DB_DATADIR && -n $(find "$WS_ENV_DB_DATADIR" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) ]]; then
+        pf_warn '数据库现状' "检测到残留数据目录 ${WS_ENV_DB_DATADIR}，但未找到服务端（包 / 二进制 / unit）" \
+            '数据可能来自已卸载的旧实例，数据字典版本可能更高：不要直接用低版本安装覆盖。先备份并恢复原版本服务端，或移走数据目录后重装。'
     elif [[ $WS_ENV_DB_CLIENT == yes ]]; then
         pf_warn '数据库现状' '只检测到 mysql / mariadb 客户端，没有服务端与数据目录' \
             '本次选择数据库时会从官方仓库安装服务端；现有客户端不受影响。'
