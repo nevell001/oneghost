@@ -865,7 +865,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 组件注册表与运行时（`tests/test-runtime-offline.sh`，195 项断言）：注册顺序与字段、`component_selected_ids` / 版本归一化、URL 与架构映射、dry-run 零写入、Node/JDK/Maven 端到端假安装（解压 / current 软链 / profile.d / bin 软链 / 状态）、幂等不重复下载、版本探测、卸载项与状态键、SHA256 不符中止。
 - config 子命令（`tests/test-config-cmd-offline.sh`，129 项断言）：show 文本 / JSON / shell / 来源（default / file / cli）、check 对语法 / 非法行 / 枚举 / 路径 / 权限的判定、init 权限与防覆盖、get / path、全程不写仓库。
 - 审计卫生（`tests/test-audit-hygiene-offline.sh`，24 项规则）：解释器守卫、禁止 `curl | sh`、密码不得拼进命令行 / `log_*`、`rm -rf` 危险展开、禁止 `set -e` 与 bash 4.3+ 特性、usage 覆盖全部动作、README 与目录结构一致、配置只含赋值、测试有效性底线；另有 `tools/selfcheck.sh` 一条命令跑 `bash -n` + 全部离线测试。
-- Redis 组件（`tests/test-redis-offline.sh`，58 项断言）：注册与主菜单同级、版本/配置解析、dry-run 不写状态、发行版假安装（装包 / 起服务 / 状态）、RHEL 10 Valkey 兼容（候选包 / 二进制 / unit / 配置 / 数据目录 / 报表）、大版本 8/7 解析与源码模式状态、卸载归属（非托管保留 / 托管停服务卸包清状态 / 源码版停独立服务并删托管目录，数据保留）。
+- Redis 组件（`tests/test-redis-offline.sh`，65 项断言）：注册与主菜单同级、版本/配置解析、dry-run 不写状态、发行版假安装（装包 / 起服务 / 状态）、RHEL 10 Valkey 兼容（候选包 / 二进制 / unit / 配置 / 数据目录 / 报表）、大版本 8/7 解析与源码模式状态、源码目录选择不命中 build 自身、C 工具链探测与编译失败真实输出、卸载归属（非托管保留 / 托管停服务卸包清状态 / 源码版停独立服务并删托管目录，数据保留）。
 - 升级计划（`tests/test-upgrade-offline.sh`，27 项断言）：同分支补丁识别、只处理托管组件、`--with` 范围、分发参数、dry-run 零动作。
 - 数据库跨大版本（`tests/test-db-upgrade-offline.sh`，73 项断言）：目标版本白名单与必须更高、类型不符拒绝、MariaDB 逐个大版本与 `--force`、未托管实例与失效凭据拦截、dry-run 零写入、MySQL / MariaDB 执行顺序、备份失败在停服前中止、仓库切换失败恢复原服务、RPM 旧包移除失败恢复原服务、RPM 先移除旧包再装新包、MySQL 不误删 RPM、包版本不符恢复原服务、状态标记迁移、`db_server_pkg` 分发。
 - 版本体检（`tests/test-version-check-offline.sh`，15 项断言）：上游 JSON 解析（最新版 / EOL / LTS）、报告字段、网络不可达优雅降级、只读退出 0。
@@ -1024,5 +1024,6 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 报告修正：沿用既有实例时按服务端二进制展示真实版本，不再拿本次目标版本冒充现状；`db_cred_brief` 与安装汇总不再把旧凭据文件的失败状态说成「本次自动改密失败」，改为「本次未改动密码」。
 - 诊断修正：启动失败只展示最近 10 分钟的 journal，并同时捕获 `systemctl status` 的 stderr 与 `LoadState/SubState`；启动前先 `reset-failed`，避免 start-limit 命中时只得到一句无原因的失败。
 - 文案：`upgrade` 计划里的「跨大版本请重新 install」改为数据库用 `db-upgrade`、其它组件改配置后 `install`。
-- 回归：`test-db-unit-offline.sh` 112 项、`test-db-root-password-offline.sh` 111 项、`test-preflight-db-offline.sh` 68 项、`test-install-report-offline.sh` 51 项、`test-acme-vendor-offline.sh` 54 项；全量自检 **57 个文件 / 31 个脚本 / 1775 项断言全部通过**。另在干净 Debian 13 容器中构造「只剩 `/etc/init.d/mariadb` + 非空 `/var/lib/mysql`」场景，预检输出与上面一致。
+- 回归：`test-db-unit-offline.sh` 112 项、`test-db-root-password-offline.sh` 111 项、`test-preflight-db-offline.sh` 68 项、`test-install-report-offline.sh` 51 项、`test-acme-vendor-offline.sh` 54 项；全量自检 **57 个文件 / 31 个脚本 / 1782 项断言全部通过**。另在干净 Debian 13 容器中构造「只剩 `/etc/init.d/mariadb` + 非空 `/var/lib/mysql`」场景，预检输出与上面一致。
+- Redis 源码编译：`find "$build" -maxdepth 1` 会把 `redis-<ver>.build` 目录自身也匹配成源码目录，导致 `make` 在无 Makefile 的父目录立即失败；改为 `-mindepth 1 -print -quit`。同时在编译前探测 C 工具链（`gcc` 存在但缺 `libc6-dev` 时自动补 `build-essential`），失败时回显真实编译输出、保留源码目录并给出依赖 / `MALLOC=libc` 提示。
 - acme 同步：`sync-acme.sh` 仅在 tag / commit / 哈希变化时重写 `vendor/` 与 `mirrors.conf`；内容一致时保留原 `SYNCED_AT` 与文件 mtime，避免“只有日期变化”的提交。
