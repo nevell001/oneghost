@@ -377,7 +377,7 @@ tests/                      离线测试（不需要 root、不联网），由 t
   test-self-update-offline.sh 方案自更新：VERSION / 本机覆盖层 / schema 迁移（缺目录自动创建、dry-run 零写入）/ 只读检查 / 分叉与脏工作区拒绝 / dry-run / 配置备份与代码快照 / refresh 边界 / vhost 重跑保留 443（44 项断言）
   test-safety-guards-offline.sh  入口 / 危险路径护栏：缺值死循环 / --root / 卸载逃逸 / 本机覆盖层加载 / status 只读（84 项断言）
   test-rewrite-offline.sh   伪静态：档位归一化 / 片段生成 / 自定义规则文件 / UTF-8 locale 提示 / 自定义 location 护栏 / HTTPS 重建复用与缺失回退 / 老站点兼容 / CLI 与向导接线（73 项断言）
-  test-acme-vendor-offline.sh  acme.sh 供应链：vendor 哈希 / 下载优先级 / 哈希不符中止并清缓存 / tag 路径 / --outdated（50 项断言）
+  test-acme-vendor-offline.sh  acme.sh 供应链：vendor 哈希 / 下载优先级 / 哈希不符中止并清缓存 / tag 路径 / --outdated / 同哈希不重写（54 项断言）
   test-php-ini-offline.sh   PHP 自定义 ini：说明文件 / 加载顺序 / 重跑不覆盖 / Debian 与 RHEL 路径（14 项断言）
   test-supply-chain-offline.sh  下载供应链：Nginx 按版本哈希 / 缺失哈希拒绝编译 / 哈希不符中止 / MariaDB repo_setup 固定哈希（12 项断言）
   test-syssec-offline.sh    防火墙与 SELinux：firewalld / ufw 幂等放行 / 失败只告警 / 站点目录标签 / 开关关闭（26 项断言）
@@ -562,7 +562,7 @@ gunzip -c /var/backups/webstack/<时间戳>/db/db-mariadb-*.sql.gz | mysql -uroo
 2. 官方 GitHub 同 tag 归档兜底；
 3. 前两者都失败时退回单文件版（仅 webroot / standalone，DNS-01 需完整 tarball）。
 
-任何来源下载后都按 `ACME_TARBALL_SHA256` / `ACME_SINGLE_SHA256` 校验，**哈希不符立即中止**，不会把未知内容以 root 执行。升级 acme.sh：`bash tools/sync-acme.sh --latest`，提交 `vendor/` 与 `config/mirrors.conf` 后推送到 Gitee。定期检查上游：`bash tools/sync-acme.sh --outdated`（0=已最新，1=有新版，2=查询失败），可配 cron / CI；升级仍需人工审阅后提交，不自动跟随上游。续期统一由 `tools/renew-all.sh` 承担：**systemd timer 优先、cron 兜底**。
+任何来源下载后都按 `ACME_TARBALL_SHA256` / `ACME_SINGLE_SHA256` 校验，**哈希不符立即中止**，不会把未知内容以 root 执行。升级 acme.sh：`bash tools/sync-acme.sh --latest`，提交 `vendor/` 与 `config/mirrors.conf` 后推送到 Gitee；tag / commit / 两个哈希都没变时脚本只做校验，不重写 vendor 文件、不更新 `SYNCED_AT`，也不产生无意义 diff。定期检查上游：`bash tools/sync-acme.sh --outdated`（0=已最新，1=有新版，2=查询失败），可配 cron / CI；升级仍需人工审阅后提交，不自动跟随上游。续期统一由 `tools/renew-all.sh` 承担：**systemd timer 优先、cron 兜底**。
 
 失败判定为两层：`acme.sh --renew` 退出码 **和** 续期后证书剩余天数是否仍低于 30 天——能抓到「返回 0 但证书没换上」的假成功。告警支持企微/钉钉/飞书/Slack webhook 与邮件，带 12 小时节流防刷屏。
 
@@ -691,7 +691,7 @@ sudo systemctl daemon-reload
 
 | 级别 | 项 |
 |---|---|
-| **High** | 2026-11-13 在 Debian 13 / bash 5.2 容器（`--network none`）跑通全量自检；2026-11-15 在 Rocky Linux 10.2 aarch64 systemd 容器（Docker，firewalld active）完整走通：Nginx 1.30.6 源码编译 + SHA256 校验、PHP 8.4.27、MariaDB 12.3.3、Valkey 8.0.11、站点 vhost / PHP-FPM pool、防火墙放行、数据库逻辑备份、容器重启后 Nginx / PHP-FPM / MariaDB / Valkey 全部自恢复且站点与数据库可用。当前全量：**57 个文件 `bash -n`、31 个离线测试脚本、1771 项断言全部通过**（Debian 13 / bash 5.2.37）；方案自更新的 merge / refresh / rollback 全链路另在一次性容器中实测通过。`db-upgrade` 已在一次性 Rocky Linux 10.2 aarch64 容器中实测 MariaDB 11.8.9 → 12.3.3：自动备份、停服、切 12.3 仓库、移除旧 RPM 包、安装新包、`mariadb-upgrade`、数据与状态迁移、服务重启后读写均正常。**仍未在真实目标机验证**：MySQL 8.4→9.7 的真实数据目录升级、Debian 系 MariaDB 跨大版本的原地包升级、大数据量/长停机窗口下的升级、SELinux Enforcing 主机、公网 ACME 签发、Debian 上 `mariadb_repo_setup` 的真实下载路径、Rocky 10 上的 MySQL 8.4、Node.js / JDK / Maven 的真实下载安装。上生产前请按「快速开始」第 1～4 步自检，并在与生产同版本的预发布机演练一次完整安装 + 重启 + 备份恢复（数据库升级前额外做一次全库备份）。 |
+| **High** | 2026-11-13 在 Debian 13 / bash 5.2 容器（`--network none`）跑通全量自检；2026-11-15 在 Rocky Linux 10.2 aarch64 systemd 容器（Docker，firewalld active）完整走通：Nginx 1.30.6 源码编译 + SHA256 校验、PHP 8.4.27、MariaDB 12.3.3、Valkey 8.0.11、站点 vhost / PHP-FPM pool、防火墙放行、数据库逻辑备份、容器重启后 Nginx / PHP-FPM / MariaDB / Valkey 全部自恢复且站点与数据库可用。当前全量：**57 个文件 `bash -n`、31 个离线测试脚本、1775 项断言全部通过**（Debian 13 / bash 5.2.37）；方案自更新的 merge / refresh / rollback 全链路另在一次性容器中实测通过。`db-upgrade` 已在一次性 Rocky Linux 10.2 aarch64 容器中实测 MariaDB 11.8.9 → 12.3.3：自动备份、停服、切 12.3 仓库、移除旧 RPM 包、安装新包、`mariadb-upgrade`、数据与状态迁移、服务重启后读写均正常。**仍未在真实目标机验证**：MySQL 8.4→9.7 的真实数据目录升级、Debian 系 MariaDB 跨大版本的原地包升级、大数据量/长停机窗口下的升级、SELinux Enforcing 主机、公网 ACME 签发、Debian 上 `mariadb_repo_setup` 的真实下载路径、Rocky 10 上的 MySQL 8.4、Node.js / JDK / Maven 的真实下载安装。上生产前请按「快速开始」第 1～4 步自检，并在与生产同版本的预发布机演练一次完整安装 + 重启 + 备份恢复（数据库升级前额外做一次全库备份）。 |
 | **Mid** | `upgrade` 默认只做同分支补丁；数据库跨 minor / 大版本（MySQL 8.4→9.7、MariaDB 12.3→13.x）用 `db-upgrade --db-version <目标>`，PHP / Maven 等其它组件跨分支仍需显式改配置后 `install`。`db-upgrade` 会强制做全库逻辑备份，备份失败即中止；升级中数据库停机，且数据字典升级不可逆（失败只能按备份恢复，不能二进制降级）。MariaDB 默认要求逐个大版本，跳版需 `--force`；仍建议在业务低峰执行并保留一份离线备份。
 | **Mid** | Node.js / JDK / Maven 仅适配 Linux x64 / aarch64（Node arm64、JDK aarch64、Maven x64 占位）；无 musl / Alpine、armv7 / 32 位适配，不支持的架构会明确报错。运行时下载走 `config/runtimes.conf` 的候选，不参与 `--mirror` 的系统源改写。 |
 | **Mid** | JDK 的 SHA256 校验默认开启（`JDK_VERIFY_CHECKSUM=yes`，每次安装多一次 Adoptium assets API 请求）；内网无法访问该 API 时可设为 `no`，此时只做大小/解压校验。内网镜像只提供安装包、不提供 SHASUMS/.sha512 时，需要把 `RUNTIME_VERIFY_STRICT` 设为 `no`，否则会按失败中止。 |

@@ -897,7 +897,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 背景：Gitee 的 `neilpang/acme.sh` 只是原作者账号下的镜像（官方 README 未承诺），且 Gitee 一个仓库只能镜像一个 GitHub 上游，`nevell/oneghost` 无法直接同步 `acmesh-official/acme.sh`；此前默认还跟随 `master`，下载后默认不做哈希校验。
 - 固定副本（`vendor/`）：GitHub tag `v3.1.6`（commit `807da6498377ee5e0cf43a78091f46f12dc59a89`）的源码归档、单文件、`LICENSE.acme.sh`（GPL-3.0）与 `acme.sh.version` 元数据；归档 SHA256 `0d3f9000…efc486`，单文件 SHA256 `c7d68b02…bbc8d7`。
 - 下载链：`--mirror cn` 时优先本仓库 Gitee 的 `vendor/` 固定 tarball → 官方 GitHub 同 tag 归档 → 本仓库 Gitee 单文件 → 官方同 tag 单文件；任何来源都按 `ACME_TARBALL_SHA256` / `ACME_SINGLE_SHA256` 校验，不符立即中止并删除坏缓存（否则按哈希命名的缓存会让每次重跑都读到同一份坏包）。缓存文件按预期哈希命名，版本升级后不会误用旧包。
-- 同步工具：`tools/sync-acme.sh --latest | --tag vX.Y.Z | --tarball FILE | --check | --outdated`，一次更新 `vendor/` 与 `config/mirrors.conf`；`--check` 可离线校验三方一致性；`--outdated` 只联网查询上游 tag（0=已最新，1=有新版，2=查询失败），适合每周 cron / CI 告警，升级仍由人工审阅后提交。Gitee 下载地址已随本次提交推送，实测归档与单文件均可下载且 SHA256 与固定值一致。
+- 同步工具：`tools/sync-acme.sh --latest | --tag vX.Y.Z | --tarball FILE | --check | --outdated`，一次更新 `vendor/` 与 `config/mirrors.conf`；tag、commit、两个哈希都没变时只校验并跳过重写，保留原 `SYNCED_AT`，`mirrors.conf` 内容相同也不替换；`--check` 可离线校验三方一致性；`--outdated` 只联网查询上游 tag（0=已最新，1=有新版，2=查询失败），适合每周 cron / CI 告警，升级仍由人工审阅后提交。Gitee 下载地址已随本次提交推送，实测归档与单文件均可下载且 SHA256 与固定值一致。
 - 回归验证（WSL2 / Debian 13 trixie / bash 5.2.37 / x86_64）：本地在 `402aa7d` 上开发，推送前已 rebase 到远端 `d482b35`（伪静态 + MySQL 公钥轮换），因此基线取 `d482b35`。
 
   | 指标 | d482b35（基线） | 本次 | 变化 |
@@ -905,7 +905,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
   | 语法检查 | 46 / 46 | 48 / 48 | +2 |
   | 离线脚本 | 20 通过 / 4 失败（24） | **25 通过 / 0 失败（25）** | +5 通过，-4 失败 |
   | 断言 | 1385 通过 / 30 失败 | **1466 通过 / 0 失败** | +81 通过，-30 失败 |
-  | `test-acme-vendor-offline.sh` | — | **50 / 0** | +50 |
+  | `test-acme-vendor-offline.sh` | — | **54 / 0** | +54 |
   | `test-audit-hygiene-offline.sh` | 24 / 0 | 25 / 0 | +1（README 目录结构检查由 WARN 转 PASS） |
 
   基线里的 4 个失败脚本（30 条断言）已定位为测试环境隔离问题并修复，不是产品缺陷：
@@ -1024,4 +1024,5 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 报告修正：沿用既有实例时按服务端二进制展示真实版本，不再拿本次目标版本冒充现状；`db_cred_brief` 与安装汇总不再把旧凭据文件的失败状态说成「本次自动改密失败」，改为「本次未改动密码」。
 - 诊断修正：启动失败只展示最近 10 分钟的 journal，并同时捕获 `systemctl status` 的 stderr 与 `LoadState/SubState`；启动前先 `reset-failed`，避免 start-limit 命中时只得到一句无原因的失败。
 - 文案：`upgrade` 计划里的「跨大版本请重新 install」改为数据库用 `db-upgrade`、其它组件改配置后 `install`。
-- 回归：`test-db-unit-offline.sh` 112 项、`test-db-root-password-offline.sh` 111 项、`test-preflight-db-offline.sh` 68 项、`test-install-report-offline.sh` 51 项；全量自检 **57 个文件 / 31 个脚本 / 1771 项断言全部通过**。另在干净 Debian 13 容器中构造「只剩 `/etc/init.d/mariadb` + 非空 `/var/lib/mysql`」场景，预检输出与上面一致。
+- 回归：`test-db-unit-offline.sh` 112 项、`test-db-root-password-offline.sh` 111 项、`test-preflight-db-offline.sh` 68 项、`test-install-report-offline.sh` 51 项、`test-acme-vendor-offline.sh` 54 项；全量自检 **57 个文件 / 31 个脚本 / 1775 项断言全部通过**。另在干净 Debian 13 容器中构造「只剩 `/etc/init.d/mariadb` + 非空 `/var/lib/mysql`」场景，预检输出与上面一致。
+- acme 同步：`sync-acme.sh` 仅在 tag / commit / 哈希变化时重写 `vendor/` 与 `mirrors.conf`；内容一致时保留原 `SYNCED_AT` 与文件 mtime，避免“只有日期变化”的提交。
