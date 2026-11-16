@@ -1,0 +1,578 @@
+#!/usr/bin/env bash
+# ===========================================================================
+# backup.sh —— 配置 / 数据库 / 站点备份、保留策略、定时任务与恢复
+# ---------------------------------------------------------------------------
+# 约定：
+#   * 每次备份写入 BACKUP_ROOT/run-<时间戳>/，必须生成 .backup-meta 与
+#     SHA256SUMS；缺少元数据的目录不会被 restore 接受；
+#   * restore 只接受 BACKUP_ROOT 下由本脚本生成的 run-* 目录；
+#   * restore 是破坏性动作：交互输入 yes，-y 必须配合 --force；
+#     --dry-run 只打印计划，不创建目录、不导入数据。
+# ===========================================================================
+
+if [ -z "${BASH_VERSION:-}" ]; then
+    printf '%s\n' '[FAIL] backup 模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
+    exit 1
+fi
+
+_backup_meta_get() {
+    local file=$1 key=$2
+    [[ -f $file ]] || return 1
+    awk -v k="$key" '
+        index($0, k "=") == 1 {
+            v = substr($0, length(k) + 2)
+            gsub(/^"|"$/, "", v)
+            print v
+            exit
+        }
+    ' "$file"
+}
+
+# 需要纳入配置备份的路径；只读、去重，不创建任何东西。
+_backup_config_targets() {
+    local -a t=()
+    local f p
+    for p in "$NGINX_CONF" "$NGINX_VHOST_DIR" "$NGINX_SNIPPET_DIR" \
+             /etc/mysql /etc/my.cnf /etc/php "${REDIS_SOURCE_CONF:-}"; do
+        [[ -n $p ]] && t+=("$p")
+    done
+    for f in /etc/systemd/system/nginx.service /etc/systemd/system/webstack-*.service \
+             /etc/cron.d/webstack-* /etc/logrotate.d/webstack-*; do
+        [[ -e $f ]] && t+=("$f")
+    done
+    printf '%s\n' "${t[@]}" | awk '!seen[$0]++'
+}
+
+_backup_init_manifest() {
+    mkdir -p -- "$WS_BACKUP_DIR" || return 1
+    {
+        printf '# webstack 备份清单  %s\n' "$(date -Iseconds)"
+        printf '# 原始路径\t->\t备份路径\n'
+    } >"$WS_BACKUP_DIR/MANIFEST.txt" || return 1
+}
+
+_backup_sites_archive() {
+    local out=$WS_BACKUP_DIR/sites.tar.gz
+    local -a ex=() pats=()
+    local x
+    [[ -d $WEB_ROOT_BASE ]] || return 0
+    # read -a 只按空白拆分，不做路径展开；全局 shopt nullglob 下
+    # `for x in */cache/*` 会被展开成零个词，导致排除规则静默丢失。
+    read -r -a pats <<<"${BACKUP_SITE_EXCLUDES:-}"
+    for x in "${pats[@]}"; do
+        [[ -n $x ]] || continue
+        ex+=("--exclude=$x")
+        case $x in
+            ./*) ;;
+            *) ex+=("--exclude=./$x") ;;
+        esac
+    done
+    if ((${#ex[@]})); then
+        tar -czf "$out" -C "$WEB_ROOT_BASE" "${ex[@]}" . >>"${WS_LOG:-/dev/null}" 2>&1
+    else
+        tar -czf "$out" -C "$WEB_ROOT_BASE" . >>"${WS_LOG:-/dev/null}" 2>&1
+    fi
+    [[ -s $out ]] || { rm -f -- "$out"; return 1; }
+    printf '%s' "$out"
+}
+
+_backup_write_meta() {
+    local kind=$1 db_file=${2:-} sites_file=${3:-} count
+    count=$(awk -F'\t' '!/^#/ && NF >= 3 { n++ } END { print n + 0 }' \
+        "$WS_BACKUP_DIR/MANIFEST.txt" 2>/dev/null || printf '0')
+    cat >"$WS_BACKUP_DIR/.backup-meta" <<EOF
+BACKUP_FORMAT=1
+BACKUP_CREATED_AT="$(date -Iseconds)"
+BACKUP_KIND="$kind"
+BACKUP_HOST="$(hostname 2>/dev/null || printf 'unknown')"
+BACKUP_CONFIG_COUNT="$count"
+BACKUP_DB_FILE="$db_file"
+BACKUP_SITES_FILE="$sites_file"
+BACKUP_INCLUDE_SITES="${BACKUP_INCLUDE_SITES:-no}"
+EOF
+}
+
+_backup_write_checksums() {
+    local dir=$WS_BACKUP_DIR
+    (
+        cd "$dir" || exit 1
+        find . -type f ! -name SHA256SUMS -print0 2>/dev/null \
+            | sort -z \
+            | while IFS= read -r -d '' f; do
+                  sha256sum -- "$f" || exit 1
+              done >SHA256SUMS
+    ) || return 1
+    [[ -s $dir/SHA256SUMS ]]
+}
+
+# 备份里可能含 my.cnf、debian.cnf 等凭据：目录 700，清单 / 元数据 / 哈希 / 数据库 / 站点 600。
+# 配置副本本身不递归改权限，保证 restore 回写时保留原文件模式。
+_backup_harden_perms() {
+    local db_file=${1:-} sites_file=${2:-}
+    [[ -d ${WS_BACKUP_DIR:-} ]] || return 0
+    chmod 700 -- "$WS_BACKUP_DIR" 2>/dev/null || true
+    chmod 600 -- "$WS_BACKUP_DIR/MANIFEST.txt" "$WS_BACKUP_DIR/.backup-meta" \
+        "$WS_BACKUP_DIR/SHA256SUMS" 2>/dev/null || true
+    [[ -n $db_file && -f $WS_BACKUP_DIR/$db_file ]] && \
+        chmod 600 -- "$WS_BACKUP_DIR/$db_file" 2>/dev/null || true
+    [[ -n $sites_file && -f $WS_BACKUP_DIR/$sites_file ]] && \
+        chmod 600 -- "$WS_BACKUP_DIR/$sites_file" 2>/dev/null || true
+}
+
+# 生成一次备份；BACKUP_KIND / BACKUP_INCLUDE_SITES / BACKUP_SKIP_DB /
+# BACKUP_SKIP_CONFIG 由调用方按需覆盖。
+backup_create() {
+    local kind=${BACKUP_KIND:-manual} db_file='' sites_file='' p
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        local sites_desc=''
+        is_true "${BACKUP_INCLUDE_SITES:-no}" && sites_desc=' / 站点'
+        log_info "[dry-run] 将备份配置 / 数据库${sites_desc}到 ${BACKUP_ROOT:-备份目录}/run-<时间戳>"
+        return 0
+    fi
+    _backup_init_manifest || { log_error "无法初始化备份目录：$WS_BACKUP_DIR"; return 1; }
+
+    if ! is_true "${BACKUP_SKIP_CONFIG:-no}"; then
+        while IFS= read -r p; do
+            [[ -n $p && -e $p ]] || continue
+            backup_path "$p" >/dev/null || return 1
+        done < <(_backup_config_targets)
+    fi
+
+    if ! is_true "${BACKUP_SKIP_DB:-no}"; then
+        if ! db_backup_dump "$WS_BACKUP_DIR/db" '数据库备份'; then
+            log_error '数据库备份失败；配置备份保留在当前目录，但本次备份不完整'
+            return 1
+        fi
+        db_file=${DB_BACKUP_LAST_FILE:-}
+        [[ -n $db_file ]] && db_file=${db_file#"$WS_BACKUP_DIR"/}
+    fi
+
+    if is_true "${BACKUP_INCLUDE_SITES:-no}"; then
+        sites_file=$(_backup_sites_archive) || {
+            log_error "站点目录备份失败：$WEB_ROOT_BASE"
+            return 1
+        }
+        sites_file=${sites_file#"$WS_BACKUP_DIR"/}
+    fi
+
+    _backup_write_meta "$kind" "$db_file" "$sites_file" || return 1
+    _backup_write_checksums || {
+        log_error '生成备份校验文件失败'
+        return 1
+    }
+    _backup_harden_perms "$db_file" "$sites_file"
+    return 0
+}
+
+# 保留策略：先按天数，再按份数；只处理 BACKUP_ROOT/run-*，且不删本次目录。
+backup_prune() {
+    local days=${BACKUP_KEEP_DAYS:-7} count=${BACKUP_KEEP_COUNT:-14} d i n
+    [[ $days =~ ^[0-9]+$ ]] || days=0
+    [[ $count =~ ^[0-9]+$ ]] || count=0
+    local -a dirs=()
+
+    if ((days > 0)); then
+        while IFS= read -r -d '' d; do
+            [[ -n $d && $d != "${WS_BACKUP_DIR:-}" ]] || continue
+            case $d in "$BACKUP_ROOT"/run-*) ;;
+                *) continue ;;
+            esac
+            log_info "清理过期备份（超过 ${days} 天）：$d"
+            rm -rf -- "$d"
+        done < <(find "$BACKUP_ROOT" -maxdepth 1 -type d -name 'run-*' -mtime "+$days" -print0 2>/dev/null)
+    fi
+
+    ((count > 0)) || return 0
+    while IFS= read -r d; do
+        [[ -n $d ]] && dirs+=("$d")
+    done < <(find "$BACKUP_ROOT" -maxdepth 1 -type d -name 'run-*' -print 2>/dev/null | sort -r)
+    n=${#dirs[@]}
+    for ((i = count; i < n; i++)); do
+        d=${dirs[$i]}
+        [[ -n $d && $d != "${WS_BACKUP_DIR:-}" ]] || continue
+        case $d in "$BACKUP_ROOT"/run-*) ;;
+            *) continue ;;
+        esac
+        log_info "清理超出保留份数的备份：$d"
+        rm -rf -- "$d"
+    done
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# 定时备份：systemd timer 优先，cron 兜底
+# ---------------------------------------------------------------------------
+_backup_oncalendar() {
+    case ${BACKUP_TIME:-} in
+        [0-9]*:[0-9][0-9]) printf '*-*-* %s:00' "$BACKUP_TIME" ;;
+        '')                 printf '*-*-* 02:40:00' ;;
+        *)                  printf '%s' "$BACKUP_TIME" ;;
+    esac
+}
+
+backup_remove_schedule() {
+    local unitd=/etc/systemd/system cronf=/etc/cron.d/webstack-backup changed=0
+    if [[ -f $unitd/webstack-backup.timer || -f $unitd/webstack-backup.service ]]; then
+        if has_systemd; then
+            run_nofail systemctl disable --now webstack-backup.timer || true
+            run_nofail systemctl stop webstack-backup.service || true
+        fi
+        rm -f -- "$unitd/webstack-backup.timer" "$unitd/webstack-backup.service"
+        changed=1
+    fi
+    [[ -f $cronf ]] && { rm -f -- "$cronf"; changed=1; }
+    if ((changed == 1)); then
+        has_systemd && run_nofail systemctl daemon-reload || true
+        log_info '已移除脚本托管的备份定时任务'
+    fi
+    return 0
+}
+
+backup_install_schedule() {
+    local cfg=${CONFIG_FILE:-$WS_CONFIG_DIR/versions.conf} svc tmp rh=2 rmin=40
+    if [[ -f $cfg ]]; then
+        cfg=$(readlink -f -- "$cfg" 2>/dev/null || printf '%s' "$cfg")
+    fi
+    if ! is_true "${BACKUP_SCHEDULE:-no}"; then
+        backup_remove_schedule
+        log_info '备份定时任务：已关闭（BACKUP_SCHEDULE=no）'
+        return 0
+    fi
+
+    if has_systemd; then
+        tmp=$(mktemp) || return 1
+        cat >"$tmp" <<EOF
+# Managed by webstack.sh — DO NOT EDIT
+[Unit]
+Description=webstack scheduled backup
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=BACKUP_KIND=scheduled
+ExecStart=/bin/bash ${WS_ROOT}/webstack.sh backup --config ${cfg} --no-progress
+EOF
+        safe_install "$tmp" /etc/systemd/system/webstack-backup.service 0644 || { rm -f "$tmp"; return 1; }
+        rm -f "$tmp"
+
+        tmp=$(mktemp) || return 1
+        cat >"$tmp" <<EOF
+# Managed by webstack.sh — DO NOT EDIT
+[Unit]
+Description=Schedule webstack backup
+
+[Timer]
+OnCalendar=$(_backup_oncalendar)
+RandomizedDelaySec=${BACKUP_RANDOM_DELAY:-30m}
+Persistent=true
+Unit=webstack-backup.service
+
+[Install]
+WantedBy=timers.target
+EOF
+        safe_install "$tmp" /etc/systemd/system/webstack-backup.timer 0644 || { rm -f "$tmp"; return 1; }
+        rm -f "$tmp"
+        run_nofail systemctl daemon-reload || true
+        if run_nofail systemctl enable --now webstack-backup.timer; then
+            log_info "备份定时任务已启用（systemd timer，每日按 ${BACKUP_TIME} 执行）"
+        else
+            log_warn '备份 timer 启用失败：请手工 systemctl status webstack-backup.timer'
+        fi
+        return 0
+    fi
+
+    # cron 兜底：从 OnCalendar / HH:MM 里取时间
+    if [[ ${BACKUP_TIME:-} =~ ([0-9]{1,2}):([0-9]{2}) ]]; then
+        rh=$((10#${BASH_REMATCH[1]})); rmin=$((10#${BASH_REMATCH[2]}))
+    fi
+    tmp=$(mktemp) || return 1
+    printf '# Managed by webstack.sh — DO NOT EDIT\n%d %d * * * root env BACKUP_KIND=scheduled /bin/bash %s/webstack.sh backup --config %s --no-progress\n' \
+        "$rmin" "$rh" "${WS_ROOT}" "$cfg" >"$tmp"
+    safe_install "$tmp" /etc/cron.d/webstack-backup 0644 || { rm -f "$tmp"; return 1; }
+    rm -f "$tmp"
+    if command -v crond >/dev/null 2>&1 || command -v cron >/dev/null 2>&1; then
+        log_info "备份定时任务已启用（cron，每日 ${rh}:$(printf '%02d' "$rmin")）"
+    else
+        log_warn "已写入 /etc/cron.d/webstack-backup，但未检测到 cron 守护进程：请安装 cron 后重启服务"
+    fi
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# 手动 / 定时备份入口
+# ---------------------------------------------------------------------------
+do_backup() {
+    local kind=${BACKUP_KIND:-manual} sites_desc=''
+    if is_true "${BACKUP_INCLUDE_SITES:-no}"; then sites_desc=' / 站点'; fi
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        log_info "[dry-run] 将备份配置 / 数据库${sites_desc}；按 ${BACKUP_KEEP_DAYS:-7} 天 / ${BACKUP_KEEP_COUNT:-14} 份保留"
+        return 0
+    fi
+    progress_init 2
+    progress_step '备份配置 / 数据库 / 站点'
+    log_step "开始${kind}备份（配置、数据库、站点按配置）"
+    if ! backup_create; then
+        if declare -F notify_send >/dev/null 2>&1 && [[ $kind == scheduled ]]; then
+            notify_send FAILURE 'webstack 自动备份失败' \
+                "备份目录：${WS_BACKUP_DIR:-未生成}
+请查看日志：${WS_LOG:-未初始化}" 'backup-fail' || true
+        fi
+        die '备份失败；请查看日志后重试'
+    fi
+    progress_step '清理过期备份'
+    backup_prune || log_warn '备份清理失败；旧备份保留，请手工检查'
+    progress_finish
+    log_info "备份清单：$WS_BACKUP_DIR/MANIFEST.txt"
+    log_info "备份校验：$WS_BACKUP_DIR/SHA256SUMS"
+}
+
+# ---------------------------------------------------------------------------
+# 恢复
+# ---------------------------------------------------------------------------
+_restore_latest_dir() {
+    local d latest=''
+    for d in "$BACKUP_ROOT"/run-*; do
+        [[ -d $d && -f $d/.backup-meta ]] || continue
+        [[ -z $latest || $d > $latest ]] && latest=$d
+    done
+    [[ -n $latest ]] || return 1
+    printf '%s' "$latest"
+}
+
+_restore_validate() {
+    local dir=$1 root fmt db_file sites_file
+    root=$(readlink -f -- "$BACKUP_ROOT" 2>/dev/null || printf '%s' "$BACKUP_ROOT")
+    case $dir in "$root"/run-*) ;;
+        *) log_error "恢复源必须位于 ${BACKUP_ROOT}/run-*：$dir"; return 1 ;;
+    esac
+    [[ -d $dir ]] || { log_error "备份目录不存在：$dir"; return 1; }
+    [[ -f $dir/.backup-meta ]] || { log_error "缺少 .backup-meta，不是完整备份：$dir"; return 1; }
+    fmt=$(_backup_meta_get "$dir/.backup-meta" BACKUP_FORMAT || printf '')
+    [[ $fmt == 1 ]] || { log_error "备份格式不支持：${fmt:-未知}"; return 1; }
+    if [[ -f $dir/SHA256SUMS ]]; then
+        ( cd "$dir" && sha256sum -c SHA256SUMS >/dev/null 2>&1 ) \
+            || { log_error "备份校验失败（SHA256SUMS 不匹配）：$dir"; return 1; }
+    else
+        log_warn '备份缺少 SHA256SUMS：继续，但无法校验完整性'
+    fi
+    db_file=$(_backup_meta_get "$dir/.backup-meta" BACKUP_DB_FILE || printf '')
+    if [[ -n $db_file ]]; then
+        [[ -f $dir/$db_file ]] || { log_error "数据库备份文件缺失：$dir/$db_file"; return 1; }
+        gzip -t "$dir/$db_file" 2>/dev/null \
+            || { log_error "数据库备份 gzip 校验失败：$dir/$db_file"; return 1; }
+    fi
+    sites_file=$(_backup_meta_get "$dir/.backup-meta" BACKUP_SITES_FILE || printf '')
+    if [[ -n $sites_file ]]; then
+        [[ -f $dir/$sites_file ]] || { log_error "站点备份文件缺失：$dir/$sites_file"; return 1; }
+        tar tzf "$dir/$sites_file" >/dev/null 2>&1 \
+            || { log_error "站点备份 tar 校验失败：$dir/$sites_file"; return 1; }
+    fi
+    printf '%s' "$dir"
+}
+
+_restore_print_plan() {
+    local dir=$1 only=$2 meta="$1/.backup-meta" db_file sites_file
+    db_file=$(_backup_meta_get "$meta" BACKUP_DB_FILE || printf '')
+    sites_file=$(_backup_meta_get "$meta" BACKUP_SITES_FILE || printf '')
+    printf '\n===== 恢复计划 =====\n'
+    printf '  源备份    ：%s\n' "$dir"
+    printf '  生成时间  ：%s\n' "$(_backup_meta_get "$meta" BACKUP_CREATED_AT || printf '未知')"
+    printf '  备份类型  ：%s\n' "$(_backup_meta_get "$meta" BACKUP_KIND || printf '未知')"
+    printf '  恢复范围  ：%s\n' "$only"
+    [[ -n $db_file ]] && printf '  数据库    ：%s\n' "$db_file"
+    [[ -n $sites_file ]] && printf '  站点归档  ：%s\n' "$sites_file"
+    printf '  配置条目  ：%s\n' "$(_backup_meta_get "$meta" BACKUP_CONFIG_COUNT || printf '0')"
+    printf '  恢复前会先做一份安全备份（当前配置 / 数据库 / 站点）。\n'
+}
+
+_restore_confirm() {
+    local ans
+    if ((ASSUME_YES)) && ((FORCE)); then
+        log_warn '--yes --force：跳过恢复确认（会覆盖当前数据）'
+        return 0
+    fi
+    if ((ASSUME_YES)); then
+        log_warn '-y 不足以跳过恢复确认：请追加 --force，或去掉 -y 后手工输入 yes'
+    fi
+    read -r -p "输入 yes 确认恢复（会覆盖当前数据）：" ans || true
+    [[ ${ans,,} == yes ]]
+}
+
+_restore_copy_path() {
+    local from=$1 to=$2
+    if [[ -d $from ]]; then
+        mkdir -p -- "$to" || return 1
+        cp -a -- "$from/." "$to/" || return 1
+    else
+        mkdir -p -- "$(dirname "$to")" || return 1
+        cp -a -- "$from" "$to" || return 1
+    fi
+}
+
+# 从备份目录的 MANIFEST 恢复配置；恢复前的当前文件复制到安全目录，供校验失败回滚。
+_restore_config_apply() {
+    local dir=$1 safety=$2 line orig arrow bak rel
+    while IFS=$'\t' read -r orig arrow bak; do
+        [[ -n $orig && $orig != \#* && $arrow == '->' && -n $bak ]] || continue
+        [[ -e $bak ]] || continue
+        rel=${orig#/}; rel=${rel//\//__}
+        if [[ -e $orig ]]; then
+            mkdir -p -- "$safety" || return 1
+            cp -a -- "$orig" "$safety/$rel" || return 1
+        fi
+        _restore_copy_path "$bak" "$orig" || return 1
+    done <"$dir/MANIFEST.txt"
+}
+
+_restore_config_rollback() {
+    local dir=$1 safety=$2 orig arrow bak rel
+    while IFS=$'\t' read -r orig arrow bak; do
+        [[ -n $orig && $orig != \#* && $arrow == '->' && -n $bak ]] || continue
+        rel=${orig#/}; rel=${rel//\//__}
+        [[ -e $safety/$rel ]] || continue
+        _restore_copy_path "$safety/$rel" "$orig" || return 1
+    done <"$dir/MANIFEST.txt"
+}
+
+_restore_db_apply() {
+    local file=$1 pass client
+    client=$(db_client_bin) || client=''
+    [[ -n $client ]] || { log_error '找不到 mysql / mariadb 客户端，无法恢复数据库'; return 1; }
+    pass=$(db_cred_password 2>/dev/null || printf '')
+    log_info "导入数据库备份：$file"
+    if [[ -n $pass ]]; then
+        if ! gzip -dc -- "$file" | MYSQL_PWD=$pass "$client" --protocol=tcp -h127.0.0.1 \
+                -P "${DB_PORT:-3306}" -uroot --default-character-set=utf8mb4; then
+            log_error '数据库恢复失败（TCP 凭据）'
+            return 1
+        fi
+    else
+        if ! gzip -dc -- "$file" | "$client" $(db_socket_opt) --protocol=socket \
+                -uroot --default-character-set=utf8mb4; then
+            log_error '数据库恢复失败（socket）'
+            return 1
+        fi
+    fi
+    db_wait_ready 10 || log_warn '导入完成后数据库尚未就绪，请检查服务状态'
+}
+
+_restore_sites_apply() {
+    local file=$1
+    mkdir -p -- "$WEB_ROOT_BASE" || return 1
+    log_info "解压站点归档：$file → $WEB_ROOT_BASE"
+    tar -xzf "$file" -C "$WEB_ROOT_BASE" >>"${WS_LOG:-/dev/null}" 2>&1
+}
+
+do_restore() {
+    local dir='' only=${RESTORE_ONLY:-all} only_db=0 only_config=0 only_sites=0
+    local meta db_file sites_file safety
+    only=${only,,}
+
+    if flag restore_list; then
+        [[ -d $BACKUP_ROOT ]] || { log_info "备份目录不存在：$BACKUP_ROOT"; return 0; }
+        local d
+        for d in "$BACKUP_ROOT"/run-*; do
+            [[ -d $d && -f $d/.backup-meta ]] || continue
+            printf '%s\t%s\t%s\n' \
+                "${d##*/}" \
+                "$(_backup_meta_get "$d/.backup-meta" BACKUP_CREATED_AT || printf '未知')" \
+                "$(_backup_meta_get "$d/.backup-meta" BACKUP_KIND || printf '未知')"
+        done | sort -r
+        return 0
+    fi
+
+    case $only in
+        all)    only_db=1; only_config=1; only_sites=1 ;;
+        db)     only_db=1 ;;
+        config) only_config=1 ;;
+        sites)  only_sites=1 ;;
+        *)      die "restore --only 只支持 all / db / config / sites（当前：$only）" ;;
+    esac
+
+    if [[ -n ${RESTORE_FROM:-} ]]; then
+        dir=$(readlink -f -- "$RESTORE_FROM" 2>/dev/null || printf '%s' "$RESTORE_FROM")
+    elif flag restore_latest; then
+        dir=$(_restore_latest_dir) || die '没有找到完整备份（需要 .backup-meta）'
+    else
+        die 'restore 需要 --from <备份目录> 或 --latest'
+    fi
+    dir=$(_restore_validate "$dir") || return 1
+    meta="$dir/.backup-meta"
+    db_file=$(_backup_meta_get "$meta" BACKUP_DB_FILE || printf '')
+    sites_file=$(_backup_meta_get "$meta" BACKUP_SITES_FILE || printf '')
+
+    if ((only_db)) && [[ -z $db_file ]]; then
+        log_error '源备份里没有数据库文件，不能恢复数据库'
+        return 1
+    fi
+    if ((only_sites)) && [[ -z $sites_file ]]; then
+        log_error '源备份里没有站点归档（备份时 BACKUP_INCLUDE_SITES 未开启）'
+        return 1
+    fi
+    if ((only_db)); then
+        db_server_present || { log_error '未检测到数据库服务端：无法恢复数据库'; return 1; }
+        db_wait_ready 1 || { log_error '数据库未就绪：请先启动数据库再恢复'; return 1; }
+        local _db_pass
+        _db_pass=$(db_cred_password 2>/dev/null || printf '')
+        if [[ -n $_db_pass ]]; then
+            db_root_login_ok "$_db_pass" \
+                || { log_error '凭据文件里的 root 密码无法登录：恢复会失败，已中止'; return 1; }
+        elif ! db_root_socket_ok; then
+            log_error '既没有可用凭据、socket 免密也登录不了：无法导入数据库'
+            return 1
+        fi
+    fi
+
+    _restore_print_plan "$dir" "$only"
+    if ((DRY_RUN)); then
+        log_info '[dry-run] 恢复计划已打印，未做任何变更'
+        return 0
+    fi
+    _restore_confirm || { log_info '已取消，未做任何变更'; return 1; }
+
+    # 安全备份：只备份本次要覆盖的范围，避免数据库没起来时阻塞纯站点恢复。
+    local saved_kind=${BACKUP_KIND:-} saved_inc=${BACKUP_INCLUDE_SITES:-}
+    local saved_skipdb=${BACKUP_SKIP_DB:-} saved_skipcfg=${BACKUP_SKIP_CONFIG:-}
+    BACKUP_KIND='pre-restore'
+    BACKUP_SKIP_DB=no; BACKUP_SKIP_CONFIG=no
+    BACKUP_INCLUDE_SITES=no
+    ((only_db == 0)) && BACKUP_SKIP_DB=yes
+    ((only_config == 0)) && BACKUP_SKIP_CONFIG=yes
+    ((only_sites)) && BACKUP_INCLUDE_SITES=yes
+    if ! backup_create; then
+        BACKUP_KIND=$saved_kind; BACKUP_INCLUDE_SITES=$saved_inc
+        BACKUP_SKIP_DB=$saved_skipdb; BACKUP_SKIP_CONFIG=$saved_skipcfg
+        die '恢复前的安全备份失败，已中止（当前数据未改动）'
+    fi
+    BACKUP_KIND=$saved_kind; BACKUP_INCLUDE_SITES=$saved_inc
+    BACKUP_SKIP_DB=$saved_skipdb; BACKUP_SKIP_CONFIG=$saved_skipcfg
+    log_info "恢复前安全备份：$WS_BACKUP_DIR"
+
+    if ((only_config)); then
+        safety="$WS_BACKUP_DIR/config-pre-restore"
+        mkdir -p -- "$safety" || die '无法创建恢复前配置安全目录'
+        _restore_config_apply "$dir" "$safety" || die '配置恢复失败'
+        if [[ -x ${NGINX_BIN:-} ]] && ! nginx_test; then
+            log_error '恢复后的 Nginx 配置校验失败，正在回滚配置'
+            _restore_config_rollback "$dir" "$safety" || log_error '配置回滚失败，请手工处理'
+            die '配置已回滚（Nginx 校验失败）；详见日志'
+        fi
+        has_systemd && run_nofail systemctl daemon-reload || true
+        if has_systemd && systemctl is-active --quiet nginx 2>/dev/null; then
+            run_nofail systemctl reload nginx || log_warn 'Nginx reload 失败，请手工处理'
+        fi
+        [[ -d /etc/mysql || -f /etc/my.cnf ]] && \
+            log_warn '数据库配置已恢复，但未自动重启数据库；请确认后手工 systemctl restart'
+    fi
+
+    if ((only_db)); then
+        _restore_db_apply "$dir/$db_file" || die '数据库恢复失败'
+    fi
+    if ((only_sites)); then
+        _restore_sites_apply "$dir/$sites_file" || die '站点恢复失败'
+    fi
+
+    log_info "恢复完成：$only（源：$dir）"
+    log_info "恢复前安全备份：$WS_BACKUP_DIR"
+    return 0
+}

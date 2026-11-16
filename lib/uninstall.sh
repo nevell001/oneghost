@@ -480,6 +480,11 @@ un_plan_renew_schedule() {
 
 un_plan_storage() {
     local scope=webstack
+    if [[ -f $UN_UNIT_DIR/webstack-backup.timer || -f $UN_UNIT_DIR/webstack-backup.service ]]; then
+        un_add unit "$scope" webstack-backup '停止并删除备份定时器'
+    fi
+    [[ -f $UN_CRON_DIR/webstack-backup ]] && \
+        un_add file "$scope" "$UN_CRON_DIR/webstack-backup" '备份定时任务（cron）'
     if (( UN_PURGE_BACKUP )); then
         [[ -d $LOG_DIR ]] && un_add wipedir "$scope" "$LOG_DIR" '脚本日志目录'
         [[ -d $BACKUP_ROOT ]] && un_add wipedir "$scope" "$BACKUP_ROOT" '配置备份目录（含本次卸载前的备份）'

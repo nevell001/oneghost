@@ -96,7 +96,8 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   self-update     更新 webstack 方案本身：默认只读检查；--apply 执行、-y 免确认
                   （更新代码/模板后自动 refresh；不装组件、不改站点 vhost）
   refresh         只重建脚本托管的系统级配置（Nginx/PHP/systemd/证书续期），不装组件
-  backup          备份现有配置与数据库（全库逻辑备份），不做任何变更
+  backup          备份配置、数据库与（可选）站点，按保留策略清理旧备份；不做任何变更
+  restore         从备份恢复数据库 / 配置 / 站点；默认全部，需输入 yes（-y 需配合 --force）
   check           仅做系统前提 / 权限 / 依赖检测
   mirror          镜像加速：状态 / 候选探测 / 切换档位 / 恢复系统源
   config          配置工具：show 查看有效配置与来源 / check 校验 / init 生成副本 /
@@ -210,6 +211,15 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
         → 更新状态。数据字典升级不可逆，失败不会自动降级，按日志用备份恢复到新实例。
         MariaDB 默认要求逐个大版本升级（如 10.11 → 11.4），跳过中间版本需 --force。
         交互模式必须输入 yes；-y 不足以跳过确认，非交互自动化请同时加 --force。
+
+备份与恢复（backup / restore）:
+  backup                      备份配置、数据库；BACKUP_INCLUDE_SITES=yes 时打包站点目录
+  restore --list              列出 BACKUP_ROOT 下的可用备份
+  restore --from DIR          从指定备份恢复（必须在 BACKUP_ROOT/run-* 下）
+  restore --latest-backup     使用最新一份完整备份
+  --only all|db|config|sites  恢复范围（默认 all）
+  说明：恢复前会先做一份安全备份并校验 SHA256SUMS；交互模式输入 yes，-y 需配合 --force。
+        BACKUP_SCHEDULE=yes 时 install / refresh 会维护每日定时备份（systemd timer / cron）。
 
 站点选项:
   --domain NAME       域名（vhost / https 必填）
@@ -345,6 +355,12 @@ HTTPS 选项:
   sudo bash webstack.sh db-upgrade --db-version 9.7 --dry-run
   sudo bash webstack.sh db-upgrade --db-version 9.7
 
+  # 备份 / 恢复：默认备份配置与数据库；站点目录由 BACKUP_INCLUDE_SITES 控制
+  sudo bash webstack.sh backup
+  sudo bash webstack.sh restore --list
+  sudo bash webstack.sh restore --latest-backup --only db --dry-run
+  sudo bash webstack.sh restore --from /var/backups/webstack/run-20261116-024000 --only db
+
   # 卸载：先预演（只打印清单，不删任何东西）
   sudo bash webstack.sh uninstall --with all --dry-run
 
@@ -387,7 +403,7 @@ _opt_takes_value() {
         --config|--set|--preset|--mirror|--mirror-provider|--mirror-os-repos|\
         --with|--components|--nginx-version|--php-version|--node-version|--jdk-version|\
         --maven-version|--redis-version|--db|--db-version|--db-root-password|--php-cache|--php-ext|\
-        --domain|--root|--rewrite|--php-pool|--email|--issue-mode|--dns-plugin|--to) return 0 ;;
+        --domain|--root|--rewrite|--php-pool|--email|--issue-mode|--dns-plugin|--to|--from|--only) return 0 ;;
     esac
     return 1
 }
@@ -417,8 +433,12 @@ while (($#)); do
         --mirror-os-repos)  OPT[mirror_os_repos]=${2:-yes}; shift 2 ;;
         --mirror-check)     OPT[mirror_check]=1; shift ;;
         --mirror-restore)   OPT[mirror_restore]=1; shift ;;
-        install|vhost|https|renew|status|backup|check|mirror|menu|preflight|uninstall|db-passwd|db-upgrade|version-check|upgrade|refresh|self-update)
+        install|vhost|https|renew|status|backup|restore|check|mirror|menu|preflight|uninstall|db-passwd|db-upgrade|version-check|upgrade|refresh|self-update)
                           ACTION=$1; shift ;;
+        --from)           OPT[restore_from]=${2:-}; shift 2 ;;
+        --only)           OPT[restore_only]=${2:-}; shift 2 ;;
+        --latest-backup)  OPT[restore_latest]=1; shift ;;
+        --list)           OPT[restore_list]=1; shift ;;
         --to)             OPT[self_update_to]=${2:-}; shift 2 ;;
         --apply)          OPT[self_update_apply]=1; shift ;;
         --rollback)       OPT[rollback]=1; shift ;;
@@ -754,7 +774,7 @@ fi
 WS_DB_PASSWORD_CONF=${DB_ROOT_PASSWORD:-}
 
 # 加载功能模块（顶层仅定义函数，无副作用）
-for m in components runtime redis notify nginx php db vhost https uninstall upgrade version_check migrations selfupdate; do
+for m in components runtime redis notify nginx php db backup vhost https uninstall upgrade version_check migrations selfupdate; do
     [[ -f "$WS_LIB_DIR/$m.sh" ]] || die "缺少模块：$WS_LIB_DIR/$m.sh"
     # shellcheck disable=SC1091
     . "$WS_LIB_DIR/$m.sh" || die "加载模块失败：$m.sh"
@@ -1375,6 +1395,10 @@ do_install() {
             "$(opt issue_mode "$ACME_ISSUE_MODE")" "$(opt dns_plugin "$ACME_DNS_PLUGIN")"
     fi
 
+    if (( ! DRY_RUN )) && declare -F backup_install_schedule >/dev/null 2>&1; then
+        backup_install_schedule || log_warn '备份定时任务配置失败；不影响本次安装，可稍后重跑 refresh'
+    fi
+
     progress_finish
     if (( DRY_RUN )); then
         ws_summary
@@ -1643,18 +1667,15 @@ case $ACTION in
         check_prerequisites; log_info '阶段 0 体检 + 前提检查通过' ;;
     backup)
         check_prerequisites
-        progress_init 2
-        progress_step '备份现有配置'
-        log_step '备份现有配置与数据库（不做任何安装/修改）'
-        backup_targets=("$NGINX_CONF" "$NGINX_VHOST_DIR" "/etc/mysql" "/etc/my.cnf" "/etc/php")
-        for p in "${backup_targets[@]}"; do
-            [[ -e $p ]] && backup_path "$p" >/dev/null || true
-        done
-        progress_step '备份数据库（逻辑全库）'
-        db_backup_dump "$WS_BACKUP_DIR/db" '数据库备份' \
-            || die "数据库备份失败；配置备份在 $WS_BACKUP_DIR，数据库未备份，请勿据此做恢复"
-        progress_finish
-        log_info "备份清单：$WS_BACKUP_DIR/MANIFEST.txt" ;;
+        do_backup ;;
+    restore)
+        RESTORE_FROM=$(opt restore_from)
+        RESTORE_ONLY=$(opt restore_only all)
+        flag restore_list || check_prerequisites
+        _restore_rc=0
+        do_restore || _restore_rc=$?
+        (( _restore_rc == 0 )) || exit "$_restore_rc"
+        flag restore_list || ws_summary ;;
     renew)
         check_prerequisites
         progress_init 1
