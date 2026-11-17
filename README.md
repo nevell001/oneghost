@@ -15,7 +15,7 @@
 - **Memcached（可选）**：`--with memcached` 安装发行版包，写托管 systemd drop-in（`/etc/systemd/system/memcached.service.d/99-webstack.conf`），**只监听 `127.0.0.1:11211`、关闭 UDP**、无认证；不改 `/etc/memcached.conf` / `/etc/sysconfig/memcached`；本机已有实例只沿用不接管；卸载只删脚本托管的 drop-in 与本脚本安装的包
 - **PostgreSQL（可选）**：`--with postgresql` 安装发行版包（Debian/Ubuntu `postgresql`、RHEL/Rocky `postgresql-server`），**只监听 `127.0.0.1:5432`**；不直接改发行版 `postgresql.conf` / `pg_hba.conf`，监听地址与端口通过 `ALTER SYSTEM` 写入 `postgresql.auto.conf`。RHEL 系首次自动 `postgresql-setup --initdb`，Debian 则按需 `pg_createcluster`；检测到 PHP-FPM 时自动补对应版本的 `pdo_pgsql`；本机已有实例只确保服务运行、不接管配置；备份走 `pg_dumpall`（排除 `postgres` / `template0` / `template1` 并过滤 bootstrap 角色 `postgres`，恢复前断开其它用户库的活跃连接；生产恢复建议先停应用，避免连接池重连竞争），跨大版本只支持 dump/restore，不做原地 `pg_upgrade`
 - **应用服务（app）**：`app add|list|remove` 为 Node.js / JAR 生成托管 `webstack-<name>.service` + 环境文件；固定 `Restart=always`、日志走 journald；写盘前检查端口占用；`app remove` 只删托管 unit / 环境文件，不碰应用目录与数据
-- **主菜单同级组件**：Nginx / PHP / MariaDB / MySQL / Node.js / JDK / Maven / Redis / Memcached / PostgreSQL / Composer / fail2ban 全部直接列在阶段 2 主菜单，不再套二级菜单
+- **主菜单同级组件**：Nginx / PHP / MariaDB / MySQL / Node.js / JDK / Maven / Redis / Memcached / PostgreSQL / Composer / fail2ban 全部直接列在阶段 2 主菜单，不再套二级菜单；按 Web / 数据库 / 缓存 / 运行时 / 站点与安全分组排列
 - **组件注册表**：组件的版本键、清单名、安装函数、依赖与进度权重集中注册在 `lib/components.sh` / `lib/runtime.sh` / `lib/composer.sh` / `lib/fail2ban.sh` / `lib/memcached.sh` / `lib/postgresql.sh`；新增组件只注册描述符，安装清单、进度预算、状态与卸载自动适配
 - **配置工具**：`config show` 列出有效配置与来源（default / file / cli）、`config show --json` 机器可读、`config check` 校验语法/枚举/路径/权限、`config init` 生成 600 权限副本、`config get` / `config path`；`--set KEY=VALUE` 临时覆盖，不写回文件；`bash tools/webstack-completion.bash` 提供 Tab 补全
 - **透明**：`--trace` 把长命令输出实时镜像到终端（同时仍写日志）；安装结束列出「本次写入的每个文件」与备份位置；`--dry-run` 严格零系统写入（日志写临时文件）；`--version` 打印代码指纹与配置路径；配置加载了哪几个文件、用了哪些 `--set` 都打在启动横幅里
@@ -314,12 +314,12 @@ sudo bash webstack.sh uninstall --purge-all               # 一键清空（现�
 |---|---|---|
 | 0 | 环境体检：自动采集并核对发行版、架构、当前用户身份与权限、内核、包管理器、init、目录写权限、磁盘、内存、80/443 端口、组件现状（Nginx 来源与版本、PHP-FPM 版本、数据库类型 / 版本 / 运行 / 自启）、Redis / Memcached / PostgreSQL 现状、系统时钟、必需命令 | 无需逐项确认；无提醒时「回车继续 / `q` 取消」，有提醒时 `[Y/n]`（回车默认继续，输入 `n` 才取消）；硬性不满足自动终止（退出码 3） |
 | 1 | 仅自定义安装进入：安装路径与全局配置 21 项，最后选「国内 / 国际」 | `1` 全部采用默认 / `2` 逐项确认；逐项模式回车=默认、输入新值=修改、`-`=置空、`b`=返回、`a`=采用剩余默认、`q`=取消 |
-| 2 | 可选组件清单：Nginx、PHP-FPM、MariaDB/MySQL、**Node.js、JDK、Maven、Redis、Memcached、PostgreSQL、Composer、fail2ban**、站点、HTTPS 一次性展示在同一级菜单，按序号进入子对话框选择或修改；选完数据库的**类型 + 版本后紧接着问 root 密码策略**（自动生成 / 手动指定 / 沿用 `versions.conf`） | `1`–`15` 配置（`5` Node.js / `6` JDK / `7` Maven / `8` Redis / `9` 站点 / `10` HTTPS / `11` 解锁数据库 / `12` Composer / `13` fail2ban / `14` Memcached / `15` PostgreSQL）、`f` 套用推荐预设、`u` 撤销上一步、`c` 清空、`d` 完成、`q` 取消 |
+| 2 | 可选组件清单：按组平铺 Nginx / PHP / Composer、MariaDB / MySQL / PostgreSQL、Redis / Memcached、Node.js / JDK / Maven、站点 / HTTPS / fail2ban，按序号进入子对话框选择或修改；选完数据库的**类型 + 版本后紧接着问 root 密码策略**（自动生成 / 手动指定 / 沿用 `versions.conf`） | `1`–`14` 配置（`3` Composer / `4` MariaDB / `5` MySQL / `6` PostgreSQL / `7` Redis / `8` Memcached / `9` Node.js / `10` JDK / `11` Maven / `12` 站点 / `13` HTTPS / `14` fail2ban）、`x` 解锁数据库、`f` 套用推荐预设、`u` 撤销上一步、`c` 清空、`d` 完成、`q` 取消 |
 | 3 | 安装清单复核：快速部署与自定义安装都要在这里确认 | `y` 确认 / `e` 返回阶段 2 修改 / `n`·`q` 零变更取消 |
 
 阶段 2 的默认动作随状态变化：**什么都没选时回车 = `f`（套用推荐预设），已有选择时回车 = `d`（完成）**，避免空清单直接进安装。版本号在子对话框里**当场校验**（Nginx 必须完整补丁号，PHP / 数据库只取 `major.minor`），填错会立即提示允许清单并重问，不再等到阶段 3 才失败；root 密码连续 3 次不达标会**自动改用随机密码继续**，不会作废整轮向导。`u` 不是「删掉上一次选的组件」，而是把组件、自动补齐标注和相关选项整体**恢复到那次修改之前**（快照式撤销，连续按也只能撤回一步）；要清空请用 `c`。快速部署生成清单后若想换组件，可在阶段 3 输入 `e` 回到阶段 2 调整；但路径仍是默认值，要改路径请重新运行并选自定义安装。
 
-灰显在交互终端用 ANSI 灰色显示，非终端环境降级为 `[灰显·不可选]` 纯文本标记；它不只是显示效果 —— 输入被锁定的序号会被明确拒绝并提示先输入 `11` 清除数据库选择。阶段 3 清单里也会把未选的那种数据库画成灰色。
+灰显在交互终端用 ANSI 灰色显示，非终端环境降级为 `[灰显·不可选]` 纯文本标记；它不只是显示效果 —— 输入被锁定的序号会被明确拒绝并提示先输入 `x` 清除数据库选择。阶段 3 清单里也会把未选的那种数据库画成灰色。
 
 依赖会在按 `d`（或快速部署收尾）时统一重算并自动补齐，清单里用 `→ 自动补齐` 标注：站点 / HTTPS 需要 Nginx、PHP 站点需要 PHP-FPM、启用 HTTPS 隐含创建站点、**Maven 需要 JDK**（本机已有 JDK / `java` 时跳过）。依赖来自组件注册表（`COMP_DEPS`），不是写死的 if。非交互 `-y` 采用默认组合 `nginx,php,mariadb`，不建站、不开证书、镜像档位默认 `off`。
 
@@ -331,7 +331,7 @@ sudo bash webstack.sh uninstall --purge-all               # 一键清空（现�
 
 | 关系 | 选项 | 行为 |
 |---|---|---|
-| 互斥 | 阶段 2 清单 `MariaDB` / `MySQL` | 共用 3306 端口与数据目录，只能二选一：选定一种后另一种**变灰且输入被拒绝**（`11` 清除数据库选择后解锁）；命令行 `--with mysql,mariadb` 直接报错 |
+| 互斥 | 阶段 2 清单 `MariaDB` / `MySQL` | 共用 3306 端口与数据目录，只能二选一：选定一种后另一种**变灰且输入被拒绝**（`x` 清除数据库选择后解锁）；命令行 `--with mysql,mariadb` 直接报错 |
 | 互斥 | `--no-php` / `--php-pool yes` | 纯静态站点不能同时创建独立 PHP-FPM pool；向导用「PHP 站点 / 纯静态站点」单选天然避开 |
 | 互斥 | `--no-php` / `--rewrite <非 none>` | 纯静态站点没有前端控制器，伪静态只接受 `--rewrite none`；向导里纯静态站点不会追问伪静态 |
 | 隐含 | 阶段 2 HTTPS → 建站 | 启用 HTTPS 自动带上建站，并要求填域名（输入 `s` 可跳过站点与 HTTPS，只装组件） |
@@ -426,7 +426,7 @@ tests/                      离线测试（不需要 root、不联网），由 t
   test-runtime-offline.sh   组件注册表 + Node/JDK/Maven 端到端假安装 / 幂等 / 国内镜像顺序 / 补丁策略 / 卸载项（198 项断言）
   test-config-cmd-offline.sh config show/check/init/get/path + JSON / shell / 来源（129 项断言）
   test-audit-hygiene-offline.sh 静态卫生回归：解释器守卫 / 危险模式 / 文档一致 / 测试有效性（25 项规则）
-  test-redis-offline.sh     Redis 组件：注册 / 版本与配置解析 / dry-run / 假安装 / Valkey 兼容 / 大版本源码模式 / 编译工具链与失败诊断 / 卸载归属（65 项断言）
+  test-redis-offline.sh     Redis 组件：注册 / 版本与配置解析 / dry-run / 假安装 / Valkey 兼容 / 大版本源码模式 / 仅核心编译 / 编译工具链与失败诊断 / 卸载归属（67 项断言）
   test-version-check-offline.sh 版本体检：JSON 解析 / 最新版 / EOL / LTS / 报告降级（15 项断言）
   test-upgrade-offline.sh   升级计划：同分支补丁 / 范围过滤 / remi 只有 php 命令时的版本回退 / 分发参数 / dry-run（27 项断言）
   test-db-upgrade-offline.sh 数据库跨大版本：计划校验 / 类型不符 / MariaDB 逐版与 --force / 未托管与凭据失效拦截 / dry-run 零写入 / 执行顺序与状态迁移 / 备份、仓库、旧包移除失败恢复原服务 / RPM 旧包替换顺序 / 包版本不符恢复（73 项断言）
@@ -868,7 +868,7 @@ sudo systemctl daemon-reload
 
 | 级别 | 项 |
 |---|---|
-| **High** | 2026-11-13 在 Debian 13 / bash 5.2 容器（`--network none`）跑通全量自检；2026-11-15 在 Rocky Linux 10.2 aarch64 systemd 容器（Docker，firewalld active）完整走通：Nginx 1.30.6 源码编译 + SHA256 校验、PHP 8.4.27、MariaDB 12.3.3、Valkey 8.0.11、站点 vhost / PHP-FPM pool、防火墙放行、数据库逻辑备份、容器重启后 Nginx / PHP-FPM / MariaDB / Valkey 全部自恢复且站点与数据库可用。当前全量：**73 个文件 `bash -n`、39 个离线测试脚本、2560 项断言全部通过**（Debian 13 / bash 5.2.37）；方案自更新的 merge / refresh / rollback 全链路另在一次性容器中实测通过。`db-upgrade` 已在一次性 Rocky Linux 10.2 aarch64 容器中实测 MariaDB 11.8.9 → 12.3.3：自动备份、停服、切 12.3 仓库、移除旧 RPM 包、安装新包、`mariadb-upgrade`、数据与状态迁移、服务重启后读写均正常。**仍未在真实目标机验证**：MySQL 8.4→9.7 的真实数据目录升级、Debian 系 MariaDB 跨大版本的原地包升级、大数据量/长停机窗口下的升级、SELinux Enforcing 主机、公网 ACME 签发、Debian 上 `mariadb_repo_setup` 的真实下载路径、Rocky 10 上的 MySQL 8.4、Node.js / JDK / Maven 的真实下载安装、Composer 真实 phar 下载与哈希（开发机网络超时，离线测试用可执行假 phar 覆盖同一安装 / 自检 / 归属路径）。fail2ban 已在开发机 WSL2 Debian 13 实测真实包安装、启用、`fail2ban-client status` 与卸载；Memcached 也在同一开发机实测安装 / 幂等 / 仅回环 TCP 监听 / 健康检查 / 卸载，Debian 包的 `memcache` 与 RHEL 系的 `memcached` 账号差异已按本机实际账号自动解析；仍未验证 Rocky / EPEL 上的 Memcached 包与真实 sshd / Nginx jail。**另外，PostgreSQL 已在开发机 WSL2 Debian 13 与 Rocky Linux 10 systemd 容器完成实测**：真实安装 17.12 / 16.15、集群初始化、`ALTER SYSTEM` 改端口、`pg_dumpall` 备份与删库 / 全新集群 / 17→18 跨大版本恢复、`pdo_pgsql`（临时安装 PHP 8.4 验证 FPM/CLI 与 PDO socket/TCP 后清理）；（5）多角色库的属主 / 只读授权 / TCP 登录在恢复后保持；（6）保持活跃连接时恢复，导入前自动终止非 `postgres` / 模板库会话并成功回到备份点；（7）100 万行 / 95 MB 表备份为 22 MB gzip，备份与恢复各约 3 秒，逐行 MD5 校验和一致；（8）备份 `SHA256SUMS` 全量校验、`restore --list` / `--dry-run` / 非法来源拒绝均通过；（9）Rocky 10 容器完成真实卸载：默认保留数据并可重装读回，`--purge-data` 删除前自动打包；Debian 卸载 dry-run 正确选中 `postgresql@17-main`。实测同时修复了实际端口探测、模板库 / bootstrap 角色恢复冲突、恢复预检端口与活跃连接阻塞 `DROP DATABASE`。PostgreSQL 剩余风险：SELinux Enforcing 主机（开发机 WSL 内核 SELinux 为 permissive，无法安全验证）。上生产前请按「快速开始」第 1～4 步自检，并在与生产同版本的预发布机演练一次完整安装 + 重启 + 备份恢复（数据库升级前额外做一次全库备份）。 |
+| **High** | 2026-11-13 在 Debian 13 / bash 5.2 容器（`--network none`）跑通全量自检；2026-11-15 在 Rocky Linux 10.2 aarch64 systemd 容器（Docker，firewalld active）完整走通：Nginx 1.30.6 源码编译 + SHA256 校验、PHP 8.4.27、MariaDB 12.3.3、Valkey 8.0.11、站点 vhost / PHP-FPM pool、防火墙放行、数据库逻辑备份、容器重启后 Nginx / PHP-FPM / MariaDB / Valkey 全部自恢复且站点与数据库可用。当前全量：**73 个文件 `bash -n`、39 个离线测试脚本、2581 项断言全部通过**（Debian 13 / bash 5.2.37）；方案自更新的 merge / refresh / rollback 全链路另在一次性容器中实测通过。`db-upgrade` 已在一次性 Rocky Linux 10.2 aarch64 容器中实测 MariaDB 11.8.9 → 12.3.3：自动备份、停服、切 12.3 仓库、移除旧 RPM 包、安装新包、`mariadb-upgrade`、数据与状态迁移、服务重启后读写均正常。**仍未在真实目标机验证**：MySQL 8.4→9.7 的真实数据目录升级、Debian 系 MariaDB 跨大版本的原地包升级、大数据量/长停机窗口下的升级、SELinux Enforcing 主机、公网 ACME 签发、Debian 上 `mariadb_repo_setup` 的真实下载路径、Rocky 10 上的 MySQL 8.4、Node.js / JDK / Maven 的真实下载安装、Composer 真实 phar 下载与哈希（开发机网络超时，离线测试用可执行假 phar 覆盖同一安装 / 自检 / 归属路径）。fail2ban 已在开发机 WSL2 Debian 13 实测真实包安装、启用、`fail2ban-client status` 与卸载；Memcached 也在同一开发机实测安装 / 幂等 / 仅回环 TCP 监听 / 健康检查 / 卸载，Debian 包的 `memcache` 与 RHEL 系的 `memcached` 账号差异已按本机实际账号自动解析；仍未验证 Rocky / EPEL 上的 Memcached 包与真实 sshd / Nginx jail。**另外，PostgreSQL 已在开发机 WSL2 Debian 13 与 Rocky Linux 10 systemd 容器完成实测**：真实安装 17.12 / 16.15、集群初始化、`ALTER SYSTEM` 改端口、`pg_dumpall` 备份与删库 / 全新集群 / 17→18 跨大版本恢复、`pdo_pgsql`（临时安装 PHP 8.4 验证 FPM/CLI 与 PDO socket/TCP 后清理）；（5）多角色库的属主 / 只读授权 / TCP 登录在恢复后保持；（6）保持活跃连接时恢复，导入前自动终止非 `postgres` / 模板库会话并成功回到备份点；（7）100 万行 / 95 MB 表备份为 22 MB gzip，备份与恢复各约 3 秒，逐行 MD5 校验和一致；（8）备份 `SHA256SUMS` 全量校验、`restore --list` / `--dry-run` / 非法来源拒绝均通过；（9）Rocky 10 容器完成真实卸载：默认保留数据并可重装读回，`--purge-data` 删除前自动打包；Debian 卸载 dry-run 正确选中 `postgresql@17-main`。实测同时修复了实际端口探测、模板库 / bootstrap 角色恢复冲突、恢复预检端口与活跃连接阻塞 `DROP DATABASE`。PostgreSQL 剩余风险：SELinux Enforcing 主机（开发机 WSL 内核 SELinux 为 permissive，无法安全验证）。上生产前请按「快速开始」第 1～4 步自检，并在与生产同版本的预发布机演练一次完整安装 + 重启 + 备份恢复（数据库升级前额外做一次全库备份）。 |
 | **Mid** | `upgrade` 默认只做同分支补丁；数据库跨 minor / 大版本（MySQL 8.4→9.7、MariaDB 12.3→13.x）用 `db-upgrade --db-version <目标>`，PHP / Maven 等其它组件跨分支仍需显式改配置后 `install`。`db-upgrade` 会强制做全库逻辑备份，备份失败即中止；升级中数据库停机，且数据字典升级不可逆（失败只能按备份恢复，不能二进制降级）。MariaDB 默认要求逐个大版本，跳版需 `--force`；仍建议在业务低峰执行并保留一份离线备份。
 | **Mid** | Node.js / JDK / Maven 仅适配 Linux x64 / aarch64（Node arm64、JDK aarch64、Maven x64 占位）；无 musl / Alpine、armv7 / 32 位适配，不支持的架构会明确报错。运行时下载走 `config/runtimes.conf` 的候选，不参与 `--mirror` 的系统源改写。 |
 | **Mid** | JDK 的 SHA256 校验默认开启（`JDK_VERIFY_CHECKSUM=yes`，每次安装多一次 Adoptium assets API 请求）；内网无法访问该 API 时可设为 `no`，此时只做大小/解压校验。内网镜像只提供安装包、不提供 SHASUMS/.sha512 时，需要把 `RUNTIME_VERIFY_STRICT` 设为 `no`，否则会按失败中止。 |

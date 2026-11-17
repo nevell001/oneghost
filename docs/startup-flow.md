@@ -216,27 +216,27 @@
 **进入方式**：自定义安装会进入本阶段；快速部署默认跳过（组件已按 `DEFAULT_COMPONENTS` 填好），阶段 3 输入 `e` 也可回来调整组件（路径仍是阶段 1 的默认值）。
 
 **用户确认方式**：先展示完整清单与当前状态，再按序号进入子对话框；每次修改后重绘清单。版本号在子对话框里**当场校验**：Nginx 必须命中完整补丁号清单，PHP / MariaDB / MySQL 按 `major.minor` 归一化后再校验，Node.js / JDK / Maven 按各自 choices 校验；填错立即提示允许清单并重问（连续 3 次无效回落默认版本），不再拖到阶段 3 才失败。
-主提示：`输入序号配置；f 推荐预设；11 解锁数据库；u 撤销；c 清空；d 完成；q 取消 [d] `（无事可选时方括号内显示 `f`）。Node.js / JDK / Maven / Redis / Memcached / PostgreSQL / Composer / fail2ban 与 LNMP 一样直接列在主菜单，不再套二级菜单。
+主提示：`输入序号配置；f 推荐预设；x 解锁数据库；u 撤销；c 清空；d 完成；q 取消 [d] `（无事可选时方括号内显示 `f`）。组件按 Web / 数据库 / 缓存 / 运行时 / 站点与安全分组：Composer 紧跟 PHP，PostgreSQL 与 MariaDB / MySQL 同组，Memcached 紧跟 Redis，Node.js / JDK / Maven 同组，fail2ban 放在站点 / HTTPS 之后；不再套二级菜单。
 默认动作随状态变化：**组件为空且没有站点 / HTTPS 需求时回车 = `f`（套用推荐预设），否则回车 = `d`（完成）**，不会拿空清单直接进安装。
 
 | 键 | 组件 / 动作 | 默认状态 | 子对话框默认值 |
 |---|---|---|---|
 | `1` | Nginx | 未选 | `1 安装/修改版本`（版本默认 `1.30.6`）/ `2 不安装` / `3 返回` |
 | `2` | PHP-FPM | 未选 | `1 安装/修改`（`8.4`、缓存 `opcache,apcu,redis`、扩展默认清单）/ `2 不安装` / `3 返回` |
-| `3` | MariaDB LTS | 未选 | `1 安装`（`12.3`）→ 问 root 密码策略 / `2 不安装数据库` / `3 返回` |
-| `4` | MySQL LTS | 未选 | `1 安装`（`8.4`）→ 问 root 密码策略 / `2 不安装数据库` / `3 返回` |
-| `5` | Node.js | 未选 | `1 安装/修改版本`（`24`/`22`/`20`）/ `2 不安装` / `3 返回`；装到 `${RUNTIME_PREFIX}/node/current` |
-| `6` | JDK | 未选 | `1 安装/修改版本`（`25`/`21`/`17`）/ `2 不安装` / `3 返回`；Adoptium Temurin，环境脚本写 `JAVA_HOME`，并在 `/usr/local/bin` 维护 `java` / `javac` 软链 |
-| `7` | Maven | 未选 | `1 安装/修改版本`（`3.9.16`/`3.9.11`/…）/ `2 不安装` / `3 返回`；选 Maven 时自动补齐 JDK |
-| `8` | Redis | 不装 | `1 安装/修改版本`（`auto` 发行版 / `8` 源码 8.10.3 / `7` 源码 7.4.12）/ `2 不安装` / `3 返回`；源码版需 6379 空闲，使用独立 `redis-webstack` 服务 |
-| `9` | 站点 / 虚拟主机 | 不创建 | `1 PHP 站点` / `2 纯静态站点` / `3 不创建（同时取消 HTTPS）` / `4 返回`；域名默认空、根目录默认 `${WEB_ROOT_BASE}/${domain}`；选 PHP 站点后再问伪静态（`wordpress` 默认 / `thinkphp` / `laravel` / 不启用） |
-| `10` | HTTPS 证书 | 不启用 | `1 不启用` / `2 启用` / `3 返回`；邮箱默认 `ACME_EMAIL`、验证方式 `webroot`、www `yes`、HSTS `no` |
+| `3` | Composer | 不装 | `1 安装/修改版本`（固定 `2.11.2` + SHA256）/ `2 不安装` / `3 返回`；依赖 PHP CLI，本机已有 `php` 时不重复装 PHP 服务 |
+| `4` | MariaDB LTS | 未选 | `1 安装`（`12.3`）→ 问 root 密码策略 / `2 不安装数据库` / `3 返回` |
+| `5` | MySQL LTS | 未选 | `1 安装`（`8.4`）→ 问 root 密码策略 / `2 不安装数据库` / `3 返回` |
+| `6` | PostgreSQL | 不装 | `1 安装/更新`（发行版包，仅监听 `127.0.0.1:5432`、`ALTER SYSTEM` 写 `auto.conf`）/ `2 不安装` / `3 返回`；有 PHP-FPM 时自动补 `pdo_pgsql` |
+| `x` | 清除数据库选择 | — | 解锁 MariaDB / MySQL |
+| `7` | Redis | 不装 | `1 安装/修改版本`（`auto` 发行版 / `8` 源码 8.10.3 / `7` 源码 7.4.12）/ `2 不安装` / `3 返回`；源码版需 6379 空闲，使用独立 `redis-webstack` 服务 |
+| `8` | Memcached | 不装 | `1 安装/更新托管 drop-in`（发行版包，仅监听 `127.0.0.1:11211`、关 UDP）/ `2 不安装` / `3 返回` |
+| `9` | Node.js | 未选 | `1 安装/修改版本`（`24`/`22`/`20`）/ `2 不安装` / `3 返回`；装到 `${RUNTIME_PREFIX}/node/current` |
+| `10` | JDK | 未选 | `1 安装/修改版本`（`25`/`21`/`17`）/ `2 不安装` / `3 返回`；Adoptium Temurin，环境脚本写 `JAVA_HOME`，并在 `/usr/local/bin` 维护 `java` / `javac` 软链 |
+| `11` | Maven | 未选 | `1 安装/修改版本`（`3.9.16`/`3.9.11`/…）/ `2 不安装` / `3 返回`；选 Maven 时自动补齐 JDK |
+| `12` | 站点 / 虚拟主机 | 不创建 | `1 PHP 站点` / `2 纯静态站点` / `3 不创建（同时取消 HTTPS）` / `4 返回`；域名默认空、根目录默认 `${WEB_ROOT_BASE}/${domain}`；选 PHP 站点后再问伪静态（`wordpress` 默认 / `thinkphp` / `laravel` / 不启用） |
+| `13` | HTTPS 证书 | 不启用 | `1 不启用` / `2 启用` / `3 返回`；邮箱默认 `ACME_EMAIL`、验证方式 `webroot`、www `yes`、HSTS `no` |
+| `14` | fail2ban | 不装 | `1 只写配置不启用`（默认，写托管 jail）/ `2 安装并启用`（先检查 SSH 登录方式，密码登录仍可能可用时需输入 `yes` 二次确认）/ `3 不安装` / `4 返回` |
 | `f` | 套用推荐预设 | — | 组件恢复为 `DEFAULT_COMPONENTS`（默认 `nginx,php,mariadb`）；站点 / 证书 / 密码策略保持不变；数据库类型变化时清掉旧 `db_version` |
-| `11` | 清除数据库选择 | — | 解锁两种数据库 |
-| `12` | Composer | 不装 | `1 安装/修改版本`（固定 `2.11.2` + SHA256）/ `2 不安装` / `3 返回`；依赖 PHP CLI，本机已有 `php` 时不重复装 PHP 服务 |
-| `13` | fail2ban | 不装 | `1 只写配置不启用`（默认，写托管 jail）/ `2 安装并启用`（先检查 SSH 登录方式，密码登录仍可能可用时需输入 `yes` 二次确认）/ `3 不安装` / `4 返回` |
-| `14` | Memcached | 不装 | `1 安装/更新托管 drop-in`（发行版包，仅监听 `127.0.0.1:11211`、关 UDP）/ `2 不安装` / `3 返回` |
-| `15` | PostgreSQL | 不装 | `1 安装/更新`（发行版包，仅监听 `127.0.0.1:5432`、`ALTER SYSTEM` 写 `auto.conf`）/ `2 不安装` / `3 返回`；有 PHP-FPM 时自动补 `pdo_pgsql` |
 | `u` | 撤销最近一次修改 | — | 快照式恢复：组件、自动补齐标注、相关选项整体回到那次修改之前（不是删除组件），只能撤一步 |
 | `c` | 清空全部选择 | — | 保留阶段 1 的路径与网络配置 |
 | `d` | 完成，生成清单 | 默认动作（有选择时） | 进入阶段 3 |
@@ -244,11 +244,11 @@
 
 ### 互斥与依赖的异常处理
 
-- **数据库互斥**：选了 MariaDB 后 MySQL 行立即变灰（终端用 ANSI 亮黑，非终端降级为 `[灰显·不可选]`），说明文字变成 `已锁定：本次已选 MariaDB 12.3，输入 7 清除数据库选择后解锁`。此时输入 `4` 被明确拒绝：
+- **数据库互斥**：选了 MariaDB 后 MySQL 行立即变灰（终端用 ANSI 亮黑，非终端降级为 `[灰显·不可选]`），说明文字变成 `已锁定：本次已选 MariaDB 12.3，输入 x 清除数据库选择后解锁`。此时输入 `5` 被明确拒绝：
 
 ```
 [WARN] 本次已选 mariadb，mysql 当前灰显不可选。
-[WARN] 请先输入 7 清除数据库选择（或输入 c 清空全部），再回来选 mysql。
+[WARN] 请先输入 x 清除数据库选择（或输入 c 清空全部），再回来选 mysql。
 ```
 
 - **依赖自动补齐**：按 `d` 时统一重算（用户后来移除组件也不会留悬空依赖），清单里用 `→ 自动补齐 xxx（原因）` 标注：
@@ -264,7 +264,7 @@
 - **域名**：`站点域名（例 example.com；输入 s 跳过站点与 HTTPS，q 取消向导）`。空域名重问最多 3 次，然后 `menu_abort` 以退出码 2 终止；输入 `s` 只跳过站点/HTTPS，不留下「只为证书补的组件」。
 - **站点根目录默认值不写死**：`configure_site` 的根目录提示默认是 `${WEB_ROOT_BASE}/${domain}`；直接回车时**不把它写入 `OPT[web_root]`**，之后改域名根目录会跟着变。只有用户显式填写了不同路径才持久化。
 - **DNS-01**：插件名必填，空值重问 3 次后终止，并提示 `DNS-01 需事先 export 对应 API 凭据`。
-- **无效键**：`无法识别 'x'：可选 1-15 / f / u / c / d / q`；子对话框连续 3 次无效输入 → `[FAIL] 输入无效：只能选 ...` + `向导已终止：未安装组件、未修改配置、未创建运行时目录，系统保持原样。`（退出码 2）。
+- **无效键**：`无法识别 'x'：可选 1-14 / x / f / u / c / d / q`；子对话框连续 3 次无效输入 → `[FAIL] 输入无效：只能选 ...` + `向导已终止：未安装组件、未修改配置、未创建运行时目录，系统保持原样。`（退出码 2）。
 
 ---
 
@@ -859,7 +859,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 证书失败路径（`tests/test-https-fail-offline.sh`，23 项断言）：签发成功经 `HTTPS_PRIMARY` 返回、www 解析不到时剔除 www、签发/部署失败退出码为 1（`die` 不再被 `$( )` 吞掉）、主域名为空提前拦截、证书为空或文件不存在时拒绝渲染且不落盘、源码层不含 `$(https_issue ...)`、全链路上 CA 失败时原 HTTP vhost 字节级不变且不生成任何 443 配置、进度条超预算不撑大总数。
 - 卸载入口层（`tests/test-uninstall-cli-offline.sh`，31 项断言）：未探测系统时 `pkg_installed` / `pkg_available` / `pkg_candidates` / `_ws_dep_spec` 全部自愈且不出现 `unbound variable`；`ensure_os` 正确认出 apt（debian）/ dnf（rhel）并在已探测时保持幂等；`--all` 等价于 `--with all`、`--purge-all` 打开全部范围与删除开关；直接跑 `--with all --purge-sites --purge-data` 的规划阶段与 `do_uninstall` dry-run 全流程不崩、计划含文件 / 单元 / `wipedir` 条目、dry-run 不删文件不产备份包；静态护栏确保入口分发前调用 `ensure_os` 且全仓没有裸 `$PKG_MGR`。
 - 完整安装（编译 Nginx / 装包 / 签发证书）仍需在目标 Linux 主机复验。
-- 菜单流程（`tests/test-menu-flow-offline.sh`，50 项断言）：空清单默认动作 = `f`、已有选择默认 = `d`；`f` 恢复 `DEFAULT_COMPONENTS` 且不碰站点 / 证书、数据库类型变化时清掉旧版本；`u` 快照恢复组件 / 自动标注 / 选项键值，不误删无关项且只能撤一步；快速部署三种输入（不留域名 / 建站不开 HTTPS / 开 HTTPS 并填邮箱 + 国内镜像）；`configure_site` 根目录采用派生默认值时不写入 `OPT[web_root]`；PHP / 数据库版本补丁号截断、Nginx 保留完整版本；主菜单四条路由（安装 / 卸载全部 / 补丁升级 / 数据库跨大版本）及「主菜单先于阶段 0 体检」的顺序护栏。
+- 菜单流程（`tests/test-menu-flow-offline.sh`，69 项断言）：空清单默认动作 = `f`、已有选择默认 = `d`；`f` 恢复 `DEFAULT_COMPONENTS` 且不碰站点 / 证书、数据库类型变化时清掉旧版本；`u` 快照恢复组件 / 自动标注 / 选项键值，不误删无关项且只能撤一步；快速部署三种输入（不留域名 / 建站不开 HTTPS / 开 HTTPS 并填邮箱 + 国内镜像）；`configure_site` 根目录采用派生默认值时不写入 `OPT[web_root]`；PHP / 数据库版本补丁号截断、Nginx 保留完整版本；主菜单四条路由（安装 / 卸载全部 / 补丁升级 / 数据库跨大版本）及「主菜单先于阶段 0 体检」的顺序护栏。
 - 站点伪静态（`tests/test-rewrite-offline.sh`，73 项断言）：`wp` / `tp` / `关闭` 等别名归一化、未知档位报错、`REWRITE_DEFAULT` / `REWRITE_CHOICES` 可覆盖；三套模板内容与托管标记；片段写入 `${NGINX_SNIPPET_DIR}/rewrite-<fd>.conf`、`none` 不写预设文件；所有站点生成 `rewrite-<fd>-custom.conf` 说明文件（只含注释、重跑保留用户规则）；vhost 模板在 server 级引用该文件，且位于 managed PHP location 之后；HTTPS 重建只引用已有片段（不写盘）、按状态保留 ThinkPHP、`none` 站点仍 `=404`、片段被手工删除时退回通用回退；老站点沿用已有 include 或退回通用回退，且不会把 `-custom.conf` 误当成预设；静态站点固定 `=404`；`vhost_add` dry-run 预告档位且不建目录；CLI / 向导 / 卸载 / 状态记录接线齐全；生成文件首行带 ASCII 编码提示，非 UTF-8 locale 安装时给出 `LANG=C.UTF-8 vim` 告警；自定义模板禁止 `location /` 与 `location ~ \.php$`。
 - 预演边界（`tests/test-dry-run-offline.sh`，23 项断言）：`safe_install` 不建目录、`nginx_install` 不报「源码包损坏」也不建安装前缀、`php_install` 不配置仓库、`vhost_add` 不要求 Nginx 二进制也不建站点目录、`mirror_setup_os_repos` 不改写系统源；`--mirror-check` 在 Debian 不列 remi / yum 候选、在 RHEL 不列 sury / apt 候选，没有镜像候选的类型不显示。
 - 编译失败反馈与链接探测（`tests/test-nginx-configure-fail-offline.sh`，23 项断言）：configure 失败回显真实报错、`objs/autoconf.err`（含 `ld: cannot find -lpcre2-8`）、常见原因与「真实输出」标题，不再只说「详见日志」；完整输出仍进日志；make 失败同样回显；`make` 与 `make install` 分开执行，编译成功但安装失败时精确报「Nginx 安装失败」并回显 `make install` 的真实报错；链接探测在库链接失败时判为不可用并保留编译器报错，无编译器时返回「退回看头文件」。
@@ -876,7 +876,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 组件注册表与运行时（`tests/test-runtime-offline.sh`，198 项断言）：注册顺序与字段、`component_selected_ids` / 版本归一化、URL 与架构映射、dry-run 零写入、Node/JDK/Maven 端到端假安装（解压 / current 软链 / profile.d / bin 软链 / 状态）、幂等不重复下载、版本探测、卸载项与状态键、SHA256 不符中止。
 - config 子命令（`tests/test-config-cmd-offline.sh`，129 项断言）：show 文本 / JSON / shell / 来源（default / file / cli）、check 对语法 / 非法行 / 枚举 / 路径 / 权限的判定、init 权限与防覆盖、get / path、全程不写仓库。
 - 审计卫生（`tests/test-audit-hygiene-offline.sh`，24 项规则）：解释器守卫、禁止 `curl | sh`、密码不得拼进命令行 / `log_*`、`rm -rf` 危险展开、禁止 `set -e` 与 bash 4.3+ 特性、usage 覆盖全部动作、README 与目录结构一致、配置只含赋值、测试有效性底线；另有 `tools/selfcheck.sh` 一条命令跑 `bash -n` + 全部离线测试。
-- Redis 组件（`tests/test-redis-offline.sh`，65 项断言）：注册与主菜单同级、版本/配置解析、dry-run 不写状态、发行版假安装（装包 / 起服务 / 状态）、RHEL 10 Valkey 兼容（候选包 / 二进制 / unit / 配置 / 数据目录 / 报表）、大版本 8/7 解析与源码模式状态、源码目录选择不命中 build 自身、C 工具链探测与编译失败真实输出、卸载归属（非托管保留 / 托管停服务卸包清状态 / 源码版停独立服务并删托管目录，数据保留）。
+- Redis 组件（`tests/test-redis-offline.sh`，67 项断言）：注册与主菜单同级、版本/配置解析、dry-run 不写状态、发行版假安装（装包 / 起服务 / 状态）、RHEL 10 Valkey 兼容（候选包 / 二进制 / unit / 配置 / 数据目录 / 报表）、大版本 8/7 解析与源码模式状态、源码目录选择不命中 build 自身、C 工具链探测与编译失败真实输出、卸载归属（非托管保留 / 托管停服务卸包清状态 / 源码版停独立服务并删托管目录，数据保留）。
 - 升级计划（`tests/test-upgrade-offline.sh`，27 项断言）：同分支补丁识别、只处理托管组件、`--with` 范围、分发参数、dry-run 零动作。
 - 数据库跨大版本（`tests/test-db-upgrade-offline.sh`，73 项断言）：目标版本白名单与必须更高、类型不符拒绝、MariaDB 逐个大版本与 `--force`、未托管实例与失效凭据拦截、dry-run 零写入、MySQL / MariaDB 执行顺序、备份失败在停服前中止、仓库切换失败恢复原服务、RPM 旧包移除失败恢复原服务、RPM 先移除旧包再装新包、MySQL 不误删 RPM、包版本不符恢复原服务、状态标记迁移、`db_server_pkg` 分发。
 - 版本体检（`tests/test-version-check-offline.sh`，15 项断言）：上游 JSON 解析（最新版 / EOL / LTS）、报告字段、网络不可达优雅降级、只读退出 0。
@@ -1133,6 +1133,20 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 健康：`health` 增加 `service-postgresql`：优先 `pg_isready`，非 systemd 环境按告警处理；集群显示 online 但连接失败、unit 缺失分别告警 / 严重。
 - 卸载：只对本脚本安装的实例停服务、卸包与 `pdo_pgsql` 扩展、清状态。Debian 按集群登记 `postgresql@<ver>-<cluster>`；数据目录默认保留，`--purge-data` 也只删有安装记录且含 `PG_VERSION` 的目录；`postgresql.conf` / `pg_hba.conf` / `postgresql.auto.conf` 一律保留。`all` 范围与向导第 11 项已包含 `postgresql`。
 - 接线：`webstack.sh` 模块加载 / 注册 / 安装计划 / `status` / `--list-versions` / 帮助；`config show|check` 分组（JSON 项数 80）；`preflight` 现状；`health`；`upgrade`；`backup` / `restore`；`uninstall`；Tab 补全；安装汇总。
-- 回归：新增 `tests/test-postgresql-offline.sh`（112 项：配置校验、实际端口探测（配置 / 状态 / 集群 / 回退）、Debian meta unit 回退、dry-run 零写入、假安装与幂等、沿用既有实例、端口冲突、启动失败保留包归属、`pdo_pgsql`、`pg_dumpall` 备份（模板库排除与 bootstrap 角色过滤）、恢复前终止用户库活跃连接、卸载默认保留数据与 `--purge-data`、非托管保护、CLI / 向导 / 健康 / 升级 / 备份 / 补全接线）。全量自检 **73 个文件 / 39 个脚本 / 2560 项断言全部通过**。
+- 回归：新增 `tests/test-postgresql-offline.sh`（112 项：配置校验、实际端口探测（配置 / 状态 / 集群 / 回退）、Debian meta unit 回退、dry-run 零写入、假安装与幂等、沿用既有实例、端口冲突、启动失败保留包归属、`pdo_pgsql`、`pg_dumpall` 备份（模板库排除与 bootstrap 角色过滤）、恢复前终止用户库活跃连接、卸载默认保留数据与 `--purge-data`、非托管保护、CLI / 向导 / 健康 / 升级 / 备份 / 补全接线）。全量自检 **73 个文件 / 39 个脚本 / 2581 项断言全部通过**。
 - 已实测（开发机 WSL2 Debian 13 + Rocky Linux 10 systemd 容器）：`apt` 安装 PostgreSQL 17.12；集群 `17/main` online，`pg_isready` 通过；`ALTER SYSTEM` 写入 `postgresql.auto.conf`，端口在 5432 ↔ 5433 间切换后 `SHOW` / 监听端口一致；`backup` 生成 600 的 `pg-all-*.sql.gz` 并进入 `SHA256SUMS`；删库后 `restore --from ... --only db -y --force` 恢复出测试库与全部行；`health` / `status` 按实际端口报告 ok。补充验证：（1）临时安装 PHP 8.4 后脚本自动装 `php8.4-pgsql`，CLI / FPM 均加载 `pdo_pgsql`，PDO 经 unix socket 与 TCP 查询成功，验证后清理 PHP；（2）新建独立 PG17 集群（55432）后用 `restore --only db` 导入备份并读回数据；（3）把 17.12 备份导入临时 PG18.7 实例（PGDG 官方包解压运行，未改系统包）并读回数据，验证 17→18 跨大版本恢复；（4）Rocky 10 容器真实安装 PostgreSQL 16.15，`postgresql-setup --initdb`、systemd active/enabled、`ALTER SYSTEM` 落盘均通过；（5）多角色库（属主 / 只读授权 / TCP 登录）备份恢复后属主、授权与口令登录均保持；（6）保持 `pg_sleep` 活跃连接时恢复，导入前自动终止非 `postgres` / 模板库会话，恢复成功且数据回到备份点；（7）100 万行 / 95 MB 表备份为 22 MB gzip，备份与恢复各约 3 秒，恢复后行数、`sum(id)` 与逐行 MD5 校验和一致；（8）备份 `SHA256SUMS` 全量校验通过，`restore --list` / `--dry-run` / 非法来源拒绝符合预期；（9）Rocky 10 容器中完成真实卸载：默认保留 `/var/lib/pgsql/data` 与 `postgresql.auto.conf`，重装后数据可读回；`--purge-data` 删除数据目录且删除前自动打包；Debian 开发机卸载 dry-run 正确选择 `postgresql@17-main`。实测同时修复：`pg_lsclusters` 不反映 `auto.conf` 的端口误判、`pg_dumpall --clean` 的模板库 / `postgres` 角色恢复冲突、恢复预检仍用配置端口、活跃连接阻塞 `DROP DATABASE`。
 - 未验证：SELinux Enforcing 主机。开发机 WSL 内核虽加载 SELinux LSM，但策略处于 permissive（`enforce=0`）且无 refpolicy，无法在不影响整机的前提下验证 Enforcing 行为；离线测试用服务、SQL、包管理与二进制桩覆盖其余失败路径。
+
+### 2026-11-17 增补：阶段 2 菜单分组与 fail2ban 默认值修复
+
+- 菜单重排为分组平铺：Nginx / PHP / Composer → MariaDB / MySQL / PostgreSQL → Redis / Memcached → Node.js / JDK / Maven → 站点 / HTTPS / fail2ban。`x` 单独作为「清除数据库选择 / 解锁互斥」，不再占用组件序号；锁定提示从「输入 11」改为「输入 x」。
+- 分发序号同步：3 Composer、4 MariaDB、5 MySQL、6 PostgreSQL、7 Redis、8 Memcached、9 Node.js、10 JDK、11 Maven、12 站点、13 HTTPS、14 fail2ban；无效键提示改为 `1-14 / x`。
+- 修复 `configure_fail2ban` 默认值展开：`$(FAIL2BAN_IGNOREIP:-127.0.0.1/8 ::1)` 改为 `${FAIL2BAN_IGNOREIP:-127.0.0.1/8 ::1}`，避免接管单字符时执行命令、`ignoreip` 变成空值。
+- 回归：`test-menu-flow-offline.sh` 增至 69 项（菜单顺序、x 解锁、分发接线、ignoreip 默认值）；`test-postgresql-offline.sh` 的向导菜单断言同步为 `menu_item 6`；`test-system-baseline-offline.sh` 在最小容器中提供假 `sysctl`，避免环境缺命令造成假失败。全量自检 **73 个文件 / 39 个脚本 / 2581 项断言全部通过**。
+
+### 2026-11-17 增补：Redis 8 只构建核心
+
+- 现场：Redis 8.10.3 顶层默认目标 `make build` 会尝试构建 RedisJSON / RediSearch / RedisBloom / RedisTimeSeries，源码包未带 Rust/Cargo 子模块时核心 `redis-server` 已编出但 `make` 仍以模块失败退出。
+- 修复：改为 `make -C src` 构建核心、`make -C src PREFIX=... install` 安装核心；本脚本只用 `redis-server` / `redis-cli`，不依赖 Redis 模块。Redis 7.x 同样兼容。
+- 验证：Rocky 10 容器中通过真实 `_redis_source_install 8.10.3` 编译、安装、启动并 `PING` 成功；离线断言新增“只构建 src/ 核心”。
+- 回归：`test-redis-offline.sh` 增至 67 项；全量自检 **73 个文件 / 39 个脚本 / 2581 项断言全部通过**。
