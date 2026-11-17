@@ -1,6 +1,6 @@
 # webstack 迭代路线图
 
-> 更新：2026-11-17　当前版本基线：1.0.0（全量自检 73 个文件 / 39 个脚本 / 2557 项断言）
+> 更新：2026-11-17　当前版本基线：1.0.0（全量自检 73 个文件 / 39 个脚本 / 2560 项断言）
 >
 > 原则：先补齐运维闭环，再扩应用交付，最后评估生态组件。每个迭代独立发布、独立回滚，并同步 README / startup-flow / 测试。
 
@@ -230,7 +230,7 @@ sudo bash webstack.sh backup
 sudo bash webstack.sh uninstall --with postgresql --dry-run
 ```
 
-- 离线：新增 `tests/test-postgresql-offline.sh`（112 项：配置校验、实际端口探测（配置 / 状态 / 集群 / 回退）、Debian meta unit 回退、dry-run 零写入、假安装与幂等、沿用既有实例、端口冲突、启动失败保留包归属、`pdo_pgsql`、`pg_dumpall` 备份（模板库排除与 bootstrap 角色过滤）、恢复前终止用户库活跃连接、卸载默认保留数据与 `--purge-data`、非托管保护、CLI / 向导 / 健康 / 升级 / 备份 / 补全接线）。全量 **73 个文件 / 39 个脚本 / 2557 项断言全部通过**。
+- 离线：新增 `tests/test-postgresql-offline.sh`（112 项：配置校验、实际端口探测（配置 / 状态 / 集群 / 回退）、Debian meta unit 回退、dry-run 零写入、假安装与幂等、沿用既有实例、端口冲突、启动失败保留包归属、`pdo_pgsql`、`pg_dumpall` 备份（模板库排除与 bootstrap 角色过滤）、恢复前终止用户库活跃连接、卸载默认保留数据与 `--purge-data`、非托管保护、CLI / 向导 / 健康 / 升级 / 备份 / 补全接线）。全量 **73 个文件 / 39 个脚本 / 2560 项断言全部通过**。
 - 已实测（开发机 WSL2 Debian 13 + Rocky Linux 10 systemd 容器）：`apt` 安装 PostgreSQL 17.12；Debian 集群 `17/main` online，`pg_isready` 通过；`ALTER SYSTEM` 写入 `postgresql.auto.conf`，端口在 5432 ↔ 5433 间切换后 `SHOW` / 监听端口均一致；`backup` 生成 600 的 `pg-all-*.sql.gz` 并进入 `SHA256SUMS`；删库后 `restore --from ... --only db -y --force` 恢复出测试库与全部行；`health` / `status` 按实际端口报告 ok。补充验证：（1）临时安装 PHP 8.4 后脚本自动装 `php8.4-pgsql`，CLI / FPM 均加载 `pdo_pgsql`，PDO 经 unix socket 与 TCP 查询成功，验证后清理 PHP；（2）新建独立 PG17 集群（55432）后用 `restore --only db` 导入备份并读回数据；（3）把 17.12 备份导入临时 PG18.7 实例（PGDG 官方包解压运行，未改系统包）并读回数据，验证 17→18 跨大版本恢复；（4）Rocky 10 容器真实安装 PostgreSQL 16.15，`postgresql-setup --initdb`、systemd active/enabled、`ALTER SYSTEM` 落盘均通过；（5）多角色库（属主 / 只读授权 / TCP 登录）备份恢复后属主、授权与口令登录均保持；（6）保持 `pg_sleep` 活跃连接时恢复，导入前自动终止非 `postgres` / 模板库会话，恢复成功且数据回到备份点；（7）100 万行 / 95 MB 表备份为 22 MB gzip，备份与恢复各约 3 秒，恢复后行数、`sum(id)` 与逐行 MD5 校验和一致；（8）备份 `SHA256SUMS` 全量校验通过，`restore --list` / `--dry-run` / 非法来源拒绝符合预期；（9）Rocky 10 容器中完成真实卸载：默认保留 `/var/lib/pgsql/data` 与 `postgresql.auto.conf`，重装后数据可读回；`--purge-data` 删除数据目录且删除前自动打包；Debian 开发机卸载 dry-run 正确选择 `postgresql@17-main`。实测同时修复：`pg_lsclusters` 不反映 `auto.conf` 导致的端口误判、`pg_dumpall --clean` 的模板库 / `postgres` 角色恢复冲突、恢复预检仍用配置端口、活跃连接阻塞 `DROP DATABASE`。对应修复提交 `cb11475`。
 - 未验证：SELinux Enforcing 主机。开发机 WSL 内核虽加载 SELinux LSM，但策略处于 permissive（`enforce=0`）且无 refpolicy，无法在不影响整机的前提下验证 Enforcing 行为；离线测试用服务、SQL、包管理与二进制桩覆盖其余失败路径。
 

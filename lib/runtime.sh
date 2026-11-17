@@ -28,7 +28,7 @@ fi
 : "${RUNTIME_LINK_BIN:=yes}"
 : "${RUNTIME_LINK_DIR:=/usr/local/bin}"
 : "${RUNTIME_BIN_LINKS_NODE:=node npm npx}"
-: "${RUNTIME_BIN_LINKS_JDK:=}"
+: "${RUNTIME_BIN_LINKS_JDK:=java javac}"
 : "${RUNTIME_BIN_LINKS_MAVEN:=mvn}"
 
 : "${NODE_VERSION_CHOICES:=26 24 22}"

@@ -226,7 +226,7 @@
 | `3` | MariaDB LTS | 未选 | `1 安装`（`12.3`）→ 问 root 密码策略 / `2 不安装数据库` / `3 返回` |
 | `4` | MySQL LTS | 未选 | `1 安装`（`8.4`）→ 问 root 密码策略 / `2 不安装数据库` / `3 返回` |
 | `5` | Node.js | 未选 | `1 安装/修改版本`（`24`/`22`/`20`）/ `2 不安装` / `3 返回`；装到 `${RUNTIME_PREFIX}/node/current` |
-| `6` | JDK | 未选 | `1 安装/修改版本`（`25`/`21`/`17`）/ `2 不安装` / `3 返回`；Adoptium Temurin，环境脚本写 `JAVA_HOME` |
+| `6` | JDK | 未选 | `1 安装/修改版本`（`25`/`21`/`17`）/ `2 不安装` / `3 返回`；Adoptium Temurin，环境脚本写 `JAVA_HOME`，并在 `/usr/local/bin` 维护 `java` / `javac` 软链 |
 | `7` | Maven | 未选 | `1 安装/修改版本`（`3.9.16`/`3.9.11`/…）/ `2 不安装` / `3 返回`；选 Maven 时自动补齐 JDK |
 | `8` | Redis | 不装 | `1 安装/修改版本`（`auto` 发行版 / `8` 源码 8.10.3 / `7` 源码 7.4.12）/ `2 不安装` / `3 返回`；源码版需 6379 空闲，使用独立 `redis-webstack` 服务 |
 | `9` | 站点 / 虚拟主机 | 不创建 | `1 PHP 站点` / `2 纯静态站点` / `3 不创建（同时取消 HTTPS）` / `4 返回`；域名默认空、根目录默认 `${WEB_ROOT_BASE}/${domain}`；选 PHP 站点后再问伪静态（`wordpress` 默认 / `thinkphp` / `laravel` / 不启用） |
@@ -873,7 +873,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 ### 2026-11-11 增补
 
 - 进度引擎（`tests/test-progress-offline.sh`，167 项断言）：宽度截断与显示宽度守恒（`COLUMNS=60` 下每行 ≤60、列宽未知按 79 列兜底、上限 99）、CJK 宽度计算、`_ws_fit` / `_ws_display_width`、`_ws_tail_last_line`（按 `\r` 拆帧 / 去 TAB / 截断）、NO_COLOR / `WS_ASCII_BAR` 降级、`WS_NO_PROGRESS`、`WS_TRACE` 实时输出与退出码 / 尾部回显、ticker 幂等、日志前清心跳行、重复 source 不重置状态、阶段化心跳（apt 下载 / 安装 / 配置、dnf 下载 / 安装 / 清理、编译、普通 tail）与既有输出契约（百分比 / 上一步耗时 / 下载 / 装包 / 编译 / 99% 封顶）。
-- 组件注册表与运行时（`tests/test-runtime-offline.sh`，195 项断言）：注册顺序与字段、`component_selected_ids` / 版本归一化、URL 与架构映射、dry-run 零写入、Node/JDK/Maven 端到端假安装（解压 / current 软链 / profile.d / bin 软链 / 状态）、幂等不重复下载、版本探测、卸载项与状态键、SHA256 不符中止。
+- 组件注册表与运行时（`tests/test-runtime-offline.sh`，198 项断言）：注册顺序与字段、`component_selected_ids` / 版本归一化、URL 与架构映射、dry-run 零写入、Node/JDK/Maven 端到端假安装（解压 / current 软链 / profile.d / bin 软链 / 状态）、幂等不重复下载、版本探测、卸载项与状态键、SHA256 不符中止。
 - config 子命令（`tests/test-config-cmd-offline.sh`，129 项断言）：show 文本 / JSON / shell / 来源（default / file / cli）、check 对语法 / 非法行 / 枚举 / 路径 / 权限的判定、init 权限与防覆盖、get / path、全程不写仓库。
 - 审计卫生（`tests/test-audit-hygiene-offline.sh`，24 项规则）：解释器守卫、禁止 `curl | sh`、密码不得拼进命令行 / `log_*`、`rm -rf` 危险展开、禁止 `set -e` 与 bash 4.3+ 特性、usage 覆盖全部动作、README 与目录结构一致、配置只含赋值、测试有效性底线；另有 `tools/selfcheck.sh` 一条命令跑 `bash -n` + 全部离线测试。
 - Redis 组件（`tests/test-redis-offline.sh`，65 项断言）：注册与主菜单同级、版本/配置解析、dry-run 不写状态、发行版假安装（装包 / 起服务 / 状态）、RHEL 10 Valkey 兼容（候选包 / 二进制 / unit / 配置 / 数据目录 / 报表）、大版本 8/7 解析与源码模式状态、源码目录选择不命中 build 自身、C 工具链探测与编译失败真实输出、卸载归属（非托管保留 / 托管停服务卸包清状态 / 源码版停独立服务并删托管目录，数据保留）。
@@ -1133,6 +1133,6 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 健康：`health` 增加 `service-postgresql`：优先 `pg_isready`，非 systemd 环境按告警处理；集群显示 online 但连接失败、unit 缺失分别告警 / 严重。
 - 卸载：只对本脚本安装的实例停服务、卸包与 `pdo_pgsql` 扩展、清状态。Debian 按集群登记 `postgresql@<ver>-<cluster>`；数据目录默认保留，`--purge-data` 也只删有安装记录且含 `PG_VERSION` 的目录；`postgresql.conf` / `pg_hba.conf` / `postgresql.auto.conf` 一律保留。`all` 范围与向导第 11 项已包含 `postgresql`。
 - 接线：`webstack.sh` 模块加载 / 注册 / 安装计划 / `status` / `--list-versions` / 帮助；`config show|check` 分组（JSON 项数 80）；`preflight` 现状；`health`；`upgrade`；`backup` / `restore`；`uninstall`；Tab 补全；安装汇总。
-- 回归：新增 `tests/test-postgresql-offline.sh`（112 项：配置校验、实际端口探测（配置 / 状态 / 集群 / 回退）、Debian meta unit 回退、dry-run 零写入、假安装与幂等、沿用既有实例、端口冲突、启动失败保留包归属、`pdo_pgsql`、`pg_dumpall` 备份（模板库排除与 bootstrap 角色过滤）、恢复前终止用户库活跃连接、卸载默认保留数据与 `--purge-data`、非托管保护、CLI / 向导 / 健康 / 升级 / 备份 / 补全接线）。全量自检 **73 个文件 / 39 个脚本 / 2557 项断言全部通过**。
+- 回归：新增 `tests/test-postgresql-offline.sh`（112 项：配置校验、实际端口探测（配置 / 状态 / 集群 / 回退）、Debian meta unit 回退、dry-run 零写入、假安装与幂等、沿用既有实例、端口冲突、启动失败保留包归属、`pdo_pgsql`、`pg_dumpall` 备份（模板库排除与 bootstrap 角色过滤）、恢复前终止用户库活跃连接、卸载默认保留数据与 `--purge-data`、非托管保护、CLI / 向导 / 健康 / 升级 / 备份 / 补全接线）。全量自检 **73 个文件 / 39 个脚本 / 2560 项断言全部通过**。
 - 已实测（开发机 WSL2 Debian 13 + Rocky Linux 10 systemd 容器）：`apt` 安装 PostgreSQL 17.12；集群 `17/main` online，`pg_isready` 通过；`ALTER SYSTEM` 写入 `postgresql.auto.conf`，端口在 5432 ↔ 5433 间切换后 `SHOW` / 监听端口一致；`backup` 生成 600 的 `pg-all-*.sql.gz` 并进入 `SHA256SUMS`；删库后 `restore --from ... --only db -y --force` 恢复出测试库与全部行；`health` / `status` 按实际端口报告 ok。补充验证：（1）临时安装 PHP 8.4 后脚本自动装 `php8.4-pgsql`，CLI / FPM 均加载 `pdo_pgsql`，PDO 经 unix socket 与 TCP 查询成功，验证后清理 PHP；（2）新建独立 PG17 集群（55432）后用 `restore --only db` 导入备份并读回数据；（3）把 17.12 备份导入临时 PG18.7 实例（PGDG 官方包解压运行，未改系统包）并读回数据，验证 17→18 跨大版本恢复；（4）Rocky 10 容器真实安装 PostgreSQL 16.15，`postgresql-setup --initdb`、systemd active/enabled、`ALTER SYSTEM` 落盘均通过；（5）多角色库（属主 / 只读授权 / TCP 登录）备份恢复后属主、授权与口令登录均保持；（6）保持 `pg_sleep` 活跃连接时恢复，导入前自动终止非 `postgres` / 模板库会话，恢复成功且数据回到备份点；（7）100 万行 / 95 MB 表备份为 22 MB gzip，备份与恢复各约 3 秒，恢复后行数、`sum(id)` 与逐行 MD5 校验和一致；（8）备份 `SHA256SUMS` 全量校验通过，`restore --list` / `--dry-run` / 非法来源拒绝符合预期；（9）Rocky 10 容器中完成真实卸载：默认保留 `/var/lib/pgsql/data` 与 `postgresql.auto.conf`，重装后数据可读回；`--purge-data` 删除数据目录且删除前自动打包；Debian 开发机卸载 dry-run 正确选择 `postgresql@17-main`。实测同时修复：`pg_lsclusters` 不反映 `auto.conf` 的端口误判、`pg_dumpall --clean` 的模板库 / `postgres` 角色恢复冲突、恢复预检仍用配置端口、活跃连接阻塞 `DROP DATABASE`。
 - 未验证：SELinux Enforcing 主机。开发机 WSL 内核虽加载 SELinux LSM，但策略处于 permissive（`enforce=0`）且无 refpolicy，无法在不影响整机的前提下验证 Enforcing 行为；离线测试用服务、SQL、包管理与二进制桩覆盖其余失败路径。

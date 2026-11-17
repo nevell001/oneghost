@@ -396,16 +396,19 @@ out=$(runtime_report_lines node); has "$out" '安装目录' 'report 行含安装
 has "$out" '环境脚本' 'report 行含环境脚本'
 out=$(runtime_status_line maven); has "$out" '未安装' '未安装时 status 行给出提示'
 
-# --- JDK：覆盖 JAVA_HOME 环境脚本；JDK 默认不建 bin 软链 ---
+# --- JDK：覆盖 JAVA_HOME 环境脚本；命令软链保证非登录 shell / zsh 可用 ---
 FIXTURE_TARBALL="$TMP/jdk21.tgz"
-make_tarball 'jdk-21.0.1' "$FIXTURE_TARBALL" java
+make_tarball 'jdk-21.0.1' "$FIXTURE_TARBALL" java javac
 out=$(runtime_install jdk 21 2>&1); rc=$?
 eq "$rc" '0' 'jdk 假安装返回 0'
 yes_path 'jdk 版本目录已解压' "$RUNTIME_PREFIX/jdk/21/bin/java"
 JK_PROFILE="$RUNTIME_PROFILE_DIR/webstack-jdk.sh"
 yes_path '生成 jdk 环境脚本' "$JK_PROFILE"
 has "$(cat "$JK_PROFILE")" 'JAVA_HOME' 'JDK 环境脚本导出 JAVA_HOME'
-no 'JDK 默认不建 java 软链' "$RUNTIME_LINK_DIR/java"
+if [[ -L "$RUNTIME_LINK_DIR/java" ]]; then ok 'JDK 默认创建 java 软链'; else bad 'JDK java 软链缺失'; fi
+has "$(readlink -- "$RUNTIME_LINK_DIR/java" 2>/dev/null)" "$RUNTIME_PREFIX/jdk" \
+    'java 软链指向本安装前缀'
+if [[ -L "$RUNTIME_LINK_DIR/javac" ]]; then ok 'JDK 默认创建 javac 软链'; else bad 'JDK javac 软链缺失'; fi
 eq "$(runtime_detect jdk)" '21' 'detect 读到 JDK 版本'
 
 # --- Maven：覆盖第三个分支、MAVEN_HOME 与 mvn 软链、.sha512 校验成功 ---
@@ -469,7 +472,8 @@ has "$out" "file|$RUNTIME_LINK_DIR/node|" '卸载项含 node 软链'
 has "$out" "file|$RUNTIME_LINK_DIR/npx|" '卸载项含 npx 软链'
 outj=$(runtime_uninstall_items jdk)
 has "$outj" "dir|$RUNTIME_PREFIX/jdk|" 'jdk 卸载项含目录'
-hasnt "$outj" "$RUNTIME_LINK_DIR/java" 'jdk 未管理 java 软链时不输出'
+has "$outj" "file|$RUNTIME_LINK_DIR/java|" 'jdk 卸载项含 java 软链'
+has "$outj" "file|$RUNTIME_LINK_DIR/javac|" 'jdk 卸载项含 javac 软链'
 outm=$(runtime_uninstall_items maven)
 has "$outm" "file|$RUNTIME_LINK_DIR/mvn|" 'maven 卸载项含 mvn 软链'
 
