@@ -193,6 +193,24 @@ _up_collect_plan() {
         fi
     done
 
+    # ---- Composer：固定版本；只做「配置里的显式目标版本」----
+    if _up_wanted composer && _up_has_state 'composer-*'; then
+        if declare -F composer_present >/dev/null 2>&1 && composer_present 2>/dev/null; then
+            cur=$(composer_installed_version 2>/dev/null || printf '')
+            if declare -F composer_managed >/dev/null 2>&1 && composer_managed 2>/dev/null; then
+                tgt=$(opt composer_version "${COMPOSER_VERSION:-}")
+                if [[ -n $tgt && -n $cur && $cur != "$tgt" ]]; then
+                    UP_ACTIONS+=("composer|$cur|$tgt|Composer ${cur} → ${tgt}（SHA256 校验后替换）")
+                    UP_ROWS+=("Composer   $cur → $tgt（固定版本）")
+                else
+                    UP_ROWS+=("Composer   ${cur:-?} 已是配置的固定版本")
+                fi
+            else
+                UP_ROWS+=("Composer   ${cur:-?}（非本脚本托管，跳过）")
+            fi
+        fi
+    fi
+
     # ---- Redis：auto 走包管理器；源码按大版本基线 ----
     if _up_wanted redis; then
         if declare -F redis_present >/dev/null 2>&1 && redis_present 2>/dev/null; then
@@ -274,6 +292,8 @@ upgrade_apply() {
                 _up_restart_unit "$_dbunit" ;;
             redis-source)
                 redis_install redis "$f3" || rc=$? ;;
+            composer)
+                composer_install composer "$f3" || rc=$? ;;
             redis-pkg)
                 _up_pkg_upgrade "${f4:-redis-server}" || rc=$?
                 _up_restart_unit "$(redis_unit 2>/dev/null || printf '')" ;;

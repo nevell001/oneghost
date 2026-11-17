@@ -1060,3 +1060,14 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 回归：新增 `tests/test-system-baseline-offline.sh`（83 项：sysctl 渲染与幂等 / 用户文件不覆盖 / swap 创建与 fstab 去重 / dry-run 零写入 / 安全更新托管配置与 owned/preexisting / health 提示 / 卸载计划）。`test-config-cmd-offline.sh` 的 JSON 项数随新配置更新为 57；`test-health-offline.sh` 的模块加载断言同步。全量自检 **63 个文件 / 34 个脚本 / 2011 项断言全部通过**。
 - 实测（开发机）：`bash webstack.sh config show` 出现「系统基线」分组，`config check` 通过 30 / 失败 0；`health --json` 新增 `updates` 检查（默认 `AUTO_SECURITY_UPDATES=no`，结果为 skip）。**未验证**：真实 systemd 容器内 `sysctl -p` / `swapon --show` 无重复项、Redis 启动 overcommit 警告消失（本机 Docker Hub 拉取超时；离线测试覆盖幂等与 fstab 去重）。
 
+### 2026-11-17 增补：Composer（迭代 4）
+
+- 组件：`composer` 注册在 PHP 之后，依赖 `php`；`--with composer` 与向导第 12 项都能选。依赖补齐时若本机已有 `php` 命令，不会为了 Composer 再装一套 PHP-FPM 服务。
+- 固定供应链：`COMPOSER_VERSION` + `COMPOSER_SHA256` 写在 `config/versions.conf`；下载 `${COMPOSER_DOWNLOAD_BASE}/<ver>/composer.phar` 到 `${SRC_CACHE_DIR}/composer/`，缓存命中也要重新核对哈希，不符立即中止并删除坏文件。
+- 安装顺序：临时文件（目标同目录）→ 执行 `--version` 自检 → `mv -f` 原子替换 `/usr/local/bin/composer`；任一步失败都不动已有文件，不留下半成品。
+- 幂等与归属：已托管且版本 / 哈希一致直接跳过；非托管的同版本文件保留、不接管、不写状态；版本不同则需要 `--force`，覆盖前备份为 `<bin>.webstack.bak.<时间戳>`。
+- 升级 / 卸载：不自动 `self-update`；`upgrade --with composer` 只把托管文件重钉到配置版本。`uninstall --with composer` 仅在 `state/composer-bin` 路径一致且哈希或版本仍吻合时删除那一个文件，缓存与用户自装文件保留。
+- 接线：`webstack.sh` 的 `--composer-version` / 模块加载 / 注册 / 状态 / 计划 / `--list-versions` / 安装汇总；`upgrade` 的 `composer` 分支；`uninstall` 的 `composer` 范围（含 `all` 与向导第 8 项）；`config show|check|path` 的 Composer 分组；Tab 补全。
+- 回归：新增 `tests/test-composer-offline.sh`（73 项：固定版本与 SHA256、PHP 缺失中止且不下载、哈希不符中止并清缓存、未配置哈希中止、dry-run 零写入、安装 / 幂等 / 缓存复用、非托管同版本保留、托管卸载项、self-update 后不删除、接线）。`test-config-cmd-offline.sh` 的 JSON 项数更新为 61。全量自检 **65 个文件 / 35 个脚本 / 2084 项断言全部通过**。
+- 实测（开发机）：`config show` 出现「Composer」分组；`config check` 校验版本格式 / 64 位 SHA256 / HTTPS 下载源。**未验证**：真实 `getcomposer.org` 下载与哈希（开发机下载超时；离线测试用可执行假 phar 覆盖同一路径）、目标机上的真实 `composer --version` 与 `uninstall --with composer --dry-run`。
+

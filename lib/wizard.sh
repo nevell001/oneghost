@@ -243,6 +243,8 @@ menu_reconcile_dependencies() {
                     jdk)
                         if declare -F runtime_present >/dev/null 2>&1 && runtime_present jdk 2>/dev/null; then continue; fi
                         command -v java >/dev/null 2>&1 && continue ;;
+                    php)
+                        command -v php >/dev/null 2>&1 && continue ;;
                 esac
                 dlabel=$(component_label "$dep" 2>/dev/null || printf '%s' "$dep")
                 menu_add "$dep" "$(component_label "$id" 2>/dev/null || printf '%s' "$id") 依赖 $dlabel"
@@ -593,6 +595,10 @@ cfg_summary() {
         done
         [[ -n $rsel ]] && printf '  %-22s %s\n' '运行时' "${rsel# }" >&2
     fi
+    if list_contains "${MENU_COMPS[*]-}" composer; then
+        printf '  %-22s %s\n' 'Composer' \
+            "$(opt composer_version "${COMPOSER_VERSION:-}")（固定 SHA256，PHP CLI 依赖）" >&2
+    fi
     if list_contains "${MENU_COMPS[*]-}" redis; then
         local rv
         rv=$(opt redis_version "${REDIS_VERSION_DEFAULT:-auto}")
@@ -772,6 +778,9 @@ draw_component_catalog() {
     fi
 
     menu_item 11 '清除数据库选择 / 解锁互斥' normal '把 MariaDB / MySQL 恢复为都可选'
+    menu_item 12 'Composer（PHP 依赖管理器）' \
+        "$(list_contains "${MENU_COMPS[*]-}" composer && printf active || printf normal)" \
+        "固定版本 ${COMPOSER_VERSION:-?}；单文件 ${COMPOSER_BIN:-/usr/local/bin/composer}；依赖 PHP CLI"
     menu_item f '套用推荐预设' normal "组件恢复为默认组合 ${DEFAULT_COMPONENTS:-（未配置）}；站点 / 证书不变"
     menu_item u '撤销最近一次修改' normal '恢复到上一次修改前的状态（不是删除组件）'
     menu_item c '清空全部选择' normal '组件、站点、证书全部恢复未选（阶段 1 配置保留）'
@@ -1034,6 +1043,42 @@ configure_runtime_one() {
             unset "OPT[$vopt]"
             MENU_LAST_KEY=$id
             log_info "$label 已从清单移除" ;;
+    esac
+    return 0
+}
+
+# Composer：固定版本 + SHA256 的单文件组件；依赖 PHP CLI
+configure_composer() {
+    local ans='' ver='' rchoices='' rdef=''
+    rchoices=$(component_choices composer 2>/dev/null || printf '')
+    rdef=$(component_default_version composer 2>/dev/null || printf '')
+    menu_sub 'Composer（PHP 依赖管理器）'
+    if list_contains "${MENU_COMPS[*]-}" composer; then
+        menu_note "当前已选：版本 $(opt composer_version "$rdef")"
+    fi
+    menu_note "安装到 ${COMPOSER_BIN:-/usr/local/bin/composer}；固定 SHA256 校验；不自动 self-update"
+    menu_item 1 '安装 / 修改版本' normal "固定版本 ${rdef:-?}；升级 = 修改配置后 upgrade --with composer"
+    menu_item 2 '不安装（从清单移除）' normal '保留本机已有 Composer（不接管）'
+    menu_item 3 '返回组件清单' normal
+    ans=$(menu_pick '请选择 1 / 2 / 3' 1 '1 2 3')
+    case $ans in
+        1)
+            if [[ -n $rchoices ]]; then
+                ver=$(wizard_pick_version '  Composer 版本' "$(opt composer_version "$rdef")" "$rchoices" 'Composer')
+            else
+                ver=$(ask '  Composer 版本' "$(opt composer_version "$rdef")")
+                ver=$(printf '%s' "$ver" | tr -d '[:space:]')
+            fi
+            [[ -n $ver ]] || { log_warn '版本不能为空'; return 0; }
+            OPT[composer_version]=$ver
+            menu_add composer
+            MENU_LAST_KEY=composer
+            log_info "已选 Composer $ver（依赖 PHP CLI，缺失会自动补齐）" ;;
+        2)
+            menu_remove composer
+            unset 'OPT[composer_version]'
+            MENU_LAST_KEY=composer
+            log_info 'Composer 已从清单移除' ;;
     esac
     return 0
 }
@@ -1314,13 +1359,14 @@ component_catalog() {
             9) menu_snapshot '站点 / 虚拟主机';  configure_site ;;
             10) menu_snapshot 'HTTPS 证书';      configure_https ;;
             11) menu_snapshot '数据库选择';      configure_clear_db ;;
+            12) menu_snapshot 'Composer';        configure_composer ;;
             f|preset|默认|推荐)
                 menu_snapshot '套用推荐预设'; menu_apply_preset ;;
             u|undo)
                 menu_undo_last ;;
             c|clear)
                 menu_snapshot '清空全部选择'; menu_clear_all ;;
-            *) log_warn "无法识别 '$ans'：可选 1-11 / f / u / c / d / q" ;;
+            *) log_warn "无法识别 '$ans'：可选 1-12 / f / u / c / d / q" ;;
         esac
     done
     menu_reconcile_dependencies

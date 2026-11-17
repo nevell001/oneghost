@@ -1494,6 +1494,19 @@ ws_install_report() {
         done
     fi
 
+    # Composer（可选组件）：单文件，版本与归属如实标注
+    if declare -F composer_present >/dev/null 2>&1; then
+        if composer_present 2>/dev/null; then
+            local _cver _csrc
+            _cver=$(composer_installed_version 2>/dev/null || printf '已安装')
+            if composer_managed 2>/dev/null; then _csrc='本次已就绪'; else _csrc='本机已有、未改动'; fi
+            printf '    Composer %s（%s）\n' "$_cver" "$_csrc" >&2
+            printf '             可执行 %s\n' "$(_composer_bin)" >&2
+        elif list_contains "${WS_PLAN_COMPS:-}" composer; then
+            printf '    Composer 未安装（本次选择安装但未找到，请查看日志）\n' >&2
+        fi
+    fi
+
     # Redis（可选组件）：版本 / 主配置 / 数据目录 / 监听 / 服务，来源如实标注
     if declare -F redis_present >/dev/null 2>&1 && redis_present 2>/dev/null; then
         local _rver _rsrc _rline

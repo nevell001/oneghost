@@ -546,7 +546,7 @@ un_plan_build() {
     UN_ITEMS=(); UN_KEEP=(); UN_ACME=(); UN_STATES=(); UN_CERT_FDS=(); UN_SEEN='|'
 
     if list_contains "${UN_SCOPES[*]-}" all; then
-        UN_SCOPES=(nginx php db site https runtime redis webstack)
+        UN_SCOPES=(nginx php db site https runtime composer redis webstack)
     fi
     # 只给了 --domain 没给 --with：按「卸这个站点」处理
     if ((${#UN_SCOPES[@]} == 0)) && [[ -n $(opt domain) ]]; then
@@ -564,6 +564,7 @@ un_plan_build() {
        || list_contains "${UN_SCOPES[*]-}" maven; then
         un_plan_runtime
     fi
+    list_contains "${UN_SCOPES[*]-}" composer && un_plan_composer
 
     domains=$(opt domain)
     if [[ -n $domains ]]; then
@@ -713,6 +714,31 @@ runtime_scope_ids() {
         done
     fi
     printf '%s' "${out# }"
+}
+
+# Composer 范围：只删脚本托管、且哈希 / 版本仍与安装记录吻合的单文件。
+# 用户自己装的同版本、或 self-update 到别的版本后，保留并明确提示。
+un_plan_composer() {
+    local scope=composer bin k
+    if ! declare -F composer_present >/dev/null 2>&1; then
+        un_keep 'Composer 模块未加载，本次跳过 Composer（不会误删 /usr/local/bin/composer）'
+        return 0
+    fi
+    if ! composer_present 2>/dev/null; then
+        un_keep 'Composer：未安装，跳过'
+        while IFS= read -r k; do [[ -n $k ]] && UN_STATES+=("$k"); done < <(composer_state_keys 2>/dev/null)
+        return 0
+    fi
+    bin=$(_composer_bin)
+    if composer_managed 2>/dev/null; then
+        un_add file "$scope" "$bin" 'Composer（脚本托管，单文件；缓存保留）'
+    else
+        un_keep "$bin（Composer 非本脚本托管 / 已被 self-update 修改）：保留，不删除"
+    fi
+    while IFS= read -r k; do
+        [[ -n $k ]] && UN_STATES+=("$k")
+    done < <(composer_state_keys 2>/dev/null)
+    return 0
 }
 
 un_count_kind() {
@@ -1116,6 +1142,9 @@ un_inventory() {
         done
         un_detect_line '运行时' "${rlist:-（无 Node.js / JDK / Maven）}"
     fi
+    if declare -F composer_status_line >/dev/null 2>&1; then
+        un_detect_line 'Composer' "$(composer_status_line 2>/dev/null || printf '未安装')"
+    fi
     un_detect_line '存储' "日志 ${LOG_DIR:-?}  备份 ${BACKUP_ROOT:-?}"
     return 0
 }
@@ -1155,10 +1184,11 @@ un_wizard_scopes() {
         menu_item 5 '仅证书与自动续期' "$(un_scope_state https)"
         menu_item 6 '运行时（Node.js / JDK / Maven）' "$(un_scope_state runtime)"
         menu_item 7 'Redis（缓存 / 消息队列）' "$(un_scope_state redis)"
+        menu_item 8 'Composer（PHP 依赖管理器）' "$(un_scope_state composer)"
         menu_item p "附加选项：$(un_extra_summary)"
         menu_note 'd) 完成选择，生成卸载清单'
         menu_note 'q) 取消并退出（零变更）'
-        ans=$(menu_pick '输入序号选择 / p 附加选项 / d 完成' d '1 2 3 4 5 6 7 p d q')
+        ans=$(menu_pick '输入序号选择 / p 附加选项 / d 完成' d '1 2 3 4 5 6 7 8 p d q')
         case $ans in
             1) un_toggle_scope nginx ;;
             2) un_toggle_scope php ;;
@@ -1167,10 +1197,11 @@ un_wizard_scopes() {
             5) un_toggle_scope https ;;
             6) un_toggle_scope runtime ;;
             7) un_toggle_scope redis ;;
+            8) un_toggle_scope composer ;;
             p) un_wizard_extras ;;
             d)
                 if ((${#UN_SCOPES[@]} == 0)); then
-                    log_warn '还没有选中任何内容：请先输入 1-7 选择，或输入 q 取消'
+                    log_warn '还没有选中任何内容：请先输入 1-8 选择，或输入 q 取消'
                     continue
                 fi
                 return 0 ;;
@@ -1235,14 +1266,14 @@ un_init_from_cli() {
             case $token in
                 ''|none) ;;
                 nginx|php|mysql|mariadb) UN_SCOPES+=("$token") ;;
-                node|jdk|maven|redis) UN_SCOPES+=("$token") ;;
+                node|jdk|maven|redis|composer) UN_SCOPES+=("$token") ;;
                 runtime|runtimes) UN_SCOPES+=(runtime) ;;
                 db)     UN_SCOPES+=(db) ;;
                 site|vhost|sites) UN_SCOPES+=(site) ;;
                 https|cert|certs) UN_SCOPES+=(https) ;;
                 all)    UN_SCOPES+=(all) ;;
                 stack|webstack) UN_SCOPES+=(webstack) ;;
-                *) die "未知卸载范围：$token（可用：nginx php mysql mariadb node jdk maven redis runtime site https all webstack）" ;;
+                *) die "未知卸载范围：$token（可用：nginx php mysql mariadb node jdk maven composer redis runtime site https all webstack）" ;;
             esac
         done
         IFS=$' \t\n'
@@ -1323,7 +1354,7 @@ do_uninstall() {
     if ((${#UN_SCOPES[@]} == 0)); then
         un_inventory
         if (( ASSUME_YES )); then
-            die 'uninstall 需要指定范围：--with nginx,php,mysql,site,https,node,jdk,maven,redis,runtime,all（或加 --domain 只卸某个站点）'
+            die 'uninstall 需要指定范围：--with nginx,php,mysql,site,https,node,jdk,maven,composer,redis,runtime,all（或加 --domain 只卸某个站点）'
         fi
         un_wizard_scopes
     fi

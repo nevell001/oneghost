@@ -1,6 +1,6 @@
 # webstack 迭代路线图
 
-> 更新：2026-11-17　当前版本基线：1.0.0（全量自检 63 个文件 / 34 个脚本 / 2011 项断言）
+> 更新：2026-11-17　当前版本基线：1.0.0（全量自检 65 个文件 / 35 个脚本 / 2084 项断言）
 >
 > 原则：先补齐运维闭环，再扩应用交付，最后评估生态组件。每个迭代独立发布、独立回滚，并同步 README / startup-flow / 测试。
 
@@ -11,7 +11,7 @@
 | 1 | 备份闭环（备份范围 / 保留 / 定时 / restore） | 1.1.0 | 已完成（`5d28694`、`89cb350`） |
 | 2 | 健康检查与告警 | 1.1.x | 已完成（`a7dd24e`） |
 | 3 | 系统基线（sysctl / swap / 安全更新） | 1.1.x | 已完成（未提交） |
-| 4 | Composer | 1.2.0 | 待开始 |
+| 4 | Composer | 1.2.0 | 已完成（未提交） |
 | 5 | Node / Java 应用服务模板 | 1.2.0 | 待开始 |
 | 6 | fail2ban | 1.2.x | 待开始 |
 | 7 | 生态扩展（PostgreSQL / Memcached / 可选增强） | 2.0 评估 | 待决策 |
@@ -93,17 +93,24 @@ AUTO_SECURITY_UPDATES="no"
 - 实测（开发机）：`config show` 出现「系统基线」分组，`config check` 30/0；`health --json` 新增 `updates` 检查（默认 skip）。
 - 未验证：真实 systemd 容器内重跑两次后 `sysctl -p` / `swapon --show` 无重复项、Redis 启动 overcommit 警告消失（本机 Docker Hub 拉取超时；离线测试用桩覆盖幂等与 fstab 去重）。
 
-## 迭代 4：Composer
+## 迭代 4：Composer（已完成）
 
-**范围**
-- 作为可选组件加入注册表，依赖 PHP CLI；固定版本与 SHA256。
-- 安装到 `/usr/local/bin/composer`，校验 `composer --version`；卸载只删除脚本托管文件。
-- 不自动 `self-update`，升级走 `upgrade` 同分支或显式版本。
+**交付**
+- `lib/composer.sh`：可选组件 `composer`，注册在 PHP 之后（依赖 `php`）；固定完整版本 + `COMPOSER_SHA256`，下载后强制校验，哈希不符立即中止并删除坏缓存。
+- 安装：下载到 `${SRC_CACHE_DIR}/composer/composer-<ver>.phar`，命中缓存先核对哈希；复制到目标目录临时文件 → 执行 `--version` 自检 → 原子替换 `/usr/local/bin/composer`，失败不破坏已有版本。
+- 幂等与归属：已托管且版本 / 哈希吻合直接跳过；用户自装的同版本文件保留、不接管、不写状态；`--force` 覆盖前先备份为 `<bin>.webstack.bak.<时间戳>`。
+- 升级：不自动 `self-update`；`upgrade --with composer` 只按配置把托管文件重钉到 `COMPOSER_VERSION`，非托管 / 已被 self-update 修改的实例跳过。
+- 卸载：`uninstall --with composer` 仅在 `state/composer-bin` 路径一致且哈希或版本仍吻合时删除那一个文件；缓存保留，非托管文件保留并在清单点名。
+- 接线：`webstack.sh` 的 `--with` / `--composer-version` / 帮助 / 模块加载 / 注册 / 状态 / 计划 / `--list-versions`；`upgrade`、`uninstall`（含向导第 8 项与 `all` 范围）、安装完成汇总、`config show|check|path`、Tab 补全。
 
 **配置**
 ```bash
-COMPOSER_VERSION="2.8.x"
-COMPOSER_SHA256="<固定值>"
+COMPOSER_VERSION="2.11.2"
+COMPOSER_VERSION_CHOICES="2.11.2"
+COMPOSER_SHA256="dd158c0afd41d15fac89e1b4e47b5d42911fe316c3687cd5edac98319b25d028"
+COMPOSER_DOWNLOAD_BASE="https://getcomposer.org/download"
+COMPOSER_BIN="/usr/local/bin/composer"
+COMPOSER_CACHE_SUBDIR="composer"
 ```
 
 **验收**
@@ -113,8 +120,9 @@ composer --version
 sudo bash webstack.sh uninstall --with composer --dry-run
 ```
 
-**测试**
-- 新 `tests/test-composer-offline.sh`：哈希不符中止、幂等、PHP 缺失依赖补齐、卸载归属。
+- 离线：新增 `tests/test-composer-offline.sh`（73 项：固定版本 / SHA256、PHP 缺失中止且不下载、哈希不符中止并清缓存、未配置哈希中止、dry-run 零写入、安装与幂等不重复下载、缓存复用、非托管同版本保留、托管卸载项与状态清理、self-update 后不删除、CLI / 升级 / 卸载 / 补全接线）。`test-config-cmd-offline.sh` 的 JSON 项数随新配置更新为 61。全量 **65 个文件 / 35 个脚本 / 2084 项断言全部通过**。
+- 实测（开发机）：`config show` 出现「Composer」分组；配置校验覆盖版本格式 / 64 位 SHA256 / HTTPS 下载源。
+- 未验证：真实 `getcomposer.org` 下载与哈希（开发机下载超时；离线测试用可执行假 phar 覆盖下载 → 校验 → 自检 → 原子替换 → 归属的同一路径）、真实 `composer --version` 与 `uninstall --with composer --dry-run` 的目标机执行。
 
 ## 迭代 5：Node / Java 应用服务
 

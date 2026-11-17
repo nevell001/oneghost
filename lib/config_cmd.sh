@@ -457,12 +457,13 @@ _cc_group_lines() {
     printf '%s\t%s\n' \
         '网络与镜像' 'MIRROR_PROFILE MIRROR_PROVIDER MIRROR_OS_REPOS MIRROR_AUTO_LATENCY' \
         '版本' 'NGINX_VERSION_DEFAULT PHP_VERSION_DEFAULT DB_DEFAULT MARIADB_VERSION_DEFAULT MYSQL_VERSION_DEFAULT NODE_VERSION_DEFAULT JDK_VERSION_DEFAULT MAVEN_VERSION_DEFAULT REDIS_VERSION_DEFAULT' \
-        '目录' 'NGINX_PREFIX NGINX_CONF WEB_ROOT_BASE LOG_DIR BACKUP_ROOT STATE_DIR SRC_CACHE_DIR SSL_DIR ACME_HOME RUNTIME_PREFIX RUNTIME_PROFILE_DIR' \
+        '目录' 'NGINX_PREFIX NGINX_CONF WEB_ROOT_BASE LOG_DIR BACKUP_ROOT STATE_DIR SRC_CACHE_DIR SSL_DIR ACME_HOME RUNTIME_PREFIX RUNTIME_PROFILE_DIR COMPOSER_BIN' \
         '运行身份与参数' 'RUN_USER RUN_GROUP CLIENT_MAX_BODY_SIZE PHP_MEMORY_LIMIT PHP_UPLOAD_MAX_FILESIZE DB_BIND_ADDRESS DB_BACKUP_BEFORE_UPGRADE RENEW_CHECK_TIME REDIS_BIND_ADDRESS REDIS_PORT FIREWALL_AUTO_OPEN SELINUX_AUTO_ADAPT' \
         'HTTPS' 'ACME_CA ACME_ISSUE_MODE ACME_EMAIL ACME_WILDCARD' \
         '通知' 'NOTIFY_CHANNELS NOTIFY_WEBHOOK_TYPE NOTIFY_MAIL_TO' \
         '健康检查' 'HEALTH_SCHEDULE HEALTH_TIME HEALTH_CHECK_PORTS HEALTH_DISK_WARN HEALTH_DISK_CRIT HEALTH_MEM_WARN HEALTH_MEM_CRIT HEALTH_CERT_WARN_DAYS HEALTH_CERT_CRIT_DAYS HEALTH_BACKUP_WARN_HOURS HEALTH_BACKUP_CRIT_HOURS' \
-        '系统基线' 'SYSCTL_TUNE SWAP_SIZE AUTO_SECURITY_UPDATES'
+        '系统基线' 'SYSCTL_TUNE SWAP_SIZE AUTO_SECURITY_UPDATES' \
+        'Composer' 'COMPOSER_VERSION COMPOSER_SHA256 COMPOSER_DOWNLOAD_BASE'
 }
 
 # ---------------------------------------------------------------------------
@@ -609,7 +610,7 @@ _cc_is_path_key() {
     case $1 in
         NGINX_PREFIX | NGINX_CONF | NGINX_VHOST_DIR | NGINX_SNIPPET_DIR | NGINX_LOG_DIR | NGINX_BIN | \
             WEB_ROOT_BASE | ACME_WEBROOT | SSL_DIR | ACME_HOME | STATE_DIR | BACKUP_ROOT | LOG_DIR | \
-            SRC_CACHE_DIR | RUNTIME_PREFIX | RUNTIME_PROFILE_DIR | DB_CONFIG_FILE | DB_CONFIG_DIR | DB_DATA_DIR | \
+            SRC_CACHE_DIR | RUNTIME_PREFIX | RUNTIME_PROFILE_DIR | COMPOSER_BIN | DB_CONFIG_FILE | DB_CONFIG_DIR | DB_DATA_DIR | \
             *_DIR | *_CONF | *_ROOT | *_HOME)
             return 0
             ;;
@@ -812,6 +813,34 @@ _cc_check_file() {
         else
             _cc_check_item FAIL "SWAP_SIZE=$sv" '格式无效，应为空或数字 + 可选 K/M/G/T（如 2G）'
         fi
+    fi
+
+    # 4c) Composer：固定版本 + 64 位 SHA256 + 下载地址
+    if [[ -n ${vals[COMPOSER_VERSION]+x} ]]; then
+        local cv=${vals[COMPOSER_VERSION]}
+        if [[ $cv =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            _cc_check_item OK "COMPOSER_VERSION=$cv" '固定语义化版本'
+        else
+            _cc_check_item FAIL "COMPOSER_VERSION=$cv" '格式无效，应为完整版本号（如 2.11.2）'
+        fi
+    fi
+    if [[ -n ${vals[COMPOSER_SHA256]+x} ]]; then
+        local cs=${vals[COMPOSER_SHA256]}
+        if [[ -z $cs ]]; then
+            _cc_check_item FAIL 'COMPOSER_SHA256=空' '必须配置固定哈希，否则安装会中止'
+        elif [[ $cs =~ ^[0-9a-fA-F]{64}$ ]]; then
+            _cc_check_item OK 'COMPOSER_SHA256' '64 位十六进制（安装前强制校验）'
+        else
+            _cc_check_item FAIL 'COMPOSER_SHA256' '格式无效，应为 64 位十六进制'
+        fi
+    fi
+    if [[ -n ${vals[COMPOSER_DOWNLOAD_BASE]+x} ]]; then
+        local cu=${vals[COMPOSER_DOWNLOAD_BASE]}
+        case $cu in
+            https://*) _cc_check_item OK "COMPOSER_DOWNLOAD_BASE=$cu" 'HTTPS 下载地址' ;;
+            '')        _cc_check_item FAIL 'COMPOSER_DOWNLOAD_BASE=空' '必须提供下载地址' ;;
+            *)         _cc_check_item FAIL "COMPOSER_DOWNLOAD_BASE=$cu" '必须使用 https://' ;;
+        esac
     fi
 
     # 5) 路径类：必须绝对路径、不能含空格

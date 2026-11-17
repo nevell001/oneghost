@@ -1,0 +1,270 @@
+#!/usr/bin/env bash
+# ===========================================================================
+# tests/test-composer-offline.sh —— Composer 固定版本 / 哈希 / 幂等 / 归属
+# ---------------------------------------------------------------------------
+# 不联网、不需要 root、不写系统目录：
+#   * 用本地可执行的假 phar 代替真实 Composer（输出版本号即可通过自检）；
+#   * _composer_fetch 打桩：只复制本地文件并计数，真实 SHA256 校验逻辑保留；
+#   * COMPOSER_BIN / SRC_CACHE_DIR / STATE_DIR 全部指向 mktemp 目录。
+# 覆盖：
+#   1) 配置与注册表：固定版本 + SHA256、依赖 php、注册顺序在 php 之后；
+#   2) PHP 缺失：直接中止且不触发下载；
+#   3) 哈希不符：中止、不落盘、坏缓存删除；
+#   4) 未配置哈希：中止；
+#   5) dry-run 零写入；
+#   6) 安装成功 / 幂等不重复下载 / 缓存复用 / 版本探测；
+#   7) 非托管同版本文件保留、不接管；托管文件卸载清单包含；
+#   8) 卸载 / 升级 / CLI / 补全接线。
+#
+# 用法：bash tests/test-composer-offline.sh
+# ===========================================================================
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-composer.XXXXXX")
+trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
+
+PASS=0
+FAIL=0
+ok()  { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1"; }
+eq()  { if [[ ${1:-} == "${2:-}" ]]; then ok "$3"; else bad "$3（期望：${2:-}，实际：${1:-}）"; fi; }
+has() { if grep -qF -- "$2" <<<"${1:-}"; then ok "$3"; else bad "$3（输出里没有：$2）"; fi; }
+hasnt() { if grep -qF -- "$2" <<<"${1:-}"; then bad "$3（不应出现：$2）"; else ok "$3"; fi; }
+no()  { if [[ -e $2 ]]; then bad "$1（不应存在：$2）"; else ok "$1"; fi; }
+yes_path() { if [[ -e $2 ]]; then ok "$1"; else bad "$1（不存在：$2）"; fi; }
+
+# shellcheck source=/dev/null
+. "$ROOT/lib/common.sh"
+# shellcheck source=/dev/null
+. "$ROOT/lib/components.sh"
+# shellcheck source=/dev/null
+. "$ROOT/lib/runtime.sh"
+# shellcheck source=/dev/null
+. "$ROOT/lib/composer.sh"
+# 卸载模块只 source 不执行：只测 un_plan_composer 的归属判定。
+# shellcheck source=/dev/null
+. "$ROOT/lib/uninstall.sh"
+# shellcheck source=/dev/null
+. "$ROOT/config/versions.conf"
+# shellcheck source=/dev/null
+. "$ROOT/config/runtimes.conf"
+
+# ===========================================================================
+# 0) 配置
+# ===========================================================================
+echo '== 0) config/versions.conf =='
+eq "$COMPOSER_VERSION" '2.11.2' '固定 Composer 版本'
+has "$COMPOSER_SHA256" 'dd158c0a' '配置含固定 SHA256'
+eq "$COMPOSER_BIN" '/usr/local/bin/composer' '默认安装路径'
+eq "$COMPOSER_DOWNLOAD_BASE" 'https://getcomposer.org/download' '下载源为 HTTPS 官方地址'
+has "$COMPOSER_VERSION_CHOICES" '2.11.2' '版本选项包含固定版本'
+[[ ! -v COMPOSER_VERSION_DEFAULT ]] && ok '不再存在第二个版本默认值（单一来源）' \
+    || bad '仍存在 COMPOSER_VERSION_DEFAULT（双来源会互相覆盖）'
+
+# ===========================================================================
+# 隔离环境
+# ===========================================================================
+export COMPOSER_BIN="$TMP/bin/composer"
+export SRC_CACHE_DIR="$TMP/cache"
+export STATE_DIR="$TMP/state"
+export WS_LOG="$TMP/webstack.log"
+: >"$WS_LOG"
+COMPOSER_VERSION=2.11.2
+COMPOSER_SHA256=$(printf '0%.0s' {1..64})
+DRY_RUN=0
+FORCE=0
+WS_QUIET=0
+LOG_LEVEL=INFO
+WS_PLAN_COMPS='composer'
+declare -A OPT=()
+opt() { printf '%s' "${OPT[$1]-${2-}}"; }
+
+# 假 phar：能被执行，并在 --version 时输出版本号。
+FAKE_SRC="$TMP/fixture/composer.phar"
+make_phar() {
+    local ver=${1:-2.11.2}
+    mkdir -p "$(dirname "$FAKE_SRC")"
+    cat >"$FAKE_SRC" <<EOF
+#!/usr/bin/env bash
+printf 'Composer version $ver 2026-01-01 00:00:00\n'
+EOF
+    chmod +x "$FAKE_SRC"
+}
+make_phar 2.11.2
+GOOD_SHA=$(sha256sum "$FAKE_SRC" | awk '{print $1}')
+
+DOWNLOAD_LOG="$TMP/downloads.log"
+: >"$DOWNLOAD_LOG"
+dl_hits() { wc -l <"$DOWNLOAD_LOG" | tr -d ' '; }
+_composer_fetch() {
+    local url=${1:-} dest=${2:-}
+    [[ -n $url && -n $dest ]] || return 1
+    printf '%s\n' "$url" >>"$DOWNLOAD_LOG"
+    mkdir -p -- "$(dirname "$dest")" || return 1
+    cp -- "$FAKE_SRC" "$dest"
+}
+
+# ===========================================================================
+# 1) 注册表：依赖 php、顺序在 php 之后
+# ===========================================================================
+echo '== 1) 组件注册表 =='
+component_register_builtin
+runtime_register_components
+composer_register_components
+composer_register_components   # 幂等
+eq "$(component_ids | tr '\n' ' ' | sed 's/ $//')" \
+    'nginx php mariadb mysql node jdk maven composer' 'Composer 注册在 PHP 之后'
+eq "$(component_kind composer)" 'runtime' 'Composer kind=runtime'
+eq "$(component_version_opt composer)" 'composer_version' 'Composer 版本参数'
+eq "$(component_default_version composer)" "$COMPOSER_VERSION" '默认版本取 COMPOSER_VERSION'
+eq "$(component_choices composer)" "$COMPOSER_VERSION_CHOICES" '版本选项间接展开'
+eq "$(component_deps composer)" 'php' 'Composer 依赖 php'
+eq "${COMP_INSTALL_FN[composer]}" 'composer_install' '安装函数登记'
+
+# ===========================================================================
+# 2) PHP 缺失：中止且不下载
+# ===========================================================================
+echo '== 2) PHP 依赖 =='
+_composer_php_available() { return 1; }
+out=$(composer_install composer 2.11.2 2>&1); rc=$?
+eq "$rc" '1' 'PHP 缺失时安装失败'
+has "$out" 'PHP CLI' '提示需要 PHP CLI'
+eq "$(dl_hits)" '0' 'PHP 缺失时未触发下载'
+no 'PHP 缺失时不创建目标文件' "$COMPOSER_BIN"
+unset -f _composer_php_available
+# 后续用假 phar 子进程验证自检，不再依赖本机是否装 PHP。
+_composer_php_available() { return 0; }
+
+# ===========================================================================
+# 3) dry-run：零写入
+# ===========================================================================
+echo '== 3) dry-run =='
+DRY_RUN=1
+out=$(composer_install composer 2.11.2 2>&1); rc=$?
+eq "$rc" '0' 'dry-run 返回 0'
+has "$out" 'dry-run' 'dry-run 有明确提示'
+eq "$(dl_hits)" '0' 'dry-run 不下载'
+no 'dry-run 不创建目标文件' "$COMPOSER_BIN"
+no 'dry-run 不创建缓存' "$(_composer_cache_file 2.11.2)"
+DRY_RUN=0
+
+# ===========================================================================
+# 4) 哈希不符 / 未配置哈希：中止并清理
+# ===========================================================================
+echo '== 4) 固定哈希 =='
+out=$(composer_install composer 2.11.2 2>&1); rc=$?
+eq "$rc" '1' '哈希不符时安装失败'
+has "$out" 'SHA256 校验失败' '哈希不符有明确报错'
+eq "$(dl_hits)" '1' '哈希不符前确实尝试了下载'
+no '哈希不符不创建目标文件' "$COMPOSER_BIN"
+no '哈希不符删除坏缓存' "$(_composer_cache_file 2.11.2)"
+
+COMPOSER_SHA256=''
+out=$(composer_install composer 2.11.2 2>&1); rc=$?
+eq "$rc" '1' '未配置哈希时安装失败'
+has "$out" '固定 SHA256' '未配置哈希有明确提示'
+eq "$(dl_hits)" '1' '未配置哈希不触发下载'
+
+# ===========================================================================
+# 5) 安装成功 / 幂等 / 缓存复用
+# ===========================================================================
+echo '== 5) 安装与幂等 =='
+COMPOSER_SHA256=$GOOD_SHA
+: >"$DOWNLOAD_LOG"
+out=$(composer_install composer 2.11.2 2>&1); rc=$?
+eq "$rc" '0' '哈希吻合时安装成功'
+yes_path '目标文件已安装' "$COMPOSER_BIN"
+yes_path '缓存文件已保留' "$(_composer_cache_file 2.11.2)"
+eq "$(composer_installed_version)" '2.11.2' '版本探测正确'
+composer_managed && ok 'state 记录后可判定为脚本托管' || bad '安装后未记录归属'
+eq "$(cat "$STATE_DIR/state/composer-version" 2>/dev/null)" '2.11.2' '记录版本状态'
+eq "$(cat "$STATE_DIR/state/composer-sha256" 2>/dev/null)" "$GOOD_SHA" '记录哈希状态'
+eq "$(cat "$STATE_DIR/state/composer-bin" 2>/dev/null)" "$COMPOSER_BIN" '记录路径状态'
+has "$(composer_status_line)" "$COMPOSER_BIN" '状态行包含路径'
+
+: >"$DOWNLOAD_LOG"
+out=$(composer_install composer 2.11.2 2>&1); rc=$?
+eq "$rc" '0' '重复安装返回 0'
+has "$out" '跳过' '重复安装明确提示跳过'
+eq "$(dl_hits)" '0' '幂等时不重复下载'
+
+rm -f "$COMPOSER_BIN"
+: >"$DOWNLOAD_LOG"
+out=$(composer_install composer 2.11.2 2>&1); rc=$?
+eq "$rc" '0' '缓存存在时可重新安装'
+eq "$(dl_hits)" '0' '命中缓存不重新下载'
+
+# ===========================================================================
+# 6) 归属：非托管同版本不接管，托管才登记卸载
+# ===========================================================================
+echo '== 6) 卸载归属 =='
+rm -rf "$STATE_DIR/state"
+cat >"$COMPOSER_BIN" <<'EOF'
+#!/usr/bin/env bash
+printf 'Composer version 2.11.2 2026-01-01 00:00:00\n'
+EOF
+chmod +x "$COMPOSER_BIN"
+BEFORE=$(sha256sum "$COMPOSER_BIN" | awk '{print $1}')
+: >"$DOWNLOAD_LOG"
+out=$(composer_install composer 2.11.2 2>&1); rc=$?
+eq "$rc" '0' '非托管同版本视为就绪'
+has "$out" '不接管' '明确提示不接管'
+eq "$(sha256sum "$COMPOSER_BIN" | awk '{print $1}')" "$BEFORE" '保留用户原文件'
+eq "$(dl_hits)" '0' '非托管同版本不下载'
+no '非托管时不写归属状态' "$STATE_DIR/state/composer-bin"
+eq "$(composer_uninstall_items)" '' '非托管文件不进入卸载清单'
+
+UN_ITEMS=(); UN_KEEP=(); UN_STATES=(); UN_SEEN='|'; UN_SCOPES=(composer)
+un_plan_build >/dev/null 2>&1
+eq "${#UN_ITEMS[@]}" '0' '非托管时卸载计划不含删除项'
+has "${UN_KEEP[*]-}" '非本脚本托管' '非托管时明确保留'
+
+rm -f "$COMPOSER_BIN"
+composer_install composer 2.11.2 >/dev/null 2>&1
+composer_managed && ok '重新安装后恢复托管' || bad '重新安装后仍非托管'
+eq "$(composer_uninstall_items)" "file|$COMPOSER_BIN|Composer（脚本托管，单文件）" \
+    '托管文件进入卸载清单'
+UN_ITEMS=(); UN_KEEP=(); UN_STATES=(); UN_SEEN='|'; UN_SCOPES=(composer)
+un_plan_build >/dev/null 2>&1
+eq "${#UN_ITEMS[@]}" '1' '托管时卸载计划恰好一项'
+eq "${UN_ITEMS[0]-}" "file|composer|$COMPOSER_BIN|Composer（脚本托管，单文件；缓存保留）" \
+    '卸载计划指向脚本托管的单文件'
+has "${UN_STATES[*]-}" 'composer-bin' '卸载计划清理状态键'
+
+# 内容被替换后（如 self-update）不再视为托管：只保留、不删除。
+printf '#!/usr/bin/env bash\nprintf "Composer version 2.11.3 2026-01-01 00:00:00\\n"\n' >"$COMPOSER_BIN"
+chmod +x "$COMPOSER_BIN"
+composer_managed && bad '版本变化后仍判定为托管' || ok '版本变化后不再视为托管'
+UN_ITEMS=(); UN_KEEP=(); UN_STATES=(); UN_SEEN='|'; UN_SCOPES=(composer)
+un_plan_build >/dev/null 2>&1
+eq "${#UN_ITEMS[@]}" '0' 'self-update 后卸载不删除文件'
+
+# ===========================================================================
+# 7) 接线检查
+# ===========================================================================
+echo '== 7) 接线检查 =='
+SW=$(cat "$ROOT/webstack.sh" 2>/dev/null || true)
+CFG=$(cat "$ROOT/config/versions.conf" 2>/dev/null || true)
+UN=$(cat "$ROOT/lib/uninstall.sh" 2>/dev/null || true)
+UP=$(cat "$ROOT/lib/upgrade.sh" 2>/dev/null || true)
+CP=$(cat "$ROOT/tools/webstack-completion.bash" 2>/dev/null || true)
+WZ=$(cat "$ROOT/lib/wizard.sh" 2>/dev/null || true)
+CM=$(cat "$ROOT/lib/common.sh" 2>/dev/null || true)
+has '模块循环加载 composer.sh' "$SW" 'components runtime composer redis'
+has 'CLI 注册 Composer 组件' "$SW" 'composer_register_components'
+has 'CLI 支持 --composer-version' "$SW" '--composer-version)'
+has '状态输出包含 Composer' "$SW" 'composer_status_line'
+has '安装汇总包含 Composer' "$CM" 'Composer %s（%s）'
+has '配置固定版本' "$CFG" 'COMPOSER_VERSION="2.11.2"'
+has '配置固定哈希' "$CFG" 'COMPOSER_SHA256="dd158c0a'
+has '升级分发 composer 安装' "$UP" 'composer) composer_install'
+has '卸载 all 包含 composer' "$UN" 'composer redis webstack'
+has '卸载识别 composer 范围' "$UN" 'list_contains "${UN_SCOPES[*]-}" composer'
+has '卸载向导包含 Composer' "$UN" 'un_toggle_scope composer'
+has '补全包含 composer' "$CP" 'composer'
+has '安装向导包含 Composer' "$WZ" 'configure_composer'
+has '依赖补齐时跳过已有 php CLI' "$SW" 'command -v php >/dev/null 2>&1 && continue'
+
+printf '\nPASS=%d FAIL=%d\n' "$PASS" "$FAIL"
+(( FAIL == 0 ))

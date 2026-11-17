@@ -70,8 +70,8 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
 用法: sudo bash webstack.sh [全局选项] <动作> [动作选项]
 注意: 必须用 bash 执行，不要用 sh；误用 sh 时脚本会自动切换到 bash。
 注意: 安装/修改类动作必须 root；普通用户运行时脚本立即中止并给出可直接复制的 sudo 命令
-      （status / health / check / preflight / config / mirror --mirror-check / self-update 只读检查 /
-      --list-versions 等只读动作无需 root）。
+      （status / health / check / preflight / config / mirror --mirror-check /
+      self-update 只读检查 / --list-versions 等只读动作无需 root）。
 注意: 交互向导先在主菜单选动作（安装 / 卸载全部组件 / 升级 / 更新方案）；安装路径按
       「阶段 0 环境体检 → 阶段 1 配置确认 → 阶段 2 组件清单 → 阶段 3 清单复核」执行；
       任何提示处输入 q 或按 Ctrl-C 均可取消，确认清单之前零变更。
@@ -167,8 +167,8 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
                清单里会标注「自动补齐」。
 
 安装选项:
-  --with, --components LIST   组件组合：nginx,php,mariadb,mysql,node,jdk,maven,redis
-                              （也可写 php8.4）例：nginx,php,mariadb / nginx,node,jdk
+  --with, --components LIST   组件组合：nginx,php,mariadb,mysql,node,jdk,maven,composer,redis
+                              （也可写 php8.4）例：nginx,php,mariadb / nginx,node,jdk / php,composer
   --preset NAME               套用预设组合（优先级低于 --with，高于默认值）：
                               web = nginx,php,mariadb
                               node = nginx,node,mariadb
@@ -179,6 +179,8 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   --node-version VER          Node.js LTS 主版本，如 26 / 24 / 22（不含 EOL 的 20）
   --jdk-version VER           JDK LTS 主版本，如 25 / 21 / 17（Adoptium Temurin）
   --maven-version VER         Maven 版本，如 3.9.16 / 3.9.11 / 3.9.10 / 3.9.9
+  --composer-version VER      Composer 版本（默认 2.11.2；需在 COMPOSER_VERSION_CHOICES 内
+                              且配置固定 SHA256；安装到 /usr/local/bin/composer）
   --redis-version VER         Redis 版本：auto（发行版仓库）/ 8（源码 8.10.3）/ 7（源码 7.4.12）
   --db TYPE                   mariadb | mysql | none
   --db-version VER            数据库分支版本，如 12.3 / 11.8 / 8.4（补丁号自动忽略）
@@ -241,7 +243,7 @@ HTTPS 选项:
   --force-renew       忽略到期判断，强制续签
   --https             在 install 流程末尾顺带启用 HTTPS
 
-扩展组件（Node.js / JDK / Maven / Redis，独立于 LNMP，可单选也可组合）:
+扩展组件（Node.js / JDK / Maven / Composer / Redis，独立于 LNMP，可单选也可组合）:
   --with node,jdk,maven       装到 ${RUNTIME_PREFIX}/<id>/<ver>，并维护 <id>/current 软链与
                               /etc/profile.d 环境脚本（PATH / JAVA_HOME）；新登录 shell 生效
   说明：下载的是官方预编译包（Node.js 官方 / Adoptium Temurin / Apache Maven），
@@ -249,9 +251,13 @@ HTTPS 选项:
         运行时的下载候选（Node 官方/npmmirror、Adoptium、Apache/清华）始终生效，
         与 --mirror 档位无关；校验和拉不到只告警、哈希不符则中止。
         版本、下载源、安装前缀与环境脚本目录都在 config/runtimes.conf。
+  Composer：--with composer 安装固定版本到 /usr/local/bin/composer，下载后强制校验
+         COMPOSER_SHA256（不符立即中止）；依赖 PHP CLI（缺失会自动补齐 php）。
+         不自动 self-update；升级请修改 versions.conf 的版本与哈希后执行
+         upgrade --with composer；卸载只删除脚本托管的那一个文件。
   Redis：--with redis 从发行版仓库安装（不改写 /etc/redis/redis.conf，默认仅监听 127.0.0.1），
          端口 / 绑定可在 versions.conf 里改 REDIS_PORT / REDIS_BIND_ADDRESS（用于报表与校验）
-  查看：bash webstack.sh status（版本 / 路径）；卸载：uninstall --with node,jdk,maven,redis
+  查看：bash webstack.sh status（版本 / 路径）；卸载：uninstall --with node,jdk,maven,composer,redis
 
 配置工具（config，无需 root）:
   bash webstack.sh config show [--sources]   有效配置 + 每一项的来源（default / file / cli）
@@ -265,7 +271,7 @@ HTTPS 选项:
   Tab 补全：source tools/webstack-completion.bash（或放入 /etc/bash_completion.d/）
 
 卸载选项（只能删「脚本托管」的东西；数据默认一律保留）:
-  uninstall --with nginx,php,db,site,https,runtime,redis,all,webstack
+  uninstall --with nginx,php,db,site,https,runtime,composer,redis,all,webstack
                      要卸载的范围。db 自动识别 MariaDB / MySQL；all = 全选；
                      runtime = 全部运行时，也可写 node / jdk / maven 单独卸载；redis = Redis；
                      webstack = 脚本自身的日志/备份/状态目录（一般放最后）
@@ -404,7 +410,7 @@ _opt_takes_value() {
     case $1 in
         --config|--set|--preset|--mirror|--mirror-provider|--mirror-os-repos|\
         --with|--components|--nginx-version|--php-version|--node-version|--jdk-version|\
-        --maven-version|--redis-version|--db|--db-version|--db-root-password|--php-cache|--php-ext|\
+        --maven-version|--composer-version|--redis-version|--db|--db-version|--db-root-password|--php-cache|--php-ext|\
         --domain|--root|--rewrite|--php-pool|--email|--issue-mode|--dns-plugin|--to|--from|--only) return 0 ;;
     esac
     return 1
@@ -458,6 +464,7 @@ while (($#)); do
         --node-version)   OPT[node_version]=${2:-}; shift 2 ;;
         --jdk-version)    OPT[jdk_version]=${2:-}; shift 2 ;;
         --maven-version)  OPT[maven_version]=${2:-}; shift 2 ;;
+        --composer-version) OPT[composer_version]=${2:-}; shift 2 ;;
         --redis-version)  OPT[redis_version]=${2:-}; shift 2 ;;
         --db)             OPT[db]=${2:-}; shift 2 ;;
         --db-version)     OPT[db_version]=$(version_branch "${2:-}"); shift 2 ;;
@@ -534,6 +541,7 @@ list_versions() {
     printf '%-10s %-12s %s\n' 'Node.js' "${NODE_VERSION_DEFAULT:-}"    "${NODE_VERSION_CHOICES:-}"
     printf '%-10s %-12s %s\n' 'JDK'     "${JDK_VERSION_DEFAULT:-}"     "${JDK_VERSION_CHOICES:-}"
     printf '%-10s %-12s %s\n' 'Maven'   "${MAVEN_VERSION_DEFAULT:-}"   "${MAVEN_VERSION_CHOICES:-}"
+    printf '%-10s %-12s %s\n' 'Composer' "${COMPOSER_VERSION:-}" "${COMPOSER_VERSION_CHOICES:-}（固定 SHA256 ${COMPOSER_SHA256:0:12}…）"
     printf '%-10s %-12s %s\n' 'Redis'   "${REDIS_VERSION_DEFAULT:-auto}" "auto=发行版仓库 / 8=$(printf '%s' "${REDIS_PATCH_8:-}") 源码 / 7=$(printf '%s' "${REDIS_PATCH_7:-}") 源码（端口 ${REDIS_PORT:-6379}）"
     printf '%-10s %-12s %s\n' 'PHP缓存' "${PHP_CACHE_DEFAULT:-}"       "${PHP_CACHE_CHOICES:-}"
     printf '%-10s %-12s %s\n' 'PHP扩展' '-'                            "${PHP_EXT_CHOICES:-}"
@@ -548,6 +556,7 @@ list_versions() {
   * Nginx 1.30.6 stable（2026-10-14）、1.31.8 mainline（2026-10-21）；1.28 已于 2026-04-14 EOL。
   * Node.js 26 / 24 / 22 为 LTS（20 已于 2026-04 EOL；奇数版本是 Current，不列入选择）；JDK 25 / 21 / 17 为 LTS；
     Maven 3.10.0（2026-09 新稳定线）/ 3.9.16（兼容性最好）；Maven 无 LTS 概念。
+  * Composer 2.11.2 stable（需 PHP >= 7.2.5）：固定版本 + SHA256，脚本不自动 self-update。
 EOF
     exit 0
 }
@@ -583,7 +592,7 @@ if [[ -z $ACTION ]]; then
     # 带了参数但没写动作 → 直接按 install 处理；完全无参数 → 交互向导
     if flag mirror_check || flag mirror_restore; then ACTION=mirror
     elif flag components || flag all || flag domain || [[ -n $(opt preset) ]] \
-         || [[ -n $(opt node_version) || -n $(opt jdk_version) || -n $(opt maven_version) || -n $(opt redis_version) ]]; then ACTION=install
+         || [[ -n $(opt node_version) || -n $(opt jdk_version) || -n $(opt maven_version) || -n $(opt composer_version) || -n $(opt redis_version) ]]; then ACTION=install
     else ACTION=menu; fi
 fi
 
@@ -777,7 +786,7 @@ fi
 WS_DB_PASSWORD_CONF=${DB_ROOT_PASSWORD:-}
 
 # 加载功能模块（顶层仅定义函数，无副作用）
-for m in components runtime redis notify nginx php db backup health sysbaseline vhost https uninstall upgrade version_check migrations selfupdate; do
+for m in components runtime composer redis notify nginx php db backup health sysbaseline vhost https uninstall upgrade version_check migrations selfupdate; do
     [[ -f "$WS_LIB_DIR/$m.sh" ]] || die "缺少模块：$WS_LIB_DIR/$m.sh"
     # shellcheck disable=SC1091
     . "$WS_LIB_DIR/$m.sh" || die "加载模块失败：$m.sh"
@@ -791,6 +800,9 @@ if declare -F component_register_builtin >/dev/null 2>&1; then
 fi
 if declare -F runtime_register_components >/dev/null 2>&1; then
     runtime_register_components
+fi
+if declare -F composer_register_components >/dev/null 2>&1; then
+    composer_register_components
 fi
 if declare -F redis_register_components >/dev/null 2>&1; then
     redis_register_components
@@ -1108,6 +1120,24 @@ show_plan() {
         printf '  运行时根  : %s（/usr/local/<id>/current；环境脚本写 %s）\n' \
             "${RUNTIME_PREFIX:-/usr/local}" "${RUNTIME_PROFILE_DIR:-/etc/profile.d}" >&2
     fi
+    if list_contains "$comps" composer; then
+        local cver cstate ccur
+        cver=$(opt composer_version "${COMPOSER_VERSION:-}")
+        cstate='新装'
+        if declare -F composer_present >/dev/null 2>&1 && composer_present; then
+            ccur=$(composer_installed_version 2>/dev/null || printf '')
+            if composer_managed; then
+                if [[ -n $ccur && $ccur == "$cver" ]]; then
+                    cstate="已装（$ccur，跳过下载）"
+                else
+                    cstate="升级：本机已有 ${ccur:-未知版本}"
+                fi
+            else
+                cstate="本机已有 ${ccur:-未知版本}（非本脚本托管，保留）"
+            fi
+        fi
+        printf '  Composer  : %s  →  %s\n' "$cver" "$cstate" >&2
+    fi
     if list_contains "$comps" redis; then
         local redis_ver redis_full redis_state redis_cur
         redis_ver=$(opt redis_version "$REDIS_VERSION_DEFAULT")
@@ -1249,6 +1279,8 @@ ws_expand_component_deps() {
                     command -v java >/dev/null 2>&1 && continue ;;
                 node|maven)
                     if declare -F runtime_present >/dev/null 2>&1 && runtime_present "$dep" 2>/dev/null; then continue; fi ;;
+                php)
+                    command -v php >/dev/null 2>&1 && continue ;;
             esac
             dlabel=$(component_label "$dep" 2>/dev/null || printf '%s' "$dep")
             WS_PLAN_COMPS=$(normalize_list "$WS_PLAN_COMPS $dep")
@@ -1282,6 +1314,17 @@ plan_validate_versions() {
     fi
     if list_contains "$WS_PLAN_COMPS" redis; then
         validate_choice 'Redis 版本' "$(opt redis_version "$REDIS_VERSION_DEFAULT")" "$REDIS_VERSION_CHOICES"
+    fi
+    if list_contains "$WS_PLAN_COMPS" composer; then
+        local cver csha
+        cver=$(opt composer_version "${COMPOSER_VERSION:-}")
+        validate_choice 'Composer 版本' "$cver" "${COMPOSER_VERSION_CHOICES:-}"
+        csha=$(_composer_expected_sha "$cver" 2>/dev/null || printf '')
+        if [[ -z $csha ]]; then
+            log_warn "Composer ${cver} 没有固定 SHA256：请在 versions.conf 配置 COMPOSER_SHA256，安装会中止"
+        elif [[ ! $csha =~ ^[0-9a-fA-F]{64}$ ]]; then
+            log_warn "COMPOSER_SHA256 格式无效（需要 64 位十六进制）：安装会中止"
+        fi
     fi
     case $WS_PLAN_PHPVER in
         8.2) log_warn 'PHP 8.2 仅安全修复，2026-12-31 EOL：短期可用，生产建议 8.4 / 8.5' ;;
@@ -1499,6 +1542,9 @@ do_status() {
                 printf '%-12s %s\n' "$rlabel" '未安装'
             fi
         done
+    fi
+    if declare -F composer_status_line >/dev/null 2>&1; then
+        printf '%-12s %s\n' 'Composer' "$(composer_status_line 2>/dev/null || printf '未安装')"
     fi
     local u units=''
     # 先把单元清单收进变量：`systemctl ... | grep -q` 在 pipefail 下会因 SIGPIPE 误判
