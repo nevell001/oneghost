@@ -14,7 +14,7 @@
 | 4 | Composer | 1.2.0 | 已完成（`115d930`） |
 | 5 | Node / Java 应用服务模板 | 1.2.0 | 已完成（`a6e22fb`） |
 | 6 | fail2ban | 1.2.x | 已完成（`18c60ff`） |
-| 7 | Memcached 与 PostgreSQL | 2.0 评估 | Memcached 已完成（`0fe1fc7`）；PostgreSQL 实现完成（未提交，离线自检通过） |
+| 7 | Memcached 与 PostgreSQL | 2.0 评估 | 已完成（Memcached `0fe1fc7`；PostgreSQL `7e08746`） |
 | 8 | 可选增强（Adminer / Brotli / HTTP3） | 2.0 评估 | 待决策 |
 
 ## 迭代 1：备份闭环（已完成）
@@ -203,7 +203,7 @@ sudo bash webstack.sh uninstall --with memcached --dry-run
 - 已实测（开发机 WSL2 Debian 13）：真实 `apt` 安装 Memcached 1.6.38，systemd `active` / `enabled`，仅监听 `127.0.0.1:11211` TCP（无 UDP 11211），进程以 `memcache:memcache` 运行；协议探测、`health` 的 `service-memcached`、幂等重装、`status` 托管标注、卸载预演与实际卸载均正常，且保留 `/etc/memcached.conf` 与用户 drop-in。Debian 的 `memcache` 账号与 RHEL 系的 `memcached` 账号差异已按本机实际账号自动解析。
 - 未验证：Rocky / EPEL 上的 Memcached 包与账号路径；离线测试用两种账号桩覆盖同一渲染路径。
 
-### 7.2 PostgreSQL（实现完成，未提交）
+### 7.2 PostgreSQL（已提交 `7e08746`）
 
 **范围**
 - 独立组件（5432），覆盖安装、初始化、状态、`pg_dumpall` 备份 / restore、卸载与 PHP `pdo_pgsql`。
