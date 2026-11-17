@@ -713,19 +713,46 @@ draw_component_catalog() {
         menu_item 2 'PHP-FPM' normal "未选；可选版本 $PHP_VERSION_CHOICES"
     fi
 
+    menu_item 3 'Composer（PHP 依赖管理器）' \
+        "$(list_contains "${MENU_COMPS[*]-}" composer && printf active || printf normal)" \
+        "固定版本 ${COMPOSER_VERSION:-?}；单文件 ${COMPOSER_BIN:-/usr/local/bin/composer}；依赖 PHP CLI"
+
     note="可选版本 $MARIADB_VERSION_CHOICES"
-    [[ $s1 == locked ]] && note="已锁定：本次已选 MySQL $(opt db_version "$MYSQL_VERSION_DEFAULT")，输入 11 清除数据库选择后解锁"
+    [[ $s1 == locked ]] && note="已锁定：本次已选 MySQL $(opt db_version "$MYSQL_VERSION_DEFAULT")，输入 x 清除数据库选择后解锁"
     [[ $db == mariadb ]] && { state=active; note="已选版本 $(opt db_version "$MARIADB_VERSION_DEFAULT")；root 密码=$(db_pw_short)"; } || state=$s1
-    menu_item 3 'MariaDB LTS' "$state" "$note"
+    menu_item 4 'MariaDB LTS' "$state" "$note"
 
     note="可选版本 $MYSQL_VERSION_CHOICES"
-    [[ $s2 == locked ]] && note="已锁定：本次已选 MariaDB $(opt db_version "$MARIADB_VERSION_DEFAULT")，输入 11 清除数据库选择后解锁"
+    [[ $s2 == locked ]] && note="已锁定：本次已选 MariaDB $(opt db_version "$MARIADB_VERSION_DEFAULT")，输入 x 清除数据库选择后解锁"
     [[ $db == mysql ]] && { state=active; note="已选版本 $(opt db_version "$MYSQL_VERSION_DEFAULT")；root 密码=$(db_pw_short)"; } || state=$s2
-    menu_item 4 'MySQL LTS' "$state" "$note"
-    menu_note 'MariaDB 与 MySQL 共用 3306 端口与数据目录：选定一种后另一种立即灰显，输入其序号会被拒绝。'
+    menu_item 5 'MySQL LTS' "$state" "$note"
+    menu_item 6 'PostgreSQL（本地数据库）' \
+        "$(list_contains "${MENU_COMPS[*]-}" postgresql && printf active || printf normal)" \
+        "发行版包；仅回环 ${POSTGRESQL_BIND_ADDRESS:-127.0.0.1}:${POSTGRESQL_PORT:-5432}；不改 pg_hba.conf"
+    menu_note 'MariaDB / MySQL 共用 3306 端口与数据目录；PostgreSQL 使用 5432，可与它们共存。'
+    menu_item x '清除数据库选择 / 解锁互斥' normal '把 MariaDB / MySQL 恢复为都可选'
 
-    # 运行时 / Redis 与 LNMP 同级展示，不再藏在二级菜单里
-    idx=5
+    # 缓存与运行时同级展示，不再藏在二级菜单里
+    if declare -F redis_register_components >/dev/null 2>&1 || declare -F redis_present >/dev/null 2>&1; then
+        if list_contains "${MENU_COMPS[*]-}" redis; then
+            local rv rmode='发行版仓库，版本自动'
+            rv=$(opt redis_version "${REDIS_VERSION_DEFAULT:-auto}")
+            if [[ $rv != auto ]]; then
+                rmode="源码编译 ${rv}（基线 $(redis_resolve_version "$rv")，独立服务 ${REDIS_SOURCE_SERVICE}）"
+            fi
+            menu_item 7 'Redis（缓存 / 消息队列）' active "$rmode"
+        else
+            menu_item 7 'Redis（缓存 / 消息队列）' normal \
+                "未选；auto=发行版仓库；8/7=源码编译（需 ${REDIS_PORT:-6379} 端口空闲）"
+        fi
+    else
+        menu_item 7 'Redis（缓存 / 消息队列）' normal 'Redis 模块未加载（检查 lib/redis.sh）'
+    fi
+    menu_item 8 'Memcached（本地缓存）' \
+        "$(list_contains "${MENU_COMPS[*]-}" memcached && printf active || printf normal)" \
+        "发行版包；托管 drop-in；只监听 ${MEMCACHED_BIND_ADDRESS:-127.0.0.1}:${MEMCACHED_PORT:-11211}"
+
+    idx=9
     if declare -F runtime_ids >/dev/null 2>&1; then
         local rid rlabel rvopt rver rchoices
         for rid in $(runtime_ids); do
@@ -741,55 +768,30 @@ draw_component_catalog() {
             idx=$((idx + 1))
         done
     fi
-    if declare -F redis_register_components >/dev/null 2>&1 || declare -F redis_present >/dev/null 2>&1; then
-        if list_contains "${MENU_COMPS[*]-}" redis; then
-            local rv rmode='发行版仓库，版本自动'
-            rv=$(opt redis_version "${REDIS_VERSION_DEFAULT:-auto}")
-            if [[ $rv != auto ]]; then
-                rmode="源码编译 ${rv}（基线 $(redis_resolve_version "$rv")，独立服务 ${REDIS_SOURCE_SERVICE}）"
-            fi
-            menu_item 8 'Redis（缓存 / 消息队列）' active "$rmode"
-        else
-            menu_item 8 'Redis（缓存 / 消息队列）' normal \
-                "未选；auto=发行版仓库；8/7=源码编译（需 ${REDIS_PORT:-6379} 端口空闲）"
-        fi
-    else
-        menu_item 8 'Redis（缓存 / 消息队列）' normal 'Redis 模块未加载（检查 lib/redis.sh）'
-    fi
     menu_note 'Maven 依赖 JDK：选 Maven 会自动补齐 JDK（本机已有 java 时跳过）。'
 
     if flag need_vhost; then
         if flag no_php; then
-            menu_item 9 '站点 / 虚拟主机' active \
+            menu_item 12 '站点 / 虚拟主机' active \
                 "纯静态 $(opt domain '未填域名')；根目录 $(opt web_root "${WEB_ROOT_BASE}/$(opt domain)")"
         else
-            menu_item 9 '站点 / 虚拟主机' active \
+            menu_item 12 '站点 / 虚拟主机' active \
                 "PHP 站点 $(opt domain '未填域名')；独立 pool=$(opt php_pool yes)"
         fi
     else
-        menu_item 9 '站点 / 虚拟主机' normal '未创建；可选 PHP 站点 / 纯静态站点'
+        menu_item 12 '站点 / 虚拟主机' normal '未创建；可选 PHP 站点 / 纯静态站点'
     fi
 
     if flag https; then
-        menu_item 10 'HTTPS 证书与自动续期' active \
+        menu_item 13 'HTTPS 证书与自动续期' active \
             "验证=$(opt issue_mode "$ACME_ISSUE_MODE")；邮箱=$(opt email '未填')；www=$(flag no_www && printf '否' || printf '是')；HSTS=$(flag hsts && printf '是' || printf '否')"
     else
-        menu_item 10 'HTTPS 证书与自动续期' normal '未启用；acme.sh 签发 + 每日自动续期 + 失败告警'
+        menu_item 13 'HTTPS 证书与自动续期' normal '未启用；acme.sh 签发 + 每日自动续期 + 失败告警'
     fi
 
-    menu_item 11 '清除数据库选择 / 解锁互斥' normal '把 MariaDB / MySQL 恢复为都可选'
-    menu_item 12 'Composer（PHP 依赖管理器）' \
-        "$(list_contains "${MENU_COMPS[*]-}" composer && printf active || printf normal)" \
-        "固定版本 ${COMPOSER_VERSION:-?}；单文件 ${COMPOSER_BIN:-/usr/local/bin/composer}；依赖 PHP CLI"
-    menu_item 13 'fail2ban（SSH / Nginx 防护）' \
+    menu_item 14 'fail2ban（SSH / Nginx 防护）' \
         "$(list_contains "${MENU_COMPS[*]-}" fail2ban && printf active || printf normal)" \
         "发行版包；默认只写托管 jail 不启用；启用前检查 SSH 登录方式"
-    menu_item 14 'Memcached（本地缓存）' \
-        "$(list_contains "${MENU_COMPS[*]-}" memcached && printf active || printf normal)" \
-        "发行版包；托管 drop-in；只监听 ${MEMCACHED_BIND_ADDRESS:-127.0.0.1}:${MEMCACHED_PORT:-11211}"
-    menu_item 15 'PostgreSQL（本地数据库）' \
-        "$(list_contains "${MENU_COMPS[*]-}" postgresql && printf active || printf normal)" \
-        "发行版包；仅回环 ${POSTGRESQL_BIND_ADDRESS:-127.0.0.1}:${POSTGRESQL_PORT:-5432}；不改 pg_hba.conf"
     menu_item f '套用推荐预设' normal "组件恢复为默认组合 ${DEFAULT_COMPONENTS:-（未配置）}；站点 / 证书不变"
     menu_item u '撤销最近一次修改' normal '恢复到上一次修改前的状态（不是删除组件）'
     menu_item c '清空全部选择' normal '组件、站点、证书全部恢复未选（阶段 1 配置保留）'
@@ -976,12 +978,12 @@ configure_db() {
     if [[ $type == mysql ]] && declare -F db_mysql_apt_arch_blocked >/dev/null 2>&1 \
        && db_mysql_apt_arch_blocked; then
         log_error "本机是 Debian/Ubuntu arm64：MySQL 官方 apt 源没有 arm64 包，脚本的 mysql 安装会失败。"
-        log_info '请返回组件清单选择 3) MariaDB LTS（官方 apt 源覆盖 arm64），或自备 MySQL arm64 tar / 自建源。'
+        log_info '请返回组件清单选择 4) MariaDB LTS（官方 apt 源覆盖 arm64），或自备 MySQL arm64 tar / 自建源。'
         return 0
     fi
     if [[ $(opt db none) == "$other" ]]; then
         log_warn "本次已选 $other，$type 当前灰显不可选。"
-        log_warn "请先输入 7 清除数据库选择（或输入 c 清空全部），再回来选 $type。"
+        log_warn "请先输入 x 清除数据库选择（或输入 c 清空全部），再回来选 $type。"
         return 0
     fi
     menu_item 1 "安装 $type 并设定版本" normal "可选版本 $choices"
@@ -1101,7 +1103,7 @@ configure_fail2ban() {
     if list_contains "${MENU_COMPS[*]-}" fail2ban; then
         menu_note "当前已选：服务启用=${enable}"
     fi
-    menu_note "托管 jail：$(fail2ban_jail_file)；ignoreip=$(FAIL2BAN_IGNOREIP:-127.0.0.1/8 ::1)"
+    menu_note "托管 jail：$(fail2ban_jail_file)；ignoreip=${FAIL2BAN_IGNOREIP:-127.0.0.1/8 ::1}"
     if declare -F fail2ban_ssh_login_summary >/dev/null 2>&1; then
         menu_note "SSH 登录方式：$(fail2ban_ssh_login_summary)"
     fi
@@ -1465,31 +1467,31 @@ component_catalog() {
         # 什么都没选时，回车/直接结束会得到一个空清单；此时默认套用推荐预设，
         # 已经是「至少选了 Nginx + 数据库」时按回车才表示完成。
         def=$(catalog_default_action)
-        ans=$(ask '输入序号配置；f 推荐预设；11 解锁数据库；u 撤销；c 清空；d 完成；q 取消' "$def")
+        ans=$(ask '输入序号配置；f 推荐预设；x 解锁数据库；u 撤销；c 清空；d 完成；q 取消' "$def")
         case ${ans,,} in
             d|done|'') break ;;
             1) menu_snapshot 'Nginx';            configure_nginx ;;
             2) menu_snapshot 'PHP-FPM';          configure_php ;;
-            3) menu_snapshot 'MariaDB';          configure_db mariadb ;;
-            4) menu_snapshot 'MySQL';            configure_db mysql ;;
-            5) menu_snapshot 'Node.js';          configure_runtime_one node ;;
-            6) menu_snapshot 'JDK';              configure_runtime_one jdk ;;
-            7) menu_snapshot 'Maven';            configure_runtime_one maven ;;
-            8) menu_snapshot 'Redis';            configure_redis ;;
-            9) menu_snapshot '站点 / 虚拟主机';  configure_site ;;
-            10) menu_snapshot 'HTTPS 证书';      configure_https ;;
-            11) menu_snapshot '数据库选择';      configure_clear_db ;;
-            12) menu_snapshot 'Composer';        configure_composer ;;
-            13) menu_snapshot 'fail2ban';        configure_fail2ban ;;
-            14) menu_snapshot 'Memcached';       configure_memcached ;;
-            15) menu_snapshot 'PostgreSQL';      configure_postgresql ;;
+            3) menu_snapshot 'Composer';         configure_composer ;;
+            4) menu_snapshot 'MariaDB';          configure_db mariadb ;;
+            5) menu_snapshot 'MySQL';            configure_db mysql ;;
+            6) menu_snapshot 'PostgreSQL';       configure_postgresql ;;
+            x|unlock) menu_snapshot '数据库选择'; configure_clear_db ;;
+            7) menu_snapshot 'Redis';            configure_redis ;;
+            8) menu_snapshot 'Memcached';        configure_memcached ;;
+            9) menu_snapshot 'Node.js';          configure_runtime_one node ;;
+            10) menu_snapshot 'JDK';             configure_runtime_one jdk ;;
+            11) menu_snapshot 'Maven';           configure_runtime_one maven ;;
+            12) menu_snapshot '站点 / 虚拟主机'; configure_site ;;
+            13) menu_snapshot 'HTTPS 证书';      configure_https ;;
+            14) menu_snapshot 'fail2ban';        configure_fail2ban ;;
             f|preset|默认|推荐)
                 menu_snapshot '套用推荐预设'; menu_apply_preset ;;
             u|undo)
                 menu_undo_last ;;
             c|clear)
                 menu_snapshot '清空全部选择'; menu_clear_all ;;
-            *) log_warn "无法识别 '$ans'：可选 1-15 / f / u / c / d / q" ;;
+            *) log_warn "无法识别 '$ans'：可选 1-14 / x / f / u / c / d / q" ;;
         esac
     done
     menu_reconcile_dependencies

@@ -283,5 +283,43 @@ grep -qF '3 升级已安装组件' "$ROOT/webstack.sh" \
 grep -qF '4 数据库跨大版本升级' "$ROOT/webstack.sh" \
     && ok '帮助文本列出数据库跨大版本升级' || bad '帮助文本未列出数据库跨大版本升级'
 
+echo '== 11) 阶段 2 菜单分组与序号 =='
+out=$( (
+    runtime_ids() { printf 'node\njdk\nmaven\n'; }
+    component_label() { case $1 in node) printf 'Node.js' ;; jdk) printf 'JDK' ;; maven) printf 'Maven' ;; esac; }
+    runtime_arg_name() { printf '%s_version\n' "$1"; }
+    component_default_version() { printf '24'; }
+    component_choices() { printf '26 24 22'; }
+    redis_present() { return 0; }
+    reset_menu
+    draw_component_catalog
+) 2>&1 )
+has "$out" '3) Composer' 'Composer 紧跟 PHP'
+has "$out" '4) MariaDB' 'MariaDB 在数据库组首位'
+has "$out" '5) MySQL' 'MySQL 与 MariaDB 相邻'
+has "$out" '6) PostgreSQL' 'PostgreSQL 在数据库组内'
+has "$out" 'x) 清除数据库选择' '解锁数据库改为 x'
+has "$out" '7) Redis' 'Redis 在缓存组首位'
+has "$out" '8) Memcached' 'Memcached 紧跟 Redis'
+has "$out" '9) Node.js' 'Node.js 在运行时组首位'
+has "$out" '10) JDK' 'JDK 紧跟 Node.js'
+has "$out" '11) Maven' 'Maven 紧跟 JDK'
+has "$out" '12) 站点 / 虚拟主机' '站点在组件之后'
+has "$out" '13) HTTPS 证书' 'HTTPS 紧跟站点'
+has "$out" '14) fail2ban' 'fail2ban 在安全组末尾'
+case $out in *'15)'*) bad '仍存在旧序号 15' ;; *) ok '不再暴露旧序号 15' ;; esac
+reset_menu
+OPT[db]=mysql
+out=$(draw_component_catalog 2>&1)
+has "$out" '输入 x 清除数据库选择' '数据库锁定提示指向 x'
+grep -qF "3) menu_snapshot 'Composer';" "$ROOT/lib/wizard.sh" \
+    && ok '分发 3 = Composer' || bad '分发 3 不是 Composer'
+grep -qF "x|unlock) menu_snapshot '数据库选择'" "$ROOT/lib/wizard.sh" \
+    && ok '分发 x = 解锁数据库' || bad '分发 x 未接解锁'
+grep -qF "14) menu_snapshot 'fail2ban'" "$ROOT/lib/wizard.sh" \
+    && ok '分发 14 = fail2ban' || bad '分发 14 不是 fail2ban'
+grep -qF '${FAIL2BAN_IGNOREIP:-127.0.0.1/8 ::1}' "$ROOT/lib/wizard.sh" \
+    && ok 'fail2ban ignoreip 默认值展开正确' || bad 'fail2ban ignoreip 默认值仍写错'
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

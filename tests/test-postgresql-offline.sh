@@ -419,7 +419,7 @@ has 'config 分组' "'PostgreSQL'" "$(cat "$ROOT/lib/config_cmd.sh")"
 has 'config 校验' 'POSTGRESQL_BIND_ADDRESS' "$(cat "$ROOT/lib/config_cmd.sh")"
 has 'uninstall 范围解析' 'postgresql' "$(grep '未知卸载范围' "$ROOT/lib/uninstall.sh")"
 has 'uninstall 向导项' "menu_item 11 'PostgreSQL" "$(cat "$ROOT/lib/uninstall.sh")"
-has 'wizard 菜单项' "menu_item 15 'PostgreSQL" "$(cat "$ROOT/lib/wizard.sh")"
+has 'wizard 菜单项' "menu_item 6 'PostgreSQL" "$(cat "$ROOT/lib/wizard.sh")"
 has 'wizard 配置函数' 'configure_postgresql' "$(cat "$ROOT/lib/wizard.sh")"
 has '补全清单' 'postgresql' "$(grep '_WEBSTACK_COMPONENTS_DEFAULT=' "$ROOT/tools/webstack-completion.bash")"
 
