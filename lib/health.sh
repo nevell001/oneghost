@@ -191,6 +191,25 @@ health_check_services() {
     else
         health_add service-memcached skip 'Memcached 服务' '未安装'
     fi
+
+    # PostgreSQL：Debian 的 postgresql.service 只是 meta unit，直接看 pg_isready
+    if declare -F postgresql_present >/dev/null 2>&1 && postgresql_present; then
+        unit=$(postgresql_unit 2>/dev/null || printf 'postgresql')
+        if declare -F postgresql_ready >/dev/null 2>&1 && postgresql_ready; then
+            health_add service-postgresql ok 'PostgreSQL 服务' "可连接（${POSTGRESQL_BIND_ADDRESS:-127.0.0.1}:${POSTGRESQL_PORT:-5432}, unit=$unit）"
+        elif (( sysd == 0 )); then
+            health_add service-postgresql warn 'PostgreSQL 服务' "pg_isready 失败（非 systemd 环境，unit=$unit）"
+        elif command -v pg_lsclusters >/dev/null 2>&1 \
+            && pg_lsclusters --no-header 2>/dev/null | awk '$4 == "online" { found=1 } END { exit !found }'; then
+            health_add service-postgresql warn 'PostgreSQL 服务' "集群显示 online 但 pg_isready 失败（unit=$unit）"
+        elif _health_unit_exists "$unit"; then
+            health_add service-postgresql crit 'PostgreSQL 服务' "未就绪（unit=$unit）：systemctl start $unit"
+        else
+            health_add service-postgresql warn 'PostgreSQL 服务' '已安装但未找到服务单元'
+        fi
+    else
+        health_add service-postgresql skip 'PostgreSQL 服务' '未安装'
+    fi
 }
 
 # ---------------------------------------------------------------------------

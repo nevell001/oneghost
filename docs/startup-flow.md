@@ -73,6 +73,7 @@
 | 14 | 运行时现状（Node.js / JDK / Maven） | `runtime_detect`：读 `${RUNTIME_PREFIX}/<id>/current/.webstack-version`，再回落执行 `node --version` / `java -version` / `mvn -version`（统一超时） | 未安装 → OK（选择运行时才会下载）；已装 Maven 但没有 JDK / `java` → WARN | Maven 缺 JDK 时提示「--with maven 会自动补齐」 |
 | 15 | Redis 现状 | `redis_present` / `redis_version_installed` / `redis_unit`：包名或源码 current、`redis-server` / `valkey-server --version`、systemd 单元 | 未安装 → OK（`auto` 发行版仓库，RHEL 10 为 Valkey；`8`/`7` 源码编译，需 6379 空闲）；已装 → 显示版本与 unit 状态 | 只读探测，不改发行版配置 |
 | 16 | Memcached 现状 | `memcached_present` / `memcached_installed_version` / `memcached_unit`：`memcached -h` 版本、systemd 单元 | 未安装 → OK（发行版包 + 托管 drop-in，只监听 `127.0.0.1:11211`、关闭 UDP）；已装 → 显示版本、运行状态与是否脚本托管 | 只读探测，不改发行版配置 |
+| 17 | PostgreSQL 现状 | `postgresql_present` / `postgresql_installed_version` / `postgresql_status_line`：服务端包、`postgres` / `psql` 二进制、集群与服务单元 | 未安装 → OK（发行版包 + `ALTER SYSTEM` 回环监听，不改 `pg_hba.conf`）；已装 → 显示版本、运行状态与是否脚本托管 | 只读探测，不改发行版配置 |
 
 **数据库现状为什么单列**：安装阶段对已有实例只做「确保启动」，不重置 root 密码、不改写 `my.cnf`。阶段 0 提前把类型 / 版本 / 运行状态 / 开机自启摆出来，阶段 3 清单再标注「新装 / 跳过沿用 / 已就绪 / 冲突」，避免装到一半才发现 3306 已被占用。探测优先级与 `db_installed_type` 一致：本脚本状态记录 → 服务端包 → 服务单元；只有客户端时只提示，不算服务端。
 
@@ -215,7 +216,7 @@
 **进入方式**：自定义安装会进入本阶段；快速部署默认跳过（组件已按 `DEFAULT_COMPONENTS` 填好），阶段 3 输入 `e` 也可回来调整组件（路径仍是阶段 1 的默认值）。
 
 **用户确认方式**：先展示完整清单与当前状态，再按序号进入子对话框；每次修改后重绘清单。版本号在子对话框里**当场校验**：Nginx 必须命中完整补丁号清单，PHP / MariaDB / MySQL 按 `major.minor` 归一化后再校验，Node.js / JDK / Maven 按各自 choices 校验；填错立即提示允许清单并重问（连续 3 次无效回落默认版本），不再拖到阶段 3 才失败。
-主提示：`输入序号配置；f 推荐预设；11 解锁数据库；u 撤销；c 清空；d 完成；q 取消 [d] `（无事可选时方括号内显示 `f`）。Node.js / JDK / Maven / Redis / Memcached / Composer / fail2ban 与 LNMP 一样直接列在主菜单，不再套二级菜单。
+主提示：`输入序号配置；f 推荐预设；11 解锁数据库；u 撤销；c 清空；d 完成；q 取消 [d] `（无事可选时方括号内显示 `f`）。Node.js / JDK / Maven / Redis / Memcached / PostgreSQL / Composer / fail2ban 与 LNMP 一样直接列在主菜单，不再套二级菜单。
 默认动作随状态变化：**组件为空且没有站点 / HTTPS 需求时回车 = `f`（套用推荐预设），否则回车 = `d`（完成）**，不会拿空清单直接进安装。
 
 | 键 | 组件 / 动作 | 默认状态 | 子对话框默认值 |
@@ -235,6 +236,7 @@
 | `12` | Composer | 不装 | `1 安装/修改版本`（固定 `2.11.2` + SHA256）/ `2 不安装` / `3 返回`；依赖 PHP CLI，本机已有 `php` 时不重复装 PHP 服务 |
 | `13` | fail2ban | 不装 | `1 只写配置不启用`（默认，写托管 jail）/ `2 安装并启用`（先检查 SSH 登录方式，密码登录仍可能可用时需输入 `yes` 二次确认）/ `3 不安装` / `4 返回` |
 | `14` | Memcached | 不装 | `1 安装/更新托管 drop-in`（发行版包，仅监听 `127.0.0.1:11211`、关 UDP）/ `2 不安装` / `3 返回` |
+| `15` | PostgreSQL | 不装 | `1 安装/更新`（发行版包，仅监听 `127.0.0.1:5432`、`ALTER SYSTEM` 写 `auto.conf`）/ `2 不安装` / `3 返回`；有 PHP-FPM 时自动补 `pdo_pgsql` |
 | `u` | 撤销最近一次修改 | — | 快照式恢复：组件、自动补齐标注、相关选项整体回到那次修改之前（不是删除组件），只能撤一步 |
 | `c` | 清空全部选择 | — | 保留阶段 1 的路径与网络配置 |
 | `d` | 完成，生成清单 | 默认动作（有选择时） | 进入阶段 3 |
@@ -257,11 +259,12 @@
   依赖来自组件注册表的 `COMP_DEPS`，新增运行时组件不需要改向导代码。
 - **Redis**：与 LNMP 同级；选择只表示「装包 + 启动 + 开机自启」，不改写发行版 `/etc/redis/redis.conf`，默认 `127.0.0.1:6379`。国内网络（`--mirror cn`）时 apt 系统源已切换为国内镜像，Redis 随系统源下载；国际网络直连发行版官方源。
 - **Memcached**：与 LNMP 同级；发行版包 + 托管 drop-in（`/etc/systemd/system/memcached.service.d/99-webstack.conf`），只监听 `127.0.0.1:11211` 并关闭 UDP；无认证，不允许改成非回环地址。不改写发行版 `/etc/memcached.conf` / `/etc/sysconfig/memcached`，本机已有实例只沿用不接管。
+- **PostgreSQL**：与 LNMP 同级；发行版包，只监听 `127.0.0.1:5432`，监听地址与端口通过 `ALTER SYSTEM` 写 `postgresql.auto.conf`，不改写发行版 `postgresql.conf` / `pg_hba.conf`。RHEL 系首次 `postgresql-setup --initdb`，Debian 包未建集群时 `pg_createcluster`；有 PHP-FPM 时自动补对应 `pdo_pgsql` 包。本机已有实例只确保服务运行、不接管配置；端口被其它进程占用时拒绝安装。
 - **fail2ban**：与其它组件同级，但默认只写托管 `/etc/fail2ban/jail.d/99-webstack.local`、不启用服务；开启前读取 `sshd_config` 并展示 SSH 登录方式，检测到密码登录仍可能可用时要求输入 `yes` 确认已有可用密钥会话，否则保持关闭。默认 jail 为 `sshd` / `nginx-http-auth` / `nginx-limit-req`，缺 sshd / Nginx 时自动跳过。
 - **域名**：`站点域名（例 example.com；输入 s 跳过站点与 HTTPS，q 取消向导）`。空域名重问最多 3 次，然后 `menu_abort` 以退出码 2 终止；输入 `s` 只跳过站点/HTTPS，不留下「只为证书补的组件」。
 - **站点根目录默认值不写死**：`configure_site` 的根目录提示默认是 `${WEB_ROOT_BASE}/${domain}`；直接回车时**不把它写入 `OPT[web_root]`**，之后改域名根目录会跟着变。只有用户显式填写了不同路径才持久化。
 - **DNS-01**：插件名必填，空值重问 3 次后终止，并提示 `DNS-01 需事先 export 对应 API 凭据`。
-- **无效键**：`无法识别 'x'：可选 1-14 / f / u / c / d / q`；子对话框连续 3 次无效输入 → `[FAIL] 输入无效：只能选 ...` + `向导已终止：未安装组件、未修改配置、未创建运行时目录，系统保持原样。`（退出码 2）。
+- **无效键**：`无法识别 'x'：可选 1-15 / f / u / c / d / q`；子对话框连续 3 次无效输入 → `[FAIL] 输入无效：只能选 ...` + `向导已终止：未安装组件、未修改配置、未创建运行时目录，系统保持原样。`（退出码 2）。
 
 ---
 
@@ -289,7 +292,7 @@ grep 临时密码、手工 `ALTER USER`。所以密码策略是**阶段 2 的子
   与其装完再报错，不如在动系统之前就按默认策略问清楚；确认实例确实关了策略时可加
   `--allow-weak-db-password` 放行。
 
-清单字段：网络环境（档位/供应商/是否改系统源）、**安装路径**（Nginx 前缀与主配置）、**目录/身份**（站点根、日志、备份、运行用户组）、安装组件（含自动补齐标注）、Nginx/PHP 版本与扩展、数据库（未选的那种画成灰色）、**运行时**（Node.js / JDK / Maven 的版本、处置动作与安装根 / 环境脚本位置）、**Redis**（版本 / 新装或沿用 / 端口绑定）、**Memcached**（版本 / 新装或沿用 / 监听地址）、预设名（用了 `--preset` 时）、站点类型 / 根目录 / **伪静态档位**、HTTPS（验证方式/邮箱/www/HSTS/泛域名）、高级开关（`--force` / `--dry-run`）。
+清单字段：网络环境（档位/供应商/是否改系统源）、**安装路径**（Nginx 前缀与主配置）、**目录/身份**（站点根、日志、备份、运行用户组）、安装组件（含自动补齐标注）、Nginx/PHP 版本与扩展、数据库（未选的那种画成灰色）、**运行时**（Node.js / JDK / Maven 的版本、处置动作与安装根 / 环境脚本位置）、**Redis**（版本 / 新装或沿用 / 端口绑定）、**Memcached**（版本 / 新装或沿用 / 监听地址）、**PostgreSQL**（版本 / 新装或沿用 / 监听地址）、预设名（用了 `--preset` 时）、站点类型 / 根目录 / **伪静态档位**、HTTPS（验证方式/邮箱/www/HSTS/泛域名）、高级开关（`--force` / `--dry-run`）。
 
 **用户确认方式**：
 
@@ -562,7 +565,7 @@ sudo bash tools/reset-db-password.sh                   # 等价入口
 
 | 区块 | 内容 |
 |---|---|
-| 组件 | 本次已就绪 / 沿用本机已有的 Nginx、PHP、数据库，版本取自真实二进制或状态记录；程序、主配置、站点配置 / 片段、PHP-FPM 服务与 pool 目录、数据库调优配置与数据目录、监听地址。是否「本次已就绪」按脚本状态标记判断，二进制存在但没有标记的按「沿用本机已有」展示 |
+| 组件 | 本次已就绪 / 沿用本机已有的 Nginx、PHP、数据库、PostgreSQL，版本取自真实二进制或状态记录；程序、主配置、站点配置 / 片段、PHP-FPM 服务与 pool 目录、数据库调优配置与数据目录、监听地址。是否「本次已就绪」按脚本状态标记判断，二进制存在但没有标记的按「沿用本机已有」展示 |
 | 站点 | 访问地址（HTTP / HTTPS）与根目录、Nginx 配置文件、证书与私钥路径、自动续期任务；未建站点时给创建命令 |
 | root 账号 | 账号、密码、凭据文件（600）、连接方式；密码**只 printf 到终端，不经过任何 `log_*`**，因此不会进日志文件 |
 | 目录 | 站点根、脚本日志、配置备份、状态目录、SSL 目录，以及本次日志与备份清单 |
@@ -761,8 +764,8 @@ self-update -y / --apply
 
 | 阶段 | 内容 | 确认 / 取消方式 |
 |---|---|---|
-| U1 清点 | 只读扫描：Nginx 版本与二进制、PHP 各版本 FPM、数据库 unit、站点列表、证书列表、日志/备份目录 | 无需确认，`q` 取消 |
-| U2 选范围 | `1` Nginx / `2` PHP / `3` 数据库 / `4` 全部站点 / `5` 仅证书 / `6` 运行时（Node.js / JDK / Maven）/ `7` Redis / `8` Composer / `9` fail2ban / `10` Memcached / `p` 附加选项（删站点目录、删数据库数据、保留软件包、删日志备份、删 acme.sh） | 再次输入同一序号=取消该项；`d` 生成清单；`q` 取消（零变更） |
+| U1 清点 | 只读扫描：Nginx 版本与二进制、PHP 各版本 FPM、数据库 unit、PostgreSQL 集群 / 服务、站点列表、证书列表、日志/备份目录 | 无需确认，`q` 取消 |
+| U2 选范围 | `1` Nginx / `2` PHP / `3` 数据库 / `4` 全部站点 / `5` 仅证书 / `6` 运行时（Node.js / JDK / Maven）/ `7` Redis / `8` Composer / `9` fail2ban / `10` Memcached / `11` PostgreSQL / `p` 附加选项（删站点目录、删数据库数据、保留软件包、删日志备份、删 acme.sh） | 再次输入同一序号=取消该项；`d` 生成清单；`q` 取消（零变更） |
 | U3 复核 | 分三区展示：**将停止并禁用的服务** / **将删除的文件与目录**（`[配置]` `[目录]` `[数据]` 标注）/ **将卸载的软件包**，外加**将保留**区块 | 输入 `yes` 执行；其他任意键取消 |
 
 **判定规则（决定一项东西删还是留）**
@@ -778,6 +781,7 @@ self-update -y / --apply
 | 运行时归属 | `state/runtime-<id>-*` 且 `${RUNTIME_PREFIX}/<id>/current/.webstack-version` 存在 | 非托管（用户自己解压的 `/usr/local/node` 等）：保留目录 / 环境脚本 / 软链；同名无托管标记的 profile.d 文件也不删 |
 | Redis 归属 | `state/redis-pkg` / `state/redis-<ver>` 存在 | 非托管：不停服务、不卸包；配置 `/etc/redis/redis.conf` 与 `/var/lib/redis` 默认保留 |
 | Memcached 归属 | `state/memcached-*` 存在或托管 drop-in 路径吻合 | 非托管：不停服务、不卸包；`/etc/memcached.conf`、`/etc/sysconfig/memcached` 与用户其它 drop-in 保留 |
+| PostgreSQL 归属 | `state/postgresql-*` 存在（尤其 `postgresql-pkg`）且服务端仍在 | 非托管：不停服务、不卸包；发行版 `postgresql.conf` / `pg_hba.conf` / `postgresql.auto.conf` 保留；数据目录默认保留，`--purge-data` 也只删本脚本安装且含 `PG_VERSION` 的目录 |
 | 数据库 datadir | `my.cnf` 里的 `datadir`，否则 `/var/lib/mysql`、`/var/lib/mariadb`；且必须是本脚本装过的实例 | 默认保留；`--purge-data` 也只删本脚本装过的数据目录 |
 | 软件包 | 安装时记录在 `state/php-<ver>-pkgs`、`state/db-<type>-<ver>-pkg`；兼容旧状态里的逗号分隔清单 | 无记录时不动软件包（只删脚本托管配置），避免误删用户自己装的 PHP / 数据库 |
 | PHP apt 源 / 公钥 | `webstack-php.list` 带托管标记；公钥有 `state/php-sury-keyring` 记录 | 源文件按标记删；公钥无导入记录时保留（可能是你自建的 sury 源） |
@@ -1113,5 +1117,21 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 接线：`webstack.sh` 模块加载 / 注册 / 安装计划 / `status` / `--list-versions` / 帮助；`health` 增加 `service-memcached` 检查；`upgrade --with memcached` 只升级脚本装过的包并重启；`uninstall` 新增 `memcached` 范围（含 `all` 与向导第 10 项）；`config show|check` 分组与校验；`preflight` 阶段 0 现状；Tab 补全；安装汇总。
 - 回归：新增 `tests/test-memcached-offline.sh`（102 项：配置默认值与校验、drop-in 渲染、dry-run 零写入、新装与幂等、沿用既有实例、端口冲突、启动失败回滚、卸载归属、CLI / 健康 / 升级 / 补全接线）。`test-config-cmd-offline.sh` 的 JSON 项数更新为 75。全量自检 **71 个文件 / 38 个脚本 / 2444 项断言全部通过**。
 - 已实测（开发机 WSL2 Debian 13）：`apt` 安装 Memcached 1.6.38，systemd `active` / `enabled`，仅监听 `127.0.0.1:11211` TCP（UDP 11211 未监听），进程以 `memcache:memcache` 运行；协议探测返回 `VERSION 1.6.38`，`health` 的 `service-memcached` 为 ok，`status` 标注脚本托管；重复安装幂等；卸载预演与实际卸载均只处理托管 drop-in / 包 / 状态，保留 `/etc/memcached.conf` 与用户 drop-in。
-- 未验证：Rocky / EPEL 上的包与账号差异（离线测试用两种账号桩覆盖同一渲染路径）。PostgreSQL 仍留在迭代 7 的后续部分。
+- 未验证：Rocky / EPEL 上的包与账号差异（离线测试用两种账号桩覆盖同一渲染路径）。PostgreSQL 作为迭代 7 后续部分已实现，见下一条。
 
+
+### 2026-11-17 增补：PostgreSQL（迭代 7 第二部分）
+
+- 组件：`postgresql` 注册为 db，与 LNMP / 运行时同级；`--with postgresql` 或向导第 15 项选择。`status` / 阶段 0 报告显示版本、运行状态、监听地址与是否脚本托管。
+- 安装：Debian / Ubuntu 装 `postgresql`，RHEL / Rocky / AlmaLinux 装 `postgresql-server`。Debian 包通常自动建集群，缺失时回退 `pg_createcluster <最新版本> main --start`；RHEL 系首次执行 `postgresql-setup --initdb`。启动后通过 `ALTER SYSTEM SET listen_addresses` / `port` 写 `postgresql.auto.conf`，再重启并 `SHOW` 回读校验；**不改写**发行版 `postgresql.conf` / `pg_hba.conf`。
+- 配置：`POSTGRESQL_PKG_DEBIAN` / `POSTGRESQL_PKG_RHEL` / `POSTGRESQL_UNIT` / `POSTGRESQL_BIND_ADDRESS` / `POSTGRESQL_PORT`。绑定地址只接受 `127.*` / `::1`，端口 1-65535，unit 与包名在写入前校验。
+- 归属与幂等：记录 `postgresql-pkg` / `postgresql-version` / `postgresql-unit` / `postgresql-port` / `postgresql-datadir` / `postgresql-settings` / `postgresql-php-pkgs`。重跑只更新回环监听配置；检测到本机已有实例但没有托管记录时只确保服务运行，不改配置、不接管。端口被其它进程占用时拒绝，占用者就是 PostgreSQL 自身时允许重启接管。
+- PHP：检测 `/etc/php/*/fpm` 中已安装的版本；Debian 装 `php<ver>-pgsql`，RHEL 装 `php-pgsql`，包名记入状态供卸载。找不到包或安装失败只告警，不中止 PostgreSQL 安装。
+- 服务管理：Debian 的 `postgresql.service` 是 meta unit，重启按 `pg_ctlcluster` 逐集群执行，且**只重启 online 集群**，不把用户刻意停掉的集群顺手拉起；RHEL 走 `systemctl` / `service`。
+- 备份 / 恢复：`backup` 调用 `pg_dumpall --clean --if-exists --exclude-database=postgres | gzip`（排除 postgres 库，避免 `--clean` 删除当前连接库），写 `<备份目录>/pg/pg-all-<时间戳>.sql.gz`（600），元数据增加 `BACKUP_PG_FILE` 并进入 `SHA256SUMS`。托管实例备份失败按失败处理；非托管实例失败只告警、继续备份其它内容。`restore --only db` 会同时导入 MariaDB/MySQL 与 PostgreSQL；恢复前仍先做安全备份。恢复配置后若 PostgreSQL 在运行，按提示重启使配置生效。
+- 升级：`upgrade --with postgresql` 只升级本脚本装过的包并重启；执行前若配置要求数据库备份，会先跑 `pg_dumpall`。跨大版本不做原地 `pg_upgrade`，只能 dump/restore 到新实例。
+- 健康：`health` 增加 `service-postgresql`：优先 `pg_isready`，非 systemd 环境按告警处理；集群显示 online 但连接失败、unit 缺失分别告警 / 严重。
+- 卸载：只对本脚本安装的实例停服务、卸包与 `pdo_pgsql` 扩展、清状态。Debian 按集群登记 `postgresql@<ver>-<cluster>`；数据目录默认保留，`--purge-data` 也只删有安装记录且含 `PG_VERSION` 的目录；`postgresql.conf` / `pg_hba.conf` / `postgresql.auto.conf` 一律保留。`all` 范围与向导第 11 项已包含 `postgresql`。
+- 接线：`webstack.sh` 模块加载 / 注册 / 安装计划 / `status` / `--list-versions` / 帮助；`config show|check` 分组（JSON 项数 80）；`preflight` 现状；`health`；`upgrade`；`backup` / `restore`；`uninstall`；Tab 补全；安装汇总。
+- 回归：新增 `tests/test-postgresql-offline.sh`（100 项：配置校验、实际端口与 Debian meta unit 回退、dry-run 零写入、假安装与幂等、沿用既有实例、端口冲突、启动失败保留包归属、`pdo_pgsql`、`pg_dumpall` 备份、卸载默认保留数据与 `--purge-data`、非托管保护、CLI / 向导 / 健康 / 升级 / 备份 / 补全接线）。全量自检 **73 个文件 / 39 个脚本 / 2545 项断言全部通过**。
+- 未验证：开发机未安装 PostgreSQL，真实安装 / 集群初始化 / `ALTER SYSTEM` / `pdo_pgsql` / `pg_dumpall` 备份恢复均未在真实实例上演练；Rocky / RHEL 的 `postgresql-server` 与 `postgresql-setup` 路径也未实测。离线测试用服务、SQL、包管理与二进制桩覆盖同一代码路径。

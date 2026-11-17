@@ -33,7 +33,9 @@ _backup_config_targets() {
     local -a t=()
     local f p
     for p in "$NGINX_CONF" "$NGINX_VHOST_DIR" "$NGINX_SNIPPET_DIR" \
-             /etc/mysql /etc/my.cnf /etc/php "${REDIS_SOURCE_CONF:-}"; do
+             /etc/mysql /etc/my.cnf /etc/php /etc/postgresql \
+             /var/lib/pgsql/data/pg_hba.conf /var/lib/pgsql/data/postgresql.conf \
+             "${REDIS_SOURCE_CONF:-}"; do
         [[ -n $p ]] && t+=("$p")
     done
     for f in /etc/systemd/system/nginx.service /etc/systemd/system/webstack-*.service \
@@ -77,7 +79,7 @@ _backup_sites_archive() {
 }
 
 _backup_write_meta() {
-    local kind=$1 db_file=${2:-} sites_file=${3:-} count
+    local kind=$1 db_file=${2:-} pg_file=${3:-} sites_file=${4:-} count
     count=$(awk -F'\t' '!/^#/ && NF >= 3 { n++ } END { print n + 0 }' \
         "$WS_BACKUP_DIR/MANIFEST.txt" 2>/dev/null || printf '0')
     cat >"$WS_BACKUP_DIR/.backup-meta" <<EOF
@@ -87,6 +89,7 @@ BACKUP_KIND="$kind"
 BACKUP_HOST="$(hostname 2>/dev/null || printf 'unknown')"
 BACKUP_CONFIG_COUNT="$count"
 BACKUP_DB_FILE="$db_file"
+BACKUP_PG_FILE="$pg_file"
 BACKUP_SITES_FILE="$sites_file"
 BACKUP_INCLUDE_SITES="${BACKUP_INCLUDE_SITES:-no}"
 EOF
@@ -108,13 +111,15 @@ _backup_write_checksums() {
 # 备份里可能含 my.cnf、debian.cnf 等凭据：目录 700，清单 / 元数据 / 哈希 / 数据库 / 站点 600。
 # 配置副本本身不递归改权限，保证 restore 回写时保留原文件模式。
 _backup_harden_perms() {
-    local db_file=${1:-} sites_file=${2:-}
+    local db_file=${1:-} pg_file=${2:-} sites_file=${3:-}
     [[ -d ${WS_BACKUP_DIR:-} ]] || return 0
     chmod 700 -- "$WS_BACKUP_DIR" 2>/dev/null || true
     chmod 600 -- "$WS_BACKUP_DIR/MANIFEST.txt" "$WS_BACKUP_DIR/.backup-meta" \
         "$WS_BACKUP_DIR/SHA256SUMS" 2>/dev/null || true
     [[ -n $db_file && -f $WS_BACKUP_DIR/$db_file ]] && \
         chmod 600 -- "$WS_BACKUP_DIR/$db_file" 2>/dev/null || true
+    [[ -n $pg_file && -f $WS_BACKUP_DIR/$pg_file ]] && \
+        chmod 600 -- "$WS_BACKUP_DIR/$pg_file" 2>/dev/null || true
     [[ -n $sites_file && -f $WS_BACKUP_DIR/$sites_file ]] && \
         chmod 600 -- "$WS_BACKUP_DIR/$sites_file" 2>/dev/null || true
 }
@@ -122,11 +127,11 @@ _backup_harden_perms() {
 # 生成一次备份；BACKUP_KIND / BACKUP_INCLUDE_SITES / BACKUP_SKIP_DB /
 # BACKUP_SKIP_CONFIG 由调用方按需覆盖。
 backup_create() {
-    local kind=${BACKUP_KIND:-manual} db_file='' sites_file='' p
+    local kind=${BACKUP_KIND:-manual} db_file='' pg_file='' sites_file='' p
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
         local sites_desc=''
         is_true "${BACKUP_INCLUDE_SITES:-no}" && sites_desc=' / 站点'
-        log_info "[dry-run] 将备份配置 / 数据库${sites_desc}到 ${BACKUP_ROOT:-备份目录}/run-<时间戳>"
+        log_info "[dry-run] 将备份配置 / 数据库 / PostgreSQL${sites_desc}到 ${BACKUP_ROOT:-备份目录}/run-<时间戳>"
         return 0
     fi
     _backup_init_manifest || { log_error "无法初始化备份目录：$WS_BACKUP_DIR"; return 1; }
@@ -145,6 +150,17 @@ backup_create() {
         fi
         db_file=${DB_BACKUP_LAST_FILE:-}
         [[ -n $db_file ]] && db_file=${db_file#"$WS_BACKUP_DIR"/}
+        if declare -F postgresql_backup_dump >/dev/null 2>&1; then
+            if ! postgresql_backup_dump "$WS_BACKUP_DIR/pg" 'PostgreSQL 备份'; then
+                if declare -F postgresql_managed >/dev/null 2>&1 && postgresql_managed; then
+                    log_error 'PostgreSQL 备份失败；本次备份不完整（配置备份已保留）'
+                    return 1
+                fi
+                log_warn 'PostgreSQL 备份失败（非本脚本托管，继续备份其余内容）'
+            fi
+            pg_file=${PG_BACKUP_LAST_FILE:-}
+            [[ -n $pg_file ]] && pg_file=${pg_file#"$WS_BACKUP_DIR"/}
+        fi
     fi
 
     if is_true "${BACKUP_INCLUDE_SITES:-no}"; then
@@ -155,12 +171,12 @@ backup_create() {
         sites_file=${sites_file#"$WS_BACKUP_DIR"/}
     fi
 
-    _backup_write_meta "$kind" "$db_file" "$sites_file" || return 1
+    _backup_write_meta "$kind" "$db_file" "$pg_file" "$sites_file" || return 1
     _backup_write_checksums || {
         log_error '生成备份校验文件失败'
         return 1
     }
-    _backup_harden_perms "$db_file" "$sites_file"
+    _backup_harden_perms "$db_file" "$pg_file" "$sites_file"
     return 0
 }
 
@@ -340,7 +356,7 @@ _restore_latest_dir() {
 }
 
 _restore_validate() {
-    local dir=$1 root fmt db_file sites_file
+    local dir=$1 root fmt db_file pg_file sites_file
     root=$(readlink -f -- "$BACKUP_ROOT" 2>/dev/null || printf '%s' "$BACKUP_ROOT")
     case $dir in "$root"/run-*) ;;
         *) log_error "恢复源必须位于 ${BACKUP_ROOT}/run-*：$dir"; return 1 ;;
@@ -361,6 +377,12 @@ _restore_validate() {
         gzip -t "$dir/$db_file" 2>/dev/null \
             || { log_error "数据库备份 gzip 校验失败：$dir/$db_file"; return 1; }
     fi
+    pg_file=$(_backup_meta_get "$dir/.backup-meta" BACKUP_PG_FILE || printf '')
+    if [[ -n $pg_file ]]; then
+        [[ -f $dir/$pg_file ]] || { log_error "PostgreSQL 备份文件缺失：$dir/$pg_file"; return 1; }
+        gzip -t "$dir/$pg_file" 2>/dev/null \
+            || { log_error "PostgreSQL 备份 gzip 校验失败：$dir/$pg_file"; return 1; }
+    fi
     sites_file=$(_backup_meta_get "$dir/.backup-meta" BACKUP_SITES_FILE || printf '')
     if [[ -n $sites_file ]]; then
         [[ -f $dir/$sites_file ]] || { log_error "站点备份文件缺失：$dir/$sites_file"; return 1; }
@@ -371,8 +393,9 @@ _restore_validate() {
 }
 
 _restore_print_plan() {
-    local dir=$1 only=$2 meta="$1/.backup-meta" db_file sites_file
+    local dir=$1 only=$2 meta="$1/.backup-meta" db_file pg_file sites_file
     db_file=$(_backup_meta_get "$meta" BACKUP_DB_FILE || printf '')
+    pg_file=$(_backup_meta_get "$meta" BACKUP_PG_FILE || printf '')
     sites_file=$(_backup_meta_get "$meta" BACKUP_SITES_FILE || printf '')
     printf '\n===== 恢复计划 =====\n'
     printf '  源备份    ：%s\n' "$dir"
@@ -380,9 +403,10 @@ _restore_print_plan() {
     printf '  备份类型  ：%s\n' "$(_backup_meta_get "$meta" BACKUP_KIND || printf '未知')"
     printf '  恢复范围  ：%s\n' "$only"
     [[ -n $db_file ]] && printf '  数据库    ：%s\n' "$db_file"
+    [[ -n $pg_file ]] && printf '  PostgreSQL：%s\n' "$pg_file"
     [[ -n $sites_file ]] && printf '  站点归档  ：%s\n' "$sites_file"
     printf '  配置条目  ：%s\n' "$(_backup_meta_get "$meta" BACKUP_CONFIG_COUNT || printf '0')"
-    printf '  恢复前会先做一份安全备份（当前配置 / 数据库 / 站点）。\n'
+    printf '  恢复前会先做一份安全备份（当前配置 / 数据库 / PostgreSQL / 站点）。\n'
 }
 
 _restore_confirm() {
@@ -463,9 +487,18 @@ _restore_sites_apply() {
     tar -xzf "$file" -C "$WEB_ROOT_BASE" >>"${WS_LOG:-/dev/null}" 2>&1
 }
 
+_restore_pg_apply() {
+    local file=$1
+    if ! declare -F postgresql_restore_file >/dev/null 2>&1; then
+        log_error 'PostgreSQL 模块未加载，无法恢复 PostgreSQL 备份'
+        return 1
+    fi
+    postgresql_restore_file "$file"
+}
+
 do_restore() {
     local dir='' only=${RESTORE_ONLY:-all} only_db=0 only_config=0 only_sites=0
-    local meta db_file sites_file safety
+    local meta db_file pg_file sites_file safety
     only=${only,,}
 
     if flag restore_list; then
@@ -499,17 +532,18 @@ do_restore() {
     dir=$(_restore_validate "$dir") || return 1
     meta="$dir/.backup-meta"
     db_file=$(_backup_meta_get "$meta" BACKUP_DB_FILE || printf '')
+    pg_file=$(_backup_meta_get "$meta" BACKUP_PG_FILE || printf '')
     sites_file=$(_backup_meta_get "$meta" BACKUP_SITES_FILE || printf '')
 
-    if ((only_db)) && [[ -z $db_file ]]; then
-        log_error '源备份里没有数据库文件，不能恢复数据库'
+    if ((only_db)) && [[ -z $db_file && -z $pg_file ]]; then
+        log_error '源备份里没有数据库 / PostgreSQL 文件，不能恢复数据库'
         return 1
     fi
     if ((only_sites)) && [[ -z $sites_file ]]; then
         log_error '源备份里没有站点归档（备份时 BACKUP_INCLUDE_SITES 未开启）'
         return 1
     fi
-    if ((only_db)); then
+    if ((only_db)) && [[ -n $db_file ]]; then
         db_server_present || { log_error '未检测到数据库服务端：无法恢复数据库'; return 1; }
         db_wait_ready 1 || { log_error '数据库未就绪：请先启动数据库再恢复'; return 1; }
         local _db_pass
@@ -521,6 +555,13 @@ do_restore() {
             log_error '既没有可用凭据、socket 免密也登录不了：无法导入数据库'
             return 1
         fi
+    fi
+    if ((only_db)) && [[ -n $pg_file ]]; then
+        if ! declare -F postgresql_present >/dev/null 2>&1 || ! postgresql_present; then
+            log_error '未检测到 PostgreSQL 服务端：无法恢复 PostgreSQL 备份'
+            return 1
+        fi
+        postgresql_ready || { log_error 'PostgreSQL 未就绪：请先启动服务再恢复'; return 1; }
     fi
 
     _restore_print_plan "$dir" "$only"
@@ -563,10 +604,13 @@ do_restore() {
         fi
         [[ -d /etc/mysql || -f /etc/my.cnf ]] && \
             log_warn '数据库配置已恢复，但未自动重启数据库；请确认后手工 systemctl restart'
+        [[ -d /etc/postgresql || -f /var/lib/pgsql/data/postgresql.conf ]] && \
+            log_warn 'PostgreSQL 配置已恢复，但未自动重启 PostgreSQL；请确认后手工重启'
     fi
 
     if ((only_db)); then
-        _restore_db_apply "$dir/$db_file" || die '数据库恢复失败'
+        [[ -n $db_file ]] && { _restore_db_apply "$dir/$db_file" || die '数据库恢复失败'; }
+        [[ -n $pg_file ]] && { _restore_pg_apply "$dir/$pg_file" || die 'PostgreSQL 恢复失败'; }
     fi
     if ((only_sites)); then
         _restore_sites_apply "$dir/$sites_file" || die '站点恢复失败'

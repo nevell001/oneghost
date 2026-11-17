@@ -546,7 +546,7 @@ un_plan_build() {
     UN_ITEMS=(); UN_KEEP=(); UN_ACME=(); UN_STATES=(); UN_CERT_FDS=(); UN_SEEN='|'
 
     if list_contains "${UN_SCOPES[*]-}" all; then
-        UN_SCOPES=(nginx php db site https runtime composer redis memcached fail2ban webstack)
+        UN_SCOPES=(nginx php db site https runtime composer redis memcached postgresql fail2ban webstack)
     fi
     # 只给了 --domain 没给 --with：按「卸这个站点」处理
     if ((${#UN_SCOPES[@]} == 0)) && [[ -n $(opt domain) ]]; then
@@ -566,6 +566,7 @@ un_plan_build() {
     fi
     list_contains "${UN_SCOPES[*]-}" composer && un_plan_composer
     list_contains "${UN_SCOPES[*]-}" memcached && un_plan_memcached
+    list_contains "${UN_SCOPES[*]-}" postgresql && un_plan_postgresql
     list_contains "${UN_SCOPES[*]-}" fail2ban && un_plan_fail2ban
 
     domains=$(opt domain)
@@ -790,6 +791,81 @@ un_plan_memcached() {
     while IFS= read -r k; do
         [[ -n $k ]] && UN_STATES+=("$k")
     done < <(memcached_state_keys 2>/dev/null)
+    return 0
+}
+
+# PostgreSQL 范围：只停本脚本安装的服务、卸本脚本安装的包与 pdo 扩展；
+# 数据目录默认保留，--purge-data 且确认是本脚本安装时才删。
+un_plan_postgresql() {
+    local scope=postgresql unit pkg data k owned=0 managed=0 have_state=0
+    local ver cluster line
+    if ! declare -F postgresql_present >/dev/null 2>&1; then
+        un_keep 'PostgreSQL 模块未加载，本次跳过 PostgreSQL（不会误删）'
+        return 0
+    fi
+    while IFS= read -r k; do
+        [[ -n $k ]] && have_state=1
+    done < <(postgresql_state_keys 2>/dev/null)
+    [[ -n $(state_get postgresql-pkg 2>/dev/null) ]] && owned=1
+    postgresql_managed 2>/dev/null && managed=1
+
+    if (( have_state == 0 )) && (( managed == 0 )); then
+        if postgresql_present 2>/dev/null; then
+            un_keep "PostgreSQL：检测到本机既有安装（$(postgresql_installed_version 2>/dev/null || printf '版本未知')），但不是本脚本托管 → 不停服务、不卸包、不改配置"
+        else
+            un_keep 'PostgreSQL：未检测到安装，跳过'
+        fi
+        return 0
+    fi
+
+    if (( owned || managed )); then
+        # Debian 的 postgresql.service 只是 meta unit，必须逐集群停真正干活的
+        # postgresql@<ver>-<cluster>；RHEL 只有一个 postgresql 服务。
+        local cluster_units=''
+        while IFS= read -r line; do
+            [[ -n $line ]] || continue
+            ver=${line%%|*}; line=${line#*|}
+            cluster=${line%%|*}
+            [[ -n $ver && -n $cluster ]] || continue
+            un_add unit "$scope" "postgresql@${ver}-${cluster}" "停止并禁用 PostgreSQL 集群 ${ver}/${cluster}"
+            cluster_units=1
+        done < <(postgresql_clusters 2>/dev/null || true)
+        if [[ -z $cluster_units ]]; then
+            unit=$(postgresql_unit)
+            [[ -n $unit ]] && un_add unit "$scope" "$unit" '停止并禁用 PostgreSQL 服务（本脚本托管）'
+        fi
+    fi
+
+    if (( owned )); then
+        if [[ $UN_KEEP_PKGS -eq 0 ]]; then
+            pkg=$(state_get postgresql-pkg 2>/dev/null || printf '%s' "${POSTGRESQL_PKG_DEBIAN:-postgresql}")
+            [[ -n $pkg ]] && un_add pkg "$scope" "$pkg" 'PostgreSQL 软件包（本脚本安装）'
+            # PHP pdo_pgsql 扩展：只卸本脚本记录并装上的包
+            for k in $(state_get postgresql-php-pkgs 2>/dev/null || true); do
+                [[ -n $k ]] && un_add pkg "$scope" "$k" 'PHP pdo_pgsql 扩展（本脚本安装）'
+            done
+        else
+            un_keep 'PostgreSQL 软件包与 PHP pdo_pgsql（--keep-packages：只停服务，不动包）'
+        fi
+    else
+        un_keep 'PostgreSQL 软件包：不是本脚本安装，保留'
+    fi
+
+    data=$(state_get postgresql-datadir 2>/dev/null || printf '')
+    [[ -n $data ]] || data=$(postgresql_data_dir 2>/dev/null || printf '')
+    if [[ -n $data && -d $data ]]; then
+        if (( UN_PURGE_DATA )) && (( owned )) && [[ -f $data/PG_VERSION ]]; then
+            un_add wipedir "$scope" "$data" 'PostgreSQL 数据目录（--purge-data，不可恢复）'
+        elif (( UN_PURGE_DATA )); then
+            un_keep "$data（PostgreSQL 数据目录）：不是本脚本安装或缺少 PG_VERSION，拒绝删除"
+        else
+            un_keep "$data（PostgreSQL 数据）：默认保留（需要删除时加 --purge-data）"
+        fi
+    fi
+    un_keep '发行版 postgresql.conf / pg_hba.conf 与 postgresql.auto.conf：保留（脚本只通过 ALTER SYSTEM 追加监听设置）'
+    while IFS= read -r k; do
+        [[ -n $k ]] && UN_STATES+=("$k")
+    done < <(postgresql_state_keys 2>/dev/null)
     return 0
 }
 
@@ -1246,6 +1322,9 @@ un_inventory() {
     if declare -F memcached_status_line >/dev/null 2>&1; then
         un_detect_line 'Memcached' "$(memcached_status_line 2>/dev/null || printf '未安装')"
     fi
+    if declare -F postgresql_status_line >/dev/null 2>&1; then
+        un_detect_line 'PostgreSQL' "$(postgresql_status_line 2>/dev/null || printf '未安装')"
+    fi
     if declare -F fail2ban_status_line >/dev/null 2>&1; then
         un_detect_line 'fail2ban' "$(fail2ban_status_line 2>/dev/null || printf '未安装')"
     fi
@@ -1291,10 +1370,11 @@ un_wizard_scopes() {
         menu_item 8 'Composer（PHP 依赖管理器）' "$(un_scope_state composer)"
         menu_item 9 'fail2ban（SSH / Nginx 防护）' "$(un_scope_state fail2ban)"
         menu_item 10 'Memcached（本地缓存）' "$(un_scope_state memcached)"
+        menu_item 11 'PostgreSQL（本地数据库；数据默认保留）' "$(un_scope_state postgresql)"
         menu_item p "附加选项：$(un_extra_summary)"
         menu_note 'd) 完成选择，生成卸载清单'
         menu_note 'q) 取消并退出（零变更）'
-        ans=$(menu_pick '输入序号选择 / p 附加选项 / d 完成' d '1 2 3 4 5 6 7 8 9 10 p d q')
+        ans=$(menu_pick '输入序号选择 / p 附加选项 / d 完成' d '1 2 3 4 5 6 7 8 9 10 11 p d q')
         case $ans in
             1) un_toggle_scope nginx ;;
             2) un_toggle_scope php ;;
@@ -1306,10 +1386,11 @@ un_wizard_scopes() {
             8) un_toggle_scope composer ;;
             9) un_toggle_scope fail2ban ;;
             10) un_toggle_scope memcached ;;
+            11) un_toggle_scope postgresql ;;
             p) un_wizard_extras ;;
             d)
                 if ((${#UN_SCOPES[@]} == 0)); then
-                    log_warn '还没有选中任何内容：请先输入 1-10 选择，或输入 q 取消'
+                    log_warn '还没有选中任何内容：请先输入 1-11 选择，或输入 q 取消'
                     continue
                 fi
                 return 0 ;;
@@ -1374,14 +1455,14 @@ un_init_from_cli() {
             case $token in
                 ''|none) ;;
                 nginx|php|mysql|mariadb) UN_SCOPES+=("$token") ;;
-                node|jdk|maven|redis|memcached|composer|fail2ban) UN_SCOPES+=("$token") ;;
+                node|jdk|maven|redis|memcached|postgresql|composer|fail2ban) UN_SCOPES+=("$token") ;;
                 runtime|runtimes) UN_SCOPES+=(runtime) ;;
                 db)     UN_SCOPES+=(db) ;;
                 site|vhost|sites) UN_SCOPES+=(site) ;;
                 https|cert|certs) UN_SCOPES+=(https) ;;
                 all)    UN_SCOPES+=(all) ;;
                 stack|webstack) UN_SCOPES+=(webstack) ;;
-                *) die "未知卸载范围：$token（可用：nginx php mysql mariadb node jdk maven composer redis memcached fail2ban runtime site https all webstack）" ;;
+                *) die "未知卸载范围：$token（可用：nginx php mysql mariadb node jdk maven composer redis memcached postgresql fail2ban runtime site https all webstack）" ;;
             esac
         done
         IFS=$' \t\n'
@@ -1426,8 +1507,9 @@ un_validate() {
             log_warn '指定了 --purge-data，但本机没检测到数据库实例'
     done
     if (( UN_PURGE_DATA )) && ! list_contains "${UN_SCOPES[*]-}" db \
+       && ! list_contains "${UN_SCOPES[*]-}" postgresql \
        && ! list_contains "${UN_SCOPES[*]-}" all; then
-        die '--purge-data 必须配合数据库范围：--with db（或 --with all）'
+        die '--purge-data 必须配合数据库范围：--with db 或 --with postgresql（或 --with all）'
     fi
     if (( UN_PURGE_SITES )) && ! list_contains "${UN_SCOPES[*]-}" site \
        && ! list_contains "${UN_SCOPES[*]-}" all; then

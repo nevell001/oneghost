@@ -856,6 +856,14 @@ preflight_check() {
         fi
     fi
 
+    if declare -F postgresql_present >/dev/null 2>&1; then
+        if postgresql_present 2>/dev/null; then
+            pf_ok 'PostgreSQL 现状' "$(postgresql_status_line 2>/dev/null || printf '已安装')"
+        else
+            pf_ok 'PostgreSQL 现状' '未安装（发行版包 + ALTER SYSTEM 回环监听，不改 pg_hba.conf）'
+        fi
+    fi
+
     if [[ $WS_ENV_APACHE == yes ]]; then
         pf_warn 'Web 服务冲突' '检测到 Apache/httpd' \
             'Apache 会占用 80/443，且配置目录与 Nginx 不同：启用 Nginx 前请先停用或卸载 Apache。'

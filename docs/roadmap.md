@@ -1,6 +1,6 @@
 # webstack 迭代路线图
 
-> 更新：2026-11-17　当前版本基线：1.0.0（全量自检 71 个文件 / 38 个脚本 / 2444 项断言）
+> 更新：2026-11-17　当前版本基线：1.0.0（全量自检 73 个文件 / 39 个脚本 / 2545 项断言）
 >
 > 原则：先补齐运维闭环，再扩应用交付，最后评估生态组件。每个迭代独立发布、独立回滚，并同步 README / startup-flow / 测试。
 
@@ -14,8 +14,8 @@
 | 4 | Composer | 1.2.0 | 已完成（`115d930`） |
 | 5 | Node / Java 应用服务模板 | 1.2.0 | 已完成（`a6e22fb`） |
 | 6 | fail2ban | 1.2.x | 已完成（`18c60ff`） |
-| 7 | Memcached 服务端 | 2.0 评估 | 已完成（`0fe1fc7`） |
-| 8 | PostgreSQL 与可选增强（Adminer / Brotli / HTTP3） | 2.0 评估 | 待决策 |
+| 7 | Memcached 与 PostgreSQL | 2.0 评估 | Memcached 已完成（`0fe1fc7`）；PostgreSQL 实现完成（未提交，离线自检通过） |
+| 8 | 可选增强（Adminer / Brotli / HTTP3） | 2.0 评估 | 待决策 |
 
 ## 迭代 1：备份闭环（已完成）
 
@@ -176,7 +176,9 @@ sudo bash webstack.sh uninstall --with fail2ban --dry-run
 - 已实测（开发机 WSL2 Debian 13）：真实 `apt` 安装 fail2ban 1.1.0、`FAIL2BAN_ENABLE=yes` 启动并开机自启、`fail2ban-client status` 显示 0 个 jail（本机无 sshd / Nginx，托管文件显式 `enabled = false`）、`uninstall --with fail2ban` 停止服务 / 删除托管 jail / 卸载包并清理状态。
 - 未验证：Rocky / EPEL 安装路径，以及真实 sshd / Nginx 日志下的 jail 过滤与封禁动作；离线测试用桩覆盖同一路径。
 
-## 迭代 7：Memcached（已完成）
+## 迭代 7：Memcached 与 PostgreSQL
+
+### 7.1 Memcached（已提交 `0fe1fc7`）
 
 **范围**
 - 补齐已有 PHP `memcached` 扩展对应的 daemon，发行版包安装 + 托管 systemd drop-in。
@@ -201,9 +203,38 @@ sudo bash webstack.sh uninstall --with memcached --dry-run
 - 已实测（开发机 WSL2 Debian 13）：真实 `apt` 安装 Memcached 1.6.38，systemd `active` / `enabled`，仅监听 `127.0.0.1:11211` TCP（无 UDP 11211），进程以 `memcache:memcache` 运行；协议探测、`health` 的 `service-memcached`、幂等重装、`status` 托管标注、卸载预演与实际卸载均正常，且保留 `/etc/memcached.conf` 与用户 drop-in。Debian 的 `memcache` 账号与 RHEL 系的 `memcached` 账号差异已按本机实际账号自动解析。
 - 未验证：Rocky / EPEL 上的 Memcached 包与账号路径；离线测试用两种账号桩覆盖同一渲染路径。
 
-## 迭代 8：PostgreSQL 与可选增强（待决策）
+### 7.2 PostgreSQL（实现完成，未提交）
 
-- **PostgreSQL**：独立组件（5432），覆盖安装、初始化、状态、`pg_dumpall` 备份、卸载、PHP `pdo_pgsql`；跨大版本只支持 dump/restore，不做原地 `pg_upgrade`。
+**范围**
+- 独立组件（5432），覆盖安装、初始化、状态、`pg_dumpall` 备份 / restore、卸载与 PHP `pdo_pgsql`。
+- 跨大版本只支持 dump/restore，不做原地 `pg_upgrade`。
+
+**实现**
+- `lib/postgresql.sh`：Debian/Ubuntu 装 `postgresql`，RHEL/Rocky 装 `postgresql-server`；`POSTGRESQL_PKG_DEBIAN` / `POSTGRESQL_PKG_RHEL` / `POSTGRESQL_UNIT` / `POSTGRESQL_BIND_ADDRESS` / `POSTGRESQL_PORT`。绑定只接受 `127.*` / `::1`，端口、unit、包名写入前校验。
+- 监听配置：Debian 包未建集群时 `pg_createcluster`，RHEL 首次 `postgresql-setup --initdb`；启动后 `ALTER SYSTEM SET listen_addresses` / `port` 写 `postgresql.auto.conf`，重启并回读 `SHOW` 校验。**不改写**发行版 `postgresql.conf` / `pg_hba.conf`。
+- 归属与幂等：状态记录 `postgresql-pkg` / `postgresql-version` / `postgresql-unit` / `postgresql-port` / `postgresql-datadir` / `postgresql-settings` / `postgresql-php-pkgs`。重跑只更新回环监听；本机已有实例只确保服务运行、不接管配置。端口被其它进程占用时拒绝，PostgreSQL 自身占用时允许重启接管。
+- 服务：Debian 按 `pg_ctlcluster` 逐集群重启且只重启 online 集群；RHEL 走 `systemctl` / `service`。
+- PHP：检测已安装 PHP-FPM 版本，Debian 装 `php<ver>-pgsql`，RHEL 装 `php-pgsql`，失败只告警。
+- 备份 / 恢复：`pg_dumpall --clean --if-exists --exclude-database=postgres | gzip`，写 `<备份目录>/pg/pg-all-<时间戳>.sql.gz`（600），元数据增加 `BACKUP_PG_FILE` 并纳入 `SHA256SUMS`；托管实例失败按失败处理，非托管失败只告警。`restore --only db` 同时导入 MariaDB/MySQL 与 PostgreSQL，恢复前仍做安全备份。
+- 升级：`upgrade --with postgresql` 只升级脚本装过的包并重启，执行前按需自动 `pg_dumpall`。
+- 健康：`service-postgresql` 优先 `pg_isready`，集群 online 但连接失败记告警，未就绪记严重。
+- 卸载：只停脚本装的服务、卸脚本装的包与 `pdo_pgsql`、清状态；Debian 按集群登记服务。数据目录默认保留，`--purge-data` 也只删本脚本安装且含 `PG_VERSION` 的目录；发行版配置与 `postgresql.auto.conf` 保留。
+- 接线：CLI / 向导第 15 项 / 卸载第 11 项 / `config show|check`（JSON 80 项）/ preflight / health / upgrade / backup / restore / 补全 / 安装汇总。
+
+**验收**
+```bash
+sudo bash webstack.sh install --with postgresql
+pg_isready -h 127.0.0.1 -p 5432
+sudo bash webstack.sh status
+sudo bash webstack.sh backup
+sudo bash webstack.sh uninstall --with postgresql --dry-run
+```
+
+- 离线：新增 `tests/test-postgresql-offline.sh`（100 项：配置校验、实际端口与 Debian meta unit 回退、dry-run 零写入、假安装与幂等、沿用既有实例、端口冲突、启动失败保留包归属、`pdo_pgsql`、`pg_dumpall` 备份、卸载默认保留数据与 `--purge-data`、非托管保护、CLI / 向导 / 健康 / 升级 / 备份 / 补全接线）。全量 **73 个文件 / 39 个脚本 / 2545 项断言全部通过**。
+- 未验证：开发机未安装 PostgreSQL，真实安装 / 集群初始化 / `ALTER SYSTEM` / `pdo_pgsql` / `pg_dumpall` 备份恢复均未在真实实例上演练；Rocky / RHEL 的 `postgresql-server` 与 `postgresql-setup` 路径也未实测。离线测试用服务、SQL、包管理与二进制桩覆盖同一代码路径。
+
+## 迭代 8：可选增强（待决策）
+
 - **Adminer / Brotli / HTTP3**：保持可选，不默认安装；Adminer 单文件需额外认证保护。
 
 ## 发布门禁

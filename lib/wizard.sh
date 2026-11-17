@@ -787,6 +787,9 @@ draw_component_catalog() {
     menu_item 14 'Memcached（本地缓存）' \
         "$(list_contains "${MENU_COMPS[*]-}" memcached && printf active || printf normal)" \
         "发行版包；托管 drop-in；只监听 ${MEMCACHED_BIND_ADDRESS:-127.0.0.1}:${MEMCACHED_PORT:-11211}"
+    menu_item 15 'PostgreSQL（本地数据库）' \
+        "$(list_contains "${MENU_COMPS[*]-}" postgresql && printf active || printf normal)" \
+        "发行版包；仅回环 ${POSTGRESQL_BIND_ADDRESS:-127.0.0.1}:${POSTGRESQL_PORT:-5432}；不改 pg_hba.conf"
     menu_item f '套用推荐预设' normal "组件恢复为默认组合 ${DEFAULT_COMPONENTS:-（未配置）}；站点 / 证书不变"
     menu_item u '撤销最近一次修改' normal '恢复到上一次修改前的状态（不是删除组件）'
     menu_item c '清空全部选择' normal '组件、站点、证书全部恢复未选（阶段 1 配置保留）'
@@ -1171,6 +1174,35 @@ configure_memcached() {
     return 0
 }
 
+# PostgreSQL：发行版包 + ALTER SYSTEM 回环监听；不改发行版配置、不接管既有安装
+configure_postgresql() {
+    local ans=''
+    menu_sub 'PostgreSQL（本地数据库）'
+    if postgresql_present 2>/dev/null; then
+        if postgresql_managed 2>/dev/null; then
+            menu_note "当前：$(postgresql_installed_version 2>/dev/null || printf '已安装')（脚本托管）"
+        else
+            menu_note "当前：$(postgresql_installed_version 2>/dev/null || printf '已安装')（本机已有，安装时只确保服务运行）"
+        fi
+    fi
+    menu_note "监听 ${POSTGRESQL_BIND_ADDRESS:-127.0.0.1}:${POSTGRESQL_PORT:-5432}；不改 postgresql.conf / pg_hba.conf；跨大版本只用 dump/restore"
+    menu_item 1 '安装 / 更新托管配置' normal '发行版包；ALTER SYSTEM 写 auto.conf；RHEL 系首次初始化'
+    menu_item 2 '不安装（从清单移除）' normal
+    menu_item 3 '返回组件清单' normal
+    ans=$(menu_pick '请选择 1 / 2 / 3' 1 '1 2 3')
+    case $ans in
+        1)
+            menu_add postgresql
+            MENU_LAST_KEY=postgresql
+            log_info "PostgreSQL 已加入清单：监听 ${POSTGRESQL_BIND_ADDRESS:-127.0.0.1}:${POSTGRESQL_PORT:-5432}" ;;
+        2)
+            menu_remove postgresql
+            MENU_LAST_KEY=postgresql
+            log_info 'PostgreSQL 已从清单移除' ;;
+    esac
+    return 0
+}
+
 # Redis：发行版仓库安装，版本自动；不改写 /etc/redis/redis.conf
 configure_redis() {
     menu_sub 'Redis（缓存 / 消息队列）'
@@ -1450,13 +1482,14 @@ component_catalog() {
             12) menu_snapshot 'Composer';        configure_composer ;;
             13) menu_snapshot 'fail2ban';        configure_fail2ban ;;
             14) menu_snapshot 'Memcached';       configure_memcached ;;
+            15) menu_snapshot 'PostgreSQL';      configure_postgresql ;;
             f|preset|默认|推荐)
                 menu_snapshot '套用推荐预设'; menu_apply_preset ;;
             u|undo)
                 menu_undo_last ;;
             c|clear)
                 menu_snapshot '清空全部选择'; menu_clear_all ;;
-            *) log_warn "无法识别 '$ans'：可选 1-14 / f / u / c / d / q" ;;
+            *) log_warn "无法识别 '$ans'：可选 1-15 / f / u / c / d / q" ;;
         esac
     done
     menu_reconcile_dependencies

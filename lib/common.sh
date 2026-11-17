@@ -1539,6 +1539,21 @@ ws_install_report() {
         fi
     fi
 
+    # PostgreSQL（可选组件）：本脚本托管配置与既有安装分开标注
+    if declare -F postgresql_present >/dev/null 2>&1; then
+        if postgresql_present 2>/dev/null; then
+            local _pgver _pgsrc _pgline
+            _pgver=$(postgresql_installed_version 2>/dev/null || printf '已安装')
+            if postgresql_managed 2>/dev/null; then _pgsrc='本次已就绪'; else _pgsrc='沿用本机已有、未改动'; fi
+            printf '    PostgreSQL %s（%s）\n' "$_pgver" "$_pgsrc" >&2
+            while IFS= read -r _pgline; do
+                [[ -n $_pgline ]] && printf '             %s\n' "$_pgline" >&2
+            done < <(postgresql_report_lines 2>/dev/null)
+        elif list_contains "${WS_PLAN_COMPS:-}" postgresql; then
+            printf '    PostgreSQL 未安装（本次选择安装但未找到，请查看日志）\n' >&2
+        fi
+    fi
+
     # fail2ban（可选组件）：如实标注服务是否由本次启用
     if declare -F fail2ban_present >/dev/null 2>&1; then
         if fail2ban_present 2>/dev/null; then

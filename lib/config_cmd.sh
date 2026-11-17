@@ -465,6 +465,7 @@ _cc_group_lines() {
         '系统基线' 'SYSCTL_TUNE SWAP_SIZE AUTO_SECURITY_UPDATES' \
         'Composer' 'COMPOSER_VERSION COMPOSER_SHA256 COMPOSER_DOWNLOAD_BASE' \
         'Memcached' 'MEMCACHED_PKG MEMCACHED_UNIT MEMCACHED_DROPIN MEMCACHED_BIND_ADDRESS MEMCACHED_PORT MEMCACHED_MEMORY_MB MEMCACHED_MAX_CONNECTIONS' \
+        'PostgreSQL' 'POSTGRESQL_PKG_DEBIAN POSTGRESQL_PKG_RHEL POSTGRESQL_UNIT POSTGRESQL_BIND_ADDRESS POSTGRESQL_PORT' \
         'fail2ban' 'FAIL2BAN_ENABLE FAIL2BAN_IGNOREIP FAIL2BAN_BANTIME FAIL2BAN_FINDITIME FAIL2BAN_MAXRETRY FAIL2BAN_JAILS FAIL2BAN_JAIL_FILE'
 }
 
@@ -934,6 +935,41 @@ _cc_check_file() {
             _cc_check_item FAIL "MEMCACHED_UNIT=$mcu" '含非法字符'
         fi
     fi
+
+    # 4f) PostgreSQL：只允许回环监听，包名 / unit / 端口合法
+    if [[ -n ${vals[POSTGRESQL_BIND_ADDRESS]+x} ]]; then
+        local pgb=${vals[POSTGRESQL_BIND_ADDRESS]}
+        case $pgb in
+            127.*|::1) _cc_check_item OK "POSTGRESQL_BIND_ADDRESS=$pgb" '回环地址（对外访问需自行配置 pg_hba.conf）' ;;
+            '')        _cc_check_item FAIL 'POSTGRESQL_BIND_ADDRESS=空' '必须监听回环地址 127.x / ::1' ;;
+            *)         _cc_check_item FAIL "POSTGRESQL_BIND_ADDRESS=$pgb" '只允许回环地址 127.x / ::1' ;;
+        esac
+    fi
+    if [[ -n ${vals[POSTGRESQL_PORT]+x} ]]; then
+        local pgp=${vals[POSTGRESQL_PORT]}
+        if [[ $pgp =~ ^[0-9]+$ ]] && (( 10#$pgp >= 1 && 10#$pgp <= 65535 )); then
+            _cc_check_item OK "POSTGRESQL_PORT=$pgp" '1-65535'
+        else
+            _cc_check_item FAIL "POSTGRESQL_PORT=$pgp" '必须是 1-65535 的整数'
+        fi
+    fi
+    if [[ -n ${vals[POSTGRESQL_UNIT]+x} ]]; then
+        local pgu=${vals[POSTGRESQL_UNIT]}
+        if [[ $pgu =~ ^[A-Za-z0-9_.@-]+$ ]]; then
+            _cc_check_item OK "POSTGRESQL_UNIT=$pgu" 'systemd unit 名称'
+        else
+            _cc_check_item FAIL "POSTGRESQL_UNIT=$pgu" '含非法字符'
+        fi
+    fi
+    local pgpk
+    for pgpk in POSTGRESQL_PKG_DEBIAN POSTGRESQL_PKG_RHEL; do
+        [[ -n ${vals[$pgpk]+x} ]] || continue
+        if [[ ${vals[$pgpk]} =~ ^[A-Za-z0-9][A-Za-z0-9+._-]*$ ]]; then
+            _cc_check_item OK "$pgpk=${vals[$pgpk]}" '软件包名'
+        else
+            _cc_check_item FAIL "$pgpk=${vals[$pgpk]}" '含非法字符'
+        fi
+    done
 
     # 5) 路径类：必须绝对路径、不能含空格
     local pk pv

@@ -253,6 +253,22 @@ _up_collect_plan() {
             fi
         fi
     fi
+
+    # ---- PostgreSQL：只升级本脚本装过的发行版包；跨大版本仍走 db-upgrade / dump ----
+    if _up_wanted postgresql && _up_has_state 'postgresql-pkg'; then
+        if declare -F postgresql_present >/dev/null 2>&1 && postgresql_present 2>/dev/null; then
+            local pgpkg pgtgt
+            cur=$(postgresql_installed_version 2>/dev/null || printf '')
+            pgpkg=$(state_get postgresql-pkg 2>/dev/null || printf '%s' "${POSTGRESQL_PKG_DEBIAN:-postgresql}")
+            pgtgt=$(_up_pkg_candidate "$pgpkg" 2>/dev/null || printf '')
+            if [[ -n $pgtgt ]] && { [[ -z $cur ]] || _up_vgt "$pgtgt" "$cur"; }; then
+                UP_ACTIONS+=("postgresql-pkg|$cur|$pgtgt|$pgpkg")
+                UP_ROWS+=("PostgreSQL  ${cur:-?} → $pgtgt（发行版包升级；跨大版本需 dump/restore）")
+            else
+                UP_ROWS+=("PostgreSQL  ${cur:-?} 已是仓库最新")
+            fi
+        fi
+    fi
     return 0
 }
 
@@ -316,6 +332,13 @@ upgrade_apply() {
             memcached-pkg)
                 _up_pkg_upgrade "${f4:-memcached}" || rc=$?
                 _up_restart_unit "$(memcached_unit 2>/dev/null || printf '')" ;;
+            postgresql-pkg)
+                _up_pkg_upgrade "${f4:-postgresql}" || rc=$?
+                if declare -F postgresql_restart >/dev/null 2>&1; then
+                    postgresql_restart 30 || rc=$?
+                else
+                    _up_restart_unit "$(postgresql_unit 2>/dev/null || printf 'postgresql')"
+                fi ;;
             node|jdk)
                 major=${f2%%+*}; major=${major%%.*}
                 runtime_install "$id" "$major" || rc=$? ;;
@@ -333,7 +356,7 @@ upgrade_apply() {
 }
 
 do_upgrade() {
-    local want=${OPT[components]:-} rc=0 step need_db_backup=0
+    local want=${OPT[components]:-} rc=0 step need_db_backup=0 need_pg_backup=0
     upgrade_plan "$want"
     ((${#UP_ACTIONS[@]} == 0)) && { log_info '无需升级'; return 0; }
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
@@ -348,7 +371,10 @@ do_upgrade() {
             log_info '已取消，未做任何变更'; ws_cancel; }
     fi
     for step in "${UP_ACTIONS[@]}"; do
-        [[ ${step%%|*} == db ]] && need_db_backup=1
+        case ${step%%|*} in
+            db) need_db_backup=1 ;;
+            postgresql-pkg) need_pg_backup=1 ;;
+        esac
     done
     if (( need_db_backup )); then
         if is_true "${DB_BACKUP_BEFORE_UPGRADE:-yes}"; then
@@ -356,6 +382,14 @@ do_upgrade() {
                 || { log_error "升级前数据库备份失败，已中止升级；数据库未被改动。手工备份：mariadb-dump -uroot -p --all-databases | gzip > /root/db.sql.gz"; return 1; }
         else
             log_warn 'DB_BACKUP_BEFORE_UPGRADE=no：跳过升级前数据库备份'
+        fi
+    fi
+    if (( need_pg_backup )); then
+        if is_true "${DB_BACKUP_BEFORE_UPGRADE:-yes}"; then
+            postgresql_backup_dump "${WS_BACKUP_DIR:+$WS_BACKUP_DIR/postgresql-pre-upgrade}" '升级前 PostgreSQL 备份' \
+                || { log_error '升级前 PostgreSQL 备份失败，已中止升级；数据库未被改动。'; return 1; }
+        else
+            log_warn 'DB_BACKUP_BEFORE_UPGRADE=no：跳过升级前 PostgreSQL 备份'
         fi
     fi
     upgrade_apply || rc=$?
