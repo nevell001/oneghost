@@ -9,7 +9,7 @@
 ## 特性
 
 - **自由组合**：`nginx` / `php` / `mariadb` / `mysql` 单独装或任意组合，也可 `--all` 一键装
-- **扩展组件一等公民**：Node.js / JDK / Maven / Redis / Memcached / PostgreSQL 与 LNMP 同一套安装、清单、进度、状态、汇总与卸载；Node.js / JDK / Maven 下载官方预编译包（Node.js 官方 / Adoptium Temurin / Apache Maven），装到 `/usr/local/<id>/<ver>` 并维护 `<id>/current` 软链与 `/etc/profile.d` 环境脚本；Maven 自动补齐 JDK；`--preset node|java|full` 一条命令切换组合
+- **扩展组件一等公民**：Node.js / JDK / Maven / Redis / Memcached / PostgreSQL 与 LNMP 同一套安装、清单、进度、状态、汇总与卸载；Node.js / JDK / Maven 下载官方预编译包（Node.js 官方 / Adoptium Temurin / Apache Maven），装到 `/usr/local/<id>/<ver>` 并维护 `<id>/current` 软链、`/usr/local/bin` 命令软链与 `/etc/profile.d` 环境脚本；Maven 自动补齐 JDK；`--preset node|java|full` 一条命令切换组合
 - **Composer（可选）**：`--with composer` 安装固定版本 phar 到 `/usr/local/bin/composer`，下载后强制校验配置中的 SHA256；依赖 PHP CLI（已有 `php` 命令时不重复装 PHP 服务）；不自动 `self-update`，升级走 `upgrade --with composer`；卸载只删脚本托管的那一个文件
 - **fail2ban（可选）**：`--with fail2ban` 安装发行版包，写托管 `/etc/fail2ban/jail.d/99-webstack.local`（默认 `sshd` / `nginx-http-auth` / `nginx-limit-req`，`ignoreip` 从配置读取）；**默认 `FAIL2BAN_ENABLE=no` 只写配置不启用**，开启前检查 SSH 登录方式，检测到密码登录仍可能可用时中止，避免误封锁死；卸载只停脚本启用的服务、卸脚本装的包、删托管 jail
 - **Memcached（可选）**：`--with memcached` 安装发行版包，写托管 systemd drop-in（`/etc/systemd/system/memcached.service.d/99-webstack.conf`），**只监听 `127.0.0.1:11211`、关闭 UDP**、无认证；不改 `/etc/memcached.conf` / `/etc/sysconfig/memcached`；本机已有实例只沿用不接管；卸载只删脚本托管的 drop-in 与本脚本安装的包
@@ -123,7 +123,7 @@ sed -i 's/\r$//' webstack.sh lib/*.sh tools/*.sh tests/*.sh
 
 ### 预演（`--dry-run`）的边界
 
-`--dry-run` 只打印「将会做什么」：不下载源码包、不建安装前缀 / 站点目录、不改系统软件源、不编译、不重启服务、不访问 CA、**不创建日志 / 备份 / 状态目录**（预演日志写 `mktemp` 临时文件）。2026-11-10 修复了预演仍会创建备份目录、切换镜像源、把尚未下载的源码包误报成「源码包损坏」等问题；2026-11-11 又修掉了「预演在缺 `curl` / `make` 的最小机器上直接中止」和「预演仍创建 `/var/log/webstack`」；现在可以先用它完整走一遍向导与安装清单，包括 Node.js / JDK / Maven 的下载 / 解压 / 环境脚本计划。
+`--dry-run` 只打印「将会做什么」：不下载源码包、不建安装前缀 / 站点目录、不改系统软件源、不编译、不重启服务、不访问 CA、**不创建日志 / 备份 / 状态目录**（预演日志写 `mktemp` 临时文件）。2026-11-10 修复了预演仍会创建备份目录、切换镜像源、把尚未下载的源码包误报成「源码包损坏」等问题；2026-11-11 又修掉了「预演在缺 `curl` / `make` 的最小机器上直接中止」和「预演仍创建 `/var/log/webstack`」；现在可以先用它完整走一遍向导与安装清单，包括 Node.js / JDK / Maven 的下载 / 解压 / 命令软链 / 环境脚本计划。
 
 ## 常用命令
 
@@ -390,7 +390,7 @@ lib/
   common.sh                 日志、取消出口、备份、模板渲染、幂等状态、按阶段回滚、依赖准备
   progress.sh               进度引擎：终端宽度 / CJK 自适应、颜色与字形降级、真实工作量心跳、--trace 透明模式
   components.sh             组件注册表：版本键 / 清单名 / 安装分发 / 依赖 / 进度权重
-  runtime.sh                Node.js / JDK / Maven：下载、校验、解压、current 软链、profile.d、探测、卸载项
+  runtime.sh                Node.js / JDK / Maven：下载、校验、解压、current 软链、bin 软链、profile.d、探测、卸载项
   composer.sh               Composer：固定版本 + SHA256、临时文件自检后原子替换、幂等、归属与卸载
   app.sh                    Node / Java 应用服务：unit + 环境文件渲染、端口预检、托管归属与移除边界
   redis.sh                  Redis / Valkey：发行版仓库安装、服务启停、配置/数据只读探测、状态 / 报表 / 卸载信息
