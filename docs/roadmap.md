@@ -1,6 +1,6 @@
 # webstack 迭代路线图
 
-> 更新：2026-11-17　当前版本基线：1.0.0（全量自检 61 个文件 / 33 个脚本 / 1928 项断言）
+> 更新：2026-11-17　当前版本基线：1.0.0（全量自检 63 个文件 / 34 个脚本 / 2011 项断言）
 >
 > 原则：先补齐运维闭环，再扩应用交付，最后评估生态组件。每个迭代独立发布、独立回滚，并同步 README / startup-flow / 测试。
 
@@ -9,8 +9,8 @@
 | 迭代 | 主题 | 建议版本 | 状态 |
 |---|---|---|---|
 | 1 | 备份闭环（备份范围 / 保留 / 定时 / restore） | 1.1.0 | 已完成（`5d28694`、`89cb350`） |
-| 2 | 健康检查与告警 | 1.1.x | 已完成（未提交） |
-| 3 | 系统基线（sysctl / swap / 安全更新） | 1.1.x | 待开始 |
+| 2 | 健康检查与告警 | 1.1.x | 已完成（`a7dd24e`） |
+| 3 | 系统基线（sysctl / swap / 安全更新） | 1.1.x | 已完成（未提交） |
 | 4 | Composer | 1.2.0 | 待开始 |
 | 5 | Node / Java 应用服务模板 | 1.2.0 | 待开始 |
 | 6 | fail2ban | 1.2.x | 待开始 |
@@ -71,12 +71,15 @@ HEALTH_BACKUP_CRIT_HOURS="72"
 - 实测（开发机）：`bash webstack.sh health` 输出文本报告、退出码 1（存在未生成备份的告警项）；`--json` 输出合法 JSON，`status=warning` / `exit_code=1`。
 - 未验证：真实 systemd 容器内停服后退出码 2 与 webhook 实投（本机 Docker Hub 拉取超时；离线测试已用桩覆盖停止服务 → 严重 → `notify_send` 的同一路径），`systemctl start webstack-health.service` 的实机触发。
 
-## 迭代 3：系统基线
+## 迭代 3：系统基线（已完成）
 
-**范围**
-- sysctl：`vm.overcommit_memory=1`（Redis）、`net.core.somaxconn`、`fs.file-max`、`vm.swappiness`；只写脚本托管文件，卸载可还原。
-- swap：`SWAP_SIZE=2G`（空 = 不创建），`fallocate` + `mkswap` + `fstab`，幂等。
-- 安全更新：Debian `unattended-upgrades` / RHEL `dnf-automatic`，只做安全更新，不自动重启；有更新时由 `health` 提示。
+**交付**
+- `lib/sysbaseline.sh`：sysctl / swap / 自动安全更新，install 与 refresh 共用；每项失败只告警，不阻断组件安装。
+- sysctl：托管 `/etc/sysctl.d/99-webstack.conf`（`vm.overcommit_memory=1`、`net.core.somaxconn=65535`、`fs.file-max=1048576`、`vm.swappiness=10`）并立即 `sysctl -p`；用户同名文件无托管标记时只写 `.webstack.dist`。
+- swap：`SWAP_SIZE` 非空时 `fallocate`（失败退回 `dd`）+ `mkswap` + `swapon`，fstab 写一条带托管标记的记录；重复执行不重复写，托管条目重复时去重；用户 swap 条目 / swapfile 不动。
+- 安全更新：`AUTO_SECURITY_UPDATES=yes` 时安装 `unattended-upgrades` / `dnf-automatic`，只做安全更新、不自动重启；Debian 写托管 apt drop-in，RHEL 写托管配置 + systemd drop-in（不改发行版 `/etc/dnf/automatic.conf`）；脚本启用的 timer 与原本已启用的分开记录。
+- health：新增 `updates` 检查，启用自动安全更新后用本地索引提示待安装的安全更新。
+- 卸载：`un_plan_baseline` 只登记托管 sysctl 文件、托管 swap（fstab 条目 + swapfile）与托管安全更新配置；用户配置不进入清单。
 
 **配置**
 ```bash
@@ -86,12 +89,9 @@ AUTO_SECURITY_UPDATES="no"
 ```
 
 **验收**
-- 容器内重跑两次，`sysctl -p` 与 `swapon --show` 无重复项。
-- 卸载后托管 sysctl / swap 条目可清理，不误删用户配置。
-
-**测试**
-- 新 `tests/test-system-baseline-offline.sh`：渲染、幂等、fstab 去重、卸载回滚。
-- 容器 smoke：Redis 启动不再出现 overcommit 警告。
+- 离线：`tests/test-system-baseline-offline.sh`（83 项：sysctl 渲染 / 幂等 / 用户文件不覆盖、swap 创建 / fstab 去重 / 用户条目保留、dry-run 零写入、安全更新托管配置与 owned/preexisting、health 提示、卸载计划）。全量 **63 个文件 / 34 个脚本 / 2011 项断言全部通过**。
+- 实测（开发机）：`config show` 出现「系统基线」分组，`config check` 30/0；`health --json` 新增 `updates` 检查（默认 skip）。
+- 未验证：真实 systemd 容器内重跑两次后 `sysctl -p` / `swapon --show` 无重复项、Redis 启动 overcommit 警告消失（本机 Docker Hub 拉取超时；离线测试用桩覆盖幂等与 fstab 去重）。
 
 ## 迭代 4：Composer
 

@@ -461,7 +461,8 @@ _cc_group_lines() {
         '运行身份与参数' 'RUN_USER RUN_GROUP CLIENT_MAX_BODY_SIZE PHP_MEMORY_LIMIT PHP_UPLOAD_MAX_FILESIZE DB_BIND_ADDRESS DB_BACKUP_BEFORE_UPGRADE RENEW_CHECK_TIME REDIS_BIND_ADDRESS REDIS_PORT FIREWALL_AUTO_OPEN SELINUX_AUTO_ADAPT' \
         'HTTPS' 'ACME_CA ACME_ISSUE_MODE ACME_EMAIL ACME_WILDCARD' \
         '通知' 'NOTIFY_CHANNELS NOTIFY_WEBHOOK_TYPE NOTIFY_MAIL_TO' \
-        '健康检查' 'HEALTH_SCHEDULE HEALTH_TIME HEALTH_CHECK_PORTS HEALTH_DISK_WARN HEALTH_DISK_CRIT HEALTH_MEM_WARN HEALTH_MEM_CRIT HEALTH_CERT_WARN_DAYS HEALTH_CERT_CRIT_DAYS HEALTH_BACKUP_WARN_HOURS HEALTH_BACKUP_CRIT_HOURS'
+        '健康检查' 'HEALTH_SCHEDULE HEALTH_TIME HEALTH_CHECK_PORTS HEALTH_DISK_WARN HEALTH_DISK_CRIT HEALTH_MEM_WARN HEALTH_MEM_CRIT HEALTH_CERT_WARN_DAYS HEALTH_CERT_CRIT_DAYS HEALTH_BACKUP_WARN_HOURS HEALTH_BACKUP_CRIT_HOURS' \
+        '系统基线' 'SYSCTL_TUNE SWAP_SIZE AUTO_SECURITY_UPDATES'
 }
 
 # ---------------------------------------------------------------------------
@@ -757,7 +758,7 @@ _cc_check_file() {
     # 4) 枚举值
     local -a enum_keys=(MIRROR_PROFILE DB_DEFAULT ACME_CA ACME_ISSUE_MODE
         ACME_WILDCARD ACME_INCLUDE_WWW NGINX_HSTS NOTIFY_CHANNELS
-        HEALTH_SCHEDULE HEALTH_CHECK_PORTS)
+        HEALTH_SCHEDULE HEALTH_CHECK_PORTS SYSCTL_TUNE AUTO_SECURITY_UPDATES)
     local ek ev allowed desc token badtoken
     for ek in "${enum_keys[@]}"; do
         [[ -n ${vals[$ek]+x} ]] || continue
@@ -771,7 +772,8 @@ _cc_check_file() {
             ACME_CA) allowed='letsencrypt zerossl buypass'; desc='letsencrypt|zerossl|buypass' ;;
             ACME_ISSUE_MODE) allowed='webroot standalone dns'; desc='webroot|standalone|dns' ;;
             ACME_WILDCARD | ACME_INCLUDE_WWW | NGINX_HSTS | \
-            HEALTH_SCHEDULE | HEALTH_CHECK_PORTS) allowed='yes no'; desc='yes|no' ;;
+            HEALTH_SCHEDULE | HEALTH_CHECK_PORTS | \
+            SYSCTL_TUNE | AUTO_SECURITY_UPDATES) allowed='yes no'; desc='yes|no' ;;
             NOTIFY_CHANNELS)
                 badtoken=''
                 local rest=$ev
@@ -799,6 +801,18 @@ _cc_check_file() {
             *) _cc_check_item FAIL "枚举 $ek=$ev" "非法值，允许 $desc" ;;
         esac
     done
+
+    # 4b) swap 大小：空或「数字 + 可选 K/M/G/T」
+    if [[ -n ${vals[SWAP_SIZE]+x} ]]; then
+        local sv=${vals[SWAP_SIZE]}
+        if [[ -z $sv ]]; then
+            _cc_check_item OK 'SWAP_SIZE=空' '不创建 swap'
+        elif [[ $sv =~ ^[0-9]+([KkMmGgTt])?$ ]]; then
+            _cc_check_item OK "SWAP_SIZE=$sv" '数字 + 可选 K/M/G/T'
+        else
+            _cc_check_item FAIL "SWAP_SIZE=$sv" '格式无效，应为空或数字 + 可选 K/M/G/T（如 2G）'
+        fi
+    fi
 
     # 5) 路径类：必须绝对路径、不能含空格
     local pk pv

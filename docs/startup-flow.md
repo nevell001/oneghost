@@ -1050,3 +1050,13 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 接线：`webstack.sh` 的动作清单 / 帮助 / 只读白名单 / 模块加载 / 分发 / install 后定时任务；`lib/selfupdate.sh` 的 `refresh` 同步重建 timer；`tools/webstack-completion.bash` 补全 `health` 与 `--json`。
 - 回归：新增 `tests/test-health-offline.sh`（97 项：阈值与退出码、JSON、服务缺失与停止、证书 / 备份过期、告警节流键、只读不建目录、timer 安装与无 systemd 降级）；`test-config-cmd-offline.sh` 的 JSON 项数随新配置更新为 54。全量自检 **61 个文件 / 33 个脚本 / 1928 项断言全部通过**。
 - 实测（开发机，非容器）：`bash webstack.sh health` 正常输出文本报告并以退出码 1 结束（未生成过备份，符合告警定义）；`--json` 输出合法 JSON 且 `status=warning` / `exit_code=1`。**未验证**：真实 systemd 容器中停服后退出码 2 与 webhook 实投（本机 Docker Hub 拉取超时，离线测试已用桩覆盖同一路径）。
+
+### 2026-11-17 增补：系统基线（迭代 3）
+
+- sysctl：`SYSCTL_TUNE=yes`（默认）时写托管 `/etc/sysctl.d/99-webstack.conf` 并 `sysctl -p`，内容为 `vm.overcommit_memory=1`、`net.core.somaxconn=65535`、`fs.file-max=1048576`、`vm.swappiness=10`。用户已有同名文件且无托管标记时只写 `.webstack.dist`，不覆盖、不应用；`SYSCTL_TUNE=no` 只删除脚本托管文件。
+- swap：`SWAP_SIZE` 非空（如 `2G`）时创建 `/swapfile.webstack`（`fallocate`，失败退回 `dd`）→ `chmod 600` → `mkswap` → `swapon`，并在 `/etc/fstab` 写一条带托管标记的记录。重复执行不重复写；同一托管条目重复时先去重再写；用户自己的 swap 条目与 swapfile 不动。`SWAP_SIZE` 留空或 `0` 跳过。
+- 自动安全更新：`AUTO_SECURITY_UPDATES=yes` 时安装 `unattended-upgrades`（Debian）或 `dnf-automatic`（RHEL），只做安全更新、不自动重启。Debian 写托管 `/etc/apt/apt.conf.d/99-webstack-security`（显式只保留 Debian/Ubuntu security 源）；RHEL 写托管配置 `/etc/dnf/automatic.conf.webstack` + `dnf-automatic.service` drop-in，不改发行版 `/etc/dnf/automatic.conf`。脚本启用的 timer 记录为 `owned`，原本已启用的记录为 `preexisting`，关闭时只停前者。
+- 接线：`webstack.sh` 模块加载与 install 流程、`selfupdate` 的 `refresh`、`uninstall` 的 `un_plan_baseline`（新 kind `baseline` / `baseline-security`）、`health_check_updates`。卸载只清托管 sysctl 文件、托管 fstab 条目 / swapfile 与托管安全更新配置。
+- 回归：新增 `tests/test-system-baseline-offline.sh`（83 项：sysctl 渲染与幂等 / 用户文件不覆盖 / swap 创建与 fstab 去重 / dry-run 零写入 / 安全更新托管配置与 owned/preexisting / health 提示 / 卸载计划）。`test-config-cmd-offline.sh` 的 JSON 项数随新配置更新为 57；`test-health-offline.sh` 的模块加载断言同步。全量自检 **63 个文件 / 34 个脚本 / 2011 项断言全部通过**。
+- 实测（开发机）：`bash webstack.sh config show` 出现「系统基线」分组，`config check` 通过 30 / 失败 0；`health --json` 新增 `updates` 检查（默认 `AUTO_SECURITY_UPDATES=no`，结果为 skip）。**未验证**：真实 systemd 容器内 `sysctl -p` / `swapon --show` 无重复项、Redis 启动 overcommit 警告消失（本机 Docker Hub 拉取超时；离线测试覆盖幂等与 fstab 去重）。
+

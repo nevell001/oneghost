@@ -33,6 +33,7 @@
 - **忘记密码可自助重置**：`sudo bash webstack.sh db-passwd`（或 `tools/reset-db-password.sh`）改密前先确认实例已启动且可连接（没起来会先启动，起不来就打印诊断并中止、不改密码）；按「现有凭据 → socket 免密 → 首次临时密码」依次尝试，交互输入的密码不达标或两次不一致会提示重输而不退出；成功后回读验证并更新凭据文件；确实无法登录时显式加 `--force-reset`，才允许临时 `skip-grant-tables` 重启重置，期间会短暂中断数据库连接
 - **备份闭环**：`backup` 统一备份配置、数据库（可选站点目录），生成 `.backup-meta` / `MANIFEST` / `SHA256SUMS` 并按天数与份数保留；`BACKUP_SCHEDULE=yes` 时 install / refresh 维护每日 systemd timer（cron 兜底）；`restore` 支持 `--list` / `--from` / `--latest-backup` / `--only all|db|config|sites`，恢复前先做安全备份，配置恢复会跑 `nginx -t` 并在失败时自动回滚
 - **健康检查与告警**：`health` 只读检查 Nginx / PHP-FPM / 数据库 / Redis 服务、80/443 端口、根分区与内存使用率、证书剩余天数、最近一次完整备份、待重启标记；文本或 `--json` 输出，退出码 0 正常 / 1 告警 / 2 严重，异常复用 `notify.sh` 推送并按同一问题 12 小时节流。`HEALTH_SCHEDULE=yes`（默认）时 install / refresh 维护 `webstack-health.timer` 每日执行
+- **系统基线**：`SYSCTL_TUNE=yes` 写托管 `/etc/sysctl.d/99-webstack.conf` 并立即应用（Redis overcommit、somaxconn、file-max、swappiness）；`SWAP_SIZE=2G` 幂等创建并启用脚本自己的 swapfile，fstab 条目去重；`AUTO_SECURITY_UPDATES=yes` 配置仅安全更新、不自动重启（Debian unattended-upgrades / RHEL dnf-automatic drop-in），`health` 会提示待安装的安全更新；卸载只清理托管内容
 - **安装完成信息汇总**：成功收尾时不再只给日志路径，而是一次列出本次安装的组件与版本、程序 / 主配置 / 数据目录、站点地址与 Nginx 配置、证书与私钥路径、root 账号与凭据文件、日志 / 备份位置、常用命令与下一步；数据库密码只在该终端显示，不写入日志文件；密码未生效、数据库未安装、沿用本机已有组件等情况会如实标注，不冒充成功
 - **装库前先停旧库**：安装 MySQL/MariaDB 前先检测残留的 `mysqld` / `mariadbd` 进程并优雅停止（systemd / service → `mysqladmin shutdown`）；停不下来就点名 PID 给出手工命令并中止，不带着运行中的旧库硬解包
 - **不覆盖用户配置**：托管标记 + 时间戳备份 + `nginx -t` / `php-fpm -t` 校验通过才 reload + 按阶段回滚
@@ -152,6 +153,11 @@ bash webstack.sh version-check
 # 运行期体检：服务 / 端口 / 磁盘 / 内存 / 证书 / 备份 / 待重启（只读，无需 root）
 bash webstack.sh health
 bash webstack.sh health --json
+
+# 系统基线：随 install / refresh 应用；可在配置里关闭或调整
+sudo bash webstack.sh --set SYSCTL_TUNE=no refresh
+sudo bash webstack.sh --set SWAP_SIZE=2G refresh
+
 
 # 已部署环境半年 / 一年后：补丁升级（先看计划，再执行；只做同分支补丁）
 sudo bash webstack.sh upgrade --dry-run
@@ -367,6 +373,7 @@ lib/
   nginx.sh php.sh db.sh     三个组件的安装与调优；db.sh 另含备份与跨大版本升级（db-upgrade）
   backup.sh                 备份范围 / 清单校验 / 保留策略 / 定时任务 / restore
   health.sh                 只读健康检查：服务 / 端口 / 磁盘 / 内存 / 证书 / 备份 / 待重启、文本与 JSON、告警与 timer
+  sysbaseline.sh            系统基线：托管 sysctl、swapfile 与 fstab 去重、仅安全更新（不自动重启）
   vhost.sh                  虚拟主机 + 独立 PHP-FPM pool + 伪静态片段（WordPress / ThinkPHP / Laravel）
   https.sh                  证书签发/部署/SSL vhost/续期定时任务
   syssec.sh                 防火墙放行（firewalld / ufw）与 SELinux 适配
@@ -398,6 +405,7 @@ tests/                      离线测试（不需要 root、不联网），由 t
   test-db-backup-offline.sh 数据库备份：TCP / socket 凭据选择 / 失败清理半成品 / 无服务端跳过 / 升级前自动备份与失败中止（38 项断言）
   test-backup-restore-offline.sh 备份闭环：范围与站点排除 / 元数据与 SHA256 / 保留策略 / dry-run / 恢复前安全备份 / db / sites / config 回滚 / timer 与 cron / 权限收紧（49 项断言）
   test-health-offline.sh    健康检查：阈值与退出码 / JSON / 服务缺失与停止 / 证书与备份过期 / 告警节流键 / 只读不建目录 / timer 安装（97 项断言）
+  test-system-baseline-offline.sh 系统基线：sysctl 托管与关闭 / swap 幂等与 fstab 去重 / dry-run / 安全更新托管配置 / health 提示 / 卸载只清托管（83 项断言）
   test-deps-offline.sh、test-db-repo-offline.sh、test-db-unit-offline.sh …（其余 12 个既有脚本）
 templates/                  20 个配置模板：nginx 主配置、systemd unit、日志轮转、HTTP/HTTPS vhost、
                             SSL 参数、ACME 片段、FPM pool、PHP ini（含用户自定义说明）、伪静态预设与
@@ -595,6 +603,23 @@ bash webstack.sh health --json   # 机器可读（status / exit_code / checks[]�
 
 `HEALTH_SCHEDULE=yes`（默认）时，`install` / `refresh` 维护 `webstack-health.timer`（`HEALTH_TIME` 为 OnCalendar，`HEALTH_RANDOM_DELAY` 打散并发；无 systemd 时跳过并告警）。手工触发一次：`sudo systemctl start webstack-health.service`。
 
+## 系统基线（sysctl / swap / 安全更新）
+
+`install` / `refresh` 会应用一套最小系统基线，全部只写脚本托管内容：
+
+| 项 | 默认 | 行为 |
+|---|---|---|
+| sysctl | `SYSCTL_TUNE=yes` | 写 `/etc/sysctl.d/99-webstack.conf` 并 `sysctl -p`：`vm.overcommit_memory=1`（Redis）、`net.core.somaxconn=65535`、`fs.file-max=1048576`、`vm.swappiness=10`；用户已有同名文件无托管标记时只留 `.webstack.dist`，不覆盖 |
+| swap | `SWAP_SIZE=""` | 非空（如 `2G`）时创建/启用 `/swapfile.webstack`，fstab 写入带托管标记的一条记录；重复执行不重复写、托管条目重复时自动去重；用户自己的 swap 条目与 swapfile 不动 |
+| 安全更新 | `AUTO_SECURITY_UPDATES=no` | `yes` 时安装 `unattended-upgrades` / `dnf-automatic`，只做安全更新、不自动重启；Debian 写托管 apt drop-in，RHEL 写托管配置 + systemd drop-in（不改发行版 `/etc/dnf/automatic.conf`） |
+
+`SWAP_SIZE` 留空或设为 `0` 表示不创建 swap。关闭上述开关后，下次 `install` / `refresh` 只移除脚本托管的那部分配置，不碰用户配置。`health` 在启用自动安全更新后，会用本地索引检查待安装的安全更新并给出告警。
+
+```bash
+# 调整后重跑 refresh 即可应用
+sudo bash webstack.sh --set SWAP_SIZE=2G --set AUTO_SECURITY_UPDATES=yes refresh
+```
+
 ## HTTPS 与续期
 
 使用 acme.sh（下载到本地后执行，不使用 `curl | sh`，安装时 `--nocron` 禁用其自带定时任务）。版本固定为 tag（当前 `v3.1.6`），源码归档与单文件都放在本仓库 `vendor/` 下，并由 `tools/sync-acme.sh` 同步 tag、commit 与 SHA256：
@@ -732,7 +757,7 @@ sudo systemctl daemon-reload
 
 | 级别 | 项 |
 |---|---|
-| **High** | 2026-11-13 在 Debian 13 / bash 5.2 容器（`--network none`）跑通全量自检；2026-11-15 在 Rocky Linux 10.2 aarch64 systemd 容器（Docker，firewalld active）完整走通：Nginx 1.30.6 源码编译 + SHA256 校验、PHP 8.4.27、MariaDB 12.3.3、Valkey 8.0.11、站点 vhost / PHP-FPM pool、防火墙放行、数据库逻辑备份、容器重启后 Nginx / PHP-FPM / MariaDB / Valkey 全部自恢复且站点与数据库可用。当前全量：**59 个文件 `bash -n`、32 个离线测试脚本、1831 项断言全部通过**（Debian 13 / bash 5.2.37）；方案自更新的 merge / refresh / rollback 全链路另在一次性容器中实测通过。`db-upgrade` 已在一次性 Rocky Linux 10.2 aarch64 容器中实测 MariaDB 11.8.9 → 12.3.3：自动备份、停服、切 12.3 仓库、移除旧 RPM 包、安装新包、`mariadb-upgrade`、数据与状态迁移、服务重启后读写均正常。**仍未在真实目标机验证**：MySQL 8.4→9.7 的真实数据目录升级、Debian 系 MariaDB 跨大版本的原地包升级、大数据量/长停机窗口下的升级、SELinux Enforcing 主机、公网 ACME 签发、Debian 上 `mariadb_repo_setup` 的真实下载路径、Rocky 10 上的 MySQL 8.4、Node.js / JDK / Maven 的真实下载安装。上生产前请按「快速开始」第 1～4 步自检，并在与生产同版本的预发布机演练一次完整安装 + 重启 + 备份恢复（数据库升级前额外做一次全库备份）。 |
+| **High** | 2026-11-13 在 Debian 13 / bash 5.2 容器（`--network none`）跑通全量自检；2026-11-15 在 Rocky Linux 10.2 aarch64 systemd 容器（Docker，firewalld active）完整走通：Nginx 1.30.6 源码编译 + SHA256 校验、PHP 8.4.27、MariaDB 12.3.3、Valkey 8.0.11、站点 vhost / PHP-FPM pool、防火墙放行、数据库逻辑备份、容器重启后 Nginx / PHP-FPM / MariaDB / Valkey 全部自恢复且站点与数据库可用。当前全量：**63 个文件 `bash -n`、34 个离线测试脚本、2011 项断言全部通过**（Debian 13 / bash 5.2.37）；方案自更新的 merge / refresh / rollback 全链路另在一次性容器中实测通过。`db-upgrade` 已在一次性 Rocky Linux 10.2 aarch64 容器中实测 MariaDB 11.8.9 → 12.3.3：自动备份、停服、切 12.3 仓库、移除旧 RPM 包、安装新包、`mariadb-upgrade`、数据与状态迁移、服务重启后读写均正常。**仍未在真实目标机验证**：MySQL 8.4→9.7 的真实数据目录升级、Debian 系 MariaDB 跨大版本的原地包升级、大数据量/长停机窗口下的升级、SELinux Enforcing 主机、公网 ACME 签发、Debian 上 `mariadb_repo_setup` 的真实下载路径、Rocky 10 上的 MySQL 8.4、Node.js / JDK / Maven 的真实下载安装。上生产前请按「快速开始」第 1～4 步自检，并在与生产同版本的预发布机演练一次完整安装 + 重启 + 备份恢复（数据库升级前额外做一次全库备份）。 |
 | **Mid** | `upgrade` 默认只做同分支补丁；数据库跨 minor / 大版本（MySQL 8.4→9.7、MariaDB 12.3→13.x）用 `db-upgrade --db-version <目标>`，PHP / Maven 等其它组件跨分支仍需显式改配置后 `install`。`db-upgrade` 会强制做全库逻辑备份，备份失败即中止；升级中数据库停机，且数据字典升级不可逆（失败只能按备份恢复，不能二进制降级）。MariaDB 默认要求逐个大版本，跳版需 `--force`；仍建议在业务低峰执行并保留一份离线备份。
 | **Mid** | Node.js / JDK / Maven 仅适配 Linux x64 / aarch64（Node arm64、JDK aarch64、Maven x64 占位）；无 musl / Alpine、armv7 / 32 位适配，不支持的架构会明确报错。运行时下载走 `config/runtimes.conf` 的候选，不参与 `--mirror` 的系统源改写。 |
 | **Mid** | JDK 的 SHA256 校验默认开启（`JDK_VERIFY_CHECKSUM=yes`，每次安装多一次 Adoptium assets API 请求）；内网无法访问该 API 时可设为 `no`，此时只做大小/解压校验。内网镜像只提供安装包、不提供 SHASUMS/.sha512 时，需要把 `RUNTIME_VERIFY_STRICT` 设为 `no`，否则会按失败中止。 |

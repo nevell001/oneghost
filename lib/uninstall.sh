@@ -478,6 +478,31 @@ un_plan_renew_schedule() {
     return 0
 }
 
+# 系统基线：只清理脚本托管的那一份 sysctl / swap / 自动安全更新配置。
+# 用户自己的 sysctl 文件、fstab 条目与 dnf/apt 配置不在清单里。
+un_plan_baseline() {
+    local scope=webstack f
+    if ! declare -F sysbase_apply_all >/dev/null 2>&1; then
+        un_keep '系统基线模块未加载，本次跳过 sysctl / swap / 自动安全更新（不会误删）'
+        return 0
+    fi
+    f=$(_sysbase_sysctl_file)
+    if [[ -f $f ]] && is_managed "$f"; then
+        un_add file "$scope" "$f" '系统基线 sysctl（脚本托管）'
+    fi
+    if sysbase_swap_managed; then
+        un_add baseline "$scope" "$(_sysbase_swapfile)" \
+            '关闭并移除脚本托管的 swap（fstab 条目 + swapfile）'
+        UN_STATES+=(sysbase-swapfile sysbase-swap-size)
+    fi
+    if sysbase_security_managed; then
+        un_add baseline-security "$scope" auto-security-updates \
+            '移除自动安全更新托管配置，并停用脚本启用的定时器'
+        UN_STATES+=(sysbase-security sysbase-security-timer)
+    fi
+    return 0
+}
+
 un_plan_storage() {
     local scope=webstack
     if [[ -f $UN_UNIT_DIR/webstack-health.timer || -f $UN_UNIT_DIR/webstack-health.service ]]; then
@@ -571,7 +596,10 @@ un_plan_build() {
     fi
 
     list_contains "${UN_SCOPES[*]-}" https && un_plan_renew_schedule
-    list_contains "${UN_SCOPES[*]-}" webstack && un_plan_storage
+    if list_contains "${UN_SCOPES[*]-}" webstack; then
+        un_plan_storage
+        un_plan_baseline
+    fi
     return 0
 }
 
@@ -720,7 +748,8 @@ un_render_plan() {
             [[ $kind == unit ]] && printf '    - %-20s %s\n' "$path" "$desc" >&2
         done
     fi
-    if (( $(un_count_kind file) + $(un_count_kind dir) + $(un_count_kind wipedir) > 0 )); then
+    if (( $(un_count_kind file) + $(un_count_kind dir) + $(un_count_kind wipedir) \
+         + $(un_count_kind baseline) + $(un_count_kind baseline-security) > 0 )); then
         printf '\n  将删除的文件与目录：\n' >&2
         for it in "${UN_ITEMS[@]-}"; do
             IFS='|' read -r kind scope path desc <<< "$it"
@@ -728,6 +757,8 @@ un_render_plan() {
                 file)    printf '    - [配置] %s\n             %s\n' "$path" "$desc" >&2 ;;
                 dir)     printf '    - [目录] %s\n             %s\n' "$path" "$desc" >&2 ;;
                 wipedir) printf '    - [数据] %s\n             %s\n' "$path" "$desc" >&2 ;;
+                baseline) printf '    - [基线] %s\n             %s\n' "$path" "$desc" >&2 ;;
+                baseline-security) printf '    - [基线] %s\n             %s\n' "$desc" "$path" >&2 ;;
             esac
         done
     fi
@@ -890,6 +921,8 @@ un_pkg_remove() {
 _un_kind_label() {
     case $1 in
         unit)    printf '停止并删除服务单元' ;;
+        baseline) printf '关闭并移除系统基线 swap' ;;
+        baseline-security) printf '移除自动安全更新配置' ;;
         file)    printf '删除配置文件' ;;
         dir)     printf '打包后删除目录' ;;
         wipedir) printf '直接删除数据目录' ;;
@@ -902,7 +935,7 @@ _un_kind_label() {
 un_execute() {
     local it kind scope path desc i
     # wipedir 放最后：日志/备份/状态目录要留到卸载结束，删早了后续输出没地方落
-    local -a order=(unit file dir pkg purge wipedir)
+    local -a order=(unit baseline baseline-security file dir pkg purge wipedir)
     local step
 
     # 卸载也可能是几十个文件 / 目录，逐个删完没反馈同样会被当成卡死
@@ -945,6 +978,8 @@ un_execute() {
             progress_step "$(_un_kind_label "$step")：$path"
             case $step in
                 unit)    un_stop_unit "$path" ;;
+                baseline) sysbase_remove_swap ;;
+                baseline-security) sysbase_remove_security_updates ;;
                 file)    un_rm_file "$path" "$desc" ;;
                 dir)     un_rm_dir "$path" "$desc" 1 ;;
                 wipedir) un_rm_dir "$path" "$desc" 0 ;;

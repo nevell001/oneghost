@@ -777,7 +777,7 @@ fi
 WS_DB_PASSWORD_CONF=${DB_ROOT_PASSWORD:-}
 
 # 加载功能模块（顶层仅定义函数，无副作用）
-for m in components runtime redis notify nginx php db backup health vhost https uninstall upgrade version_check migrations selfupdate; do
+for m in components runtime redis notify nginx php db backup health sysbaseline vhost https uninstall upgrade version_check migrations selfupdate; do
     [[ -f "$WS_LIB_DIR/$m.sh" ]] || die "缺少模块：$WS_LIB_DIR/$m.sh"
     # shellcheck disable=SC1091
     . "$WS_LIB_DIR/$m.sh" || die "加载模块失败：$m.sh"
@@ -1361,6 +1361,9 @@ do_install() {
     # RHEL 系默认 firewalld 只放行 SSH、SELinux 强制：不处理会出现「装好了但站点不可达 / PHP 连不上库」
     syssec_firewall_open_web || log_warn '防火墙放行失败，请按提示手工处理'
     syssec_selinux_apply || log_warn 'SELinux 适配失败，请按提示手工处理'
+    if declare -F sysbase_apply_all >/dev/null 2>&1; then
+        sysbase_apply_all || log_warn '系统基线配置失败，请检查日志'
+    fi
 
     # 组件彼此独立：前一步失败不会重复安装已完成的组件。
     # 顺序与注册顺序一致（Nginx → PHP → 数据库 → Node.js → JDK → Maven），

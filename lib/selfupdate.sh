@@ -463,6 +463,9 @@ ws_refresh() {
     if declare -F syssec_selinux_apply >/dev/null 2>&1; then
         syssec_selinux_apply || log_warn 'SELinux 适配检查未通过，请按提示手工处理'
     fi
+    if declare -F sysbase_apply_all >/dev/null 2>&1; then
+        sysbase_apply_all || log_warn '系统基线配置失败；请检查 SYSCTL_TUNE / SWAP_SIZE / AUTO_SECURITY_UPDATES'
+    fi
 
     if [[ -d $STATE_DIR/certs ]] && compgen -G "$STATE_DIR/certs/*" >/dev/null; then
         cert_found=1

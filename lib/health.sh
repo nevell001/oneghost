@@ -378,6 +378,60 @@ health_check_backup() {
     fi
 }
 
+# 自动安全更新已启用时，用本地索引判断是否有待安装的安全更新。
+# 只读：apt-get -s 不落盘；dnf -C 只用缓存，不联网刷新。
+_health_security_updates_count() {
+    local kind=$1 out rc n
+    case $kind in
+        unattended-upgrades)
+            command -v apt-get >/dev/null 2>&1 || return 1
+            out=$(apt-get -s -o Debug::NoLocking=1 upgrade 2>/dev/null) || return 1
+            n=$(printf '%s\n' "$out" | grep -cE 'Debian-Security|Ubuntu.*-security|-[Ss]ecurity' || true)
+            printf '%s' "${n:-0}"
+            ;;
+        dnf-automatic)
+            command -v dnf >/dev/null 2>&1 || return 1
+            out=$(dnf -C -q check-update --security 2>/dev/null)
+            rc=$?
+            case $rc in
+                0) printf '0' ;;
+                100)
+                    n=$(printf '%s\n' "$out" | grep -c '^[^[:space:]]' || true)
+                    (( n > 0 )) || n=1
+                    printf '%s' "$n"
+                    ;;
+                *) return 1 ;;
+            esac
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+health_check_updates() {
+    local kind n
+    if ! is_true "${AUTO_SECURITY_UPDATES:-no}"; then
+        health_add updates skip '安全更新' '未启用自动安全更新（AUTO_SECURITY_UPDATES=no）'
+        return 0
+    fi
+    kind=$(state_get sysbase-security 2>/dev/null || true)
+    case $kind in
+        unattended-upgrades|dnf-automatic) ;;
+        *)
+            health_add updates skip '安全更新' '自动更新尚未应用（install / refresh 后可用）'
+            return 0
+            ;;
+    esac
+    if ! n=$(_health_security_updates_count "$kind") || [[ ! $n =~ ^[0-9]+$ ]]; then
+        health_add updates skip '安全更新' '无法读取本地更新索引（先运行 apt-get update / dnf makecache）'
+        return 0
+    fi
+    if (( n > 0 )); then
+        health_add updates warn '安全更新' "有 $n 个待安装的安全更新（自动更新已启用）"
+    else
+        health_add updates ok '安全更新' '无待安装的安全更新'
+    fi
+}
+
 _health_reboot_required() {
     [[ -e /var/run/reboot-required || -e /run/reboot-required ]] && return 0
     if command -v needs-restarting >/dev/null 2>&1; then
@@ -517,6 +571,7 @@ do_health() {
     health_check_memory
     health_check_certs
     health_check_backup
+    health_check_updates
     health_check_reboot
     case $mode in
         json) health_print_json ;;
