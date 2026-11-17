@@ -1524,6 +1524,20 @@ ws_install_report() {
         printf '    Redis    未安装（本次选择安装但未找到，请查看日志）\n' >&2
     fi
 
+    # fail2ban（可选组件）：如实标注服务是否由本次启用
+    if declare -F fail2ban_present >/dev/null 2>&1; then
+        if fail2ban_present 2>/dev/null; then
+            local _fbver _fben _fbsrc
+            _fbver=$(fail2ban_installed_version 2>/dev/null || printf '已安装')
+            _fben=$(state_get fail2ban-enabled 2>/dev/null || printf '')
+            if [[ $_fben == yes ]]; then _fbsrc='本次已启用'; else _fbsrc='未启用（只写配置）'; fi
+            printf '    fail2ban %s（%s）\n' "$_fbver" "$_fbsrc" >&2
+            printf '             托管 jail %s\n' "$(fail2ban_jail_file)" >&2
+        elif list_contains "${WS_PLAN_COMPS:-}" fail2ban; then
+            printf '    fail2ban 未安装（本次选择安装但未找到，请查看日志）\n' >&2
+        fi
+    fi
+
     # 站点与证书
     printf '  站点\n' >&2
     if [[ -n $domain ]]; then

@@ -169,7 +169,7 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
                清单里会标注「自动补齐」。
 
 安装选项:
-  --with, --components LIST   组件组合：nginx,php,mariadb,mysql,node,jdk,maven,composer,redis
+  --with, --components LIST   组件组合：nginx,php,mariadb,mysql,node,jdk,maven,composer,redis,fail2ban
                               （也可写 php8.4）例：nginx,php,mariadb / nginx,node,jdk / php,composer
   --preset NAME               套用预设组合（优先级低于 --with，高于默认值）：
                               web = nginx,php,mariadb
@@ -184,6 +184,8 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   --composer-version VER      Composer 版本（默认 2.11.2；需在 COMPOSER_VERSION_CHOICES 内
                               且配置固定 SHA256；安装到 /usr/local/bin/composer）
   --redis-version VER         Redis 版本：auto（发行版仓库）/ 8（源码 8.10.3）/ 7（源码 7.4.12）
+  --set FAIL2BAN_ENABLE=yes   fail2ban 默认只写托管 jail 不启用；yes 前会检查 SSH 登录方式
+                              检测到密码登录仍可能可用时需加 --force（避免误封锁死）
   --db TYPE                   mariadb | mysql | none
   --db-version VER            数据库分支版本，如 12.3 / 11.8 / 8.4（补丁号自动忽略）
   --db-root-password PASS     安装时设置 root@localhost 密码；传 - 则交互式隐藏输入
@@ -259,7 +261,11 @@ HTTPS 选项:
          upgrade --with composer；卸载只删除脚本托管的那一个文件。
   Redis：--with redis 从发行版仓库安装（不改写 /etc/redis/redis.conf，默认仅监听 127.0.0.1），
          端口 / 绑定可在 versions.conf 里改 REDIS_PORT / REDIS_BIND_ADDRESS（用于报表与校验）
-  查看：bash webstack.sh status（版本 / 路径）；卸载：uninstall --with node,jdk,maven,composer,redis
+  fail2ban：--with fail2ban 安装发行版包并写托管 jail.d/99-webstack.local；
+         默认 FAIL2BAN_ENABLE=no（只写配置不启用）。开启前检查 SSH 登录方式，
+         检测到密码登录仍可能可用时会中止（需密钥验证或加 --force）。
+         托管 jail 默认启用 sshd / nginx-http-auth / nginx-limit-req（缺服务自动跳过）
+  查看：bash webstack.sh status（版本 / 路径）；卸载：uninstall --with node,jdk,maven,composer,redis,fail2ban
 
 应用服务（app，Node / Java）:
   sudo bash webstack.sh app add --type jar --name demo --jar /opt/demo/app.jar --port 8080
@@ -287,9 +293,10 @@ HTTPS 选项:
   Tab 补全：source tools/webstack-completion.bash（或放入 /etc/bash_completion.d/）
 
 卸载选项（只能删「脚本托管」的东西；数据默认一律保留）:
-  uninstall --with nginx,php,db,site,https,runtime,composer,redis,all,webstack
+  uninstall --with nginx,php,db,site,https,runtime,composer,redis,fail2ban,all,webstack
                      要卸载的范围。db 自动识别 MariaDB / MySQL；all = 全选；
                      runtime = 全部运行时，也可写 node / jdk / maven 单独卸载；redis = Redis；
+                     fail2ban = 只停脚本安装的服务、卸脚本安装的包、删托管 jail；
                      webstack = 脚本自身的日志/备份/状态目录（一般放最后）
                      `uninstall --all` 是 `--with all` 的别名
   --domain NAME      只卸这个站点（可逗号分隔多个）；站点对应的证书会一并移除，
@@ -582,6 +589,7 @@ list_versions() {
     printf '%-10s %-12s %s\n' 'Maven'   "${MAVEN_VERSION_DEFAULT:-}"   "${MAVEN_VERSION_CHOICES:-}"
     printf '%-10s %-12s %s\n' 'Composer' "${COMPOSER_VERSION:-}" "${COMPOSER_VERSION_CHOICES:-}（固定 SHA256 ${COMPOSER_SHA256:0:12}…）"
     printf '%-10s %-12s %s\n' 'Redis'   "${REDIS_VERSION_DEFAULT:-auto}" "auto=发行版仓库 / 8=$(printf '%s' "${REDIS_PATCH_8:-}") 源码 / 7=$(printf '%s' "${REDIS_PATCH_7:-}") 源码（端口 ${REDIS_PORT:-6379}）"
+    printf '%-10s %-12s %s\n' 'fail2ban' "${FAIL2BAN_ENABLE:-no}" "发行版包；no=只写托管 jail 不启用 / yes=检查 SSH 登录后启用"
     printf '%-10s %-12s %s\n' 'PHP缓存' "${PHP_CACHE_DEFAULT:-}"       "${PHP_CACHE_CHOICES:-}"
     printf '%-10s %-12s %s\n' 'PHP扩展' '-'                            "${PHP_EXT_CHOICES:-}"
     printf '%-10s %-12s %s\n' '预设'    'web'                          "${PRESET_CHOICES:-}"
@@ -835,7 +843,7 @@ fi
 WS_DB_PASSWORD_CONF=${DB_ROOT_PASSWORD:-}
 
 # 加载功能模块（顶层仅定义函数，无副作用）
-for m in components runtime composer redis notify nginx php db backup health sysbaseline app vhost https uninstall upgrade version_check migrations selfupdate; do
+for m in components runtime composer redis fail2ban notify nginx php db backup health sysbaseline app vhost https uninstall upgrade version_check migrations selfupdate; do
     [[ -f "$WS_LIB_DIR/$m.sh" ]] || die "缺少模块：$WS_LIB_DIR/$m.sh"
     # shellcheck disable=SC1091
     . "$WS_LIB_DIR/$m.sh" || die "加载模块失败：$m.sh"
@@ -855,6 +863,9 @@ if declare -F composer_register_components >/dev/null 2>&1; then
 fi
 if declare -F redis_register_components >/dev/null 2>&1; then
     redis_register_components
+fi
+if declare -F fail2ban_register_components >/dev/null 2>&1; then
+    fail2ban_register_components
 fi
 
 # ---------------------------------------------------------------------------
@@ -1219,6 +1230,19 @@ show_plan() {
             printf '  Redis     : %s（大版本 %s → 源码 %s）  →  %s\n' "$redis_ver" "$redis_ver" "$redis_full" "$redis_state" >&2
         fi
     fi
+    if list_contains "$comps" fail2ban; then
+        local fb_state fb_jails fb_enable
+        fb_enable=${FAIL2BAN_ENABLE:-no}
+        [[ -n $(opt fail2ban_enable) ]] && fb_enable=$(opt fail2ban_enable)
+        fb_jails=$(fail2ban_active_jails 2>/dev/null | tr '\n' ' ' | sed 's/ $//')
+        if fail2ban_present 2>/dev/null; then
+            fb_state="$(fail2ban_installed_version 2>/dev/null || printf '已安装')（已安装）"
+        else
+            fb_state='新装（发行版仓库）'
+        fi
+        printf '  fail2ban  : %s  →  %s；服务启用=%s；jail=%s\n' \
+            "$fb_state" "$(fail2ban_jail_file)" "$fb_enable" "${fb_jails:-无}" >&2
+    fi
     if [[ -n $(opt preset) ]]; then
         printf '  预设      : %s\n' "$(opt preset)" >&2
     fi
@@ -1301,6 +1325,10 @@ plan_compute() {
         else WS_PLAN_DBVER=$MARIADB_VERSION_DEFAULT; fi
     fi
     WS_PLAN_DBVER=$(version_branch "$WS_PLAN_DBVER")
+    # 向导里对 fail2ban 的启用选择直接落到本次运行；未选择时沿用 versions.conf。
+    case $(opt fail2ban_enable) in
+        yes|no) FAIL2BAN_ENABLE=$(opt fail2ban_enable) ;;
+    esac
     return 0
 }
 
@@ -1373,6 +1401,11 @@ plan_validate_versions() {
             log_warn "Composer ${cver} 没有固定 SHA256：请在 versions.conf 配置 COMPOSER_SHA256，安装会中止"
         elif [[ ! $csha =~ ^[0-9a-fA-F]{64}$ ]]; then
             log_warn "COMPOSER_SHA256 格式无效（需要 64 位十六进制）：安装会中止"
+        fi
+    fi
+    if list_contains "$WS_PLAN_COMPS" fail2ban; then
+        if declare -F fail2ban_validate_config >/dev/null 2>&1; then
+            fail2ban_validate_config || die 'fail2ban 配置无效：请按上方告警修正 versions.conf 后重跑'
         fi
     fi
     case $WS_PLAN_PHPVER in
@@ -1595,11 +1628,14 @@ do_status() {
     if declare -F composer_status_line >/dev/null 2>&1; then
         printf '%-12s %s\n' 'Composer' "$(composer_status_line 2>/dev/null || printf '未安装')"
     fi
+    if declare -F fail2ban_status_line >/dev/null 2>&1; then
+        printf '%-12s %s\n' 'fail2ban' "$(fail2ban_status_line 2>/dev/null || printf '未安装')"
+    fi
     local u units=''
     # 先把单元清单收进变量：`systemctl ... | grep -q` 在 pipefail 下会因 SIGPIPE 误判
     command -v systemctl >/dev/null 2>&1 && \
         units=$(systemctl list-unit-files --type=service --no-legend --no-pager 2>/dev/null)
-    for u in nginx mariadb mysql mysqld php-fpm redis-server redis; do
+    for u in nginx mariadb mysql mysqld php-fpm redis-server redis fail2ban; do
         if text_has "^${u}\.service" "$units"; then
             printf '%-12s %s / %s\n' "$u" \
                 "$(systemctl is-active "$u" 2>/dev/null)" "$(systemctl is-enabled "$u" 2>/dev/null)"

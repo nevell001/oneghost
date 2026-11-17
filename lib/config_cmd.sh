@@ -463,7 +463,8 @@ _cc_group_lines() {
         '通知' 'NOTIFY_CHANNELS NOTIFY_WEBHOOK_TYPE NOTIFY_MAIL_TO' \
         '健康检查' 'HEALTH_SCHEDULE HEALTH_TIME HEALTH_CHECK_PORTS HEALTH_DISK_WARN HEALTH_DISK_CRIT HEALTH_MEM_WARN HEALTH_MEM_CRIT HEALTH_CERT_WARN_DAYS HEALTH_CERT_CRIT_DAYS HEALTH_BACKUP_WARN_HOURS HEALTH_BACKUP_CRIT_HOURS' \
         '系统基线' 'SYSCTL_TUNE SWAP_SIZE AUTO_SECURITY_UPDATES' \
-        'Composer' 'COMPOSER_VERSION COMPOSER_SHA256 COMPOSER_DOWNLOAD_BASE'
+        'Composer' 'COMPOSER_VERSION COMPOSER_SHA256 COMPOSER_DOWNLOAD_BASE' \
+        'fail2ban' 'FAIL2BAN_ENABLE FAIL2BAN_IGNOREIP FAIL2BAN_BANTIME FAIL2BAN_FINDITIME FAIL2BAN_MAXRETRY FAIL2BAN_JAILS FAIL2BAN_JAIL_FILE'
 }
 
 # ---------------------------------------------------------------------------
@@ -611,7 +612,7 @@ _cc_is_path_key() {
         NGINX_PREFIX | NGINX_CONF | NGINX_VHOST_DIR | NGINX_SNIPPET_DIR | NGINX_LOG_DIR | NGINX_BIN | \
             WEB_ROOT_BASE | ACME_WEBROOT | SSL_DIR | ACME_HOME | STATE_DIR | BACKUP_ROOT | LOG_DIR | \
             SRC_CACHE_DIR | RUNTIME_PREFIX | RUNTIME_PROFILE_DIR | COMPOSER_BIN | DB_CONFIG_FILE | DB_CONFIG_DIR | DB_DATA_DIR | \
-            *_DIR | *_CONF | *_ROOT | *_HOME)
+            FAIL2BAN_JAIL_FILE | *_DIR | *_CONF | *_ROOT | *_HOME)
             return 0
             ;;
     esac
@@ -759,7 +760,7 @@ _cc_check_file() {
     # 4) 枚举值
     local -a enum_keys=(MIRROR_PROFILE DB_DEFAULT ACME_CA ACME_ISSUE_MODE
         ACME_WILDCARD ACME_INCLUDE_WWW NGINX_HSTS NOTIFY_CHANNELS
-        HEALTH_SCHEDULE HEALTH_CHECK_PORTS SYSCTL_TUNE AUTO_SECURITY_UPDATES)
+        HEALTH_SCHEDULE HEALTH_CHECK_PORTS SYSCTL_TUNE AUTO_SECURITY_UPDATES FAIL2BAN_ENABLE)
     local ek ev allowed desc token badtoken
     for ek in "${enum_keys[@]}"; do
         [[ -n ${vals[$ek]+x} ]] || continue
@@ -774,7 +775,7 @@ _cc_check_file() {
             ACME_ISSUE_MODE) allowed='webroot standalone dns'; desc='webroot|standalone|dns' ;;
             ACME_WILDCARD | ACME_INCLUDE_WWW | NGINX_HSTS | \
             HEALTH_SCHEDULE | HEALTH_CHECK_PORTS | \
-            SYSCTL_TUNE | AUTO_SECURITY_UPDATES) allowed='yes no'; desc='yes|no' ;;
+            SYSCTL_TUNE | AUTO_SECURITY_UPDATES | FAIL2BAN_ENABLE) allowed='yes no'; desc='yes|no' ;;
             NOTIFY_CHANNELS)
                 badtoken=''
                 local rest=$ev
@@ -841,6 +842,54 @@ _cc_check_file() {
             '')        _cc_check_item FAIL 'COMPOSER_DOWNLOAD_BASE=空' '必须提供下载地址' ;;
             *)         _cc_check_item FAIL "COMPOSER_DOWNLOAD_BASE=$cu" '必须使用 https://' ;;
         esac
+    fi
+
+    # 4d) fail2ban：时间格式 / 重试次数 / ignoreip / jail 清单
+    if [[ -n ${vals[FAIL2BAN_IGNOREIP]+x} ]]; then
+        local fip=${vals[FAIL2BAN_IGNOREIP]}
+        if [[ -z $fip ]]; then
+            _cc_check_item FAIL 'FAIL2BAN_IGNOREIP=空' '至少保留 127.0.0.1/8 ::1，避免把本机锁死'
+        elif [[ $fip =~ ^[A-Za-z0-9:._/-]+([[:space:]]+[A-Za-z0-9:._/-]+)*$ ]]; then
+            _cc_check_item OK "FAIL2BAN_IGNOREIP=$fip" '地址 / CIDR / 主机名，空格分隔'
+        else
+            _cc_check_item FAIL "FAIL2BAN_IGNOREIP=$fip" '含非法字符（只允许地址 / CIDR / 主机名）'
+        fi
+    fi
+    local fbkey fbval
+    for fbkey in FAIL2BAN_BANTIME FAIL2BAN_FINDITIME; do
+        [[ -n ${vals[$fbkey]+x} ]] || continue
+        fbval=${vals[$fbkey]}
+        if [[ ! $fbval =~ ^[0-9]+[smhdw]?$ && ! ( $fbkey == FAIL2BAN_BANTIME && $fbval =~ ^-[0-9]+[smhdw]?$ ) ]]; then
+            _cc_check_item FAIL "$fbkey=$fbval" '格式无效，应为数字 + 可选 s/m/h/d/w（bantime 可为 -1）'
+        else
+            _cc_check_item OK "$fbkey=$fbval" '时间格式有效'
+        fi
+    done
+    if [[ -n ${vals[FAIL2BAN_MAXRETRY]+x} ]]; then
+        local fmr=${vals[FAIL2BAN_MAXRETRY]}
+        if [[ $fmr =~ ^[0-9]+$ ]] && (( 10#$fmr >= 1 && 10#$fmr <= 100 )); then
+            _cc_check_item OK "FAIL2BAN_MAXRETRY=$fmr" '1-100'
+        else
+            _cc_check_item FAIL "FAIL2BAN_MAXRETRY=$fmr" '必须是 1-100 的整数'
+        fi
+    fi
+    if [[ -n ${vals[FAIL2BAN_JAILS]+x} ]]; then
+        local fj badj='' seenj=' '
+        for fj in ${vals[FAIL2BAN_JAILS]}; do
+            case $seenj in *" $fj "*) continue ;; esac
+            seenj="$seenj$fj "
+            case $fj in
+                sshd|nginx-http-auth|nginx-limit-req) ;;
+                *) badj=$fj ;;
+            esac
+        done
+        if [[ -z ${vals[FAIL2BAN_JAILS]} ]]; then
+            _cc_check_item FAIL 'FAIL2BAN_JAILS=空' '至少启用 sshd'
+        elif [[ -n $badj ]]; then
+            _cc_check_item FAIL "FAIL2BAN_JAILS=${vals[FAIL2BAN_JAILS]}" "含不支持的 jail：$badj（可选 sshd / nginx-http-auth / nginx-limit-req）"
+        else
+            _cc_check_item OK "FAIL2BAN_JAILS=${vals[FAIL2BAN_JAILS]}" 'sshd / nginx-http-auth / nginx-limit-req'
+        fi
     fi
 
     # 5) 路径类：必须绝对路径、不能含空格

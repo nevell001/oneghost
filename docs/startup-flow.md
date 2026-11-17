@@ -214,7 +214,7 @@
 **进入方式**：自定义安装会进入本阶段；快速部署默认跳过（组件已按 `DEFAULT_COMPONENTS` 填好），阶段 3 输入 `e` 也可回来调整组件（路径仍是阶段 1 的默认值）。
 
 **用户确认方式**：先展示完整清单与当前状态，再按序号进入子对话框；每次修改后重绘清单。版本号在子对话框里**当场校验**：Nginx 必须命中完整补丁号清单，PHP / MariaDB / MySQL 按 `major.minor` 归一化后再校验，Node.js / JDK / Maven 按各自 choices 校验；填错立即提示允许清单并重问（连续 3 次无效回落默认版本），不再拖到阶段 3 才失败。
-主提示：`输入序号配置；f 推荐预设；11 解锁数据库；u 撤销；c 清空；d 完成；q 取消 [d] `（无事可选时方括号内显示 `f`）。Node.js / JDK / Maven / Redis 与 LNMP 一样直接列在主菜单，不再套二级菜单。
+主提示：`输入序号配置；f 推荐预设；11 解锁数据库；u 撤销；c 清空；d 完成；q 取消 [d] `（无事可选时方括号内显示 `f`）。Node.js / JDK / Maven / Redis / Composer / fail2ban 与 LNMP 一样直接列在主菜单，不再套二级菜单。
 默认动作随状态变化：**组件为空且没有站点 / HTTPS 需求时回车 = `f`（套用推荐预设），否则回车 = `d`（完成）**，不会拿空清单直接进安装。
 
 | 键 | 组件 / 动作 | 默认状态 | 子对话框默认值 |
@@ -231,6 +231,8 @@
 | `10` | HTTPS 证书 | 不启用 | `1 不启用` / `2 启用` / `3 返回`；邮箱默认 `ACME_EMAIL`、验证方式 `webroot`、www `yes`、HSTS `no` |
 | `f` | 套用推荐预设 | — | 组件恢复为 `DEFAULT_COMPONENTS`（默认 `nginx,php,mariadb`）；站点 / 证书 / 密码策略保持不变；数据库类型变化时清掉旧 `db_version` |
 | `11` | 清除数据库选择 | — | 解锁两种数据库 |
+| `12` | Composer | 不装 | `1 安装/修改版本`（固定 `2.11.2` + SHA256）/ `2 不安装` / `3 返回`；依赖 PHP CLI，本机已有 `php` 时不重复装 PHP 服务 |
+| `13` | fail2ban | 不装 | `1 只写配置不启用`（默认，写托管 jail）/ `2 安装并启用`（先检查 SSH 登录方式，密码登录仍可能可用时需输入 `yes` 二次确认）/ `3 不安装` / `4 返回` |
 | `u` | 撤销最近一次修改 | — | 快照式恢复：组件、自动补齐标注、相关选项整体回到那次修改之前（不是删除组件），只能撤一步 |
 | `c` | 清空全部选择 | — | 保留阶段 1 的路径与网络配置 |
 | `d` | 完成，生成清单 | 默认动作（有选择时） | 进入阶段 3 |
@@ -252,10 +254,11 @@
   - Maven → JDK（本机已有 JDK / `java` 时不补）
   依赖来自组件注册表的 `COMP_DEPS`，新增运行时组件不需要改向导代码。
 - **Redis**：与 LNMP 同级；选择只表示「装包 + 启动 + 开机自启」，不改写发行版 `/etc/redis/redis.conf`，默认 `127.0.0.1:6379`。国内网络（`--mirror cn`）时 apt 系统源已切换为国内镜像，Redis 随系统源下载；国际网络直连发行版官方源。
+- **fail2ban**：与其它组件同级，但默认只写托管 `/etc/fail2ban/jail.d/99-webstack.local`、不启用服务；开启前读取 `sshd_config` 并展示 SSH 登录方式，检测到密码登录仍可能可用时要求输入 `yes` 确认已有可用密钥会话，否则保持关闭。默认 jail 为 `sshd` / `nginx-http-auth` / `nginx-limit-req`，缺 sshd / Nginx 时自动跳过。
 - **域名**：`站点域名（例 example.com；输入 s 跳过站点与 HTTPS，q 取消向导）`。空域名重问最多 3 次，然后 `menu_abort` 以退出码 2 终止；输入 `s` 只跳过站点/HTTPS，不留下「只为证书补的组件」。
 - **站点根目录默认值不写死**：`configure_site` 的根目录提示默认是 `${WEB_ROOT_BASE}/${domain}`；直接回车时**不把它写入 `OPT[web_root]`**，之后改域名根目录会跟着变。只有用户显式填写了不同路径才持久化。
 - **DNS-01**：插件名必填，空值重问 3 次后终止，并提示 `DNS-01 需事先 export 对应 API 凭据`。
-- **无效键**：`无法识别 'x'：可选 1-11 / f / u / c / d / q`；子对话框连续 3 次无效输入 → `[FAIL] 输入无效：只能选 ...` + `向导已终止：未安装组件、未修改配置、未创建运行时目录，系统保持原样。`（退出码 2）。
+- **无效键**：`无法识别 'x'：可选 1-13 / f / u / c / d / q`；子对话框连续 3 次无效输入 → `[FAIL] 输入无效：只能选 ...` + `向导已终止：未安装组件、未修改配置、未创建运行时目录，系统保持原样。`（退出码 2）。
 
 ---
 
@@ -1082,3 +1085,15 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 接线：`webstack.sh` 的 `app` 独立参数空间（`APP_ARGS`）、只读 / root 白名单（`app list`）、模块加载、`status` 列表、帮助与示例；`tools/webstack-completion.bash` 增加子命令、选项与 `--type` 值补全。
 - 回归：新增 `tests/test-app-service-offline.sh`（154 项：unit / env 渲染与权限、JAR / Node ExecStart、端口冲突（进程 / 已配置应用）与自有服务更新、名称/端口/路径校验、无 systemd、启动失败回滚、dry-run 零写入、list 过滤、移除边界与状态清理、其它托管 unit 保护、CLI 与补全接线）。`test-health-offline.sh` 的模块循环断言同步。全量自检 **67 个文件 / 36 个脚本 / 2238 项断言全部通过**。
 - 未验证：真实 systemd 主机上的 `systemctl status` / journald 落盘 / `ss` 端口占用探测；离线测试用可控桩覆盖同一路径。
+
+### 2026-11-17 增补：fail2ban（迭代 6）
+
+- 组件：`fail2ban` 注册为 service，与 LNMP / 运行时同级；`--with fail2ban` 或向导第 13 项选择。默认 `FAIL2BAN_ENABLE=no`：安装发行版包并写托管 jail，但停用服务，避免发行版 postinst 自动启动。
+- 托管 jail：`/etc/fail2ban/jail.d/99-webstack.local`（0644，带 `Managed by webstack.sh` 标记）。`[DEFAULT]` 写 `ignoreip` / `bantime` / `findtime` / `maxretry`；默认 `sshd` / `nginx-http-auth` / `nginx-limit-req` 三个 jail，各自 `enabled = true`。未检测到 sshd / Nginx 时对应 jail 写 `enabled = false`，覆盖发行版默认配置并避免缺日志启动失败。
+- 配置：`FAIL2BAN_ENABLE` / `FAIL2BAN_IGNOREIP` / `FAIL2BAN_BANTIME` / `FAIL2BAN_FINDITIME` / `FAIL2BAN_MAXRETRY` / `FAIL2BAN_JAILS` / `FAIL2BAN_JAIL_FILE`；`config check` 拒绝非法开关、空 / 注入型 `ignoreip`、非法时间、越界 `maxretry`、未知 jail 与相对路径。
+- SSH 保护：开启前读取 `/etc/ssh/sshd_config` 与 `sshd_config.d/*.conf`。检测到 `PasswordAuthentication yes` 或未显式关闭时中止，要求先确认密钥登录可用，或显式 `--force` / 向导内输入 `yes`。dry-run 只打印告警，不写系统。
+- 开关与归属：`FAIL2BAN_ENABLE=yes` 时启动并开机自启；`no` 时只停新装或本脚本托管的服务，不碰用户已有服务。状态记录 `fail2ban-pkg` / `fail2ban-jail` / `fail2ban-enabled` / `fail2ban-version`；卸载只停本脚本启用的服务、卸本脚本装的包、删路径吻合且带托管标记的 jail，用户 `jail.local` 与其它配置保留。
+- 接线：`webstack.sh` 模块加载 / 注册 / 安装计划 / `status` / `--list-versions` / 帮助；`uninstall` 新增 `fail2ban` 范围（含 `all` 与向导第 9 项）；`config show|check` 分组；Tab 补全；安装汇总；`health` 仍只检查既有服务，不额外启停 fail2ban。
+- 回归：新增 `tests/test-fail2ban-offline.sh`（105 项：配置默认值与校验、jail 渲染与 ignoreip、缺服务跳过、dry-run 零写入、关闭 / 启用、SSH 密码登录拦截与 `--force`、幂等、卸载只删托管配置、CLI / 向导 / 补全接线）。`test-config-cmd-offline.sh` 的 JSON 项数更新为 68，`test-composer-offline.sh` 的 `uninstall all` 范围同步。全量自检 **69 个文件 / 37 个脚本 / 2343 项断言全部通过**。
+- 已实测（开发机 WSL2 Debian 13）：`apt` 安装 fail2ban 1.1.0、开启后 systemd active / enabled、`fail2ban-client status` 正常（本机无 sshd / Nginx，jail 数为 0）、卸载预演与实际卸载均只处理脚本托管内容。
+- 未验证：Rocky / EPEL 安装路径与真实 sshd / Nginx 日志下的 jail 过滤 / 封禁动作；离线测试用包管理器 / 服务 / SSH 探测桩覆盖同一路径。

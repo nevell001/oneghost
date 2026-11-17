@@ -1,6 +1,6 @@
 # webstack 迭代路线图
 
-> 更新：2026-11-17　当前版本基线：1.0.0（全量自检 67 个文件 / 36 个脚本 / 2238 项断言）
+> 更新：2026-11-17　当前版本基线：1.0.0（全量自检 69 个文件 / 37 个脚本 / 2343 项断言）
 >
 > 原则：先补齐运维闭环，再扩应用交付，最后评估生态组件。每个迭代独立发布、独立回滚，并同步 README / startup-flow / 测试。
 
@@ -13,7 +13,7 @@
 | 3 | 系统基线（sysctl / swap / 安全更新） | 1.1.x | 已完成（`009dde9`） |
 | 4 | Composer | 1.2.0 | 已完成（`115d930`） |
 | 5 | Node / Java 应用服务模板 | 1.2.0 | 已完成（`a6e22fb`） |
-| 6 | fail2ban | 1.2.x | 待开始 |
+| 6 | fail2ban | 1.2.x | 已完成（未提交） |
 | 7 | 生态扩展（PostgreSQL / Memcached / 可选增强） | 2.0 评估 | 待决策 |
 
 ## 迭代 1：备份闭环（已完成）
@@ -147,22 +147,33 @@ sudo bash webstack.sh app remove --name demo --dry-run
 - 离线：新增 `tests/test-app-service-offline.sh`（154 项：JAR / Node unit 渲染、环境文件与权限、端口冲突（进程 / 已配置应用）与自有服务更新、名称/端口/路径校验、无 systemd、启动失败回滚、dry-run 零写入、list 只列 app、移除边界与状态清理、其它 webstack 托管 unit 保护、CLI 与补全接线）。全量 **67 个文件 / 36 个脚本 / 2238 项断言全部通过**。
 - 未验证：真实 systemd 主机上的 `systemctl status` / 日志落盘 / 端口占用探测；离线测试用可控桩覆盖同一路径。
 
-## 迭代 6：fail2ban
+## 迭代 6：fail2ban（已完成）
 
 **范围**
 - 安装 fail2ban，写托管 `jail.d/99-webstack.local`。
 - 默认只启用 `sshd` 与 `nginx-http-auth` / `nginx-limit-req`；`ignoreip` 从配置读取。
 - 默认 `FAIL2BAN_ENABLE=no`，开启前确认 SSH 登录方式，避免锁死。
 
+**实现**
+- `lib/fail2ban.sh`：发行版包安装 + 托管 jail 渲染；`[DEFAULT]` 写 `ignoreip` / `bantime` / `findtime` / `maxretry`，各 jail 独立 `enabled = true`。未检测到 sshd / Nginx 时对应 jail 写 `enabled = false`，覆盖发行版默认配置并避免因缺日志启动失败。
+- 配置：`FAIL2BAN_ENABLE` / `FAIL2BAN_IGNOREIP` / `FAIL2BAN_BANTIME` / `FAIL2BAN_FINDITIME` / `FAIL2BAN_MAXRETRY` / `FAIL2BAN_JAILS` / `FAIL2BAN_JAIL_FILE`；`config check` 校验开关、时间格式、重试阈值、jail 白名单与路径。
+- SSH 保护：读取 `/etc/ssh/sshd_config` 与 `sshd_config.d/*.conf`；检测到 `PasswordAuthentication yes` 或未显式关闭时中止，要求先确认密钥登录可用，或显式 `--force` / 向导内输入 `yes`；dry-run 只告警。
+- 开关：`FAIL2BAN_ENABLE=no` 时装包、写 jail 后停用服务（新装或本脚本托管才停），不碰用户已有服务；`yes` 时启动并开机自启。
+- 归属：状态记录 `fail2ban-pkg` / `fail2ban-jail` / `fail2ban-enabled` / `fail2ban-version`；卸载只停本脚本启用的服务、卸本脚本安装的包、删带托管标记且路径吻合的 jail，用户 `jail.local` 与其它配置保留。
+- 接线：`webstack.sh` 模块加载 / 注册 / 计划 / 状态 / `--list-versions` / 帮助；`uninstall` 新增 `fail2ban` 范围（含 `all` 与向导）；`config show|check` 分组；Tab 补全；安装汇总。
+
 **验收**
 ```bash
 sudo bash webstack.sh install --with fail2ban
-fail2ban-client status
+sudo fail2ban-client status
 sudo bash webstack.sh uninstall --with fail2ban --dry-run
 ```
 
 **测试**
-- 新 `tests/test-fail2ban-offline.sh`：jail 渲染、ignoreip、开关关闭、卸载只删托管配置。
+- 新 `tests/test-fail2ban-offline.sh`（105 项：配置默认值与校验、jail 渲染与 ignoreip、缺服务跳过、dry-run 零写入、关闭 / 启用、SSH 密码登录拦截与 `--force`、幂等、卸载只删托管配置、CLI / 向导 / 补全接线）。
+- 全量 **69 个文件 / 37 个脚本 / 2343 项断言全部通过**。
+- 已实测（开发机 WSL2 Debian 13）：真实 `apt` 安装 fail2ban 1.1.0、`FAIL2BAN_ENABLE=yes` 启动并开机自启、`fail2ban-client status` 显示 0 个 jail（本机无 sshd / Nginx，托管文件显式 `enabled = false`）、`uninstall --with fail2ban` 停止服务 / 删除托管 jail / 卸载包并清理状态。
+- 未验证：Rocky / EPEL 安装路径，以及真实 sshd / Nginx 日志下的 jail 过滤与封禁动作；离线测试用桩覆盖同一路径。
 
 ## 迭代 7：生态扩展（需决策）
 

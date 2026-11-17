@@ -781,6 +781,9 @@ draw_component_catalog() {
     menu_item 12 'Composer（PHP 依赖管理器）' \
         "$(list_contains "${MENU_COMPS[*]-}" composer && printf active || printf normal)" \
         "固定版本 ${COMPOSER_VERSION:-?}；单文件 ${COMPOSER_BIN:-/usr/local/bin/composer}；依赖 PHP CLI"
+    menu_item 13 'fail2ban（SSH / Nginx 防护）' \
+        "$(list_contains "${MENU_COMPS[*]-}" fail2ban && printf active || printf normal)" \
+        "发行版包；默认只写托管 jail 不启用；启用前检查 SSH 登录方式"
     menu_item f '套用推荐预设' normal "组件恢复为默认组合 ${DEFAULT_COMPONENTS:-（未配置）}；站点 / 证书不变"
     menu_item u '撤销最近一次修改' normal '恢复到上一次修改前的状态（不是删除组件）'
     menu_item c '清空全部选择' normal '组件、站点、证书全部恢复未选（阶段 1 配置保留）'
@@ -1083,6 +1086,59 @@ configure_composer() {
     return 0
 }
 
+# fail2ban：发行版包 + 托管 jail；默认只写配置不启用，避免误封锁死 SSH
+configure_fail2ban() {
+    local ans='' enable='' pw=''
+    enable=${FAIL2BAN_ENABLE:-no}
+    [[ -n $(opt fail2ban_enable) ]] && enable=$(opt fail2ban_enable)
+    menu_sub 'fail2ban（SSH / Nginx 防护）'
+    if list_contains "${MENU_COMPS[*]-}" fail2ban; then
+        menu_note "当前已选：服务启用=${enable}"
+    fi
+    menu_note "托管 jail：$(fail2ban_jail_file)；ignoreip=$(FAIL2BAN_IGNOREIP:-127.0.0.1/8 ::1)"
+    if declare -F fail2ban_ssh_login_summary >/dev/null 2>&1; then
+        menu_note "SSH 登录方式：$(fail2ban_ssh_login_summary)"
+    fi
+    menu_item 1 '安装 / 更新托管 jail，保持服务不启用（推荐）' normal 'FAIL2BAN_ENABLE=no：只写配置，不启动服务'
+    menu_item 2 '安装并启用 fail2ban' normal '会先确认 SSH 登录方式；误封可能同时锁死密码登录'
+    menu_item 3 '不安装（从清单移除）' normal
+    menu_item 4 '返回组件清单' normal
+    ans=$(menu_pick '请选择 1 / 2 / 3 / 4' 1 '1 2 3 4')
+    case $ans in
+        1)
+            OPT[fail2ban_enable]=no
+            menu_add fail2ban
+            MENU_LAST_KEY=fail2ban
+            log_info 'fail2ban 已加入清单：写入托管 jail，不启用服务' ;;
+        2)
+            pw='unknown'
+            declare -F _fail2ban_ssh_password_state >/dev/null 2>&1 && \
+                pw=$(_fail2ban_ssh_password_state)
+            if [[ $pw != no && $pw != unknown && ${FORCE:-0} -ne 1 ]]; then
+                menu_note '检测到 SSH 密码登录仍可能可用：fail2ban 误封会同时锁死密码登录。'
+                ans=$(ask '  确认已有可用的密钥登录会话，仍要启用 fail2ban？输入 yes 继续' 'no')
+                if [[ ${ans,,} != yes ]]; then
+                    log_warn '未确认安全登录方式：改为只写托管 jail，不启用服务'
+                    OPT[fail2ban_enable]=no
+                    menu_add fail2ban
+                    MENU_LAST_KEY=fail2ban
+                    return 0
+                fi
+                FAIL2BAN_SSH_CONFIRM=yes
+            fi
+            OPT[fail2ban_enable]=yes
+            menu_add fail2ban
+            MENU_LAST_KEY=fail2ban
+            log_info 'fail2ban 已加入清单：安装后启用服务（已确认 SSH 登录方式）' ;;
+        3)
+            menu_remove fail2ban
+            unset 'OPT[fail2ban_enable]'
+            MENU_LAST_KEY=fail2ban
+            log_info 'fail2ban 已从清单移除' ;;
+    esac
+    return 0
+}
+
 # Redis：发行版仓库安装，版本自动；不改写 /etc/redis/redis.conf
 configure_redis() {
     menu_sub 'Redis（缓存 / 消息队列）'
@@ -1360,13 +1416,14 @@ component_catalog() {
             10) menu_snapshot 'HTTPS 证书';      configure_https ;;
             11) menu_snapshot '数据库选择';      configure_clear_db ;;
             12) menu_snapshot 'Composer';        configure_composer ;;
+            13) menu_snapshot 'fail2ban';        configure_fail2ban ;;
             f|preset|默认|推荐)
                 menu_snapshot '套用推荐预设'; menu_apply_preset ;;
             u|undo)
                 menu_undo_last ;;
             c|clear)
                 menu_snapshot '清空全部选择'; menu_clear_all ;;
-            *) log_warn "无法识别 '$ans'：可选 1-12 / f / u / c / d / q" ;;
+            *) log_warn "无法识别 '$ans'：可选 1-13 / f / u / c / d / q" ;;
         esac
     done
     menu_reconcile_dependencies

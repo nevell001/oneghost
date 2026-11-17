@@ -11,9 +11,10 @@
 - **自由组合**：`nginx` / `php` / `mariadb` / `mysql` 单独装或任意组合，也可 `--all` 一键装
 - **扩展组件一等公民**：Node.js / JDK / Maven / Redis 与 LNMP 同一套安装、清单、进度、状态、汇总与卸载；Node.js / JDK / Maven 下载官方预编译包（Node.js 官方 / Adoptium Temurin / Apache Maven），装到 `/usr/local/<id>/<ver>` 并维护 `<id>/current` 软链与 `/etc/profile.d` 环境脚本；Maven 自动补齐 JDK；`--preset node|java|full` 一条命令切换组合
 - **Composer（可选）**：`--with composer` 安装固定版本 phar 到 `/usr/local/bin/composer`，下载后强制校验配置中的 SHA256；依赖 PHP CLI（已有 `php` 命令时不重复装 PHP 服务）；不自动 `self-update`，升级走 `upgrade --with composer`；卸载只删脚本托管的那一个文件
+- **fail2ban（可选）**：`--with fail2ban` 安装发行版包，写托管 `/etc/fail2ban/jail.d/99-webstack.local`（默认 `sshd` / `nginx-http-auth` / `nginx-limit-req`，`ignoreip` 从配置读取）；**默认 `FAIL2BAN_ENABLE=no` 只写配置不启用**，开启前检查 SSH 登录方式，检测到密码登录仍可能可用时中止，避免误封锁死；卸载只停脚本启用的服务、卸脚本装的包、删托管 jail
 - **应用服务（app）**：`app add|list|remove` 为 Node.js / JAR 生成托管 `webstack-<name>.service` + 环境文件；固定 `Restart=always`、日志走 journald；写盘前检查端口占用；`app remove` 只删托管 unit / 环境文件，不碰应用目录与数据
-- **主菜单同级组件**：Nginx / PHP / MariaDB / MySQL / Node.js / JDK / Maven / Redis / Composer 全部直接列在阶段 2 主菜单，不再套二级菜单
-- **组件注册表**：组件的版本键、清单名、安装函数、依赖与进度权重集中注册在 `lib/components.sh` / `lib/runtime.sh` / `lib/composer.sh`；新增组件只注册描述符，安装清单、进度预算、状态与卸载自动适配
+- **主菜单同级组件**：Nginx / PHP / MariaDB / MySQL / Node.js / JDK / Maven / Redis / Composer / fail2ban 全部直接列在阶段 2 主菜单，不再套二级菜单
+- **组件注册表**：组件的版本键、清单名、安装函数、依赖与进度权重集中注册在 `lib/components.sh` / `lib/runtime.sh` / `lib/composer.sh` / `lib/fail2ban.sh`；新增组件只注册描述符，安装清单、进度预算、状态与卸载自动适配
 - **配置工具**：`config show` 列出有效配置与来源（default / file / cli）、`config show --json` 机器可读、`config check` 校验语法/枚举/路径/权限、`config init` 生成 600 权限副本、`config get` / `config path`；`--set KEY=VALUE` 临时覆盖，不写回文件；`bash tools/webstack-completion.bash` 提供 Tab 补全
 - **透明**：`--trace` 把长命令输出实时镜像到终端（同时仍写日志）；安装结束列出「本次写入的每个文件」与备份位置；`--dry-run` 严格零系统写入（日志写临时文件）；`--version` 打印代码指纹与配置路径；配置加载了哪几个文件、用了哪些 `--set` 都打在启动横幅里
 - **版本可选**：Nginx 精确到补丁号（源码编译），PHP 与数据库按分支选（官方/第三方仓库），Node/JDK 按 LTS 主版本自动取最新补丁，Composer 固定完整版本 + SHA256
@@ -60,6 +61,7 @@
 | Maven | **3.9.16** | 3.9.16 / 3.9.11 / 3.9.10 / 3.9.9 | 需 JDK；`--with maven` 会自动补齐 |
 | Composer | **2.11.2** | 2.11.2 | PHP CLI 依赖；下载后强制校验固定 SHA256；不自动 `self-update`，升级改配置后走 `upgrade --with composer` |
 | Redis | **auto**（发行版稳定版） | auto / 8 / 7 | `auto` 用 Debian/Ubuntu/RHEL 仓库稳定版；`8`/`7` 源码编译最新 8.x / 7.x 到 `/usr/local/redis/<ver>`，独立服务 `redis-webstack`、独立配置与数据目录（需 6379 空闲）。Redis 无官方 LTS 命名 |
+| fail2ban | **不启用**（`FAIL2BAN_ENABLE=no`） | 发行版包 | 默认只写托管 `jail.d/99-webstack.local`，不启动服务；开启前检查 SSH 登录方式，避免误封锁死 |
 | PHP 缓存 | opcache,apcu,redis | + memcached | 仓库缺包时只告警跳过，不中断安装 |
 
 命令行与向导里的 PHP / MariaDB / MySQL 版本只按 `major.minor` 解析（写 `12.3.3` 等同 `12.3`，DEBUG 日志会留一行记录）；Nginx 必须写完整补丁号，源码按该版本编译。
@@ -157,6 +159,11 @@ sudo bash webstack.sh app remove --name demo --dry-run
 
 # 单独装 Redis（发行版仓库，RHEL 10 为 Valkey；不改发行版配置）
 sudo bash webstack.sh install --with redis
+# fail2ban（默认只写托管 jail，不启用；开启前会检查 SSH 登录方式）
+sudo bash webstack.sh install --with fail2ban
+sudo bash webstack.sh --set FAIL2BAN_ENABLE=yes install --with fail2ban
+sudo fail2ban-client status
+sudo bash webstack.sh uninstall --with fail2ban --dry-run
 # 扩展组件一起装（含 Redis）
 sudo bash webstack.sh install --preset full
 
@@ -297,7 +304,7 @@ sudo bash webstack.sh uninstall --purge-all               # 一键清空（现�
 |---|---|---|
 | 0 | 环境体检：自动采集并核对发行版、架构、当前用户身份与权限、内核、包管理器、init、目录写权限、磁盘、内存、80/443 端口、组件现状（Nginx 来源与版本、PHP-FPM 版本、数据库类型 / 版本 / 运行 / 自启）、Redis 现状、系统时钟、必需命令 | 无需逐项确认；无提醒时「回车继续 / `q` 取消」，有提醒时 `[Y/n]`（回车默认继续，输入 `n` 才取消）；硬性不满足自动终止（退出码 3） |
 | 1 | 仅自定义安装进入：安装路径与全局配置 21 项，最后选「国内 / 国际」 | `1` 全部采用默认 / `2` 逐项确认；逐项模式回车=默认、输入新值=修改、`-`=置空、`b`=返回、`a`=采用剩余默认、`q`=取消 |
-| 2 | 可选组件清单：Nginx、PHP-FPM、MariaDB/MySQL、**Node.js、JDK、Maven、Redis**、站点、HTTPS 一次性展示在同一级菜单，按序号进入子对话框选择或修改；选完数据库的**类型 + 版本后紧接着问 root 密码策略**（自动生成 / 手动指定 / 沿用 `versions.conf`） | `1`–`11` 配置（`5` Node.js / `6` JDK / `7` Maven / `8` Redis / `9` 站点 / `10` HTTPS / `11` 解锁数据库）、`f` 套用推荐预设、`u` 撤销上一步、`c` 清空、`d` 完成、`q` 取消 |
+| 2 | 可选组件清单：Nginx、PHP-FPM、MariaDB/MySQL、**Node.js、JDK、Maven、Redis、Composer、fail2ban**、站点、HTTPS 一次性展示在同一级菜单，按序号进入子对话框选择或修改；选完数据库的**类型 + 版本后紧接着问 root 密码策略**（自动生成 / 手动指定 / 沿用 `versions.conf`） | `1`–`13` 配置（`5` Node.js / `6` JDK / `7` Maven / `8` Redis / `9` 站点 / `10` HTTPS / `11` 解锁数据库 / `12` Composer / `13` fail2ban）、`f` 套用推荐预设、`u` 撤销上一步、`c` 清空、`d` 完成、`q` 取消 |
 | 3 | 安装清单复核：快速部署与自定义安装都要在这里确认 | `y` 确认 / `e` 返回阶段 2 修改 / `n`·`q` 零变更取消 |
 
 阶段 2 的默认动作随状态变化：**什么都没选时回车 = `f`（套用推荐预设），已有选择时回车 = `d`（完成）**，避免空清单直接进安装。版本号在子对话框里**当场校验**（Nginx 必须完整补丁号，PHP / 数据库只取 `major.minor`），填错会立即提示允许清单并重问，不再等到阶段 3 才失败；root 密码连续 3 次不达标会**自动改用随机密码继续**，不会作废整轮向导。`u` 不是「删掉上一次选的组件」，而是把组件、自动补齐标注和相关选项整体**恢复到那次修改之前**（快照式撤销，连续按也只能撤回一步）；要清空请用 `c`。快速部署生成清单后若想换组件，可在阶段 3 输入 `e` 回到阶段 2 调整；但路径仍是默认值，要改路径请重新运行并选自定义安装。
@@ -377,6 +384,7 @@ lib/
   composer.sh               Composer：固定版本 + SHA256、临时文件自检后原子替换、幂等、归属与卸载
   app.sh                    Node / Java 应用服务：unit + 环境文件渲染、端口预检、托管归属与移除边界
   redis.sh                  Redis / Valkey：发行版仓库安装、服务启停、配置/数据只读探测、状态 / 报表 / 卸载信息
+  fail2ban.sh               fail2ban：托管 jail 渲染、SSH 登录方式保护、服务开关、状态与归属卸载
   version_check.sh          只读版本体检：配置 / 本机 / 上游最新 / EOL（endoflife.date，无 jq 依赖）
   upgrade.sh                同分支补丁升级：计划 / 范围过滤 / 包升级 / 源码补丁 / 服务重启
   selfupdate.sh             方案自更新：只读检查 / merge --ff-only / 配置备份 / 代码快照 / 回滚 / refresh
@@ -422,6 +430,7 @@ tests/                      离线测试（不需要 root、不联网），由 t
   test-health-offline.sh    健康检查：阈值与退出码 / JSON / 服务缺失与停止 / 证书与备份过期 / 告警节流键 / 只读不建目录 / timer 安装（97 项断言）
   test-system-baseline-offline.sh 系统基线：sysctl 托管与关闭 / swap 幂等与 fstab 去重 / dry-run / 安全更新托管配置 / health 提示 / 卸载只清托管（83 项断言）
   test-composer-offline.sh  Composer：固定版本与 SHA256 / 哈希不符中止 / PHP 缺失 / dry-run 零写入 / 幂等与缓存复用 / 非托管保留 / 卸载归属（73 项断言）
+  test-fail2ban-offline.sh  fail2ban：配置校验 / jail 渲染与 ignoreip / 缺服务跳过 / dry-run / 开关关闭与启用 / SSH 登录保护 / 卸载只删托管（105 项断言）
   test-app-service-offline.sh Node / Java 应用服务：unit 渲染 / 端口冲突与自有服务更新 / 路径与名称校验 / 启动失败回滚 / dry-run / list / 卸载边界与状态清理（154 项断言）
   test-deps-offline.sh、test-db-repo-offline.sh、test-db-unit-offline.sh …（其余 12 个既有脚本）
 templates/                  21 个配置模板：nginx 主配置、systemd unit（含应用服务与续期）、日志轮转、HTTP/HTTPS vhost、
@@ -429,7 +438,7 @@ templates/                  21 个配置模板：nginx 主配置、systemd unit�
                             自定义说明、DB 调优、profile.d
 ```
 
-## 扩展组件（Node.js / JDK / Maven / Redis / Composer）
+## 扩展组件（Node.js / JDK / Maven / Redis / Composer / fail2ban）
 
 运行时与 LNMP 走同一套「清单 → 确认 → 进度 → 汇总 → 卸载」流程，可单选、可组合、可 `--preset`。
 **版本选择只列 LTS / 稳定线**：Node.js 26 / 24 / 22（20 已 EOL 不列入）、JDK 25 / 21 / 17、Maven 3.10.0 / 3.9.16（无 LTS 概念）、Redis `auto`（发行版）/ `8` / `7`（源码编译）：
@@ -471,6 +480,26 @@ Composer 作为可选组件走同一套清单 / 进度 / 状态 / 卸载流程�
 sudo bash webstack.sh install --with composer
 composer --version
 sudo bash webstack.sh uninstall --with composer --dry-run
+```
+
+### fail2ban（SSH / Nginx 防护）
+
+fail2ban 与其它组件走同一套清单 / 进度 / 状态 / 卸载流程，但**默认只写配置、不启用服务**：
+
+| 项目 | 行为 |
+|---|---|
+| 安装 | 发行版仓库安装 `fail2ban`，写托管 `/etc/fail2ban/jail.d/99-webstack.local`（0644）；已有非托管 jail 同名时先备份再覆盖，uninstall 时只删带托管标记的版本 |
+| 默认 jail | `sshd`、`nginx-http-auth`、`nginx-limit-req`；未检测到 sshd / Nginx 时对应 jail 写 `enabled = false`（覆盖发行版默认），避免因缺日志启动失败 |
+| 参数 | `FAIL2BAN_IGNOREIP`（默认 `127.0.0.1/8 ::1`）、`FAIL2BAN_BANTIME`、`FAIL2BAN_FINDITIME`、`FAIL2BAN_MAXRETRY`、`FAIL2BAN_JAILS` 写在 `[DEFAULT]` / 各 jail 段；`config check` 校验格式与 jail 白名单 |
+| 开关 | `FAIL2BAN_ENABLE=no`（默认）：装包并写 jail 后停用服务，避免发行版 postinst 自动启动；只有明确设为 `yes` 才启用并开机自启 |
+| SSH 保护 | 开启前读取 `/etc/ssh/sshd_config` / `sshd_config.d/*.conf`；检测到 `PasswordAuthentication yes` 或未显式关闭时中止，要求先确认密钥登录可用，或显式 `--force` / 向导内输入 `yes` 二次确认 |
+| 状态 / 卸载 | `status` 展示版本、托管 jail 与启用状态；`uninstall --with fail2ban` 只停脚本启用的服务、卸脚本安装的包、删托管 jail；用户 `jail.local` 与其它 jail 配置保留 |
+
+```bash
+sudo bash webstack.sh install --with fail2ban                    # 只写配置，不启用
+sudo bash webstack.sh --set FAIL2BAN_ENABLE=yes install --with fail2ban
+sudo fail2ban-client status
+sudo bash webstack.sh uninstall --with fail2ban --dry-run
 ```
 
 ## 应用服务（Node.js / JAR）
@@ -821,7 +850,7 @@ sudo systemctl daemon-reload
 
 | 级别 | 项 |
 |---|---|
-| **High** | 2026-11-13 在 Debian 13 / bash 5.2 容器（`--network none`）跑通全量自检；2026-11-15 在 Rocky Linux 10.2 aarch64 systemd 容器（Docker，firewalld active）完整走通：Nginx 1.30.6 源码编译 + SHA256 校验、PHP 8.4.27、MariaDB 12.3.3、Valkey 8.0.11、站点 vhost / PHP-FPM pool、防火墙放行、数据库逻辑备份、容器重启后 Nginx / PHP-FPM / MariaDB / Valkey 全部自恢复且站点与数据库可用。当前全量：**67 个文件 `bash -n`、36 个离线测试脚本、2238 项断言全部通过**（Debian 13 / bash 5.2.37）；方案自更新的 merge / refresh / rollback 全链路另在一次性容器中实测通过。`db-upgrade` 已在一次性 Rocky Linux 10.2 aarch64 容器中实测 MariaDB 11.8.9 → 12.3.3：自动备份、停服、切 12.3 仓库、移除旧 RPM 包、安装新包、`mariadb-upgrade`、数据与状态迁移、服务重启后读写均正常。**仍未在真实目标机验证**：MySQL 8.4→9.7 的真实数据目录升级、Debian 系 MariaDB 跨大版本的原地包升级、大数据量/长停机窗口下的升级、SELinux Enforcing 主机、公网 ACME 签发、Debian 上 `mariadb_repo_setup` 的真实下载路径、Rocky 10 上的 MySQL 8.4、Node.js / JDK / Maven 的真实下载安装、Composer 真实 phar 下载与哈希（开发机网络超时，离线测试用可执行假 phar 覆盖同一安装 / 自检 / 归属路径）。上生产前请按「快速开始」第 1～4 步自检，并在与生产同版本的预发布机演练一次完整安装 + 重启 + 备份恢复（数据库升级前额外做一次全库备份）。 |
+| **High** | 2026-11-13 在 Debian 13 / bash 5.2 容器（`--network none`）跑通全量自检；2026-11-15 在 Rocky Linux 10.2 aarch64 systemd 容器（Docker，firewalld active）完整走通：Nginx 1.30.6 源码编译 + SHA256 校验、PHP 8.4.27、MariaDB 12.3.3、Valkey 8.0.11、站点 vhost / PHP-FPM pool、防火墙放行、数据库逻辑备份、容器重启后 Nginx / PHP-FPM / MariaDB / Valkey 全部自恢复且站点与数据库可用。当前全量：**69 个文件 `bash -n`、37 个离线测试脚本、2343 项断言全部通过**（Debian 13 / bash 5.2.37）；方案自更新的 merge / refresh / rollback 全链路另在一次性容器中实测通过。`db-upgrade` 已在一次性 Rocky Linux 10.2 aarch64 容器中实测 MariaDB 11.8.9 → 12.3.3：自动备份、停服、切 12.3 仓库、移除旧 RPM 包、安装新包、`mariadb-upgrade`、数据与状态迁移、服务重启后读写均正常。**仍未在真实目标机验证**：MySQL 8.4→9.7 的真实数据目录升级、Debian 系 MariaDB 跨大版本的原地包升级、大数据量/长停机窗口下的升级、SELinux Enforcing 主机、公网 ACME 签发、Debian 上 `mariadb_repo_setup` 的真实下载路径、Rocky 10 上的 MySQL 8.4、Node.js / JDK / Maven 的真实下载安装、Composer 真实 phar 下载与哈希（开发机网络超时，离线测试用可执行假 phar 覆盖同一安装 / 自检 / 归属路径）。fail2ban 已在开发机 WSL2 Debian 13 实测真实包安装、启用、`fail2ban-client status` 与卸载；仍未验证 Rocky / EPEL 与真实 sshd / Nginx jail。上生产前请按「快速开始」第 1～4 步自检，并在与生产同版本的预发布机演练一次完整安装 + 重启 + 备份恢复（数据库升级前额外做一次全库备份）。 |
 | **Mid** | `upgrade` 默认只做同分支补丁；数据库跨 minor / 大版本（MySQL 8.4→9.7、MariaDB 12.3→13.x）用 `db-upgrade --db-version <目标>`，PHP / Maven 等其它组件跨分支仍需显式改配置后 `install`。`db-upgrade` 会强制做全库逻辑备份，备份失败即中止；升级中数据库停机，且数据字典升级不可逆（失败只能按备份恢复，不能二进制降级）。MariaDB 默认要求逐个大版本，跳版需 `--force`；仍建议在业务低峰执行并保留一份离线备份。
 | **Mid** | Node.js / JDK / Maven 仅适配 Linux x64 / aarch64（Node arm64、JDK aarch64、Maven x64 占位）；无 musl / Alpine、armv7 / 32 位适配，不支持的架构会明确报错。运行时下载走 `config/runtimes.conf` 的候选，不参与 `--mirror` 的系统源改写。 |
 | **Mid** | JDK 的 SHA256 校验默认开启（`JDK_VERIFY_CHECKSUM=yes`，每次安装多一次 Adoptium assets API 请求）；内网无法访问该 API 时可设为 `no`，此时只做大小/解压校验。内网镜像只提供安装包、不提供 SHASUMS/.sha512 时，需要把 `RUNTIME_VERIFY_STRICT` 设为 `no`，否则会按失败中止。 |

@@ -546,7 +546,7 @@ un_plan_build() {
     UN_ITEMS=(); UN_KEEP=(); UN_ACME=(); UN_STATES=(); UN_CERT_FDS=(); UN_SEEN='|'
 
     if list_contains "${UN_SCOPES[*]-}" all; then
-        UN_SCOPES=(nginx php db site https runtime composer redis webstack)
+        UN_SCOPES=(nginx php db site https runtime composer redis fail2ban webstack)
     fi
     # 只给了 --domain 没给 --with：按「卸这个站点」处理
     if ((${#UN_SCOPES[@]} == 0)) && [[ -n $(opt domain) ]]; then
@@ -565,6 +565,7 @@ un_plan_build() {
         un_plan_runtime
     fi
     list_contains "${UN_SCOPES[*]-}" composer && un_plan_composer
+    list_contains "${UN_SCOPES[*]-}" fail2ban && un_plan_fail2ban
 
     domains=$(opt domain)
     if [[ -n $domains ]]; then
@@ -738,6 +739,52 @@ un_plan_composer() {
     while IFS= read -r k; do
         [[ -n $k ]] && UN_STATES+=("$k")
     done < <(composer_state_keys 2>/dev/null)
+    return 0
+}
+
+# fail2ban 范围：只停本脚本安装的服务、卸本脚本安装的包、删托管 jail。
+# 用户自己的 fail2ban 包 / jail.local / 其它 jail.d 配置一律保留。
+un_plan_fail2ban() {
+    local scope=fail2ban jail unit pkg k owned=0 managed_jail=0 have_state=0
+    if ! declare -F fail2ban_present >/dev/null 2>&1; then
+        un_keep 'fail2ban 模块未加载，本次跳过 fail2ban（不会误删）'
+        return 0
+    fi
+    while IFS= read -r k; do
+        [[ -n $k ]] && have_state=1
+    done < <(fail2ban_state_keys 2>/dev/null)
+    [[ -n $(state_get fail2ban-pkg 2>/dev/null) ]] && owned=1
+    fail2ban_managed 2>/dev/null && managed_jail=1
+
+    if (( have_state == 0 )) && (( managed_jail == 0 )); then
+        if fail2ban_present 2>/dev/null; then
+            un_keep "fail2ban：检测到本机既有安装（$(fail2ban_installed_version 2>/dev/null || printf '版本未知')），但不是本脚本安装 → 不停服务、不卸包、不删配置"
+        else
+            un_keep 'fail2ban：未检测到安装，跳过'
+        fi
+        return 0
+    fi
+
+    unit=$(fail2ban_unit)
+    if (( owned )); then
+        [[ -n $unit ]] && un_add unit "$scope" "$unit" '停止并禁用 fail2ban 服务（本脚本安装）'
+        if [[ $UN_KEEP_PKGS -eq 0 ]]; then
+            pkg=$(fail2ban_pkg)
+            [[ -n $pkg ]] && un_add pkg "$scope" "$pkg" 'fail2ban 软件包（本脚本安装）'
+        else
+            un_keep 'fail2ban 软件包（--keep-packages：只停服务，不动包）'
+        fi
+    fi
+    jail=$(fail2ban_jail_file)
+    if (( managed_jail )); then
+        un_add file "$scope" "$jail" 'fail2ban 托管 jail（脚本生成）'
+    else
+        un_keep "$jail（fail2ban jail 非本脚本托管 / 标记已被修改）：保留"
+    fi
+    un_keep '/etc/fail2ban/jail.local 与用户其它 jail / 配置：保留'
+    while IFS= read -r k; do
+        [[ -n $k ]] && UN_STATES+=("$k")
+    done < <(fail2ban_state_keys 2>/dev/null)
     return 0
 }
 
@@ -1145,6 +1192,9 @@ un_inventory() {
     if declare -F composer_status_line >/dev/null 2>&1; then
         un_detect_line 'Composer' "$(composer_status_line 2>/dev/null || printf '未安装')"
     fi
+    if declare -F fail2ban_status_line >/dev/null 2>&1; then
+        un_detect_line 'fail2ban' "$(fail2ban_status_line 2>/dev/null || printf '未安装')"
+    fi
     un_detect_line '存储' "日志 ${LOG_DIR:-?}  备份 ${BACKUP_ROOT:-?}"
     return 0
 }
@@ -1185,10 +1235,11 @@ un_wizard_scopes() {
         menu_item 6 '运行时（Node.js / JDK / Maven）' "$(un_scope_state runtime)"
         menu_item 7 'Redis（缓存 / 消息队列）' "$(un_scope_state redis)"
         menu_item 8 'Composer（PHP 依赖管理器）' "$(un_scope_state composer)"
+        menu_item 9 'fail2ban（SSH / Nginx 防护）' "$(un_scope_state fail2ban)"
         menu_item p "附加选项：$(un_extra_summary)"
         menu_note 'd) 完成选择，生成卸载清单'
         menu_note 'q) 取消并退出（零变更）'
-        ans=$(menu_pick '输入序号选择 / p 附加选项 / d 完成' d '1 2 3 4 5 6 7 8 p d q')
+        ans=$(menu_pick '输入序号选择 / p 附加选项 / d 完成' d '1 2 3 4 5 6 7 8 9 p d q')
         case $ans in
             1) un_toggle_scope nginx ;;
             2) un_toggle_scope php ;;
@@ -1198,10 +1249,11 @@ un_wizard_scopes() {
             6) un_toggle_scope runtime ;;
             7) un_toggle_scope redis ;;
             8) un_toggle_scope composer ;;
+            9) un_toggle_scope fail2ban ;;
             p) un_wizard_extras ;;
             d)
                 if ((${#UN_SCOPES[@]} == 0)); then
-                    log_warn '还没有选中任何内容：请先输入 1-8 选择，或输入 q 取消'
+                    log_warn '还没有选中任何内容：请先输入 1-9 选择，或输入 q 取消'
                     continue
                 fi
                 return 0 ;;
@@ -1266,14 +1318,14 @@ un_init_from_cli() {
             case $token in
                 ''|none) ;;
                 nginx|php|mysql|mariadb) UN_SCOPES+=("$token") ;;
-                node|jdk|maven|redis|composer) UN_SCOPES+=("$token") ;;
+                node|jdk|maven|redis|composer|fail2ban) UN_SCOPES+=("$token") ;;
                 runtime|runtimes) UN_SCOPES+=(runtime) ;;
                 db)     UN_SCOPES+=(db) ;;
                 site|vhost|sites) UN_SCOPES+=(site) ;;
                 https|cert|certs) UN_SCOPES+=(https) ;;
                 all)    UN_SCOPES+=(all) ;;
                 stack|webstack) UN_SCOPES+=(webstack) ;;
-                *) die "未知卸载范围：$token（可用：nginx php mysql mariadb node jdk maven composer redis runtime site https all webstack）" ;;
+                *) die "未知卸载范围：$token（可用：nginx php mysql mariadb node jdk maven composer redis fail2ban runtime site https all webstack）" ;;
             esac
         done
         IFS=$' \t\n'
@@ -1354,7 +1406,7 @@ do_uninstall() {
     if ((${#UN_SCOPES[@]} == 0)); then
         un_inventory
         if (( ASSUME_YES )); then
-            die 'uninstall 需要指定范围：--with nginx,php,mysql,site,https,node,jdk,maven,composer,redis,runtime,all（或加 --domain 只卸某个站点）'
+            die 'uninstall 需要指定范围：--with nginx,php,mysql,site,https,node,jdk,maven,composer,redis,fail2ban,runtime,all（或加 --domain 只卸某个站点）'
         fi
         un_wizard_scopes
     fi
