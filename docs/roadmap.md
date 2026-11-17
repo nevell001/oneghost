@@ -14,7 +14,7 @@
 | 4 | Composer | 1.2.0 | 已完成（`115d930`） |
 | 5 | Node / Java 应用服务模板 | 1.2.0 | 已完成（`a6e22fb`） |
 | 6 | fail2ban | 1.2.x | 已完成（`18c60ff`） |
-| 7 | Memcached 服务端 | 2.0 评估 | 已完成（未提交） |
+| 7 | Memcached 服务端 | 2.0 评估 | 已完成（`0fe1fc7`） |
 | 8 | PostgreSQL 与可选增强（Adminer / Brotli / HTTP3） | 2.0 评估 | 待决策 |
 
 ## 迭代 1：备份闭环（已完成）
@@ -176,7 +176,7 @@ sudo bash webstack.sh uninstall --with fail2ban --dry-run
 - 已实测（开发机 WSL2 Debian 13）：真实 `apt` 安装 fail2ban 1.1.0、`FAIL2BAN_ENABLE=yes` 启动并开机自启、`fail2ban-client status` 显示 0 个 jail（本机无 sshd / Nginx，托管文件显式 `enabled = false`）、`uninstall --with fail2ban` 停止服务 / 删除托管 jail / 卸载包并清理状态。
 - 未验证：Rocky / EPEL 安装路径，以及真实 sshd / Nginx 日志下的 jail 过滤与封禁动作；离线测试用桩覆盖同一路径。
 
-## 迭代 7：Memcached（已完成，未提交）
+## 迭代 7：Memcached（已完成）
 
 **范围**
 - 补齐已有 PHP `memcached` 扩展对应的 daemon，发行版包安装 + 托管 systemd drop-in。
@@ -198,7 +198,8 @@ sudo bash webstack.sh uninstall --with memcached --dry-run
 ```
 
 - 离线：新增 `tests/test-memcached-offline.sh`（102 项：配置校验、drop-in 渲染、dry-run 零写入、新装与幂等、沿用既有实例、端口冲突、启动失败回滚、卸载归属、接线）。全量 **71 个文件 / 38 个脚本 / 2444 项断言全部通过**。
-- 未验证：真实 systemd 主机上发行版 postinst 自动拉起后的 restart 接管、监听地址与 UDP 实际状态；离线测试用可控桩覆盖同一路径。
+- 已实测（开发机 WSL2 Debian 13）：真实 `apt` 安装 Memcached 1.6.38，systemd `active` / `enabled`，仅监听 `127.0.0.1:11211` TCP（无 UDP 11211），进程以 `memcache:memcache` 运行；协议探测、`health` 的 `service-memcached`、幂等重装、`status` 托管标注、卸载预演与实际卸载均正常，且保留 `/etc/memcached.conf` 与用户 drop-in。Debian 的 `memcache` 账号与 RHEL 系的 `memcached` 账号差异已按本机实际账号自动解析。
+- 未验证：Rocky / EPEL 上的 Memcached 包与账号路径；离线测试用两种账号桩覆盖同一渲染路径。
 
 ## 迭代 8：PostgreSQL 与可选增强（待决策）
 
