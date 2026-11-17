@@ -64,6 +64,7 @@ export STATE_DIR="$TMP/state"
 export WS_LOG="$TMP/webstack.log"
 export WS_BACKUP_DIR="$TMP/backup"
 export POSTGRESQL_PHP_ETC="$TMP/php"
+export PG_DUMP_ARGS_LOG="$TMP/dump.args"
 mkdir -p "$TMP/bin" "$STATE_DIR/state" "$WS_BACKUP_DIR" "$TMP/pgdata" "$POSTGRESQL_PHP_ETC"
 : >"$WS_LOG"
 DRY_RUN=0
@@ -83,11 +84,16 @@ PORT_OWNER=''
 START_RC=0
 START_READY=1
 INSTALL_RC=0
+READY_PORTS=''
 : >"$PKG_LOG"; : >"$SVC_LOG"; : >"$SQL_LOG"
 
 # 释放测试对命令的依赖，避免调用到宿主真实环境。
 postgresql_present() { [[ -f $PRESENT_FLAG ]]; }
-postgresql_ready() { [[ -f $READY_FLAG ]]; }
+postgresql_ready() {
+    [[ -f $READY_FLAG ]] || return 1
+    [[ -z ${READY_PORTS:-} ]] && return 0
+    [[ " $READY_PORTS " == *" ${1:-$POSTGRESQL_PORT} "* ]]
+}
 postgresql_wait_ready() { postgresql_ready "${2:-}"; }
 postgresql_data_dir() { printf '%s' "$TMP/pgdata"; }
 postgresql_clusters() { return 1; }
@@ -155,7 +161,11 @@ pkg_available() { return 0; }
 
 cat >"$TMP/bin/pg_dumpall" <<'EOF'
 #!/bin/sh
+printf '%s\n' "$*" >>"$PG_DUMP_ARGS_LOG"
 echo '-- pg_dumpall test'
+echo 'DROP ROLE IF EXISTS postgres;'
+echo 'CREATE ROLE postgres;'
+echo 'ALTER ROLE postgres WITH SUPERUSER;'
 echo 'CREATE ROLE demo;'
 EOF
 chmod +x "$TMP/bin/pg_dumpall"
@@ -165,7 +175,10 @@ reset_pg() {
     rm -rf "$STATE_DIR/state" "$TMP/pgdata" "$TMP/php" "$WS_BACKUP_DIR"
     mkdir -p "$STATE_DIR/state" "$TMP/pgdata" "$TMP/php" "$WS_BACKUP_DIR"
     : >"$PKG_LOG"; : >"$SVC_LOG"; : >"$SQL_LOG"; : >"$TMP/php.log"; : >"$TMP/cluster.log"
+    : >"$TMP/psql.log"
+    : >"$PG_DUMP_ARGS_LOG"
     PORT_OWNER=''; START_RC=0; START_READY=1; INSTALL_RC=0; DRY_RUN=0
+    READY_PORTS=''
     POSTGRESQL_BIND_ADDRESS=127.0.0.1
     POSTGRESQL_PORT=5432
     POSTGRESQL_UNIT=postgresql
@@ -198,10 +211,19 @@ POSTGRESQL_PKG_DEBIAN=postgresql
 
 echo '== 2b) 实际端口与 Debian meta unit =='
 POSTGRESQL_PORT=5439
-postgresql_clusters() { printf '17|main|5433|online|postgres|%s\n' "$TMP/pgdata"; }
-eq '优先使用 online 集群端口' "$(postgresql_running_port)" '5433'
-postgresql_clusters() { printf '17|main|5433|down|postgres|%s\n' "$TMP/pgdata"; }
-eq '无 online 集群时回退配置端口' "$(postgresql_running_port)" '5439'
+: >"$READY_FLAG"
+READY_PORTS='5439'
+postgresql_clusters() { printf '17|main|5432|online|postgres|%s\n' "$TMP/pgdata"; }
+eq 'ALTER SYSTEM 后优先实际监听的配置端口（pg_lsclusters 仍显示旧端口）' "$(postgresql_running_port)" '5439'
+READY_PORTS='5433'
+printf '5433\n' >"$STATE_DIR/state/postgresql-port"
+eq '配置端口未监听时用状态记录端口' "$(postgresql_running_port)" '5433'
+rm -f "$STATE_DIR/state/postgresql-port"
+READY_PORTS='5432'
+eq '状态端口缺失时用集群实际监听端口' "$(postgresql_running_port)" '5432'
+READY_PORTS=''
+rm -f "$READY_FLAG"
+eq '全部不可达时回退配置端口' "$(postgresql_running_port)" '5439'
 postgresql_clusters() { return 1; }
 POSTGRESQL_PORT=5432
 reset_pg
@@ -309,12 +331,36 @@ eq '备份返回 0' "$rc" '0'
 [[ -n ${PG_BACKUP_LAST_FILE:-} && -s ${PG_BACKUP_LAST_FILE:-} ]] && ok '生成非空备份' || bad '未生成备份'
 has '输出文件路径' '测试备份已生成' "$out"
 gzip -dc "${PG_BACKUP_LAST_FILE:-/dev/null}" 2>/dev/null | grep -q 'pg_dumpall test' && ok '备份内容正确' || bad '备份内容不正确'
+dump_text=$(gzip -dc "${PG_BACKUP_LAST_FILE:-/dev/null}" 2>/dev/null || true)
+hasnt '过滤 bootstrap 角色的 DROP' 'DROP ROLE IF EXISTS postgres;' "$dump_text"
+hasnt '过滤 bootstrap 角色的 CREATE' 'CREATE ROLE postgres;' "$dump_text"
+has '保留其它角色' 'CREATE ROLE demo;' "$dump_text"
+dump_args=$(cat "$PG_DUMP_ARGS_LOG" 2>/dev/null || true)
+has '排除 template0' '--exclude-database=template0' "$dump_args"
+has '排除 template1' '--exclude-database=template1' "$dump_args"
 eq '备份权限 600' "$(stat -c %a "${PG_BACKUP_LAST_FILE:-/dev/null}")" '600'
 rm -f "$READY_FLAG"
 postgresql_backup_dump "$TMP/pgbackup" '测试备份' >"$TMP/backup2.out" 2>&1; rc=$?
 out=$(cat "$TMP/backup2.out")
 eq '未就绪返回 1' "$rc" '1'
 has '提示未就绪' '未就绪' "$out"
+
+echo '== 12b) 恢复前断开活跃连接 =='
+reset_pg
+: >"$PRESENT_FLAG"; : >"$READY_FLAG"
+printf 'SELECT 1;\n' | gzip -c >"$TMP/restore.sql.gz"
+psql() {
+    printf 'psql %s\n' "$*" >>"$TMP/psql.log"
+    cat >/dev/null
+    return 0
+}
+postgresql_restore_file "$TMP/restore.sql.gz" >"$TMP/restore.out" 2>&1; rc=$?
+out=$(cat "$TMP/restore.out")
+eq '恢复返回 0' "$rc" '0'
+has '恢复前终止用户库连接' 'pg_terminate_backend' "$(cat "$SQL_LOG")"
+has '保留 postgres 与模板库' "datname NOT IN ('postgres', 'template0', 'template1')" "$(cat "$SQL_LOG")"
+has '按实际端口导入' '-p 5432' "$(cat "$TMP/psql.log")"
+has '输出导入提示' '导入 PostgreSQL 备份' "$out"
 
 echo '== 13) 卸载范围：默认保留数据 =='
 reset_pg

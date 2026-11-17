@@ -222,13 +222,26 @@ postgresql_ready() {
     return 1
 }
 
-# 当前实例实际监听端口：Debian 以 online 集群为准（刚安装、尚未 ALTER SYSTEM 时
-# 可能仍是集群默认端口），其它发行版直接用配置端口。
+# 当前实例实际监听端口。pg_lsclusters 读的是发行版 postgresql.conf，
+# 不会反映 ALTER SYSTEM 写入 auto.conf 的 port，因此必须实际连接探测：
+# 依次尝试配置端口（期望值）、状态记录端口（上次托管成功的值）、集群端口
+# （首次安装尚未 ALTER SYSTEM 时）；都不通时回退配置端口。
 postgresql_running_port() {
-    local port=''
-    port=$(postgresql_clusters 2>/dev/null | awk -F'|' '$4 == "online" { print $3; exit }' || true)
-    [[ $port =~ ^[0-9]+$ ]] || port=${POSTGRESQL_PORT:-5432}
-    printf '%s' "$port"
+    local configured=${POSTGRESQL_PORT:-5432} stated='' port=''
+    stated=$(_postgresql_state_get postgresql-port 2>/dev/null || true)
+    for port in "$configured" "$stated"; do
+        [[ $port =~ ^[0-9]+$ ]] || continue
+        postgresql_ready "$port" && { printf '%s' "$port"; return 0; }
+    done
+    while IFS='|' read -r _ver _cluster port _status _owner _data; do
+        [[ $port =~ ^[0-9]+$ ]] || continue
+        postgresql_ready "$port" && { printf '%s' "$port"; return 0; }
+    done < <(postgresql_clusters 2>/dev/null || true)
+    if [[ $configured =~ ^[0-9]+$ ]]; then
+        printf '%s' "$configured"
+    else
+        printf '%s' "$stated"
+    fi
 }
 
 postgresql_wait_ready() {
@@ -555,11 +568,11 @@ postgresql_backup_dump() {
         _postgresql_warn '未找到 pg_dumpall，无法备份 PostgreSQL'
         return 1
     fi
-    if ! postgresql_ready; then
+    port=$(postgresql_running_port)
+    if ! postgresql_ready "$port"; then
         _postgresql_warn 'PostgreSQL 未就绪，无法生成一致的逻辑备份'
         return 1
     fi
-    port=$(postgresql_running_port)
     [[ -n $dir ]] || dir="${WS_BACKUP_DIR:-${BACKUP_ROOT:-/root}/backups}/postgresql"
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
         _postgresql_info "[dry-run] 将备份 PostgreSQL 到 $dir（$dump，端口 $port）"
@@ -568,14 +581,21 @@ postgresql_backup_dump() {
     mkdir -p "$dir" || { _postgresql_warn "无法创建 PostgreSQL 备份目录：$dir"; return 1; }
     chmod 700 "$dir" 2>/dev/null || true
     file="$dir/pg-all-$(date +%Y%m%d-%H%M%S).sql.gz"
-    # 排除 postgres 库：pg_dumpall --clean 时无法在当前连接的库里 DROP 自己。
-    # 业务库、角色与表空间仍完整备份；恢复在全新 / 已停业务连接的实例上执行。
+    # 排除 postgres / template0 / template1：
+    #   * postgres：--clean 时无法在当前连接的库里 DROP 自己；
+    #   * template0 / template1：模板库不能 DROP / 覆盖，恢复时会直接报错。
+    # 同时过滤 postgres 角色的 DROP / CREATE：恢复会话就是 postgres，不能删除自己；
+    # CREATE 也会因角色已存在而失败。其它角色与密码仍完整备份。
+    local -a args=(--clean --if-exists --exclude-database=postgres \
+        --exclude-database=template0 --exclude-database=template1)
     if [[ ${EUID:-0} -eq 0 ]] && command -v runuser >/dev/null 2>&1; then
-        runuser -u postgres -- "$dump" --clean --if-exists --exclude-database=postgres -p "$port" \
-            2>>"${WS_LOG:-/dev/null}" | gzip -c >"$file" || rc=$?
+        runuser -u postgres -- "$dump" "${args[@]}" -p "$port" 2>>"${WS_LOG:-/dev/null}" \
+            | sed -e '/^DROP ROLE IF EXISTS postgres;$/d' -e '/^CREATE ROLE postgres;$/d' \
+            | gzip -c >"$file" || rc=$?
     else
-        "$dump" --clean --if-exists --exclude-database=postgres -p "$port" \
-            2>>"${WS_LOG:-/dev/null}" | gzip -c >"$file" || rc=$?
+        "$dump" "${args[@]}" -p "$port" 2>>"${WS_LOG:-/dev/null}" \
+            | sed -e '/^DROP ROLE IF EXISTS postgres;$/d' -e '/^CREATE ROLE postgres;$/d' \
+            | gzip -c >"$file" || rc=$?
     fi
     if (( rc != 0 )) || [[ ! -s $file ]]; then
         rm -f -- "$file" 2>/dev/null || true
@@ -592,8 +612,13 @@ postgresql_restore_file() {
     local file=${1:-} port
     [[ -f $file ]] || { _postgresql_warn "PostgreSQL 备份文件不存在：$file"; return 1; }
     postgresql_present || { _postgresql_warn '未检测到 PostgreSQL 服务端，无法恢复'; return 1; }
-    postgresql_ready || { _postgresql_warn 'PostgreSQL 未就绪：请先启动服务再恢复'; return 1; }
     port=$(postgresql_running_port)
+    postgresql_ready "$port" || { _postgresql_warn 'PostgreSQL 未就绪：请先启动服务再恢复'; return 1; }
+    # 备份会 DROP / 重建所有用户库；活跃连接会让 DROP DATABASE 失败。
+    # 恢复动作本身已经确认覆盖数据，这里先断开其它用户库连接（保留 postgres / 模板库和当前会话）。
+    _postgresql_info '恢复前断开其它用户库的现有连接'
+    postgresql_psql "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IS NOT NULL AND datname NOT IN ('postgres', 'template0', 'template1') AND pid <> pg_backend_pid();" >/dev/null 2>&1 \
+        || _postgresql_warn '无法断开现有数据库连接；恢复可能因活跃连接中止'
     _postgresql_info "导入 PostgreSQL 备份：$file（端口 $port）"
     if [[ ${EUID:-0} -eq 0 ]] && command -v runuser >/dev/null 2>&1; then
         gzip -dc -- "$file" | runuser -u postgres -- psql -X -p "$port" -v ON_ERROR_STOP=1 -d postgres >>"${WS_LOG:-/dev/null}" 2>&1
@@ -618,8 +643,8 @@ postgresql_status_line() {
     fi
     ver=$(postgresql_installed_version 2>/dev/null || printf '')
     bind=${POSTGRESQL_BIND_ADDRESS:-127.0.0.1}
-    port=${POSTGRESQL_PORT:-5432}
-    if postgresql_ready 2>/dev/null; then state='运行中'; else state='未运行'; fi
+    port=$(postgresql_running_port)
+    if postgresql_ready "$port" 2>/dev/null; then state='运行中'; else state='未运行'; fi
     if postgresql_managed; then
         printf 'PostgreSQL %s  服务 %s  %s:%s（脚本托管）' \
             "${ver:-已安装（版本探测失败）}" "$state" "$bind" "$port"
@@ -631,13 +656,14 @@ postgresql_status_line() {
 }
 
 postgresql_report_lines() {
-    local ver data
+    local ver data port
     postgresql_present || return 0
     ver=$(postgresql_installed_version 2>/dev/null || printf '未知版本')
     data=$(postgresql_data_dir 2>/dev/null || printf '')
+    port=$(postgresql_running_port)
     printf '版本 %s\n' "$ver"
     printf '监听 %s:%s（仅回环；认证仍走发行版 pg_hba.conf）\n' \
-        "${POSTGRESQL_BIND_ADDRESS:-127.0.0.1}" "${POSTGRESQL_PORT:-5432}"
+        "${POSTGRESQL_BIND_ADDRESS:-127.0.0.1}" "$port"
     printf '服务 %s\n' "$(postgresql_unit)"
     [[ -n $data ]] && printf '数据目录 %s\n' "$data"
     if postgresql_managed; then

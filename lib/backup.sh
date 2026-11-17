@@ -498,7 +498,7 @@ _restore_pg_apply() {
 
 do_restore() {
     local dir='' only=${RESTORE_ONLY:-all} only_db=0 only_config=0 only_sites=0
-    local meta db_file pg_file sites_file safety
+    local meta db_file pg_file sites_file safety pg_port=''
     only=${only,,}
 
     if flag restore_list; then
@@ -561,7 +561,11 @@ do_restore() {
             log_error '未检测到 PostgreSQL 服务端：无法恢复 PostgreSQL 备份'
             return 1
         fi
-        postgresql_ready || { log_error 'PostgreSQL 未就绪：请先启动服务再恢复'; return 1; }
+        if declare -F postgresql_running_port >/dev/null 2>&1; then
+            pg_port=$(postgresql_running_port 2>/dev/null || true)
+        fi
+        [[ -n $pg_port ]] || pg_port=${POSTGRESQL_PORT:-5432}
+        postgresql_ready "$pg_port" || { log_error "PostgreSQL 未就绪（端口 $pg_port）：请先启动服务再恢复"; return 1; }
     fi
 
     _restore_print_plan "$dir" "$only"

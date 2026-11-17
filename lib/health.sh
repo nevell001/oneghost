@@ -100,7 +100,7 @@ _health_php_units() {
 }
 
 health_check_services() {
-    local sysd=0 st unit
+    local sysd=0 st unit pgport=''
 
     has_systemd && sysd=1
 
@@ -192,11 +192,16 @@ health_check_services() {
         health_add service-memcached skip 'Memcached 服务' '未安装'
     fi
 
-    # PostgreSQL：Debian 的 postgresql.service 只是 meta unit，直接看 pg_isready
+    # PostgreSQL：Debian 的 postgresql.service 只是 meta unit，直接看 pg_isready；
+    # 端口以实际可连接为准（ALTER SYSTEM 改端口后 pg_lsclusters 仍显示旧值）。
     if declare -F postgresql_present >/dev/null 2>&1 && postgresql_present; then
         unit=$(postgresql_unit 2>/dev/null || printf 'postgresql')
-        if declare -F postgresql_ready >/dev/null 2>&1 && postgresql_ready; then
-            health_add service-postgresql ok 'PostgreSQL 服务' "可连接（${POSTGRESQL_BIND_ADDRESS:-127.0.0.1}:${POSTGRESQL_PORT:-5432}, unit=$unit）"
+        if declare -F postgresql_running_port >/dev/null 2>&1; then
+            pgport=$(postgresql_running_port 2>/dev/null || true)
+        fi
+        [[ -n $pgport ]] || pgport=${POSTGRESQL_PORT:-5432}
+        if declare -F postgresql_ready >/dev/null 2>&1 && postgresql_ready "$pgport"; then
+            health_add service-postgresql ok 'PostgreSQL 服务' "可连接（${POSTGRESQL_BIND_ADDRESS:-127.0.0.1}:${pgport}, unit=$unit）"
         elif (( sysd == 0 )); then
             health_add service-postgresql warn 'PostgreSQL 服务' "pg_isready 失败（非 systemd 环境，unit=$unit）"
         elif command -v pg_lsclusters >/dev/null 2>&1 \
