@@ -1,6 +1,6 @@
 # webstack 迭代路线图
 
-> 更新：2026-11-17　当前版本基线：1.0.0（全量自检 65 个文件 / 35 个脚本 / 2084 项断言）
+> 更新：2026-11-17　当前版本基线：1.0.0（全量自检 67 个文件 / 36 个脚本 / 2238 项断言）
 >
 > 原则：先补齐运维闭环，再扩应用交付，最后评估生态组件。每个迭代独立发布、独立回滚，并同步 README / startup-flow / 测试。
 
@@ -12,7 +12,7 @@
 | 2 | 健康检查与告警 | 1.1.x | 已完成（`a7dd24e`） |
 | 3 | 系统基线（sysctl / swap / 安全更新） | 1.1.x | 已完成（未提交） |
 | 4 | Composer | 1.2.0 | 已完成（未提交） |
-| 5 | Node / Java 应用服务模板 | 1.2.0 | 待开始 |
+| 5 | Node / Java 应用服务模板 | 1.2.0 | 已完成（未提交） |
 | 6 | fail2ban | 1.2.x | 待开始 |
 | 7 | 生态扩展（PostgreSQL / Memcached / 可选增强） | 2.0 评估 | 待决策 |
 
@@ -124,22 +124,28 @@ sudo bash webstack.sh uninstall --with composer --dry-run
 - 实测（开发机）：`config show` 出现「Composer」分组；配置校验覆盖版本格式 / 64 位 SHA256 / HTTPS 下载源。
 - 未验证：真实 `getcomposer.org` 下载与哈希（开发机下载超时；离线测试用可执行假 phar 覆盖下载 → 校验 → 自检 → 原子替换 → 归属的同一路径）、真实 `composer --version` 与 `uninstall --with composer --dry-run` 的目标机执行。
 
-## 迭代 5：Node / Java 应用服务
+## 迭代 5：Node / Java 应用服务（已完成）
 
-**范围**
-- 新 `app` 动作：`app add|list|remove`，类型 `node` / `jar`。
-- 生成 `webstack-<name>.service`：`WorkingDirectory`、`ExecStart`、`EnvironmentFile`、`Restart=always`、日志走 journald。
-- 端口占用预检；卸载只删托管 unit 与环境文件，不删应用目录。
+**交付**
+- `lib/app.sh`：新 `app` 动作 `add|list|remove`，类型 `jar` / `node`；生成 `webstack-<name>.service` 与 `/etc/webstack/apps/<name>.env`。
+- unit：`WorkingDirectory` / `EnvironmentFile` / `ExecStart` / `Restart=always` / `RestartSec=3s`；stdout/stderr 写 journald，`SyslogIdentifier=webstack-<name>`；env 记录 `APP_NAME` / `APP_PORT`（640，unit 644）。
+- 端口：写盘前用 `ss` / `netstat` 检查；被其他进程或另一个已托管应用（即使未启动）占用时拒绝并显示占用者；本应用自己的旧服务占着同一端口时允许更新并 `restart`。
+- 校验：名称（小写字母/数字/`-`/`_`，32 字符）、端口 1-65535、入口/工作目录/解释器均为存在且可用的绝对路径；全部在写入前完成。
+- 安全：只写托管文件；非托管 unit / env 默认拒绝，`--force` 覆盖前备份；启动失败摘掉 enable 软链并按本次写入回滚；dry-run 零写入。
+- 卸载边界：`app remove` 只 `disable --now` 并删除带托管标记的 unit / env 与状态；应用目录、数据、日志保留；非托管 unit 拒绝删除，手工改过标记的 env 保留。
+- 归属区分：`app list/remove` 用 `# webstack-app-type=` 识别应用 unit，不会误删 `webstack-renew.service` 等其它托管服务。
+- 接线：`webstack.sh` 的 `app` 参数空间 / 只读白名单（`app list` 无需 root）/ 模块加载 / 分发 / 帮助 / `status` 列表；Tab 补全（子命令 / 选项 / 类型）。
 
 **验收**
 ```bash
 sudo bash webstack.sh app add --type jar --name demo --jar /opt/demo/app.jar --port 8080
 systemctl status webstack-demo
+journalctl -u webstack-demo -f
 sudo bash webstack.sh app remove --name demo --dry-run
 ```
 
-**测试**
-- 新 `tests/test-app-service-offline.sh`：unit 渲染、端口冲突、路径校验、卸载边界。
+- 离线：新增 `tests/test-app-service-offline.sh`（154 项：JAR / Node unit 渲染、环境文件与权限、端口冲突（进程 / 已配置应用）与自有服务更新、名称/端口/路径校验、无 systemd、启动失败回滚、dry-run 零写入、list 只列 app、移除边界与状态清理、其它 webstack 托管 unit 保护、CLI 与补全接线）。全量 **67 个文件 / 36 个脚本 / 2238 项断言全部通过**。
+- 未验证：真实 systemd 主机上的 `systemctl status` / 日志落盘 / 端口占用探测；离线测试用可控桩覆盖同一路径。
 
 ## 迭代 6：fail2ban
 

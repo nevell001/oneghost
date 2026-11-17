@@ -14,6 +14,8 @@
 #   webstack.sh --mirror <TAB>           镜像档位 off/cn/auto
 #   webstack.sh config <TAB>             config 子命令
 #   webstack.sh config show <TAB>        config 选项
+#   webstack.sh app <TAB>                app 子命令（add / list / remove）
+#   webstack.sh app add --type <TAB>     jar / node
 #   webstack.sh --config <TAB>           文件路径
 #
 # 本文件只定义函数并注册 complete，source 时不产生任何其它副作用。
@@ -26,7 +28,7 @@ if [ -z "${BASH_VERSION:-}" ]; then
 fi
 
 # 一级动作与常用选项（与 webstack.sh 的参数解析保持一致）
-_WEBSTACK_ACTIONS="install vhost https renew uninstall db-passwd db-upgrade status health backup check mirror preflight config version-check upgrade self-update refresh menu --help --list-versions"
+_WEBSTACK_ACTIONS="install vhost app https renew uninstall db-passwd db-upgrade status health backup check mirror preflight config version-check upgrade self-update refresh menu --help --list-versions"
 _WEBSTACK_GLOBAL_OPTS="--config --force --dry-run -y --no-progress --debug --trace --set --mirror --no-mirror --mirror-provider --mirror-os-repos --mirror-check --mirror-restore -V --version --list-versions --latest"
 _WEBSTACK_INSTALL_OPTS="--with --nginx-version --php-version --db --db-version --php-cache --php-ext --domain --root --rewrite --no-php --php-pool --email --issue-mode --dns-plugin --wildcard --no-www --hsts --https --all --node-version --jdk-version --maven-version --composer-version --preset --set"
 _WEBSTACK_UNINSTALL_OPTS="--with --domain --purge-sites --purge-data --keep-packages --purge-acme --purge-backup --purge-all"
@@ -39,6 +41,9 @@ _WEBSTACK_MIRROR_PROVIDERS="auto aliyun tuna ustc huawei tencent custom"
 _WEBSTACK_PRESETS="web node java full"
 _WEBSTACK_COMPONENTS_DEFAULT="nginx php mariadb mysql node jdk maven composer"
 _WEBSTACK_CONFIG_SUBS="show check init get path"
+_WEBSTACK_APP_SUBS="add list remove"
+_WEBSTACK_APP_ADD_OPTS="--type --name --port --jar --node --dir --java --node-bin --dry-run --force"
+_WEBSTACK_APP_REMOVE_OPTS="--name --dry-run"
 
 # 该选项后面是否跟一个参数（用于扫描命令行时跳过选项值）。
 _webstack_takes_arg() {
@@ -48,7 +53,8 @@ _webstack_takes_arg() {
             --db | --db-version | --db-root-password | --php-cache | --php-ext | \
             --domain | --root | --rewrite | --php-pool | --email | --issue-mode | --dns-plugin | \
             --preset | --set | --node-version | --jdk-version | --maven-version | \
-            --composer-version | --to)
+            --composer-version | --to | --type | --name | --port | --jar | --node | \
+            --dir | --java | --node-bin)
             return 0
             ;;
     esac
@@ -118,7 +124,7 @@ _webstack_config_keys() {
 
 # 主补全函数。
 _webstack_complete() {
-    local cur prev action='' config_sub='' seen_action=0 i w
+    local cur prev action='' config_sub='' app_sub='' seen_action=0 i w
     COMPREPLY=()
     cur=${COMP_WORDS[COMP_CWORD]-}
     prev=''
@@ -142,12 +148,30 @@ _webstack_complete() {
                     seen_action=1
                 elif [[ $action == config && -z $config_sub ]]; then
                     config_sub=$w
+                elif [[ $action == app && -z $app_sub ]]; then
+                    app_sub=$w
                 fi
                 ;;
         esac
     done
 
     # 1) 选项值补全：先看上一个词是不是带参数的选项。
+    if [[ $action == app ]]; then
+        case $prev in
+            --type)
+                COMPREPLY=($(compgen -W 'jar node' -- "$cur"))
+                return 0 ;;
+            --jar | --node | --java | --node-bin)
+                COMPREPLY=($(compgen -f -- "$cur"))
+                return 0 ;;
+            --dir)
+                COMPREPLY=($(compgen -d -- "$cur"))
+                return 0 ;;
+            --name | --port)
+                COMPREPLY=()
+                return 0 ;;
+        esac
+    fi
     case $prev in
         --config)
             COMPREPLY=($(compgen -f -- "$cur"))
@@ -225,6 +249,12 @@ _webstack_complete() {
             db-upgrade) opts="$_WEBSTACK_DBUPGRADE_OPTS $opts" ;;
             self-update) opts="$_WEBSTACK_SELFUPDATE_OPTS $opts" ;;
             health) opts="$_WEBSTACK_HEALTH_OPTS $opts" ;;
+            app)
+                case $app_sub in
+                    add) opts="$_WEBSTACK_APP_ADD_OPTS $opts" ;;
+                    remove) opts="$_WEBSTACK_APP_REMOVE_OPTS $opts" ;;
+                    *) opts="--dry-run --force $opts" ;;
+                esac ;;
             config) opts="--json --shell --sources --config --force $opts" ;;
         esac
         COMPREPLY=($(compgen -W "$opts" -- "$cur"))
@@ -237,7 +267,7 @@ _webstack_complete() {
         return 0
     fi
 
-    # 4) config 子命令与参数。
+    # 4a) config 子命令与参数。
     if [[ $action == config ]]; then
         if [[ -z $config_sub ]]; then
             COMPREPLY=($(compgen -W "$_WEBSTACK_CONFIG_SUBS" -- "$cur"))
@@ -265,6 +295,19 @@ _webstack_complete() {
                     COMPREPLY=("${out[@]}")
                 fi
                 ;;
+        esac
+        return 0
+    fi
+
+    # 4b) app 子命令与参数。
+    if [[ $action == app ]]; then
+        if [[ -z $app_sub ]]; then
+            COMPREPLY=($(compgen -W "$_WEBSTACK_APP_SUBS" -- "$cur"))
+            return 0
+        fi
+        case $app_sub in
+            add) COMPREPLY=($(compgen -f -- "$cur")) ;;
+            *) COMPREPLY=() ;;
         esac
         return 0
     fi

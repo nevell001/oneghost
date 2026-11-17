@@ -70,7 +70,7 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
 用法: sudo bash webstack.sh [全局选项] <动作> [动作选项]
 注意: 必须用 bash 执行，不要用 sh；误用 sh 时脚本会自动切换到 bash。
 注意: 安装/修改类动作必须 root；普通用户运行时脚本立即中止并给出可直接复制的 sudo 命令
-      （status / health / check / preflight / config / mirror --mirror-check /
+      （status / health / check / preflight / config / app list / mirror --mirror-check /
       self-update 只读检查 / --list-versions 等只读动作无需 root）。
 注意: 交互向导先在主菜单选动作（安装 / 卸载全部组件 / 升级 / 更新方案）；安装路径按
       「阶段 0 环境体检 → 阶段 1 配置确认 → 阶段 2 组件清单 → 阶段 3 清单复核」执行；
@@ -84,6 +84,8 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   preflight       只读环境体检：打印阶段 0 报告，不创建目录、不改任何配置（无需 root）
   install         安装组件（默认动作），可单装或组合安装
   vhost           仅创建/更新站点与虚拟主机（不安装软件）
+  app             Node / Java 应用服务：add 生成 systemd unit + 环境文件、
+                  list 查看、remove 只删脚本托管的 unit / 环境文件（不删应用目录）
   https           仅给已有站点启用 HTTPS、申请并部署证书、装自动续期
   renew           手动续期证书（不传 --domain 则续期全部）
   uninstall       卸载：不带参数进入卸载向导；带 --with 直接指定范围（默认不删任何数据）
@@ -259,6 +261,20 @@ HTTPS 选项:
          端口 / 绑定可在 versions.conf 里改 REDIS_PORT / REDIS_BIND_ADDRESS（用于报表与校验）
   查看：bash webstack.sh status（版本 / 路径）；卸载：uninstall --with node,jdk,maven,composer,redis
 
+应用服务（app，Node / Java）:
+  sudo bash webstack.sh app add --type jar --name demo --jar /opt/demo/app.jar --port 8080
+  sudo bash webstack.sh app add --type node --name api --node /opt/api/server.js --port 3000 \
+       --dir /opt/api
+                     生成 /etc/systemd/system/webstack-<name>.service 与
+                     /etc/webstack/apps/<name>.env；WorkingDirectory / EnvironmentFile /
+                     ExecStart / Restart=always，stdout/stderr 写 journald
+  bash webstack.sh app list                     查看脚本托管的应用服务（无需 root）
+  sudo bash webstack.sh app remove --name demo [--dry-run]
+                     只停止/禁用并删除带托管标记的 unit 与环境文件；应用目录、数据、
+                     日志一律保留。非本脚本托管的 unit / 环境文件拒绝删除或保留。
+  说明：端口在写盘前检查；本应用自己的旧服务占着同一端口时允许更新并重启；
+        查看状态 systemctl status webstack-<name>，日志 journalctl -u webstack-<name> -f。
+
 配置工具（config，无需 root）:
   bash webstack.sh config show [--sources]   有效配置 + 每一项的来源（default / file / cli）
   bash webstack.sh config show --json        机器可读 JSON（适合脚本 / 审计）
@@ -340,6 +356,12 @@ HTTPS 选项:
   # 已有 PHP 站点追加伪静态（默认 wordpress；可选 thinkphp / laravel / none）
   sudo bash webstack.sh vhost --domain example.com --php-version 8.4 --rewrite thinkphp
 
+  # Node / Java 应用服务：生成托管 systemd unit，日志走 journald
+  sudo bash webstack.sh app add --type jar --name demo --jar /opt/demo/app.jar --port 8080
+  sudo bash webstack.sh app add --type node --name api --node /opt/api/server.js --port 3000
+  bash webstack.sh app list
+  sudo bash webstack.sh app remove --name demo --dry-run
+
   # 泛域名证书（DNS-01，需事先 export 对应 DNS API 凭据）
   sudo bash webstack.sh https --domain example.com --issue-mode dns \
       --dns-plugin dns_ali --wildcard --email admin@example.com
@@ -394,6 +416,7 @@ declare -A OPT=()
 declare -a WS_ARGV=("$@")   # 保留原始参数：权限不足时拼出可直接复制的 sudo 命令
 declare -a WS_SET_KVS=()    # --set KEY=VALUE（在 ws_init 加载配置后应用，仅本次生效）
 declare -a CONFIG_ARGS=()   # config 子命令的原始参数（由 lib/config_cmd.sh 解析）
+declare -a APP_ARGS=()      # app 子命令的原始参数（由 lib/app.sh 解析）
 ACTION=""
 CONFIG_FILE="$WS_CONFIG_DIR/versions.conf"
 WANT_HELP=0
@@ -403,6 +426,17 @@ WANT_VERSION=0
 
 opt()  { printf '%s' "${OPT[$1]-${2-}}"; }
 flag() { [[ -n ${OPT[$1]-} ]]; }
+
+# app list / app [add|remove] --help 都是只读，不需要 root。
+_ws_app_readonly() {
+    case ${APP_ARGS[0]:-list} in
+        list|-h|--help|help) return 0 ;;
+    esac
+    case ${APP_ARGS[1]:-} in
+        -h|--help|help) return 0 ;;
+    esac
+    return 1
+}
 
 # 需要取一个值的选项：漏写参数时立刻报错退出。
 # 否则 `shift 2` 在只剩 1 个参数时不会移动，while 会拿同一个参数无限打转（已复现 timeout rc=124）。
@@ -457,6 +491,11 @@ while (($#)); do
                           # 由 lib/config_cmd.sh 解析，主入口不再把它们当未知选项。
                           ACTION=config; shift
                           CONFIG_ARGS=("$@")
+                          set -- ;;
+        app)
+                          # app 子命令同样自带参数空间：app add --type ... --port ...
+                          ACTION=app; shift
+                          APP_ARGS=("$@")
                           set -- ;;
         --with|--components) OPT[components]=${2:-}; shift 2 ;;
         --nginx-version)  OPT[nginx_version]=${2:-}; shift 2 ;;
@@ -684,6 +723,8 @@ fi
 # self-update 默认只检查；只有 --apply / -y / --rollback 才写系统。
 case $ACTION in
     status|health|check|version-check) WS_READONLY_RUN=1 ;;
+    app)
+        _ws_app_readonly && WS_READONLY_RUN=1 ;;
     self-update)
         if (( ! ASSUME_YES )) && ! flag self_update_apply && ! flag rollback; then
             WS_READONLY_RUN=1
@@ -696,6 +737,12 @@ ws_probe_env
 # 只读动作是否允许普通用户：决定阶段 0 报告里「用户与权限」是 OK 还是 WARN
 case $ACTION in
     status|health|check|preflight|version-check) WS_PREFLIGHT_NEED_ROOT=0 ;;
+    app)
+        if _ws_app_readonly; then
+            WS_PREFLIGHT_NEED_ROOT=0
+        else
+            WS_PREFLIGHT_NEED_ROOT=1
+        fi ;;
     self-update)
         if (( ASSUME_YES )) || flag self_update_apply || flag rollback; then
             WS_PREFLIGHT_NEED_ROOT=1
@@ -717,6 +764,8 @@ require_root_or_exit() {
     (( EUID == 0 )) && return 0
     case $ACTION in
         status|health|check|preflight|config|version-check) return 0 ;;
+        app)
+            _ws_app_readonly && return 0 ;;
         self-update)
             # 默认 self-update 只检查；--apply / -y / --rollback 才需要 root。
             if (( ! ASSUME_YES )) && ! flag self_update_apply && ! flag rollback; then
@@ -733,7 +782,7 @@ require_root_or_exit() {
     printf '%s\n' \
         "[FAIL] 权限不足：当前用户 ${WS_ENV_USER:-?}（uid=${WS_ENV_UID:-$EUID}, gid=${WS_ENV_GID:-?}, ${WS_ENV_SUDO:-unknown}），动作 $ACTION 需要 root，脚本已中止，未对系统做任何变更。" \
         "       请改用 root 运行：$cmd" \
-        '       只读动作无需 root：bash webstack.sh status | health | check | preflight | version-check | self-update | --list-versions' >&2
+        '       只读动作无需 root：bash webstack.sh status | health | check | preflight | version-check | app list | self-update | --list-versions' >&2
     exit 1
 }
 require_root_or_exit
@@ -786,7 +835,7 @@ fi
 WS_DB_PASSWORD_CONF=${DB_ROOT_PASSWORD:-}
 
 # 加载功能模块（顶层仅定义函数，无副作用）
-for m in components runtime composer redis notify nginx php db backup health sysbaseline vhost https uninstall upgrade version_check migrations selfupdate; do
+for m in components runtime composer redis notify nginx php db backup health sysbaseline app vhost https uninstall upgrade version_check migrations selfupdate; do
     [[ -f "$WS_LIB_DIR/$m.sh" ]] || die "缺少模块：$WS_LIB_DIR/$m.sh"
     # shellcheck disable=SC1091
     . "$WS_LIB_DIR/$m.sh" || die "加载模块失败：$m.sh"
@@ -1627,6 +1676,7 @@ do_status() {
     printf '\n-- 已安装 PHP-FPM --\n'; php_fpm_list 2>/dev/null || printf '  （无）\n'
     printf '\n-- 站点 --\n';           vhost_list 2>/dev/null  || printf '  （无）\n'
     printf '\n-- 证书 --\n';           https_list 2>/dev/null  || printf '  （无）\n'
+    app_list 2>/dev/null || true
     mirror_status
     printf '\n日志目录：%s   备份目录：%s\n' "${LOG_DIR:-}" "${BACKUP_ROOT:-}"
     if [[ -n ${WS_BACKUP_DIR:-} ]]; then
@@ -1757,6 +1807,13 @@ case $ACTION in
             die '证书续期失败，详见日志'
         fi
         progress_finish ;;
+    app)
+        # Bash 4.2/4.3 + set -u 不接受空数组的 "${arr[@]}" 展开
+        if ((${#APP_ARGS[@]})); then
+            app_cmd_main "${APP_ARGS[@]}"
+        else
+            app_cmd_main
+        fi ;;
     vhost)
         check_prerequisites
         [[ -n $(opt domain) ]] || die 'vhost 需要 --domain'

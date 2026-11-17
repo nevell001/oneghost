@@ -1071,3 +1071,14 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 回归：新增 `tests/test-composer-offline.sh`（73 项：固定版本与 SHA256、PHP 缺失中止且不下载、哈希不符中止并清缓存、未配置哈希中止、dry-run 零写入、安装 / 幂等 / 缓存复用、非托管同版本保留、托管卸载项、self-update 后不删除、接线）。`test-config-cmd-offline.sh` 的 JSON 项数更新为 61。全量自检 **65 个文件 / 35 个脚本 / 2084 项断言全部通过**。
 - 实测（开发机）：`config show` 出现「Composer」分组；`config check` 校验版本格式 / 64 位 SHA256 / HTTPS 下载源。**未验证**：真实 `getcomposer.org` 下载与哈希（开发机下载超时；离线测试用可执行假 phar 覆盖同一路径）、目标机上的真实 `composer --version` 与 `uninstall --with composer --dry-run`。
 
+### 2026-11-17 增补：Node / Java 应用服务（迭代 5）
+
+- 新动作：`app add|list|remove`。`add` 接受 `--type jar|node`、`--name`、`--port`、`--jar` / `--node`、`--dir`、`--java` / `--node-bin`；省略 `--type` 时按 `--jar` / `--node` 推断。`list` 只读，普通用户即可执行；`add` / `remove` 需要 root。
+- 生成物：`/etc/systemd/system/webstack-<name>.service`（644）与 `/etc/webstack/apps/<name>.env`（640）。unit 固定 `WorkingDirectory` / `EnvironmentFile` / `ExecStart` / `Restart=always` / `RestartSec=3s`，stdout/stderr 写 journald，`SyslogIdentifier=webstack-<name>`；env 记录 `APP_NAME` / `APP_PORT`。
+- 端口预检：写盘前用 `ss -ltn`（回落 `netstat` / `/dev/tcp`）检查。被其它进程占用时中止并打印 `pid|exe|comm`；另一个已托管应用（即使当前未启动）已配置同一端口时也拒绝；若占用者是本应用自己的旧 unit 且端口与状态记录一致，则允许更新 unit 并 `restart`。
+- 校验：名称 `^[a-z0-9][a-z0-9_-]{0,31}$`；端口 1-65535；入口 / 工作目录 / 解释器必须是存在的绝对路径，路径不得含空白、`.` / `..` 段；名称与系统组件冲突（如 `nginx`）直接拒绝。所有检查都在写盘前完成。
+- 幂等与安全：重复 `add` 内容不变则 `safe_install` 跳过；非托管 unit / env 默认拒绝，`--force` 覆盖前备份；启动失败先摘掉 enable 软链，再按本次写入回滚（含恢复旧 unit 并重新启动）；dry-run 只打印计划，零写入。
+- 移除边界：`remove` 只 `disable --now` 并删除带托管标记的 unit / env 与 `app-<name>-*` 状态；应用目录、数据、日志一律保留。非托管 unit 拒绝删除；env 被手工改掉托管标记时保留并提示。`app` unit 通过 `# webstack-app-type=` 与 `webstack-renew.service` 等其它托管服务区分，避免误删。
+- 接线：`webstack.sh` 的 `app` 独立参数空间（`APP_ARGS`）、只读 / root 白名单（`app list`）、模块加载、`status` 列表、帮助与示例；`tools/webstack-completion.bash` 增加子命令、选项与 `--type` 值补全。
+- 回归：新增 `tests/test-app-service-offline.sh`（154 项：unit / env 渲染与权限、JAR / Node ExecStart、端口冲突（进程 / 已配置应用）与自有服务更新、名称/端口/路径校验、无 systemd、启动失败回滚、dry-run 零写入、list 过滤、移除边界与状态清理、其它托管 unit 保护、CLI 与补全接线）。`test-health-offline.sh` 的模块循环断言同步。全量自检 **67 个文件 / 36 个脚本 / 2238 项断言全部通过**。
+- 未验证：真实 systemd 主机上的 `systemctl status` / journald 落盘 / `ss` 端口占用探测；离线测试用可控桩覆盖同一路径。

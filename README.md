@@ -11,6 +11,7 @@
 - **自由组合**：`nginx` / `php` / `mariadb` / `mysql` 单独装或任意组合，也可 `--all` 一键装
 - **扩展组件一等公民**：Node.js / JDK / Maven / Redis 与 LNMP 同一套安装、清单、进度、状态、汇总与卸载；Node.js / JDK / Maven 下载官方预编译包（Node.js 官方 / Adoptium Temurin / Apache Maven），装到 `/usr/local/<id>/<ver>` 并维护 `<id>/current` 软链与 `/etc/profile.d` 环境脚本；Maven 自动补齐 JDK；`--preset node|java|full` 一条命令切换组合
 - **Composer（可选）**：`--with composer` 安装固定版本 phar 到 `/usr/local/bin/composer`，下载后强制校验配置中的 SHA256；依赖 PHP CLI（已有 `php` 命令时不重复装 PHP 服务）；不自动 `self-update`，升级走 `upgrade --with composer`；卸载只删脚本托管的那一个文件
+- **应用服务（app）**：`app add|list|remove` 为 Node.js / JAR 生成托管 `webstack-<name>.service` + 环境文件；固定 `Restart=always`、日志走 journald；写盘前检查端口占用；`app remove` 只删托管 unit / 环境文件，不碰应用目录与数据
 - **主菜单同级组件**：Nginx / PHP / MariaDB / MySQL / Node.js / JDK / Maven / Redis / Composer 全部直接列在阶段 2 主菜单，不再套二级菜单
 - **组件注册表**：组件的版本键、清单名、安装函数、依赖与进度权重集中注册在 `lib/components.sh` / `lib/runtime.sh` / `lib/composer.sh`；新增组件只注册描述符，安装清单、进度预算、状态与卸载自动适配
 - **配置工具**：`config show` 列出有效配置与来源（default / file / cli）、`config show --json` 机器可读、`config check` 校验语法/枚举/路径/权限、`config init` 生成 600 权限副本、`config get` / `config path`；`--set KEY=VALUE` 临时覆盖，不写回文件；`bash tools/webstack-completion.bash` 提供 Tab 补全
@@ -147,6 +148,12 @@ sudo bash webstack.sh install --with composer
 composer --version
 sudo bash webstack.sh uninstall --with composer --dry-run
 sudo bash webstack.sh install --preset full
+
+# Node / Java 应用服务：生成托管 systemd unit（日志走 journald）
+sudo bash webstack.sh app add --type jar --name demo --jar /opt/demo/app.jar --port 8080
+sudo bash webstack.sh app add --type node --name api --node /opt/api/server.js --port 3000
+bash webstack.sh app list
+sudo bash webstack.sh app remove --name demo --dry-run
 
 # 单独装 Redis（发行版仓库，RHEL 10 为 Valkey；不改发行版配置）
 sudo bash webstack.sh install --with redis
@@ -368,6 +375,7 @@ lib/
   components.sh             组件注册表：版本键 / 清单名 / 安装分发 / 依赖 / 进度权重
   runtime.sh                Node.js / JDK / Maven：下载、校验、解压、current 软链、profile.d、探测、卸载项
   composer.sh               Composer：固定版本 + SHA256、临时文件自检后原子替换、幂等、归属与卸载
+  app.sh                    Node / Java 应用服务：unit + 环境文件渲染、端口预检、托管归属与移除边界
   redis.sh                  Redis / Valkey：发行版仓库安装、服务启停、配置/数据只读探测、状态 / 报表 / 卸载信息
   version_check.sh          只读版本体检：配置 / 本机 / 上游最新 / EOL（endoflife.date，无 jq 依赖）
   upgrade.sh                同分支补丁升级：计划 / 范围过滤 / 包升级 / 源码补丁 / 服务重启
@@ -414,10 +422,11 @@ tests/                      离线测试（不需要 root、不联网），由 t
   test-health-offline.sh    健康检查：阈值与退出码 / JSON / 服务缺失与停止 / 证书与备份过期 / 告警节流键 / 只读不建目录 / timer 安装（97 项断言）
   test-system-baseline-offline.sh 系统基线：sysctl 托管与关闭 / swap 幂等与 fstab 去重 / dry-run / 安全更新托管配置 / health 提示 / 卸载只清托管（83 项断言）
   test-composer-offline.sh  Composer：固定版本与 SHA256 / 哈希不符中止 / PHP 缺失 / dry-run 零写入 / 幂等与缓存复用 / 非托管保留 / 卸载归属（73 项断言）
+  test-app-service-offline.sh Node / Java 应用服务：unit 渲染 / 端口冲突与自有服务更新 / 路径与名称校验 / 启动失败回滚 / dry-run / list / 卸载边界与状态清理（154 项断言）
   test-deps-offline.sh、test-db-repo-offline.sh、test-db-unit-offline.sh …（其余 12 个既有脚本）
-templates/                  20 个配置模板：nginx 主配置、systemd unit、日志轮转、HTTP/HTTPS vhost、
+templates/                  21 个配置模板：nginx 主配置、systemd unit（含应用服务与续期）、日志轮转、HTTP/HTTPS vhost、
                             SSL 参数、ACME 片段、FPM pool、PHP ini（含用户自定义说明）、伪静态预设与
-                            自定义说明、DB 调优、续期 service、profile.d
+                            自定义说明、DB 调优、profile.d
 ```
 
 ## 扩展组件（Node.js / JDK / Maven / Redis / Composer）
@@ -463,6 +472,35 @@ sudo bash webstack.sh install --with composer
 composer --version
 sudo bash webstack.sh uninstall --with composer --dry-run
 ```
+
+## 应用服务（Node.js / JAR）
+
+`app` 面向「已经放到服务器上的 Node / Java 应用」，只负责 systemd 托管层；不下载应用、不改应用目录。
+
+```bash
+# JAR：ExecStart=<java> -jar /opt/demo/app.jar
+sudo bash webstack.sh app add --type jar --name demo --jar /opt/demo/app.jar --port 8080
+
+# Node：ExecStart=<node> /opt/api/server.js；--dir 指定工作目录
+sudo bash webstack.sh app add --type node --name api --node /opt/api/server.js \
+    --port 3000 --dir /opt/api
+
+bash webstack.sh app list                    # 只读，无需 root
+sudo bash webstack.sh app remove --name demo --dry-run
+```
+
+| 项目 | 行为 |
+|---|---|
+| 生成文件 | `/etc/systemd/system/webstack-<name>.service` + `/etc/webstack/apps/<name>.env`（unit 644，env 640） |
+| unit | `WorkingDirectory` / `EnvironmentFile` / `ExecStart` / `Restart=always` / `RestartSec=3s`；stdout/stderr 写 journald，`SyslogIdentifier=webstack-<name>` |
+| 端口 | 写盘前用 `ss` / `netstat` 检查；被其他进程或另一个已托管应用（即使当前未启动）占用时拒绝并打印占用者。本应用自己的旧服务占着同一端口时允许更新并 `restart` |
+| 校验 | 名称仅小写字母/数字/`-`/`_`；入口必须是存在的绝对路径；工作目录必须存在；解释器必须可执行；以上都在写入前完成 |
+| 幂等 | 重复 `app add` 内容不变则跳过；已存在非托管 unit / env 默认拒绝，`--force` 覆盖前先备份；启动失败回滚本次写入并摘掉 enable 软链 |
+| 卸载边界 | `app remove` 只 `disable --now` 并删除带托管标记的 unit 与 env，清理状态；**应用目录、日志、数据一律保留**。用户自建 unit 拒绝删除；被手工改掉标记的 env 保留 |
+| 其它托管 unit | `app list/remove` 通过 `# webstack-app-type=` 区分应用 unit，不会误删 `webstack-renew.service` 等其它托管服务 |
+| 日志 | `systemctl status webstack-<name>`；`journalctl -u webstack-<name> -f` |
+
+> `app remove` 不会停止由应用自己 fork 出去、脱离 unit cgroup 的进程；如遇残留端口占用，按提示用 `ss -ltnp` 定位后处理。
 
 ## 版本更新策略（补丁升级怎么跟）
 
@@ -783,7 +821,7 @@ sudo systemctl daemon-reload
 
 | 级别 | 项 |
 |---|---|
-| **High** | 2026-11-13 在 Debian 13 / bash 5.2 容器（`--network none`）跑通全量自检；2026-11-15 在 Rocky Linux 10.2 aarch64 systemd 容器（Docker，firewalld active）完整走通：Nginx 1.30.6 源码编译 + SHA256 校验、PHP 8.4.27、MariaDB 12.3.3、Valkey 8.0.11、站点 vhost / PHP-FPM pool、防火墙放行、数据库逻辑备份、容器重启后 Nginx / PHP-FPM / MariaDB / Valkey 全部自恢复且站点与数据库可用。当前全量：**65 个文件 `bash -n`、35 个离线测试脚本、2084 项断言全部通过**（Debian 13 / bash 5.2.37）；方案自更新的 merge / refresh / rollback 全链路另在一次性容器中实测通过。`db-upgrade` 已在一次性 Rocky Linux 10.2 aarch64 容器中实测 MariaDB 11.8.9 → 12.3.3：自动备份、停服、切 12.3 仓库、移除旧 RPM 包、安装新包、`mariadb-upgrade`、数据与状态迁移、服务重启后读写均正常。**仍未在真实目标机验证**：MySQL 8.4→9.7 的真实数据目录升级、Debian 系 MariaDB 跨大版本的原地包升级、大数据量/长停机窗口下的升级、SELinux Enforcing 主机、公网 ACME 签发、Debian 上 `mariadb_repo_setup` 的真实下载路径、Rocky 10 上的 MySQL 8.4、Node.js / JDK / Maven 的真实下载安装、Composer 真实 phar 下载与哈希（开发机网络超时，离线测试用可执行假 phar 覆盖同一安装 / 自检 / 归属路径）。上生产前请按「快速开始」第 1～4 步自检，并在与生产同版本的预发布机演练一次完整安装 + 重启 + 备份恢复（数据库升级前额外做一次全库备份）。 |
+| **High** | 2026-11-13 在 Debian 13 / bash 5.2 容器（`--network none`）跑通全量自检；2026-11-15 在 Rocky Linux 10.2 aarch64 systemd 容器（Docker，firewalld active）完整走通：Nginx 1.30.6 源码编译 + SHA256 校验、PHP 8.4.27、MariaDB 12.3.3、Valkey 8.0.11、站点 vhost / PHP-FPM pool、防火墙放行、数据库逻辑备份、容器重启后 Nginx / PHP-FPM / MariaDB / Valkey 全部自恢复且站点与数据库可用。当前全量：**67 个文件 `bash -n`、36 个离线测试脚本、2238 项断言全部通过**（Debian 13 / bash 5.2.37）；方案自更新的 merge / refresh / rollback 全链路另在一次性容器中实测通过。`db-upgrade` 已在一次性 Rocky Linux 10.2 aarch64 容器中实测 MariaDB 11.8.9 → 12.3.3：自动备份、停服、切 12.3 仓库、移除旧 RPM 包、安装新包、`mariadb-upgrade`、数据与状态迁移、服务重启后读写均正常。**仍未在真实目标机验证**：MySQL 8.4→9.7 的真实数据目录升级、Debian 系 MariaDB 跨大版本的原地包升级、大数据量/长停机窗口下的升级、SELinux Enforcing 主机、公网 ACME 签发、Debian 上 `mariadb_repo_setup` 的真实下载路径、Rocky 10 上的 MySQL 8.4、Node.js / JDK / Maven 的真实下载安装、Composer 真实 phar 下载与哈希（开发机网络超时，离线测试用可执行假 phar 覆盖同一安装 / 自检 / 归属路径）。上生产前请按「快速开始」第 1～4 步自检，并在与生产同版本的预发布机演练一次完整安装 + 重启 + 备份恢复（数据库升级前额外做一次全库备份）。 |
 | **Mid** | `upgrade` 默认只做同分支补丁；数据库跨 minor / 大版本（MySQL 8.4→9.7、MariaDB 12.3→13.x）用 `db-upgrade --db-version <目标>`，PHP / Maven 等其它组件跨分支仍需显式改配置后 `install`。`db-upgrade` 会强制做全库逻辑备份，备份失败即中止；升级中数据库停机，且数据字典升级不可逆（失败只能按备份恢复，不能二进制降级）。MariaDB 默认要求逐个大版本，跳版需 `--force`；仍建议在业务低峰执行并保留一份离线备份。
 | **Mid** | Node.js / JDK / Maven 仅适配 Linux x64 / aarch64（Node arm64、JDK aarch64、Maven x64 占位）；无 musl / Alpine、armv7 / 32 位适配，不支持的架构会明确报错。运行时下载走 `config/runtimes.conf` 的候选，不参与 `--mirror` 的系统源改写。 |
 | **Mid** | JDK 的 SHA256 校验默认开启（`JDK_VERIFY_CHECKSUM=yes`，每次安装多一次 Adoptium assets API 请求）；内网无法访问该 API 时可设为 `no`，此时只做大小/解压校验。内网镜像只提供安装包、不提供 SHASUMS/.sha512 时，需要把 `RUNTIME_VERIFY_STRICT` 设为 `no`，否则会按失败中止。 |
