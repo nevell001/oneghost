@@ -1,6 +1,6 @@
 # webstack 迭代路线图
 
-> 更新：2026-11-16　当前版本基线：1.0.0（全量自检 59 个文件 / 32 个脚本 / 1831 项断言）
+> 更新：2026-11-17　当前版本基线：1.0.0（全量自检 61 个文件 / 33 个脚本 / 1928 项断言）
 >
 > 原则：先补齐运维闭环，再扩应用交付，最后评估生态组件。每个迭代独立发布、独立回滚，并同步 README / startup-flow / 测试。
 
@@ -9,7 +9,7 @@
 | 迭代 | 主题 | 建议版本 | 状态 |
 |---|---|---|---|
 | 1 | 备份闭环（备份范围 / 保留 / 定时 / restore） | 1.1.0 | 已完成（`5d28694`、`89cb350`） |
-| 2 | 健康检查与告警 | 1.1.x | 待开始 |
+| 2 | 健康检查与告警 | 1.1.x | 已完成（未提交） |
 | 3 | 系统基线（sysctl / swap / 安全更新） | 1.1.x | 待开始 |
 | 4 | Composer | 1.2.0 | 待开始 |
 | 5 | Node / Java 应用服务模板 | 1.2.0 | 待开始 |
@@ -40,24 +40,36 @@ BACKUP_SITE_EXCLUDES="_acme */cache/* */logs/* */node_modules/* */vendor/bundle/
 - Smoke：Rocky 10 容器真实入口备份 → 删表 → `restore --only db` → 数据回读；`webstack-backup.timer` 可 enable，手动启动 service 生成 `BACKUP_KIND=scheduled` 备份并通过 SHA256。
 - 未验证：大数据量 / 大站点目录的备份时长与磁盘占用、跨版本配置恢复、纯 cron 主机的实际触发。
 
-## 迭代 2：健康检查与告警
+## 迭代 2：健康检查与告警（已完成）
 
-**范围**
-- 新 `health` 只读动作：Nginx / PHP-FPM / DB / Redis 服务、80/443、磁盘、内存、证书剩余天数、最近备份时间、待重启。
-- 输出文本与 `--json`；退出码 `0` 正常、`1` 警告、`2` 严重。
-- `webstack-health.timer` 定时执行，异常复用 `notify.sh`，同一问题 12 小时节流。
+**交付**
+- `lib/health.sh`：Nginx / PHP-FPM / DB / Redis 服务、80/443、根分区、内存、证书剩余天数、最近完整备份、待重启标记。未安装组件记 SKIP；已安装未运行记严重；unit 缺失记告警。
+- 输出：文本 `[ OK ] / [WARN] / [FAIL] / [SKIP]` 与 `--json`（`status` / `exit_code` / `generated_at` / `checks[]`）；退出码 `0` 正常、`1` 告警、`2` 严重。
+- 只读：`health` 走 `WS_READONLY_RUN=1`，不创建日志 / 备份 / 状态目录，无需 root。
+- 告警：告警 / 严重项复用 `notify_send`，按 `health-<检查项>` 节流，同一问题 12 小时（`NOTIFY_THROTTLE_SECONDS`）不重复推送。
+- 定时：`install` / `refresh` 维护 `webstack-health.service` + `webstack-health.timer`（`Persistent=true`、随机延迟），无 systemd 时告警跳过；卸载 `webstack` 范围清除单元。
+- 接线：CLI 帮助 / 动作分发 / 只读白名单、`selfupdate` 的 `refresh`、`uninstall` 计划、bash 补全。
 
-**验收**
+**配置**
 ```bash
-bash webstack.sh health
-bash webstack.sh health --json
-systemctl start webstack-health.service
+HEALTH_SCHEDULE="yes"
+HEALTH_TIME="*-*-* 07:00:00"
+HEALTH_RANDOM_DELAY="15m"
+HEALTH_CHECK_PORTS="yes"
+HEALTH_DISK_WARN="85"
+HEALTH_DISK_CRIT="95"
+HEALTH_MEM_WARN="90"
+HEALTH_MEM_CRIT="98"
+HEALTH_CERT_WARN_DAYS="14"
+HEALTH_CERT_CRIT_DAYS="7"
+HEALTH_BACKUP_WARN_HOURS="36"
+HEALTH_BACKUP_CRIT_HOURS="72"
 ```
-容器内停掉一个服务，确认退出码 2 且 webhook 收到告警。
 
-**测试**
-- 新 `tests/test-health-offline.sh`：阈值、退出码、JSON、服务缺失、备份过期。
-- 确保 health 不创建日志 / 备份 / 状态目录。
+**验证**
+- 离线：新增 `tests/test-health-offline.sh`（97 项：阈值与退出码 / JSON / 服务缺失与停止 / 证书与备份过期 / 告警节流键 / 只读不建目录 / timer 安装与无 systemd 降级）；`test-config-cmd-offline.sh` 的 JSON 项数更新为 54。全量 **61 个文件 / 33 个脚本 / 1928 项断言全部通过**。
+- 实测（开发机）：`bash webstack.sh health` 输出文本报告、退出码 1（存在未生成备份的告警项）；`--json` 输出合法 JSON，`status=warning` / `exit_code=1`。
+- 未验证：真实 systemd 容器内停服后退出码 2 与 webhook 实投（本机 Docker Hub 拉取超时；离线测试已用桩覆盖停止服务 → 严重 → `notify_send` 的同一路径），`systemctl start webstack-health.service` 的实机触发。
 
 ## 迭代 3：系统基线
 

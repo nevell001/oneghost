@@ -474,6 +474,9 @@ ws_refresh() {
     if declare -F backup_install_schedule >/dev/null 2>&1; then
         backup_install_schedule || log_warn '备份定时任务配置失败；请检查 BACKUP_SCHEDULE / systemd / cron'
     fi
+    if declare -F health_install_schedule >/dev/null 2>&1; then
+        health_install_schedule || log_warn '健康检查定时任务配置失败；请检查 HEALTH_SCHEDULE / systemd'
+    fi
 
     if (( nginx_present == 0 )) && (( php_found == 0 )) && (( cert_found == 0 )); then
         log_warn '未检测到本脚本安装的组件，refresh 未重建任何配置'

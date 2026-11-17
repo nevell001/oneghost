@@ -480,6 +480,9 @@ un_plan_renew_schedule() {
 
 un_plan_storage() {
     local scope=webstack
+    if [[ -f $UN_UNIT_DIR/webstack-health.timer || -f $UN_UNIT_DIR/webstack-health.service ]]; then
+        un_add unit "$scope" webstack-health '停止并删除健康检查定时器'
+    fi
     if [[ -f $UN_UNIT_DIR/webstack-backup.timer || -f $UN_UNIT_DIR/webstack-backup.service ]]; then
         un_add unit "$scope" webstack-backup '停止并删除备份定时器'
     fi

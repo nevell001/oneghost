@@ -1,0 +1,363 @@
+#!/usr/bin/env bash
+# ===========================================================================
+# tests/test-health-offline.sh —— 健康检查阈值 / 退出码 / JSON / 告警 / 定时器
+# ---------------------------------------------------------------------------
+# 锁死几件容易回退的事：
+#   1) 退出码：0 正常 / 1 告警 / 2 严重，跳过项不提升级别；
+#   2) 文本与 JSON 的结论一致，JSON 字段可被脚本直接消费；
+#   3) 未安装的服务只跳过，不会误报严重；已安装但停掉必须是严重；
+#   4) 证书 / 备份 / 磁盘 / 内存阈值边界；
+#   5) 异常按检查项推给 notify_send（health-<key>），便于 12h 节流；
+#   6) health 只读：不创建日志 / 备份 / 状态目录；
+#   7) timer 渲染、启用、关闭与无 systemd 时的降级；CLI / refresh / 卸载 / 补全接线。
+#
+# 用法：bash tests/test-health-offline.sh
+# ===========================================================================
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-health.XXXXXX")
+trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
+
+PASS=0
+FAIL=0
+ok()  { PASS=$((PASS + 1)); printf '  \033[32mPASS\033[0m %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  \033[31mFAIL\033[0m %s\n' "$1"; }
+eq()  { if [[ ${2:-} == "${3:-}" ]]; then ok "$1"; else bad "$1（期望 '${3:-}'，实际 '${2:-}'）"; fi; }
+has() { case ${2:-} in *"$3"*) ok "$1" ;; *) bad "$1（未出现：$3）" ;; esac; }
+hasnt() { case ${2:-} in *"$3"*) bad "$1（不应出现：$3）" ;; *) ok "$1" ;; esac; }
+
+# shellcheck disable=SC1091
+. "$ROOT/lib/common.sh"
+# shellcheck disable=SC1091
+. "$ROOT/lib/health.sh"
+
+WS_LOG=$TMP/ws.log
+: >"$WS_LOG"
+WS_ROOT=$TMP/root
+CONFIG_FILE=$TMP/versions.conf
+mkdir -p "$WS_ROOT/tools" "$TMP/units"
+printf '#!/bin/sh\n' >"$WS_ROOT/webstack.sh"
+printf 'HEALTH_SCHEDULE="yes"\n' >"$CONFIG_FILE"
+OS_FAMILY=debian
+STATE_DIR=$TMP/state
+BACKUP_ROOT=$TMP/backups
+LOG_DIR=$TMP/log
+HEALTH_UNIT_DIR=$TMP/units
+NGINX_BIN=$TMP/nginx
+printf '#!/bin/sh\n' >"$NGINX_BIN"
+chmod +x "$NGINX_BIN"
+DRY_RUN=0
+HEALTH_SCHEDULE=yes
+HEALTH_TIME='*-*-* 07:00:00'
+HEALTH_RANDOM_DELAY='15m'
+HEALTH_CHECK_PORTS=yes
+HEALTH_DISK_WARN=85
+HEALTH_DISK_CRIT=95
+HEALTH_MEM_WARN=90
+HEALTH_MEM_CRIT=98
+HEALTH_CERT_WARN_DAYS=14
+HEALTH_CERT_CRIT_DAYS=7
+HEALTH_BACKUP_WARN_HOURS=36
+HEALTH_BACKUP_CRIT_HOURS=72
+BACKUP_SCHEDULE=yes
+NOTIFY_CHANNELS=none
+
+# ---- 可控接缝 --------------------------------------------------------------
+FAKE_ACTIVE=''
+FAKE_PORTS=''
+FAKE_DISK=40
+FAKE_MEM=50
+FAKE_CERT_DAYS=60
+FAKE_BACKUP_EPOCH=''
+FAKE_REBOOT=1
+FAKE_DB_INSTALLED=0
+FAKE_REDIS_INSTALLED=0
+FAKE_PHP_UNITS='php8.4-fpm'
+NOTIFY_CALLS=()
+
+has_systemd() { return 0; }
+systemctl() { printf '%s\n' "$*" >>"$TMP/systemctl.log"; return 0; }
+run_nofail() { "$@" >>"$TMP/run_nofail.log" 2>&1; }
+notify_send() { NOTIFY_CALLS+=("$1|$2|${4:-}"); return 0; }
+
+# 所有检查都走这些接缝：测试只改 FAKE_*，不依赖本机真实服务。
+install_stubs() {
+    _health_unit_exists() { [[ -n ${1:-} ]]; }
+    _health_unit_active() { [[ " ${FAKE_ACTIVE:-} " == *" $1 "* ]]; }
+    _health_port_listening() { [[ " ${FAKE_PORTS:-} " == *" $1 "* ]]; }
+    _health_disk_used_pct() { printf '%s' "$FAKE_DISK"; }
+    _health_mem_used_pct() { printf '%s' "$FAKE_MEM"; }
+    _health_cert_days() {
+        [[ -n ${FAKE_CERT_DAYS:-} ]] || return 1
+        printf '%s' "$FAKE_CERT_DAYS"
+    }
+    _health_backup_latest_epoch() {
+        [[ -n ${FAKE_BACKUP_EPOCH:-} ]] || return 1
+        printf '%s' "$FAKE_BACKUP_EPOCH"
+    }
+    _health_reboot_required() { return "$FAKE_REBOOT"; }
+    _health_php_units() {
+        local u
+        for u in ${FAKE_PHP_UNITS:-}; do printf '%s\n' "$u"; done
+    }
+    db_server_present() { [[ ${FAKE_DB_INSTALLED:-0} == 1 ]]; }
+    db_detect_unit() { printf 'mariadb'; }
+    redis_present() { [[ ${FAKE_REDIS_INSTALLED:-0} == 1 ]]; }
+    redis_unit() { printf 'redis-server'; }
+}
+install_stubs
+
+reset_env() {
+    FAKE_ACTIVE='nginx php8.4-fpm mariadb'
+    FAKE_PORTS='80 443'
+    FAKE_DISK=40
+    FAKE_MEM=50
+    FAKE_CERT_DAYS=60
+    FAKE_BACKUP_EPOCH=$(( $(date +%s) - 3600 ))
+    FAKE_REBOOT=1
+    FAKE_DB_INSTALLED=1
+    FAKE_REDIS_INSTALLED=0
+    FAKE_PHP_UNITS='php8.4-fpm'
+    BACKUP_SCHEDULE=yes
+    NOTIFY_CHANNELS=none
+    NOTIFY_CALLS=()
+    HEALTH_CHECK_PORTS=yes
+    HEALTH_DISK_WARN=85
+    HEALTH_DISK_CRIT=95
+    HEALTH_MEM_WARN=90
+    HEALTH_MEM_CRIT=98
+    HEALTH_CERT_WARN_DAYS=14
+    HEALTH_CERT_CRIT_DAYS=7
+    HEALTH_BACKUP_WARN_HOURS=36
+    HEALTH_BACKUP_CRIT_HOURS=72
+    rm -rf "$STATE_DIR" "$BACKUP_ROOT"
+    mkdir -p "$STATE_DIR/certs"
+    printf 'domain=example.com\nfullchain=%s/fullchain.pem\n' "$TMP" \
+        >"$STATE_DIR/certs/example.com"
+}
+
+OUT=''
+RC=0
+# 不用命令替换包住 do_health：那会把 NOTIFY_CALLS 等全局变量留在子 shell。
+run_health() {
+    local mode=${1:-text} out=$TMP/health.out
+    RC=0
+    do_health "$mode" >"$out" 2>>"$WS_LOG" || RC=$?
+    OUT=$(cat "$out")
+}
+
+echo '== 1) 全绿：退出码 0，文本 / JSON 一致 =='
+reset_env
+run_health text
+eq '全部正常时退出码 0' "$RC" '0'
+for label in 'Nginx 服务' 'PHP-FPM 服务 php8.4-fpm' '数据库服务' 'HTTP 端口 80' 'HTTPS 端口 443' \
+             '磁盘使用' '内存使用' '证书 example.com' '最近备份' '待重启'; do
+    has "文本包含 $label" "$OUT" "$label"
+done
+has 'Nginx 显示 active' "$OUT" 'active（unit=nginx）'
+has '结论为正常' "$OUT" '结论：正常（退出码 0）'
+hasnt '没有 FAIL' "$OUT" '[FAIL]'
+eq '全绿不发送告警' "${#NOTIFY_CALLS[@]}" '0'
+run_health json
+eq 'JSON 模式退出码 0' "$RC" '0'
+has 'JSON status=ok' "$OUT" '"status": "ok"'
+has 'JSON exit_code=0' "$OUT" '"exit_code": 0'
+has 'JSON 含 checks 数组' "$OUT" '"checks": ['
+has 'JSON 含检查项 key' "$OUT" '"key": "service-nginx"'
+
+echo '== 2) 告警：磁盘 90，退出码 1，按检查项通知 =='
+reset_env
+FAKE_DISK=90
+NOTIFY_CHANNELS=webhook
+run_health text
+eq '磁盘告警退出码 1' "$RC" '1'
+has '文本出现 [WARN]' "$OUT" '[WARN] 磁盘使用'
+has '结论为告警' "$OUT" '结论：告警（退出码 1）'
+eq '发出 1 条告警' "${#NOTIFY_CALLS[@]}" '1'
+has '告警级别 WARNING' "${NOTIFY_CALLS[0]:-}" 'WARNING|'
+has '告警节流键 health-disk' "${NOTIFY_CALLS[0]:-}" '|health-disk'
+run_health json
+has 'JSON status=warning' "$OUT" '"status": "warning"'
+has 'JSON exit_code=1' "$OUT" '"exit_code": 1'
+
+echo '== 3) 严重：已安装服务停掉，退出码 2 =='
+reset_env
+FAKE_ACTIVE='php8.4-fpm mariadb'
+NOTIFY_CHANNELS=webhook
+run_health text
+eq 'Nginx 停止退出码 2' "$RC" '2'
+has '文本出现 Nginx FAIL' "$OUT" '[FAIL] Nginx 服务'
+has '给出启动建议' "$OUT" 'systemctl start nginx'
+has 'Nginx 未运行时不检查端口' "$OUT" '[SKIP] HTTP 端口 80'
+has '结论为严重' "$OUT" '结论：严重（退出码 2）'
+has '告警级别 CRITICAL' "${NOTIFY_CALLS[0]:-}" 'CRITICAL|'
+has '告警节流键 health-service-nginx' "${NOTIFY_CALLS[0]:-}" '|health-service-nginx'
+run_health json
+has 'JSON status=critical' "$OUT" '"status": "critical"'
+
+echo '== 4) 缺失服务只跳过，不误报 =='
+reset_env
+FAKE_DB_INSTALLED=0
+FAKE_REDIS_INSTALLED=0
+FAKE_PHP_UNITS=''
+run_health text
+eq '组件未安装时退出码 0' "$RC" '0'
+has 'PHP-FPM 跳过' "$OUT" '[SKIP] PHP-FPM 服务：未安装'
+has '数据库跳过' "$OUT" '[SKIP] 数据库服务：未安装'
+has 'Redis 跳过' "$OUT" '[SKIP] Redis 服务：未安装'
+run_health json
+has 'JSON 保留 skip 状态' "$OUT" '"status": "skip"'
+hasnt '跳过项不产生 critical' "$OUT" '"status": "critical"'
+
+echo '== 5) 证书剩余天数边界 =='
+reset_env
+FAKE_CERT_DAYS=10
+run_health text
+eq '证书 10 天为告警' "$RC" '1'
+has '证书告警文案' "$OUT" '剩余 10 天（告警阈值 14 天）'
+FAKE_CERT_DAYS=5
+run_health text
+eq '证书 5 天为严重' "$RC" '2'
+has '证书严重文案' "$OUT" '剩余 5 天（严重阈值 7 天）'
+FAKE_CERT_DAYS=-2
+run_health text
+eq '证书已过期为严重' "$RC" '2'
+has '过期天数如实展示' "$OUT" '剩余 -2 天'
+FAKE_CERT_DAYS=''
+run_health text
+eq '证书不可读只告警' "$RC" '1'
+has '证书不可读文案' "$OUT" '无法读取证书到期时间'
+
+echo '== 6) 最近备份：过期 / 从未备份 / 未启用 =='
+reset_env
+FAKE_BACKUP_EPOCH=$(( $(date +%s) - 100 * 3600 ))
+run_health text
+eq '备份 100 小时前为严重' "$RC" '2'
+has '备份严重文案' "$OUT" '最近一次完整备份在 100 小时前'
+FAKE_BACKUP_EPOCH=$(( $(date +%s) - 40 * 3600 ))
+run_health text
+eq '备份 40 小时前为告警' "$RC" '1'
+FAKE_BACKUP_EPOCH=''
+run_health text
+eq '从未备份只告警' "$RC" '1'
+has '从未备份文案' "$OUT" '尚未生成任何完整备份'
+BACKUP_SCHEDULE=no
+FAKE_BACKUP_EPOCH=''
+run_health text
+eq '未启用定时备份时退出码 0' "$RC" '0'
+has '未启用时跳过' "$OUT" '[SKIP] 最近备份：未启用定时备份'
+
+echo '== 7) 端口 / 内存 / 待重启 =='
+reset_env
+FAKE_PORTS='80'
+run_health text
+eq '443 未监听为严重' "$RC" '2'
+has '443 未监听文案' "$OUT" '[FAIL] HTTPS 端口 443'
+reset_env
+HEALTH_CHECK_PORTS=no
+run_health text
+eq '关闭端口检查时退出码 0' "$RC" '0'
+has '80 跳过' "$OUT" '[SKIP] HTTP 端口 80'
+reset_env
+FAKE_MEM=99
+run_health text
+eq '内存 99% 为严重' "$RC" '2'
+has '内存严重文案' "$OUT" '已用 99%（严重阈值 98%）'
+reset_env
+FAKE_REBOOT=0
+run_health text
+eq '待重启只告警' "$RC" '1'
+has '待重启文案' "$OUT" '[WARN] 待重启'
+
+echo '== 8) JSON 转义 / 真实备份时间解析 =='
+eq 'JSON 转义引号与反斜杠' "$(_health_json_escape 'a"b\c')" 'a\"b\\c'
+rm -rf "$BACKUP_ROOT"
+mkdir -p "$BACKUP_ROOT/run-old" "$BACKUP_ROOT/run-new" "$BACKUP_ROOT/run-broken"
+printf 'BACKUP_CREATED_AT="%s"\n' "$(date -d '2 days ago' -Iseconds)" >"$BACKUP_ROOT/run-old/.backup-meta"
+printf 'BACKUP_CREATED_AT="%s"\n' "$(date -d '1 hour ago' -Iseconds)" >"$BACKUP_ROOT/run-new/.backup-meta"
+printf 'no meta here\n' >"$BACKUP_ROOT/run-broken/.backup-meta"
+# 重新加载模块拿回真实实现（前面的 stub 已覆盖同名函数），验证完再装回接缝。
+# shellcheck disable=SC1091
+. "$ROOT/lib/health.sh"
+epoch=$(_health_backup_latest_epoch)
+expected=$(( $(date +%s) - 3600 ))
+diff=$(( epoch - expected ))
+(( diff < 0 )) && diff=$((-diff))
+if (( diff < 120 )); then ok '真实 .backup-meta 取最新一份'; else bad "真实 .backup-meta 取最新一份（差 ${diff}s）"; fi
+install_stubs
+
+echo '== 9) 只读：不创建日志 / 备份 / 状态目录 =='
+reset_env
+LOG_DIR=$TMP/ro-log
+BACKUP_ROOT=$TMP/ro-backup
+STATE_DIR=$TMP/ro-state
+BACKUP_SCHEDULE=no
+FAKE_BACKUP_EPOCH=''
+NOTIFY_CHANNELS=none
+rm -rf "$LOG_DIR" "$BACKUP_ROOT" "$STATE_DIR"
+run_health text
+eq '只读运行退出码 0' "$RC" '0'
+[[ ! -e $LOG_DIR ]] && ok '未创建日志目录' || bad '创建了日志目录'
+[[ ! -e $BACKUP_ROOT ]] && ok '未创建备份目录' || bad '创建了备份目录'
+[[ ! -e $STATE_DIR ]] && ok '未创建状态目录' || bad '创建了状态目录'
+STATE_DIR=$TMP/state
+BACKUP_ROOT=$TMP/backups
+
+echo '== 10) timer：渲染 / 启用 / 关闭 / 无 systemd =='
+SAFE_DIR=$TMP/units
+rm -rf "$SAFE_DIR" "$TMP/systemctl.log"
+mkdir -p "$SAFE_DIR"
+safe_install() {
+    local src=$1 dst=$2
+    mkdir -p "$(dirname "$dst")"
+    cp -f -- "$src" "$dst"
+    return 0
+}
+HEALTH_SCHEDULE=yes
+health_install_schedule >/dev/null 2>&1
+eq 'timer 安装返回 0' "$?" '0'
+[[ -f $SAFE_DIR/webstack-health.service ]] && ok '生成 health service' || bad '缺少 health service'
+[[ -f $SAFE_DIR/webstack-health.timer ]] && ok '生成 health timer' || bad '缺少 health timer'
+SVC=$(cat "$SAFE_DIR/webstack-health.service" 2>/dev/null || true)
+TMR=$(cat "$SAFE_DIR/webstack-health.timer" 2>/dev/null || true)
+has 'service 调用 health 动作' "$SVC" 'webstack.sh health'
+has 'service 固定配置路径' "$SVC" '--config '
+has 'service 标记托管' "$SVC" 'Managed by webstack.sh'
+has 'timer 按配置时间执行' "$TMR" 'OnCalendar=*-*-* 07:00:00'
+has 'timer 指定 service' "$TMR" 'Unit=webstack-health.service'
+has '已启用 timer' "$(cat "$TMP/systemctl.log" 2>/dev/null || true)" 'enable --now webstack-health.timer'
+
+HEALTH_SCHEDULE=no
+health_install_schedule >/dev/null 2>&1
+eq '关闭定时任务返回 0' "$?" '0'
+[[ ! -e $SAFE_DIR/webstack-health.timer ]] && ok '关闭后删除 timer' || bad '关闭后仍保留 timer'
+[[ ! -e $SAFE_DIR/webstack-health.service ]] && ok '关闭后删除 service' || bad '关闭后仍保留 service'
+
+has_systemd() { return 1; }
+HEALTH_SCHEDULE=yes
+health_install_schedule >/dev/null 2>&1
+eq '无 systemd 时降级返回 0' "$?" '0'
+[[ ! -e $SAFE_DIR/webstack-health.timer ]] && ok '无 systemd 时不写 timer' || bad '无 systemd 时写了 timer'
+
+echo '== 11) 接线检查 =='
+SW=$(cat "$ROOT/webstack.sh" 2>/dev/null || true)
+SU=$(cat "$ROOT/lib/selfupdate.sh" 2>/dev/null || true)
+UN=$(cat "$ROOT/lib/uninstall.sh" 2>/dev/null || true)
+CP=$(cat "$ROOT/tools/webstack-completion.bash" 2>/dev/null || true)
+VC=$(cat "$ROOT/config/versions.conf" 2>/dev/null || true)
+has 'CLI 注册 health 动作' "$SW" '|status|health|backup|'
+has 'CLI 只读标记包含 health' "$SW" 'status|health|check|version-check) WS_READONLY_RUN=1'
+has 'CLI 允许普通用户运行 health' "$SW" 'status|health|check|preflight|config|version-check) return 0'
+has 'CLI 分发 health 并传 JSON' "$SW" 'do_health json'
+has '模块循环加载 health.sh' "$SW" 'backup health vhost'
+has 'install 维护 health timer' "$SW" 'health_install_schedule'
+has 'refresh 维护 health timer' "$SU" 'health_install_schedule'
+has '卸载清理 health timer' "$UN" 'webstack-health'
+has '补全包含 health' "$CP" 'health) opts='
+has '配置含 HEALTH_SCHEDULE' "$VC" 'HEALTH_SCHEDULE="yes"'
+has '配置含证书阈值' "$VC" 'HEALTH_CERT_WARN_DAYS="14"'
+has 'README 提及 health' "$(cat "$ROOT/README.md" 2>/dev/null || true)" 'webstack.sh health'
+
+printf '\nPASS=%d FAIL=%d\n' "$PASS" "$FAIL"
+(( FAIL == 0 ))

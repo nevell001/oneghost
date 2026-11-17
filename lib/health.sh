@@ -1,0 +1,614 @@
+#!/usr/bin/env bash
+# ===========================================================================
+# health.sh —— 只读健康检查、文本 / JSON 输出、异常告警与定时器
+# ---------------------------------------------------------------------------
+# 约定：
+#   * 只读：不创建日志 / 备份 / 状态目录，不改任何配置；日志由主入口写临时文件。
+#   * 退出码：0 正常 / 1 告警 / 2 严重；跳过项（未安装 / 非 systemd）不计入。
+#   * 异常复用 notify_send，按检查项 key 节流（health-<key>），默认 12 小时。
+#   * 服务 / 证书 / 备份 / 端口都有可替换的小函数，离线测试直接覆盖这些接缝。
+# ===========================================================================
+
+if [ -z "${BASH_VERSION:-}" ]; then
+    printf '%s\n' '[FAIL] health 模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
+    exit 1
+fi
+
+HEALTH_KEYS=()
+HEALTH_LABELS=()
+HEALTH_STATUS=()
+HEALTH_DETAILS=()
+# 0 = Nginx 未确认在运行；1 = 在运行（端口检查据此决定是否执行）
+HEALTH_NGINX_RUNNING=0
+
+health_reset() {
+    HEALTH_KEYS=()
+    HEALTH_LABELS=()
+    HEALTH_STATUS=()
+    HEALTH_DETAILS=()
+    HEALTH_NGINX_RUNNING=0
+}
+
+health_add() {
+    local key=$1 status=$2 label=$3 detail=${4:-}
+    HEALTH_KEYS+=("$key")
+    HEALTH_STATUS+=("$status")
+    HEALTH_LABELS+=("$label")
+    HEALTH_DETAILS+=("$detail")
+}
+
+# 返回 0/1/2；跳过项不提升级别
+health_level() {
+    local s lvl=0
+    if ((${#HEALTH_STATUS[@]})); then
+        for s in "${HEALTH_STATUS[@]}"; do
+            case $s in
+                crit) lvl=2 ;;
+                warn) (( lvl < 2 )) && lvl=1 ;;
+            esac
+        done
+    fi
+    return "$lvl"
+}
+
+_health_int() {
+    local v=${1:-} def=${2:-0}
+    [[ $v =~ ^[0-9]+$ ]] && printf '%s' "$v" || printf '%s' "$def"
+}
+
+# ---------------------------------------------------------------------------
+# 服务探测
+# ---------------------------------------------------------------------------
+_health_unit_dir() { printf '%s' "${HEALTH_UNIT_DIR:-/etc/systemd/system}"; }
+
+# 服务单元是否存在：/etc /usr/lib /lib 三处都看，兼容源码安装的托管 unit。
+_health_unit_exists() {
+    local u=$1
+    [[ -f "$(_health_unit_dir)/$u.service" \
+       || -f "/usr/lib/systemd/system/$u.service" \
+       || -f "/lib/systemd/system/$u.service" ]]
+}
+
+# 0=active；1=非 active；2=非 systemd，无法判断
+_health_unit_active() {
+    local u=$1 state
+    if ! has_systemd; then return 2; fi
+    state=$(systemctl is-active "$u" 2>/dev/null || true)
+    [[ $state == active ]]
+}
+
+_health_nginx_present() {
+    [[ -n ${NGINX_BIN:-} && -x ${NGINX_BIN:-} ]] && return 0
+    command -v nginx >/dev/null 2>&1
+}
+
+# 输出需要检查的 PHP-FPM unit；Debian 按 /etc/php/<ver>/fpm 逐版本，RHEL 只有 php-fpm。
+_health_php_units() {
+    local d v
+    case ${OS_FAMILY:-debian} in
+        debian)
+            for d in /etc/php/*/fpm; do
+                [[ -d $d ]] || continue
+                v=$(basename "$(dirname "$d")")
+                [[ $v =~ ^[0-9]+\.[0-9]+$ ]] && printf 'php%s-fpm\n' "$v"
+            done
+            ;;
+        *)
+            [[ -f /etc/php-fpm.conf ]] && printf 'php-fpm\n'
+            ;;
+    esac
+}
+
+health_check_services() {
+    local sysd=0 st unit
+
+    has_systemd && sysd=1
+
+    # Nginx
+    if ! _health_nginx_present && ! _health_unit_exists nginx; then
+        health_add service-nginx skip 'Nginx 服务' '未安装'
+    elif (( sysd == 0 )); then
+        health_add service-nginx skip 'Nginx 服务' '非 systemd 环境，跳过服务状态检查'
+        HEALTH_NGINX_RUNNING=1
+    elif ! _health_unit_exists nginx; then
+        health_add service-nginx warn 'Nginx 服务' '已安装但未找到 nginx.service'
+    elif _health_unit_active nginx; then
+        health_add service-nginx ok 'Nginx 服务' 'active（unit=nginx）'
+        HEALTH_NGINX_RUNNING=1
+    else
+        health_add service-nginx crit 'Nginx 服务' '未运行（unit=nginx）：systemctl start nginx'
+    fi
+
+    # PHP-FPM：每个已安装分支单独报一项，版本化 unit 不混在一起
+    local -a units=()
+    mapfile -t units < <(_health_php_units)
+    if ((${#units[@]} == 0)); then
+        health_add service-php skip 'PHP-FPM 服务' '未安装'
+    else
+        for unit in "${units[@]}"; do
+            if ! _health_unit_exists "$unit"; then
+                health_add "service-$unit" warn "PHP-FPM 服务 $unit" '已安装但未找到 systemd 单元'
+            elif (( sysd == 0 )); then
+                health_add "service-$unit" skip "PHP-FPM 服务 $unit" '非 systemd 环境，跳过服务状态检查'
+            elif _health_unit_active "$unit"; then
+                health_add "service-$unit" ok "PHP-FPM 服务 $unit" "active（unit=$unit）"
+            else
+                health_add "service-$unit" crit "PHP-FPM 服务 $unit" "未运行（unit=$unit）：systemctl start $unit"
+            fi
+        done
+    fi
+
+    # 数据库：只有服务端存在时才检查；手装机没有 unit 时报提醒而不是严重
+    if declare -F db_server_present >/dev/null 2>&1 && db_server_present; then
+        unit=''
+        if declare -F db_detect_unit >/dev/null 2>&1; then
+            unit=$(db_detect_unit 2>/dev/null || true)
+        fi
+        [[ -n $unit ]] || unit=${WS_ENV_DB_UNIT:-}
+        if [[ -z $unit ]]; then
+            health_add service-db warn '数据库服务' '已安装但未找到服务单元'
+        elif (( sysd == 0 )); then
+            health_add service-db skip '数据库服务' "非 systemd 环境，跳过服务状态检查（unit=$unit）"
+        elif ! _health_unit_exists "$unit"; then
+            health_add service-db warn '数据库服务' "未找到服务单元 $unit"
+        elif _health_unit_active "$unit"; then
+            health_add service-db ok '数据库服务' "active（unit=$unit）"
+        else
+            health_add service-db crit '数据库服务' "未运行（unit=$unit）：systemctl start $unit"
+        fi
+    else
+        health_add service-db skip '数据库服务' '未安装'
+    fi
+
+    # Redis：客户端单独存在不算服务端，只有 unit 缺失且组件已安装才告警
+    if declare -F redis_present >/dev/null 2>&1 && redis_present; then
+        unit=$(redis_unit 2>/dev/null || printf '')
+        if [[ -z $unit ]] || ! _health_unit_exists "$unit"; then
+            health_add service-redis warn 'Redis 服务' '已安装但未找到服务单元'
+        elif (( sysd == 0 )); then
+            health_add service-redis skip 'Redis 服务' "非 systemd 环境，跳过服务状态检查（unit=$unit）"
+        elif _health_unit_active "$unit"; then
+            health_add service-redis ok 'Redis 服务' "active（unit=$unit）"
+        else
+            health_add service-redis crit 'Redis 服务' "未运行（unit=$unit）：systemctl start $unit"
+        fi
+    else
+        health_add service-redis skip 'Redis 服务' '未安装'
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# 端口 / 磁盘 / 内存
+# ---------------------------------------------------------------------------
+_health_https_present() {
+    local f
+    for f in "${STATE_DIR:-}"/certs/*; do
+        [[ -f $f ]] && return 0
+    done
+    return 1
+}
+
+_health_port_listening() {
+    local port=$1 out=''
+    if command -v ss >/dev/null 2>&1; then
+        out=$(ss -ltn 2>/dev/null || true)
+        text_has "[:.]${port}[[:space:]]" "$out" && return 0
+        return 1
+    fi
+    if command -v netstat >/dev/null 2>&1; then
+        out=$(netstat -ltn 2>/dev/null || true)
+        text_has "[:.]${port}[[:space:]]" "$out" && return 0
+        return 1
+    fi
+    # 没有 ss/netstat 时用 bash 自身连一下本机端口；已监听即可建立连接
+    if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+        exec 3>&- 2>/dev/null || true
+        return 0
+    fi
+    return 1
+}
+
+health_check_ports() {
+    if ! is_true "${HEALTH_CHECK_PORTS:-yes}"; then
+        health_add port-80 skip 'HTTP 端口 80' '已关闭端口检查（HEALTH_CHECK_PORTS=no）'
+        health_add port-443 skip 'HTTPS 端口 443' '已关闭端口检查（HEALTH_CHECK_PORTS=no）'
+        return 0
+    fi
+    if (( HEALTH_NGINX_RUNNING == 0 )); then
+        health_add port-80 skip 'HTTP 端口 80' 'Nginx 未运行，跳过端口检查'
+        health_add port-443 skip 'HTTPS 端口 443' 'Nginx 未运行，跳过端口检查'
+        return 0
+    fi
+
+    if _health_port_listening 80; then
+        health_add port-80 ok 'HTTP 端口 80' '正在监听'
+    else
+        health_add port-80 crit 'HTTP 端口 80' '未监听：检查 nginx 配置与防火墙'
+    fi
+
+    if ! _health_https_present; then
+        health_add port-443 skip 'HTTPS 端口 443' '没有脚本管理的证书'
+    elif _health_port_listening 443; then
+        health_add port-443 ok 'HTTPS 端口 443' '正在监听'
+    else
+        health_add port-443 crit 'HTTPS 端口 443' '未监听：检查证书与 443 server 配置'
+    fi
+}
+
+_health_disk_used_pct() {
+    local pct
+    pct=$(df -Pk / 2>/dev/null | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
+    [[ $pct =~ ^[0-9]+$ ]] || return 1
+    printf '%s' "$pct"
+}
+
+health_check_disk() {
+    local warn crit pct
+    warn=$(_health_int "${HEALTH_DISK_WARN:-}" 85)
+    crit=$(_health_int "${HEALTH_DISK_CRIT:-}" 95)
+    if ! pct=$(_health_disk_used_pct); then
+        health_add disk warn '磁盘使用' '无法读取根分区使用率（df 不可用）'
+        return 0
+    fi
+    if (( pct >= crit )); then
+        health_add disk crit '磁盘使用' "根分区已用 ${pct}%（严重阈值 ${crit}%）"
+    elif (( pct >= warn )); then
+        health_add disk warn '磁盘使用' "根分区已用 ${pct}%（告警阈值 ${warn}%）"
+    else
+        health_add disk ok '磁盘使用' "根分区已用 ${pct}%"
+    fi
+}
+
+_health_mem_used_pct() {
+    local total avail pct
+    total=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null)
+    avail=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null)
+    if [[ -z $avail ]]; then
+        avail=$(awk '/^MemFree:|^Buffers:|^Cached:/ {s += $2} END {print s}' /proc/meminfo 2>/dev/null)
+    fi
+    [[ $total =~ ^[0-9]+$ && $avail =~ ^[0-9]+$ ]] || return 1
+    (( total > 0 )) || return 1
+    pct=$(( (total - avail) * 100 / total ))
+    (( pct < 0 )) && pct=0
+    (( pct > 100 )) && pct=100
+    printf '%s' "$pct"
+}
+
+health_check_memory() {
+    local warn crit pct
+    warn=$(_health_int "${HEALTH_MEM_WARN:-}" 90)
+    crit=$(_health_int "${HEALTH_MEM_CRIT:-}" 98)
+    if ! pct=$(_health_mem_used_pct); then
+        health_add memory warn '内存使用' '无法读取 /proc/meminfo'
+        return 0
+    fi
+    if (( pct >= crit )); then
+        health_add memory crit '内存使用' "已用 ${pct}%（严重阈值 ${crit}%）"
+    elif (( pct >= warn )); then
+        health_add memory warn '内存使用' "已用 ${pct}%（告警阈值 ${warn}%）"
+    else
+        health_add memory ok '内存使用' "已用 ${pct}%"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# 证书 / 备份 / 待重启
+# ---------------------------------------------------------------------------
+_health_cert_days() {
+    local cert=$1 end epoch
+    [[ -n $cert && -r $cert ]] || return 1
+    command -v openssl >/dev/null 2>&1 || return 1
+    end=$(openssl x509 -in "$cert" -noout -enddate 2>/dev/null | cut -d= -f2-) || return 1
+    [[ -n $end ]] || return 1
+    epoch=$(date -d "$end" +%s 2>/dev/null) || return 1
+    printf '%s' $(( (epoch - $(date +%s)) / 86400 ))
+}
+
+health_check_certs() {
+    local warn crit f domain cert days found=0
+    warn=$(_health_int "${HEALTH_CERT_WARN_DAYS:-}" 14)
+    crit=$(_health_int "${HEALTH_CERT_CRIT_DAYS:-}" 7)
+    for f in "${STATE_DIR:-}"/certs/*; do
+        [[ -f $f ]] || continue
+        found=1
+        domain=$(awk -F= '$1 == "domain" {print $2; exit}' "$f" 2>/dev/null)
+        cert=$(awk -F= '$1 == "fullchain" {print $2; exit}' "$f" 2>/dev/null)
+        [[ -n $domain ]] || domain=$(basename "$f")
+        if ! days=$(_health_cert_days "$cert"); then
+            health_add "cert-$domain" warn "证书 $domain" "无法读取证书到期时间（${cert:-未登记 fullchain}）"
+            continue
+        fi
+        if (( days <= crit )); then
+            health_add "cert-$domain" crit "证书 $domain" "剩余 ${days} 天（严重阈值 ${crit} 天）"
+        elif (( days <= warn )); then
+            health_add "cert-$domain" warn "证书 $domain" "剩余 ${days} 天（告警阈值 ${warn} 天）"
+        else
+            health_add "cert-$domain" ok "证书 $domain" "剩余 ${days} 天"
+        fi
+    done
+    (( found == 0 )) && health_add certs skip '证书' '没有脚本管理的证书'
+}
+
+_health_meta_get() {
+    local file=$1 key=$2
+    [[ -f $file ]] || return 1
+    awk -v k="$key" '
+        index($0, k "=") == 1 {
+            v = substr($0, length(k) + 2)
+            gsub(/^"|"$/, "", v)
+            print v
+            exit
+        }
+    ' "$file"
+}
+
+_health_backup_latest_epoch() {
+    local d at epoch latest=''
+    for d in "${BACKUP_ROOT:-}"/run-*; do
+        [[ -d $d && -f $d/.backup-meta ]] || continue
+        at=$(_health_meta_get "$d/.backup-meta" BACKUP_CREATED_AT 2>/dev/null || true)
+        [[ -n $at ]] || continue
+        epoch=$(date -d "$at" +%s 2>/dev/null) || continue
+        [[ -z $latest || $epoch -gt $latest ]] && latest=$epoch
+    done
+    [[ -n $latest ]] || return 1
+    printf '%s' "$latest"
+}
+
+health_check_backup() {
+    local warn crit epoch age
+    if ! is_true "${BACKUP_SCHEDULE:-no}"; then
+        health_add backup skip '最近备份' '未启用定时备份（BACKUP_SCHEDULE=no）'
+        return 0
+    fi
+    warn=$(_health_int "${HEALTH_BACKUP_WARN_HOURS:-}" 36)
+    crit=$(_health_int "${HEALTH_BACKUP_CRIT_HOURS:-}" 72)
+    if ! epoch=$(_health_backup_latest_epoch) || [[ -z $epoch ]]; then
+        health_add backup warn '最近备份' '尚未生成任何完整备份'
+        return 0
+    fi
+    age=$(( ($(date +%s) - epoch) / 3600 ))
+    (( age < 0 )) && age=0
+    if (( age >= crit )); then
+        health_add backup crit '最近备份' "最近一次完整备份在 ${age} 小时前（严重阈值 ${crit}h）"
+    elif (( age >= warn )); then
+        health_add backup warn '最近备份' "最近一次完整备份在 ${age} 小时前（告警阈值 ${warn}h）"
+    else
+        health_add backup ok '最近备份' "最近一次完整备份在 ${age} 小时前"
+    fi
+}
+
+_health_reboot_required() {
+    [[ -e /var/run/reboot-required || -e /run/reboot-required ]] && return 0
+    if command -v needs-restarting >/dev/null 2>&1; then
+        local out
+        if command -v timeout >/dev/null 2>&1; then
+            out=$(timeout 15 needs-restarting -r 2>/dev/null || true)
+        else
+            out=$(needs-restarting -r 2>/dev/null || true)
+        fi
+        [[ $out == *'Reboot is required'* ]] && return 0
+    fi
+    return 1
+}
+
+health_check_reboot() {
+    if _health_reboot_required; then
+        health_add reboot warn '待重启' '系统提示需要重启（内核 / 核心库已更新）'
+    else
+        health_add reboot ok '待重启' '无需重启'
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# 输出
+# ---------------------------------------------------------------------------
+_health_json_escape() {
+    local s=${1:-}
+    s=${s//\\/\\\\}
+    s=${s//\"/\\\"}
+    s=${s//$'\n'/\\n}
+    s=${s//$'\r'/}
+    s=${s//$'\t'/\\t}
+    printf '%s' "$s"
+}
+
+health_print_text() {
+    local i prefix lvl level_text
+    printf '\n===== webstack 健康检查 =====\n'
+    if ((${#HEALTH_KEYS[@]})); then
+        for i in "${!HEALTH_KEYS[@]}"; do
+            case ${HEALTH_STATUS[$i]} in
+                ok)   prefix='[ OK ]' ;;
+                warn) prefix='[WARN]' ;;
+                crit) prefix='[FAIL]' ;;
+                *)    prefix='[SKIP]' ;;
+            esac
+            printf '%s %s：%s\n' "$prefix" "${HEALTH_LABELS[$i]}" "${HEALTH_DETAILS[$i]}"
+        done
+    fi
+    health_level; lvl=$?
+    case $lvl in
+        0) level_text='正常' ;;
+        1) level_text='告警' ;;
+        *) level_text='严重' ;;
+    esac
+    printf '结论：%s（退出码 %d）\n' "$level_text" "$lvl"
+}
+
+health_print_json() {
+    local i first=1 lvl status
+    health_level; lvl=$?
+    case $lvl in
+        0) status=ok ;;
+        1) status=warning ;;
+        *) status=critical ;;
+    esac
+    printf '{\n'
+    printf '  "status": "%s",\n' "$status"
+    printf '  "exit_code": %d,\n' "$lvl"
+    printf '  "generated_at": "%s",\n' "$(_health_json_escape "$(date -Iseconds)")"
+    printf '  "hostname": "%s",\n' "$(_health_json_escape "$(hostname 2>/dev/null || printf unknown)")"
+    printf '  "checks": ['
+    if ((${#HEALTH_KEYS[@]})); then
+        printf '\n'
+        for i in "${!HEALTH_KEYS[@]}"; do
+            (( first )) || printf ',\n'
+            first=0
+            printf '    {"key": "%s", "label": "%s", "status": "%s", "detail": "%s"}' \
+                "$(_health_json_escape "${HEALTH_KEYS[$i]}")" \
+                "$(_health_json_escape "${HEALTH_LABELS[$i]}")" \
+                "$(_health_json_escape "${HEALTH_STATUS[$i]}")" \
+                "$(_health_json_escape "${HEALTH_DETAILS[$i]}")"
+        done
+        printf '\n  '
+    fi
+    printf ']\n}\n'
+}
+
+# ---------------------------------------------------------------------------
+# 告警：只按异常项推送，key = health-<检查项>，由 notify_send 做 12h 节流
+# ---------------------------------------------------------------------------
+_health_notify_enabled() {
+    local ch IFS=','
+    for ch in ${NOTIFY_CHANNELS:-none}; do
+        ch=${ch//[[:space:]]/}
+        case $ch in
+            webhook|mail) return 0 ;;
+        esac
+    done
+    return 1
+}
+
+health_notify() {
+    local level=$1 i lvl
+    (( level > 0 )) || return 0
+    _health_notify_enabled || return 0
+    if ! declare -F notify_send >/dev/null 2>&1; then
+        log_warn '检测到异常，但通知模块未加载，跳过告警'
+        return 0
+    fi
+    if ((${#HEALTH_KEYS[@]})); then
+        for i in "${!HEALTH_KEYS[@]}"; do
+            case ${HEALTH_STATUS[$i]} in
+                crit) lvl=CRITICAL ;;
+                warn) lvl=WARNING ;;
+                *) continue ;;
+            esac
+            notify_send "$lvl" "健康检查：${HEALTH_LABELS[$i]}" \
+                "${HEALTH_DETAILS[$i]}
+主机：$(hostname 2>/dev/null || printf unknown)
+时间：$(date -Iseconds)" \
+                "health-${HEALTH_KEYS[$i]}" || true
+        done
+    fi
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# 入口：do_health text|json；返回 0/1/2（调用方据此设置进程退出码）
+# ---------------------------------------------------------------------------
+do_health() {
+    local mode=${1:-text} lvl
+    health_reset
+    health_check_services
+    health_check_ports
+    health_check_disk
+    health_check_memory
+    health_check_certs
+    health_check_backup
+    health_check_reboot
+    case $mode in
+        json) health_print_json ;;
+        *)    health_print_text ;;
+    esac
+    health_level; lvl=$?
+    health_notify "$lvl" || true
+    return "$lvl"
+}
+
+# ---------------------------------------------------------------------------
+# 定时器：systemd timer（与备份 timer 同一套写法）
+# ---------------------------------------------------------------------------
+_health_oncalendar() {
+    case ${HEALTH_TIME:-} in
+        [0-9]*:[0-9][0-9]) printf '*-*-* %s:00' "$HEALTH_TIME" ;;
+        '')                 printf '*-*-* 07:00:00' ;;
+        *)                  printf '%s' "$HEALTH_TIME" ;;
+    esac
+}
+
+health_remove_schedule() {
+    local unitd changed=0
+    unitd=$(_health_unit_dir)
+    if [[ -f $unitd/webstack-health.timer || -f $unitd/webstack-health.service ]]; then
+        if has_systemd; then
+            run_nofail systemctl disable --now webstack-health.timer || true
+            run_nofail systemctl stop webstack-health.service || true
+        fi
+        rm -f -- "$unitd/webstack-health.timer" "$unitd/webstack-health.service"
+        changed=1
+    fi
+    if (( changed )); then
+        has_systemd && run_nofail systemctl daemon-reload || true
+        log_info '已移除脚本托管的健康检查定时任务'
+    fi
+    return 0
+}
+
+health_install_schedule() {
+    local cfg=${CONFIG_FILE:-$WS_CONFIG_DIR/versions.conf} unitd tmp
+    if [[ -f $cfg ]]; then
+        cfg=$(readlink -f -- "$cfg" 2>/dev/null || printf '%s' "$cfg")
+    fi
+    if ! is_true "${HEALTH_SCHEDULE:-yes}"; then
+        health_remove_schedule
+        log_info '健康检查定时任务：已关闭（HEALTH_SCHEDULE=no）'
+        return 0
+    fi
+    if ! has_systemd; then
+        log_warn '未检测到 systemd：健康检查未安装定时任务（仍可手动 bash webstack.sh health）'
+        return 0
+    fi
+
+    unitd=$(_health_unit_dir)
+    tmp=$(mktemp) || return 1
+    cat >"$tmp" <<EOF
+# Managed by webstack.sh — DO NOT EDIT
+[Unit]
+Description=webstack health check
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash ${WS_ROOT}/webstack.sh health --config ${cfg} --no-progress
+EOF
+    safe_install "$tmp" "$unitd/webstack-health.service" 0644 || { rm -f "$tmp"; return 1; }
+    rm -f "$tmp"
+
+    tmp=$(mktemp) || return 1
+    cat >"$tmp" <<EOF
+# Managed by webstack.sh — DO NOT EDIT
+[Unit]
+Description=Schedule webstack health check
+
+[Timer]
+OnCalendar=$(_health_oncalendar)
+RandomizedDelaySec=${HEALTH_RANDOM_DELAY:-15m}
+Persistent=true
+Unit=webstack-health.service
+
+[Install]
+WantedBy=timers.target
+EOF
+    safe_install "$tmp" "$unitd/webstack-health.timer" 0644 || { rm -f "$tmp"; return 1; }
+    rm -f "$tmp"
+
+    run_nofail systemctl daemon-reload || true
+    if run_nofail systemctl enable --now webstack-health.timer; then
+        log_info "健康检查定时任务已启用（systemd timer，按 ${HEALTH_TIME} 执行）"
+    else
+        log_warn '健康检查 timer 启用失败：请手工 systemctl status webstack-health.timer'
+    fi
+    return 0
+}

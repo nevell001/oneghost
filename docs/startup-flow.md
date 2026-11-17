@@ -1039,3 +1039,14 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 卸载：`webstack` 范围会停止并删除备份 timer / cron 文件，备份数据仍按 `--purge-backup` 决定是否删除。
 - 回归：新增 `tests/test-backup-restore-offline.sh`（49 项）；全量自检 **59 个文件 / 32 个脚本 / 1831 项断言全部通过**。
 - Smoke：Rocky 10 容器中用真实入口备份现有库 → 删除测试表 → `restore --only db` 恢复，表数据回读一致；另行验证 `webstack-backup.timer` 可 enable、手动启动 service 后生成 `BACKUP_KIND=scheduled` 的完整备份并通过 SHA256 校验。
+
+### 2026-11-17 增补：健康检查与告警（迭代 2）
+
+- 新增只读动作：`bash webstack.sh health`（文本）/ `health --json`（`status` / `exit_code` / `checks[]`）。检查项：Nginx / PHP-FPM / 数据库 / Redis 服务、80/443、根分区、内存、证书剩余天数、最近一次完整备份、待重启标记；退出码 `0` 正常 / `1` 告警 / `2` 严重。
+- 只读边界：`health` 与 `status` 一样走临时日志、跳过 root 前置检查、不创建日志 / 备份 / 状态目录；未安装的组件记 SKIP，已安装但未运行记严重，unit 缺失记告警。
+- 告警：告警 / 严重项复用 `notify_send`，按 `health-<检查项>` 作节流键，同一问题 12 小时（`NOTIFY_THROTTLE_SECONDS`）内不重复推送；未配置通道时只提示，不写节流状态。
+- 定时任务：`HEALTH_SCHEDULE=yes`（默认）时 `install` / `refresh` 维护 `webstack-health.service` + `webstack-health.timer`（`OnCalendar` 取 `HEALTH_TIME`，`RandomizedDelaySec=HEALTH_RANDOM_DELAY`，`Persistent=true`）；无 systemd 时告警并跳过。卸载的 `webstack` 范围会清除这两个单元。
+- 配置：`config/versions.conf` 新增 `HEALTH_SCHEDULE` / `HEALTH_TIME` / `HEALTH_RANDOM_DELAY` / `HEALTH_CHECK_PORTS` / `HEALTH_DISK_WARN|CRIT` / `HEALTH_MEM_WARN|CRIT` / `HEALTH_CERT_WARN_DAYS|CRIT_DAYS` / `HEALTH_BACKUP_WARN_HOURS|CRIT_HOURS`；`config show` 归入「健康检查」分组，`config check` 校验开关与阈值。
+- 接线：`webstack.sh` 的动作清单 / 帮助 / 只读白名单 / 模块加载 / 分发 / install 后定时任务；`lib/selfupdate.sh` 的 `refresh` 同步重建 timer；`tools/webstack-completion.bash` 补全 `health` 与 `--json`。
+- 回归：新增 `tests/test-health-offline.sh`（97 项：阈值与退出码、JSON、服务缺失与停止、证书 / 备份过期、告警节流键、只读不建目录、timer 安装与无 systemd 降级）；`test-config-cmd-offline.sh` 的 JSON 项数随新配置更新为 54。全量自检 **61 个文件 / 33 个脚本 / 1928 项断言全部通过**。
+- 实测（开发机，非容器）：`bash webstack.sh health` 正常输出文本报告并以退出码 1 结束（未生成过备份，符合告警定义）；`--json` 输出合法 JSON 且 `status=warning` / `exit_code=1`。**未验证**：真实 systemd 容器中停服后退出码 2 与 webhook 实投（本机 Docker Hub 拉取超时，离线测试已用桩覆盖同一路径）。

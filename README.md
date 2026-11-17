@@ -32,6 +32,7 @@
   - MariaDB root 默认走 `unix_socket`：脚本会同时配置 `unix_socket + mysql_native_password`（`sudo mariadb` 免密仍可用，密码登录也可用），并用 TCP 回读验证密码——避免“socket 忽略密码”导致的假成功。
 - **忘记密码可自助重置**：`sudo bash webstack.sh db-passwd`（或 `tools/reset-db-password.sh`）改密前先确认实例已启动且可连接（没起来会先启动，起不来就打印诊断并中止、不改密码）；按「现有凭据 → socket 免密 → 首次临时密码」依次尝试，交互输入的密码不达标或两次不一致会提示重输而不退出；成功后回读验证并更新凭据文件；确实无法登录时显式加 `--force-reset`，才允许临时 `skip-grant-tables` 重启重置，期间会短暂中断数据库连接
 - **备份闭环**：`backup` 统一备份配置、数据库（可选站点目录），生成 `.backup-meta` / `MANIFEST` / `SHA256SUMS` 并按天数与份数保留；`BACKUP_SCHEDULE=yes` 时 install / refresh 维护每日 systemd timer（cron 兜底）；`restore` 支持 `--list` / `--from` / `--latest-backup` / `--only all|db|config|sites`，恢复前先做安全备份，配置恢复会跑 `nginx -t` 并在失败时自动回滚
+- **健康检查与告警**：`health` 只读检查 Nginx / PHP-FPM / 数据库 / Redis 服务、80/443 端口、根分区与内存使用率、证书剩余天数、最近一次完整备份、待重启标记；文本或 `--json` 输出，退出码 0 正常 / 1 告警 / 2 严重，异常复用 `notify.sh` 推送并按同一问题 12 小时节流。`HEALTH_SCHEDULE=yes`（默认）时 install / refresh 维护 `webstack-health.timer` 每日执行
 - **安装完成信息汇总**：成功收尾时不再只给日志路径，而是一次列出本次安装的组件与版本、程序 / 主配置 / 数据目录、站点地址与 Nginx 配置、证书与私钥路径、root 账号与凭据文件、日志 / 备份位置、常用命令与下一步；数据库密码只在该终端显示，不写入日志文件；密码未生效、数据库未安装、沿用本机已有组件等情况会如实标注，不冒充成功
 - **装库前先停旧库**：安装 MySQL/MariaDB 前先检测残留的 `mysqld` / `mariadbd` 进程并优雅停止（systemd / service → `mysqladmin shutdown`）；停不下来就点名 PID 给出手工命令并中止，不带着运行中的旧库硬解包
 - **不覆盖用户配置**：托管标记 + 时间戳备份 + `nginx -t` / `php-fpm -t` 校验通过才 reload + 按阶段回滚
@@ -65,7 +66,7 @@
 
 - Debian 11/12/13、Ubuntu 22.04/24.04；RHEL 8/9/10 及兼容发行版、Fedora（Rocky 10.2 已在 systemd 容器完整走通 LNMP + 站点 + 备份）
 - systemd（无 systemd 时自动续期改用 cron 兜底）
-- root 权限（`sudo bash webstack.sh ...`）：阶段 0 先自动采集发行版、架构、用户身份与权限等信息；普通用户运行安装/修改类动作会立即中止，只输出可直接复制的 `sudo bash ...` 命令，不创建日志/备份目录、不改动系统；`status` / `check` / `preflight` / `mirror --mirror-check` / `--list-versions` 等只读动作无需 root
+- root 权限（`sudo bash webstack.sh ...`）：阶段 0 先自动采集发行版、架构、用户身份与权限等信息；普通用户运行安装/修改类动作会立即中止，只输出可直接复制的 `sudo bash ...` 命令，不创建日志/备份目录、不改动系统；`status` / `health` / `check` / `preflight` / `mirror --mirror-check` / `--list-versions` 等只读动作无需 root
 - **必须用 `bash` 执行，不要用 `sh`**：`sh webstack.sh` 会绕过 shebang，交给 `/bin/sh`（多数发行版是 dash），而脚本使用了 `[[ ]]`、数组、进程替换 `< <(...)` 等 bash 特性，会报 `syntax error near unexpected token '<'`。脚本已内置解释器守卫 —— 被 `sh` 调用时会自动用 `bash` 重新执行同一脚本与参数；若切换失败会打印明确原因。
 - bash 4.2+（关联数组 + `declare -g`）、curl、tar、openssl、gpg；能访问软件源与上游下载站（国内机器在阶段 1 选「国内」，命令行用 `--mirror cn`）
 
@@ -147,6 +148,10 @@ sudo bash webstack.sh install --preset full
 
 # 版本体检：配置基线 / 本机已装 / 上游最新 / EOL（只读，无需 root）
 bash webstack.sh version-check
+
+# 运行期体检：服务 / 端口 / 磁盘 / 内存 / 证书 / 备份 / 待重启（只读，无需 root）
+bash webstack.sh health
+bash webstack.sh health --json
 
 # 已部署环境半年 / 一年后：补丁升级（先看计划，再执行；只做同分支补丁）
 sudo bash webstack.sh upgrade --dry-run
@@ -361,6 +366,7 @@ lib/
   mirror.sh                 镜像探活、候选回落、下载、系统源替换与恢复
   nginx.sh php.sh db.sh     三个组件的安装与调优；db.sh 另含备份与跨大版本升级（db-upgrade）
   backup.sh                 备份范围 / 清单校验 / 保留策略 / 定时任务 / restore
+  health.sh                 只读健康检查：服务 / 端口 / 磁盘 / 内存 / 证书 / 备份 / 待重启、文本与 JSON、告警与 timer
   vhost.sh                  虚拟主机 + 独立 PHP-FPM pool + 伪静态片段（WordPress / ThinkPHP / Laravel）
   https.sh                  证书签发/部署/SSL vhost/续期定时任务
   syssec.sh                 防火墙放行（firewalld / ufw）与 SELinux 适配
@@ -391,6 +397,7 @@ tests/                      离线测试（不需要 root、不联网），由 t
   test-syssec-offline.sh    防火墙与 SELinux：firewalld / ufw 幂等放行 / 失败只告警 / 站点目录标签 / 开关关闭（26 项断言）
   test-db-backup-offline.sh 数据库备份：TCP / socket 凭据选择 / 失败清理半成品 / 无服务端跳过 / 升级前自动备份与失败中止（38 项断言）
   test-backup-restore-offline.sh 备份闭环：范围与站点排除 / 元数据与 SHA256 / 保留策略 / dry-run / 恢复前安全备份 / db / sites / config 回滚 / timer 与 cron / 权限收紧（49 项断言）
+  test-health-offline.sh    健康检查：阈值与退出码 / JSON / 服务缺失与停止 / 证书与备份过期 / 告警节流键 / 只读不建目录 / timer 安装（97 项断言）
   test-deps-offline.sh、test-db-repo-offline.sh、test-db-unit-offline.sh …（其余 12 个既有脚本）
 templates/                  20 个配置模板：nginx 主配置、systemd unit、日志轮转、HTTP/HTTPS vhost、
                             SSL 参数、ACME 片段、FPM pool、PHP ini（含用户自定义说明）、伪静态预设与
@@ -534,7 +541,7 @@ bash tools/selfcheck.sh --stop-on-fail
 - 卸载打包的 `uninstall-*.tar.gz` 用 `umask 077` 生成并 `chmod 600`（里面可能含 TLS 私钥、acme 账户密钥、数据库凭据）；凭据文件与私钥始终 600
 - 删除文件 / 目录前统一过 `un_path_guard`；`--domain` 拒绝 `../` 等路径逃逸；站点根目录拒绝 `/etc`、`/usr`、`/var/lib` 等系统目录
 - 卸载按**归属**执行：没有本脚本状态记录的数据库 / PHP 只删托管配置，绝不停服务、卸软件包或删数据；`--purge-data` 也只对本脚本装过的数据目录生效
-- `status` / `check` 是严格只读：不创建日志 / 备份 / 状态目录（日志写临时文件），`auto` 镜像档位也不做联网探测/写缓存
+- `status` / `health` / `check` 是严格只读：不创建日志 / 备份 / 状态目录（日志写临时文件），`auto` 镜像档位也不做联网探测/写缓存
 - **配置文件是 bash 脚本**：`--config` 指定的文件会被 `source`（这是 oneinstack 类工具的通用约定）。只应使用自己控制的文件；`config check` 会拦截明显的命令注入（`; & | < >`、反引号、`$()`），但它不是沙箱，不要对来源不明的文件执行任何动作
 - `--dry-run` 严格零系统写入：不建日志 / 备份 / 状态 / 源码缓存目录，日志写 `mktemp` 临时文件；镜像档位也不落盘
 - 下载后以 root 执行的组件（Nginx 源码、mariadb_repo_setup、acme.sh）均按 SHA256 固定并在校验失败时中止；Nginx 按 `NGINX_VERSION_DEFAULT` 取 `NGINX_SHA256_<ver>`，未知版本在 `NGINX_DOWNLOAD_CHECKSUM_REQUIRED=yes`（默认）下直接拒绝编译
@@ -565,6 +572,28 @@ sudo bash webstack.sh restore --from /var/backups/webstack/run-20261116-024000 -
 `upgrade` 的计划里包含数据库包升级时，会在确认后、执行前自动做一次全库备份到 `<时间戳>/db-pre-upgrade/`；备份失败则中止升级，数据库保持原状。设置 `DB_BACKUP_BEFORE_UPGRADE=no` 可关闭（不推荐）。`db-upgrade` 的备份是强制项，不受该开关影响：备份失败、gzip 校验不通过都会在停服前中止。备份需要数据库服务正在运行，且本机有 `mariadb-dump` / `mysqldump`；没有数据库服务端时自动跳过。
 
 恢复是破坏性操作，建议先在测试实例演练；恢复后按站点逐个验证连接与页面。备份文件含全部业务数据，按敏感数据管理。
+
+## 健康检查与告警
+
+`health` 是严格只读动作（无需 root，不创建日志 / 备份 / 状态目录），一次检查服务、端口、容量、证书、备份与重启标记：
+
+```bash
+bash webstack.sh health          # 文本报告
+bash webstack.sh health --json   # 机器可读（status / exit_code / checks[]）
+```
+
+| 检查项 | 判定 |
+|---|---|
+| 服务 | Nginx / PHP-FPM / 数据库 / Redis：未安装则跳过；已安装但未运行记严重；unit 缺失记告警 |
+| 端口 | 80 未监听记严重；存在证书时再查 443（`HEALTH_CHECK_PORTS=no` 可关闭） |
+| 磁盘 / 内存 | 根分区使用率与内存使用率，超过 `HEALTH_DISK_WARN/CRIT`、`HEALTH_MEM_WARN/CRIT` 分别告警 / 严重 |
+| 证书 | 遍历 `${STATE_DIR}/certs/*` 的 `fullchain`，剩余天数低于 `HEALTH_CERT_WARN_DAYS` / `HEALTH_CERT_CRIT_DAYS` 告警 / 严重 |
+| 备份 | 最近一次带 `.backup-meta` 的完整备份距今超过 `HEALTH_BACKUP_WARN_HOURS` / `HEALTH_BACKUP_CRIT_HOURS` 告警 / 严重；从未备份记告警 |
+| 待重启 | `/var/run/reboot-required`、`/run/reboot-required` 或 `needs-restarting -r` 命中记告警 |
+
+退出码：`0` 正常、`1` 告警、`2` 严重。出现告警 / 严重项时复用 `notify.sh` 的 webhook / 邮件通道，同一检查项按 `NOTIFY_THROTTLE_SECONDS`（默认 12 小时）节流，不会刷屏。
+
+`HEALTH_SCHEDULE=yes`（默认）时，`install` / `refresh` 维护 `webstack-health.timer`（`HEALTH_TIME` 为 OnCalendar，`HEALTH_RANDOM_DELAY` 打散并发；无 systemd 时跳过并告警）。手工触发一次：`sudo systemctl start webstack-health.service`。
 
 ## HTTPS 与续期
 

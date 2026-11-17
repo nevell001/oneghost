@@ -460,7 +460,8 @@ _cc_group_lines() {
         '目录' 'NGINX_PREFIX NGINX_CONF WEB_ROOT_BASE LOG_DIR BACKUP_ROOT STATE_DIR SRC_CACHE_DIR SSL_DIR ACME_HOME RUNTIME_PREFIX RUNTIME_PROFILE_DIR' \
         '运行身份与参数' 'RUN_USER RUN_GROUP CLIENT_MAX_BODY_SIZE PHP_MEMORY_LIMIT PHP_UPLOAD_MAX_FILESIZE DB_BIND_ADDRESS DB_BACKUP_BEFORE_UPGRADE RENEW_CHECK_TIME REDIS_BIND_ADDRESS REDIS_PORT FIREWALL_AUTO_OPEN SELINUX_AUTO_ADAPT' \
         'HTTPS' 'ACME_CA ACME_ISSUE_MODE ACME_EMAIL ACME_WILDCARD' \
-        '通知' 'NOTIFY_CHANNELS NOTIFY_WEBHOOK_TYPE NOTIFY_MAIL_TO'
+        '通知' 'NOTIFY_CHANNELS NOTIFY_WEBHOOK_TYPE NOTIFY_MAIL_TO' \
+        '健康检查' 'HEALTH_SCHEDULE HEALTH_TIME HEALTH_CHECK_PORTS HEALTH_DISK_WARN HEALTH_DISK_CRIT HEALTH_MEM_WARN HEALTH_MEM_CRIT HEALTH_CERT_WARN_DAYS HEALTH_CERT_CRIT_DAYS HEALTH_BACKUP_WARN_HOURS HEALTH_BACKUP_CRIT_HOURS'
 }
 
 # ---------------------------------------------------------------------------
@@ -755,7 +756,8 @@ _cc_check_file() {
 
     # 4) 枚举值
     local -a enum_keys=(MIRROR_PROFILE DB_DEFAULT ACME_CA ACME_ISSUE_MODE
-        ACME_WILDCARD ACME_INCLUDE_WWW NGINX_HSTS NOTIFY_CHANNELS)
+        ACME_WILDCARD ACME_INCLUDE_WWW NGINX_HSTS NOTIFY_CHANNELS
+        HEALTH_SCHEDULE HEALTH_CHECK_PORTS)
     local ek ev allowed desc token badtoken
     for ek in "${enum_keys[@]}"; do
         [[ -n ${vals[$ek]+x} ]] || continue
@@ -768,7 +770,8 @@ _cc_check_file() {
             DB_DEFAULT) allowed='mariadb mysql none'; desc='mariadb|mysql|none' ;;
             ACME_CA) allowed='letsencrypt zerossl buypass'; desc='letsencrypt|zerossl|buypass' ;;
             ACME_ISSUE_MODE) allowed='webroot standalone dns'; desc='webroot|standalone|dns' ;;
-            ACME_WILDCARD | ACME_INCLUDE_WWW | NGINX_HSTS) allowed='yes no'; desc='yes|no' ;;
+            ACME_WILDCARD | ACME_INCLUDE_WWW | NGINX_HSTS | \
+            HEALTH_SCHEDULE | HEALTH_CHECK_PORTS) allowed='yes no'; desc='yes|no' ;;
             NOTIFY_CHANNELS)
                 badtoken=''
                 local rest=$ev

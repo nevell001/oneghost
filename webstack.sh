@@ -70,7 +70,7 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
 用法: sudo bash webstack.sh [全局选项] <动作> [动作选项]
 注意: 必须用 bash 执行，不要用 sh；误用 sh 时脚本会自动切换到 bash。
 注意: 安装/修改类动作必须 root；普通用户运行时脚本立即中止并给出可直接复制的 sudo 命令
-      （status / check / preflight / config / mirror --mirror-check / self-update 只读检查 /
+      （status / health / check / preflight / config / mirror --mirror-check / self-update 只读检查 /
       --list-versions 等只读动作无需 root）。
 注意: 交互向导先在主菜单选动作（安装 / 卸载全部组件 / 升级 / 更新方案）；安装路径按
       「阶段 0 环境体检 → 阶段 1 配置确认 → 阶段 2 组件清单 → 阶段 3 清单复核」执行；
@@ -91,6 +91,8 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   db-upgrade      数据库跨大版本升级（显式 --db-version）：备份 → 停服 → 切仓库 → 升级包
                   → 启动校验；不可逆，需输入 yes（-y 需配合 --force）
   status          查看组件版本、服务状态、站点与证书到期日（只读）
+  health          只读健康检查：服务 / 80·443 / 磁盘 / 内存 / 证书 / 最近备份 / 待重启；
+                  --json 输出机器可读结果；退出码 0 正常 / 1 告警 / 2 严重
   version-check   只读版本体检：配置基线 / 本机已装 / 上游最新 / EOL（无需 root）
   upgrade         同分支补丁升级：Nginx/PHP/DB/Node/JDK/Maven/Redis（先打印计划）
   self-update     更新 webstack 方案本身：默认只读检查；--apply 执行、-y 免确认
@@ -425,6 +427,7 @@ while (($#)); do
         --debug)          LOG_LEVEL=DEBUG; shift ;;
         --trace)          WS_TRACE=1; shift ;;
         --no-progress)    WS_NO_PROGRESS=1; shift ;;
+        --json)           OPT[json]=1; shift ;;
         --set)            WS_SET_KVS+=("${2:-}"); shift 2 ;;
         --preset)         OPT[preset]=${2:-}; shift 2 ;;
         --mirror)         OPT[mirror]=${2:-}; shift 2 ;;
@@ -433,7 +436,7 @@ while (($#)); do
         --mirror-os-repos)  OPT[mirror_os_repos]=${2:-yes}; shift 2 ;;
         --mirror-check)     OPT[mirror_check]=1; shift ;;
         --mirror-restore)   OPT[mirror_restore]=1; shift ;;
-        install|vhost|https|renew|status|backup|restore|check|mirror|menu|preflight|uninstall|db-passwd|db-upgrade|version-check|upgrade|refresh|self-update)
+        install|vhost|https|renew|status|health|backup|restore|check|mirror|menu|preflight|uninstall|db-passwd|db-upgrade|version-check|upgrade|refresh|self-update)
                           ACTION=$1; shift ;;
         --from)           OPT[restore_from]=${2:-}; shift 2 ;;
         --only)           OPT[restore_only]=${2:-}; shift 2 ;;
@@ -671,7 +674,7 @@ fi
 # status / check 是只读动作：连日志/备份/状态目录都不创建（日志写临时文件）。
 # self-update 默认只检查；只有 --apply / -y / --rollback 才写系统。
 case $ACTION in
-    status|check|version-check) WS_READONLY_RUN=1 ;;
+    status|health|check|version-check) WS_READONLY_RUN=1 ;;
     self-update)
         if (( ! ASSUME_YES )) && ! flag self_update_apply && ! flag rollback; then
             WS_READONLY_RUN=1
@@ -683,7 +686,7 @@ ws_probe_env
 
 # 只读动作是否允许普通用户：决定阶段 0 报告里「用户与权限」是 OK 还是 WARN
 case $ACTION in
-    status|check|preflight|version-check) WS_PREFLIGHT_NEED_ROOT=0 ;;
+    status|health|check|preflight|version-check) WS_PREFLIGHT_NEED_ROOT=0 ;;
     self-update)
         if (( ASSUME_YES )) || flag self_update_apply || flag rollback; then
             WS_PREFLIGHT_NEED_ROOT=1
@@ -704,7 +707,7 @@ esac
 require_root_or_exit() {
     (( EUID == 0 )) && return 0
     case $ACTION in
-        status|check|preflight|config|version-check) return 0 ;;
+        status|health|check|preflight|config|version-check) return 0 ;;
         self-update)
             # 默认 self-update 只检查；--apply / -y / --rollback 才需要 root。
             if (( ! ASSUME_YES )) && ! flag self_update_apply && ! flag rollback; then
@@ -721,7 +724,7 @@ require_root_or_exit() {
     printf '%s\n' \
         "[FAIL] 权限不足：当前用户 ${WS_ENV_USER:-?}（uid=${WS_ENV_UID:-$EUID}, gid=${WS_ENV_GID:-?}, ${WS_ENV_SUDO:-unknown}），动作 $ACTION 需要 root，脚本已中止，未对系统做任何变更。" \
         "       请改用 root 运行：$cmd" \
-        '       只读动作无需 root：bash webstack.sh status | check | preflight | version-check | self-update | --list-versions' >&2
+        '       只读动作无需 root：bash webstack.sh status | health | check | preflight | version-check | self-update | --list-versions' >&2
     exit 1
 }
 require_root_or_exit
@@ -774,7 +777,7 @@ fi
 WS_DB_PASSWORD_CONF=${DB_ROOT_PASSWORD:-}
 
 # 加载功能模块（顶层仅定义函数，无副作用）
-for m in components runtime redis notify nginx php db backup vhost https uninstall upgrade version_check migrations selfupdate; do
+for m in components runtime redis notify nginx php db backup health vhost https uninstall upgrade version_check migrations selfupdate; do
     [[ -f "$WS_LIB_DIR/$m.sh" ]] || die "缺少模块：$WS_LIB_DIR/$m.sh"
     # shellcheck disable=SC1091
     . "$WS_LIB_DIR/$m.sh" || die "加载模块失败：$m.sh"
@@ -1398,6 +1401,9 @@ do_install() {
     if (( ! DRY_RUN )) && declare -F backup_install_schedule >/dev/null 2>&1; then
         backup_install_schedule || log_warn '备份定时任务配置失败；不影响本次安装，可稍后重跑 refresh'
     fi
+    if (( ! DRY_RUN )) && declare -F health_install_schedule >/dev/null 2>&1; then
+        health_install_schedule || log_warn '健康检查定时任务配置失败；不影响本次安装，可稍后重跑 refresh'
+    fi
 
     progress_finish
     if (( DRY_RUN )); then
@@ -1622,6 +1628,21 @@ case $ACTION in
         fi ;;
     status)
         do_status ;;
+    health)
+        # 只读：0 正常 / 1 告警 / 2 严重；交互主菜单里不因非 0 退出整个会话
+        _health_rc=0
+        if flag json; then
+            do_health json || _health_rc=$?
+        else
+            do_health text || _health_rc=$?
+        fi
+        if (( _health_rc != 0 )); then
+            if (( ${WS_MENU_LOOP:-0} == 1 )); then
+                false
+            else
+                exit "$_health_rc"
+            fi
+        fi ;;
     self-update)
         if flag rollback; then
             ws_self_update_rollback
