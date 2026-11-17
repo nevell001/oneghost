@@ -169,6 +169,10 @@ echo '== 6b) 编译工具链探测与失败诊断 =='
 BUILDROOT=$TMP/rbuild/redis-7.4.12.build
 mkdir -p "$BUILDROOT/redis-7.4.12"
 eq '源码目录不选中 build 自身' "$(_redis_extracted_src "$BUILDROOT")" "$BUILDROOT/redis-7.4.12"
+grep -qF '_redis_make "$src/src"' "$ROOT/lib/redis.sh" \
+    && ok '只构建 src/ 核心，不触发 Redis 8 模块' || bad 'Redis 编译仍走顶层默认目标'
+grep -qF 'port=${REDIS_PORT:-6379}' "$ROOT/lib/redis.sh" \
+    && ok '源码版端口使用 REDIS_PORT，不继承系统 redis.conf' || bad '源码版端口仍读系统配置'
 mkdir -p "$TMP/bsrc"
 WS_CMD_TAIL=$'cc: fatal error: stdio.h: No such file or directory\nmake: *** [all] Error 2'
 out=$(_redis_show_build_failure '编译' "$TMP/bsrc" 2>&1)

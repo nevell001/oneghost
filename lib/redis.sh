@@ -352,7 +352,8 @@ _redis_source_install() {
     rev=${ver%.*}.${ver##*.}
     bin=$(redis_source_bin)
     service=$(redis_source_service)
-    port=$(redis_config_value port "${REDIS_PORT:-6379}")
+    # 源码版有自己的托管配置，不能沿用发行版 / 其它实例的 redis.conf 端口。
+    port=${REDIS_PORT:-6379}
     host=${REDIS_BIND_ADDRESS:-127.0.0.1}
     data=$REDIS_SOURCE_DATA_DIR
 
@@ -426,13 +427,15 @@ _redis_source_install() {
     src=$(_redis_extracted_src "$build")
     [[ -n $src ]] || { log_error "Redis 源码目录结构异常：$build"; return 1; }
     jobs=${BUILD_JOBS:-$(nproc 2>/dev/null || printf '2')}
-    log_info "编译 Redis ${ver}（make -j${jobs}，日志见 $WS_LOG）"
-    # 不用子 shell：_ws_run_capture 的 WS_CMD_TAIL 要留在当前 shell，失败时才能回显。
-    if ! _redis_make "$src" -j"$jobs"; then
+    log_info "编译 Redis ${ver}（make -C src -j${jobs}，日志见 $WS_LOG）"
+    # 只构建 src/ 核心：Redis 8 的顶层默认目标会额外尝试构建 RedisJSON /
+    # RediSearch 等模块（需要 Rust/Cargo 子模块），本脚本只用 redis-server /
+    # redis-cli，模块失败不应阻断安装。src/Makefile 在 7.x / 8.x 都存在。
+    if ! _redis_make "$src/src" -j"$jobs"; then
         _redis_show_build_failure '编译' "$src"
         return 1
     fi
-    if ! _redis_make "$src" PREFIX="${REDIS_SOURCE_PREFIX%/}/${ver}" install; then
+    if ! _redis_make "$src/src" PREFIX="${REDIS_SOURCE_PREFIX%/}/${ver}" install; then
         _redis_show_build_failure '安装' "$src"
         return 1
     fi
