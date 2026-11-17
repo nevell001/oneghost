@@ -18,6 +18,11 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-sysbase.XXXXXX")
 trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
+# 最小 Debian 容器没有 sysctl；放一个假命令，保证测试验证的是调用逻辑而不是宿主机工具。
+mkdir -p "$TMP/bin"
+printf '#!/bin/sh\nexit 0\n' >"$TMP/bin/sysctl"
+chmod +x "$TMP/bin/sysctl"
+PATH="$TMP/bin:$PATH"
 
 PASS=0
 FAIL=0
