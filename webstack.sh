@@ -169,7 +169,7 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
                清单里会标注「自动补齐」。
 
 安装选项:
-  --with, --components LIST   组件组合：nginx,php,mariadb,mysql,node,jdk,maven,composer,redis,fail2ban
+  --with, --components LIST   组件组合：nginx,php,mariadb,mysql,node,jdk,maven,composer,redis,memcached,fail2ban
                               （也可写 php8.4）例：nginx,php,mariadb / nginx,node,jdk / php,composer
   --preset NAME               套用预设组合（优先级低于 --with，高于默认值）：
                               web = nginx,php,mariadb
@@ -261,11 +261,13 @@ HTTPS 选项:
          upgrade --with composer；卸载只删除脚本托管的那一个文件。
   Redis：--with redis 从发行版仓库安装（不改写 /etc/redis/redis.conf，默认仅监听 127.0.0.1），
          端口 / 绑定可在 versions.conf 里改 REDIS_PORT / REDIS_BIND_ADDRESS（用于报表与校验）
+  Memcached：--with memcached 安装发行版包并写托管 systemd drop-in；只允许回环监听，
+         默认 127.0.0.1:11211、64 MB、1024 连接并禁用 UDP（MEMCACHED_* 可调）
   fail2ban：--with fail2ban 安装发行版包并写托管 jail.d/99-webstack.local；
          默认 FAIL2BAN_ENABLE=no（只写配置不启用）。开启前检查 SSH 登录方式，
          检测到密码登录仍可能可用时会中止（需密钥验证或加 --force）。
          托管 jail 默认启用 sshd / nginx-http-auth / nginx-limit-req（缺服务自动跳过）
-  查看：bash webstack.sh status（版本 / 路径）；卸载：uninstall --with node,jdk,maven,composer,redis,fail2ban
+  查看：bash webstack.sh status（版本 / 路径）；卸载：uninstall --with node,jdk,maven,composer,redis,memcached,fail2ban
 
 应用服务（app，Node / Java）:
   sudo bash webstack.sh app add --type jar --name demo --jar /opt/demo/app.jar --port 8080
@@ -293,9 +295,10 @@ HTTPS 选项:
   Tab 补全：source tools/webstack-completion.bash（或放入 /etc/bash_completion.d/）
 
 卸载选项（只能删「脚本托管」的东西；数据默认一律保留）:
-  uninstall --with nginx,php,db,site,https,runtime,composer,redis,fail2ban,all,webstack
+  uninstall --with nginx,php,db,site,https,runtime,composer,redis,memcached,fail2ban,all,webstack
                      要卸载的范围。db 自动识别 MariaDB / MySQL；all = 全选；
                      runtime = 全部运行时，也可写 node / jdk / maven 单独卸载；redis = Redis；
+                     memcached = 只停脚本托管的服务、卸脚本安装的包、删托管 drop-in；
                      fail2ban = 只停脚本安装的服务、卸脚本安装的包、删托管 jail；
                      webstack = 脚本自身的日志/备份/状态目录（一般放最后）
                      `uninstall --all` 是 `--with all` 的别名
@@ -589,6 +592,7 @@ list_versions() {
     printf '%-10s %-12s %s\n' 'Maven'   "${MAVEN_VERSION_DEFAULT:-}"   "${MAVEN_VERSION_CHOICES:-}"
     printf '%-10s %-12s %s\n' 'Composer' "${COMPOSER_VERSION:-}" "${COMPOSER_VERSION_CHOICES:-}（固定 SHA256 ${COMPOSER_SHA256:0:12}…）"
     printf '%-10s %-12s %s\n' 'Redis'   "${REDIS_VERSION_DEFAULT:-auto}" "auto=发行版仓库 / 8=$(printf '%s' "${REDIS_PATCH_8:-}") 源码 / 7=$(printf '%s' "${REDIS_PATCH_7:-}") 源码（端口 ${REDIS_PORT:-6379}）"
+    printf '%-10s %-12s %s\n' 'Memcached' '发行版包' "${MEMCACHED_BIND_ADDRESS:-127.0.0.1}:${MEMCACHED_PORT:-11211}；托管 drop-in；仅回环监听"
     printf '%-10s %-12s %s\n' 'fail2ban' "${FAIL2BAN_ENABLE:-no}" "发行版包；no=只写托管 jail 不启用 / yes=检查 SSH 登录后启用"
     printf '%-10s %-12s %s\n' 'PHP缓存' "${PHP_CACHE_DEFAULT:-}"       "${PHP_CACHE_CHOICES:-}"
     printf '%-10s %-12s %s\n' 'PHP扩展' '-'                            "${PHP_EXT_CHOICES:-}"
@@ -668,6 +672,11 @@ fi
 if [[ -f "$WS_LIB_DIR/redis.sh" ]]; then
     # shellcheck disable=SC1091
     . "$WS_LIB_DIR/redis.sh" || true
+fi
+# Memcached 组件模块：阶段 0 的现状体检也要用；顶层只定义函数，先加载安全
+if [[ -f "$WS_LIB_DIR/memcached.sh" ]]; then
+    # shellcheck disable=SC1091
+    . "$WS_LIB_DIR/memcached.sh" || true
 fi
 
 # config 子命令：只读配置工具（show/check/init/get/path）。
@@ -843,7 +852,7 @@ fi
 WS_DB_PASSWORD_CONF=${DB_ROOT_PASSWORD:-}
 
 # 加载功能模块（顶层仅定义函数，无副作用）
-for m in components runtime composer redis fail2ban notify nginx php db backup health sysbaseline app vhost https uninstall upgrade version_check migrations selfupdate; do
+for m in components runtime composer redis memcached fail2ban notify nginx php db backup health sysbaseline app vhost https uninstall upgrade version_check migrations selfupdate; do
     [[ -f "$WS_LIB_DIR/$m.sh" ]] || die "缺少模块：$WS_LIB_DIR/$m.sh"
     # shellcheck disable=SC1091
     . "$WS_LIB_DIR/$m.sh" || die "加载模块失败：$m.sh"
@@ -863,6 +872,9 @@ if declare -F composer_register_components >/dev/null 2>&1; then
 fi
 if declare -F redis_register_components >/dev/null 2>&1; then
     redis_register_components
+fi
+if declare -F memcached_register_components >/dev/null 2>&1; then
+    memcached_register_components
 fi
 if declare -F fail2ban_register_components >/dev/null 2>&1; then
     fail2ban_register_components
@@ -1230,6 +1242,22 @@ show_plan() {
             printf '  Redis     : %s（大版本 %s → 源码 %s）  →  %s\n' "$redis_ver" "$redis_ver" "$redis_full" "$redis_state" >&2
         fi
     fi
+    if list_contains "$comps" memcached; then
+        local mc_state mc_ver
+        if memcached_present 2>/dev/null; then
+            mc_ver=$(memcached_installed_version 2>/dev/null || printf '已安装')
+            if memcached_managed 2>/dev/null; then
+                mc_state="${mc_ver}（已托管，将更新 drop-in）"
+            else
+                mc_state="${mc_ver}（本机已有，保留配置不接管）"
+            fi
+        else
+            mc_state='新装（发行版仓库，写托管 drop-in）'
+        fi
+        printf '  Memcached : %s  →  %s:%s（内存 %s MB）\n' \
+            "$mc_state" "${MEMCACHED_BIND_ADDRESS:-127.0.0.1}" "${MEMCACHED_PORT:-11211}" \
+            "${MEMCACHED_MEMORY_MB:-64}" >&2
+    fi
     if list_contains "$comps" fail2ban; then
         local fb_state fb_jails fb_enable
         fb_enable=${FAIL2BAN_ENABLE:-no}
@@ -1401,6 +1429,11 @@ plan_validate_versions() {
             log_warn "Composer ${cver} 没有固定 SHA256：请在 versions.conf 配置 COMPOSER_SHA256，安装会中止"
         elif [[ ! $csha =~ ^[0-9a-fA-F]{64}$ ]]; then
             log_warn "COMPOSER_SHA256 格式无效（需要 64 位十六进制）：安装会中止"
+        fi
+    fi
+    if list_contains "$WS_PLAN_COMPS" memcached; then
+        if declare -F memcached_validate_config >/dev/null 2>&1; then
+            memcached_validate_config || die 'Memcached 配置无效：请按上方告警修正 versions.conf 后重跑'
         fi
     fi
     if list_contains "$WS_PLAN_COMPS" fail2ban; then
@@ -1628,6 +1661,9 @@ do_status() {
     if declare -F composer_status_line >/dev/null 2>&1; then
         printf '%-12s %s\n' 'Composer' "$(composer_status_line 2>/dev/null || printf '未安装')"
     fi
+    if declare -F memcached_status_line >/dev/null 2>&1; then
+        printf '%-12s %s\n' 'Memcached' "$(memcached_status_line 2>/dev/null || printf '未安装')"
+    fi
     if declare -F fail2ban_status_line >/dev/null 2>&1; then
         printf '%-12s %s\n' 'fail2ban' "$(fail2ban_status_line 2>/dev/null || printf '未安装')"
     fi
@@ -1635,7 +1671,7 @@ do_status() {
     # 先把单元清单收进变量：`systemctl ... | grep -q` 在 pipefail 下会因 SIGPIPE 误判
     command -v systemctl >/dev/null 2>&1 && \
         units=$(systemctl list-unit-files --type=service --no-legend --no-pager 2>/dev/null)
-    for u in nginx mariadb mysql mysqld php-fpm redis-server redis fail2ban; do
+    for u in nginx mariadb mysql mysqld php-fpm redis-server redis memcached fail2ban; do
         if text_has "^${u}\.service" "$units"; then
             printf '%-12s %s / %s\n' "$u" \
                 "$(systemctl is-active "$u" 2>/dev/null)" "$(systemctl is-enabled "$u" 2>/dev/null)"

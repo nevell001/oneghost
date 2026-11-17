@@ -255,10 +255,10 @@ n_key=$(grep -o '"key":' <<<"${LAST_OUT:-}" | wc -l)
 n_val=$(grep -o '"value":' <<<"${LAST_OUT:-}" | wc -l)
 n_src=$(grep -o '"source":' <<<"${LAST_OUT:-}" | wc -l)
 n_grp=$(grep -o '"group":' <<<"${LAST_OUT:-}" | wc -l)
-if [[ $n_key -eq $n_val && $n_key -eq $n_src && $n_key -eq $n_grp && $n_key -eq 68 ]]; then
-    ok "JSON 键值成对且共 68 项（key/value/source/group 各 $n_key）"
+if [[ $n_key -eq $n_val && $n_key -eq $n_src && $n_key -eq $n_grp && $n_key -eq 75 ]]; then
+    ok "JSON 键值成对且共 75 项（key/value/source/group 各 $n_key）"
 else
-    bad "JSON 结构数量不一致：key=$n_key value=$n_val source=$n_src group=$n_grp（期望各 68）"
+    bad "JSON 结构数量不一致：key=$n_key value=$n_val source=$n_src group=$n_grp（期望各 75）"
 fi
 # 单行输出：命令替换会去掉末尾换行，因此内部不应再有换行/制表符裸字符。
 if [[ ${LAST_OUT:-} != *$'\n'* && ${LAST_OUT:-} != *$'\t'* && ${LAST_OUT:-} != *$'\r'* ]]; then

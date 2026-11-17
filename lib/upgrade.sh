@@ -237,6 +237,22 @@ _up_collect_plan() {
             fi
         fi
     fi
+
+    # ---- Memcached：只升级本脚本装过的发行版包 ----
+    if _up_wanted memcached && _up_has_state 'memcached-pkg'; then
+        if declare -F memcached_present >/dev/null 2>&1 && memcached_present 2>/dev/null; then
+            local mcpkg mctgt
+            cur=$(memcached_installed_version 2>/dev/null || printf '')
+            mcpkg=$(state_get memcached-pkg 2>/dev/null || printf '%s' "${MEMCACHED_PKG:-memcached}")
+            mctgt=$(_up_pkg_candidate "$mcpkg" 2>/dev/null || printf '')
+            if [[ -n $mctgt ]] && { [[ -z $cur ]] || _up_vgt "$mctgt" "$cur"; }; then
+                UP_ACTIONS+=("memcached-pkg|$cur|$mctgt|$mcpkg")
+                UP_ROWS+=("Memcached   ${cur:-?} → $mctgt（发行版包升级）")
+            else
+                UP_ROWS+=("Memcached   ${cur:-?} 已是仓库最新")
+            fi
+        fi
+    fi
     return 0
 }
 
@@ -297,6 +313,9 @@ upgrade_apply() {
             redis-pkg)
                 _up_pkg_upgrade "${f4:-redis-server}" || rc=$?
                 _up_restart_unit "$(redis_unit 2>/dev/null || printf '')" ;;
+            memcached-pkg)
+                _up_pkg_upgrade "${f4:-memcached}" || rc=$?
+                _up_restart_unit "$(memcached_unit 2>/dev/null || printf '')" ;;
             node|jdk)
                 major=${f2%%+*}; major=${major%%.*}
                 runtime_install "$id" "$major" || rc=$? ;;

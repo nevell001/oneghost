@@ -784,6 +784,9 @@ draw_component_catalog() {
     menu_item 13 'fail2ban（SSH / Nginx 防护）' \
         "$(list_contains "${MENU_COMPS[*]-}" fail2ban && printf active || printf normal)" \
         "发行版包；默认只写托管 jail 不启用；启用前检查 SSH 登录方式"
+    menu_item 14 'Memcached（本地缓存）' \
+        "$(list_contains "${MENU_COMPS[*]-}" memcached && printf active || printf normal)" \
+        "发行版包；托管 drop-in；只监听 ${MEMCACHED_BIND_ADDRESS:-127.0.0.1}:${MEMCACHED_PORT:-11211}"
     menu_item f '套用推荐预设' normal "组件恢复为默认组合 ${DEFAULT_COMPONENTS:-（未配置）}；站点 / 证书不变"
     menu_item u '撤销最近一次修改' normal '恢复到上一次修改前的状态（不是删除组件）'
     menu_item c '清空全部选择' normal '组件、站点、证书全部恢复未选（阶段 1 配置保留）'
@@ -1139,6 +1142,35 @@ configure_fail2ban() {
     return 0
 }
 
+# Memcached：发行版包 + 托管 drop-in；只允许回环监听
+configure_memcached() {
+    local ans=''
+    menu_sub 'Memcached（本地缓存）'
+    if memcached_present 2>/dev/null; then
+        if memcached_managed 2>/dev/null; then
+            menu_note "当前：$(memcached_installed_version 2>/dev/null || printf '已安装')（脚本托管 drop-in）"
+        else
+            menu_note "当前：$(memcached_installed_version 2>/dev/null || printf '已安装')（本机已有，安装时保留配置不接管）"
+        fi
+    fi
+    menu_note "监听 ${MEMCACHED_BIND_ADDRESS:-127.0.0.1}:${MEMCACHED_PORT:-11211}，内存 ${MEMCACHED_MEMORY_MB:-64} MB，最大连接 ${MEMCACHED_MAX_CONNECTIONS:-1024}；禁用 UDP"
+    menu_item 1 '安装 / 更新托管配置' normal '写 systemd drop-in；已有用户安装只确保服务运行'
+    menu_item 2 '不安装（从清单移除）' normal
+    menu_item 3 '返回组件清单' normal
+    ans=$(menu_pick '请选择 1 / 2 / 3' 1 '1 2 3')
+    case $ans in
+        1)
+            menu_add memcached
+            MENU_LAST_KEY=memcached
+            log_info "Memcached 已加入清单：监听 ${MEMCACHED_BIND_ADDRESS:-127.0.0.1}:${MEMCACHED_PORT:-11211}" ;;
+        2)
+            menu_remove memcached
+            MENU_LAST_KEY=memcached
+            log_info 'Memcached 已从清单移除' ;;
+    esac
+    return 0
+}
+
 # Redis：发行版仓库安装，版本自动；不改写 /etc/redis/redis.conf
 configure_redis() {
     menu_sub 'Redis（缓存 / 消息队列）'
@@ -1417,13 +1449,14 @@ component_catalog() {
             11) menu_snapshot '数据库选择';      configure_clear_db ;;
             12) menu_snapshot 'Composer';        configure_composer ;;
             13) menu_snapshot 'fail2ban';        configure_fail2ban ;;
+            14) menu_snapshot 'Memcached';       configure_memcached ;;
             f|preset|默认|推荐)
                 menu_snapshot '套用推荐预设'; menu_apply_preset ;;
             u|undo)
                 menu_undo_last ;;
             c|clear)
                 menu_snapshot '清空全部选择'; menu_clear_all ;;
-            *) log_warn "无法识别 '$ans'：可选 1-13 / f / u / c / d / q" ;;
+            *) log_warn "无法识别 '$ans'：可选 1-14 / f / u / c / d / q" ;;
         esac
     done
     menu_reconcile_dependencies

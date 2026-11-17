@@ -1,6 +1,6 @@
 # webstack 迭代路线图
 
-> 更新：2026-11-17　当前版本基线：1.0.0（全量自检 69 个文件 / 37 个脚本 / 2343 项断言）
+> 更新：2026-11-17　当前版本基线：1.0.0（全量自检 71 个文件 / 38 个脚本 / 2444 项断言）
 >
 > 原则：先补齐运维闭环，再扩应用交付，最后评估生态组件。每个迭代独立发布、独立回滚，并同步 README / startup-flow / 测试。
 
@@ -14,7 +14,8 @@
 | 4 | Composer | 1.2.0 | 已完成（`115d930`） |
 | 5 | Node / Java 应用服务模板 | 1.2.0 | 已完成（`a6e22fb`） |
 | 6 | fail2ban | 1.2.x | 已完成（`18c60ff`） |
-| 7 | 生态扩展（PostgreSQL / Memcached / 可选增强） | 2.0 评估 | 待决策 |
+| 7 | Memcached 服务端 | 2.0 评估 | 已完成（未提交） |
+| 8 | PostgreSQL 与可选增强（Adminer / Brotli / HTTP3） | 2.0 评估 | 待决策 |
 
 ## 迭代 1：备份闭环（已完成）
 
@@ -175,10 +176,33 @@ sudo bash webstack.sh uninstall --with fail2ban --dry-run
 - 已实测（开发机 WSL2 Debian 13）：真实 `apt` 安装 fail2ban 1.1.0、`FAIL2BAN_ENABLE=yes` 启动并开机自启、`fail2ban-client status` 显示 0 个 jail（本机无 sshd / Nginx，托管文件显式 `enabled = false`）、`uninstall --with fail2ban` 停止服务 / 删除托管 jail / 卸载包并清理状态。
 - 未验证：Rocky / EPEL 安装路径，以及真实 sshd / Nginx 日志下的 jail 过滤与封禁动作；离线测试用桩覆盖同一路径。
 
-## 迭代 7：生态扩展（需决策）
+## 迭代 7：Memcached（已完成，未提交）
+
+**范围**
+- 补齐已有 PHP `memcached` 扩展对应的 daemon，发行版包安装 + 托管 systemd drop-in。
+- 无认证的缓存服务只监听回环地址，默认 `127.0.0.1:11211`，关闭 UDP。
+
+**实现**
+- `lib/memcached.sh`：`MEMCACHED_PKG` / `MEMCACHED_UNIT` / `MEMCACHED_DROPIN` / `MEMCACHED_BIND_ADDRESS` / `MEMCACHED_PORT` / `MEMCACHED_MEMORY_MB` / `MEMCACHED_MAX_CONNECTIONS`。绑定地址只接受 `127.*` / `::1`；端口、内存、连接数、unit、包名与 drop-in 路径均在写入前校验。
+- drop-in：`/etc/systemd/system/memcached.service.d/99-webstack.conf`（0644，带托管标记）。`ExecStart=` 清空后写 `-m <MB> -p <端口> -l <回环地址> -c <连接数> -U 0`，`Restart=on-failure`；不改写 `/etc/memcached.conf` / `/etc/sysconfig/memcached`。
+- 归属：`memcached-pkg` / `memcached-dropin` / `memcached-unit` / `memcached-version`。重跑只更新托管 drop-in 并重启；本机已有实例只确保服务在跑，不写 drop-in、不接管。端口被其它进程占用时拒绝，占用者就是 memcached 自身时允许 restart 接管。
+- 回滚：drop-in 写入后启动失败，删除本次写入的 drop-in、停用服务、清状态并 `daemon-reload`。
+- 接线：`webstack.sh` 模块加载 / 注册 / 安装计划 / `status` / `--list-versions` / 帮助；`health` 的 `service-memcached`；`upgrade --with memcached`；`uninstall --with memcached`（含 `all` 与向导第 10 项）；`config show|check`（JSON 项数 75）；`preflight` 现状；Tab 补全；安装汇总。
+
+**验收**
+```bash
+sudo bash webstack.sh install --with memcached
+systemctl status memcached
+ss -lntp | grep 11211
+sudo bash webstack.sh uninstall --with memcached --dry-run
+```
+
+- 离线：新增 `tests/test-memcached-offline.sh`（102 项：配置校验、drop-in 渲染、dry-run 零写入、新装与幂等、沿用既有实例、端口冲突、启动失败回滚、卸载归属、接线）。全量 **71 个文件 / 38 个脚本 / 2444 项断言全部通过**。
+- 未验证：真实 systemd 主机上发行版 postinst 自动拉起后的 restart 接管、监听地址与 UDP 实际状态；离线测试用可控桩覆盖同一路径。
+
+## 迭代 8：PostgreSQL 与可选增强（待决策）
 
 - **PostgreSQL**：独立组件（5432），覆盖安装、初始化、状态、`pg_dumpall` 备份、卸载、PHP `pdo_pgsql`；跨大版本只支持 dump/restore，不做原地 `pg_upgrade`。
-- **Memcached 服务端**：补齐已有 PHP 扩展对应的 daemon，仅监听 `127.0.0.1:11211`。
 - **Adminer / Brotli / HTTP3**：保持可选，不默认安装；Adminer 单文件需额外认证保护。
 
 ## 发布门禁

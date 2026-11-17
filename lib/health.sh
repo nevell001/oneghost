@@ -175,6 +175,22 @@ health_check_services() {
     else
         health_add service-redis skip 'Redis 服务' '未安装'
     fi
+
+    # Memcached：与 Redis 相同，只检查已安装服务，不主动启停
+    if declare -F memcached_present >/dev/null 2>&1 && memcached_present; then
+        unit=$(memcached_unit 2>/dev/null || printf '')
+        if [[ -z $unit ]] || ! _health_unit_exists "$unit"; then
+            health_add service-memcached warn 'Memcached 服务' '已安装但未找到服务单元'
+        elif (( sysd == 0 )); then
+            health_add service-memcached skip 'Memcached 服务' "非 systemd 环境，跳过服务状态检查（unit=$unit）"
+        elif _health_unit_active "$unit"; then
+            health_add service-memcached ok 'Memcached 服务' "active（unit=$unit）"
+        else
+            health_add service-memcached crit 'Memcached 服务' "未运行（unit=$unit）：systemctl start $unit"
+        fi
+    else
+        health_add service-memcached skip 'Memcached 服务' '未安装'
+    fi
 }
 
 # ---------------------------------------------------------------------------

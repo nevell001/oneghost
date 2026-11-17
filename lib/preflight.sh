@@ -848,6 +848,14 @@ preflight_check() {
         fi
     fi
 
+    if declare -F memcached_present >/dev/null 2>&1; then
+        if memcached_present 2>/dev/null; then
+            pf_ok 'Memcached 现状' "$(memcached_status_line 2>/dev/null || printf '已安装')"
+        else
+            pf_ok 'Memcached 现状' '未安装（发行版包 + 托管 drop-in，只监听 127.0.0.1:11211）'
+        fi
+    fi
+
     if [[ $WS_ENV_APACHE == yes ]]; then
         pf_warn 'Web 服务冲突' '检测到 Apache/httpd' \
             'Apache 会占用 80/443，且配置目录与 Nginx 不同：启用 Nginx 前请先停用或卸载 Apache。'

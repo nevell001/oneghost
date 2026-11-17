@@ -546,7 +546,7 @@ un_plan_build() {
     UN_ITEMS=(); UN_KEEP=(); UN_ACME=(); UN_STATES=(); UN_CERT_FDS=(); UN_SEEN='|'
 
     if list_contains "${UN_SCOPES[*]-}" all; then
-        UN_SCOPES=(nginx php db site https runtime composer redis fail2ban webstack)
+        UN_SCOPES=(nginx php db site https runtime composer redis memcached fail2ban webstack)
     fi
     # 只给了 --domain 没给 --with：按「卸这个站点」处理
     if ((${#UN_SCOPES[@]} == 0)) && [[ -n $(opt domain) ]]; then
@@ -565,6 +565,7 @@ un_plan_build() {
         un_plan_runtime
     fi
     list_contains "${UN_SCOPES[*]-}" composer && un_plan_composer
+    list_contains "${UN_SCOPES[*]-}" memcached && un_plan_memcached
     list_contains "${UN_SCOPES[*]-}" fail2ban && un_plan_fail2ban
 
     domains=$(opt domain)
@@ -739,6 +740,56 @@ un_plan_composer() {
     while IFS= read -r k; do
         [[ -n $k ]] && UN_STATES+=("$k")
     done < <(composer_state_keys 2>/dev/null)
+    return 0
+}
+
+# Memcached 范围：只停本脚本托管的服务、卸本脚本安装的包、删托管 drop-in。
+# 用户自己的发行版配置与其它 drop-in 一律保留。
+un_plan_memcached() {
+    local scope=memcached dropin unit pkg k have_state=0 owned=0 managed=0
+    if ! declare -F memcached_present >/dev/null 2>&1; then
+        un_keep 'Memcached 模块未加载，本次跳过 Memcached（不会误删）'
+        return 0
+    fi
+    while IFS= read -r k; do
+        [[ -n $k ]] && have_state=1
+    done < <(memcached_state_keys 2>/dev/null)
+    [[ -n $(state_get memcached-pkg 2>/dev/null) ]] && owned=1
+    memcached_managed 2>/dev/null && managed=1
+
+    if (( have_state == 0 )) && (( managed == 0 )); then
+        if memcached_present 2>/dev/null; then
+            un_keep "Memcached：检测到本机既有安装（$(memcached_installed_version 2>/dev/null || printf '版本未知')），但不是本脚本托管 → 不停服务、不卸包、不删配置"
+        else
+            un_keep 'Memcached：未检测到安装，跳过'
+        fi
+        return 0
+    fi
+
+    unit=$(memcached_unit)
+    if (( owned || managed )); then
+        [[ -n $unit ]] && un_add unit "$scope" "$unit" '停止并禁用 Memcached 服务（本脚本托管）'
+    fi
+    if (( owned )); then
+        if [[ $UN_KEEP_PKGS -eq 0 ]]; then
+            pkg=$(state_get memcached-pkg 2>/dev/null || printf '%s' "${MEMCACHED_PKG:-memcached}")
+            [[ -n $pkg ]] && un_add pkg "$scope" "$pkg" 'Memcached 软件包（本脚本安装）'
+        else
+            un_keep 'Memcached 软件包（--keep-packages：只停服务，不动包）'
+        fi
+    else
+        un_keep 'Memcached 软件包：不是本脚本安装，保留'
+    fi
+    dropin=$(memcached_dropin)
+    if (( managed )); then
+        un_add file "$scope" "$dropin" 'Memcached 托管 drop-in（脚本生成）'
+    else
+        un_keep "$dropin（Memcached drop-in 非本脚本托管 / 标记已被修改）：保留"
+    fi
+    un_keep '/etc/memcached.conf、/etc/sysconfig/memcached 与用户其它 drop-in：保留'
+    while IFS= read -r k; do
+        [[ -n $k ]] && UN_STATES+=("$k")
+    done < <(memcached_state_keys 2>/dev/null)
     return 0
 }
 
@@ -1192,6 +1243,9 @@ un_inventory() {
     if declare -F composer_status_line >/dev/null 2>&1; then
         un_detect_line 'Composer' "$(composer_status_line 2>/dev/null || printf '未安装')"
     fi
+    if declare -F memcached_status_line >/dev/null 2>&1; then
+        un_detect_line 'Memcached' "$(memcached_status_line 2>/dev/null || printf '未安装')"
+    fi
     if declare -F fail2ban_status_line >/dev/null 2>&1; then
         un_detect_line 'fail2ban' "$(fail2ban_status_line 2>/dev/null || printf '未安装')"
     fi
@@ -1236,10 +1290,11 @@ un_wizard_scopes() {
         menu_item 7 'Redis（缓存 / 消息队列）' "$(un_scope_state redis)"
         menu_item 8 'Composer（PHP 依赖管理器）' "$(un_scope_state composer)"
         menu_item 9 'fail2ban（SSH / Nginx 防护）' "$(un_scope_state fail2ban)"
+        menu_item 10 'Memcached（本地缓存）' "$(un_scope_state memcached)"
         menu_item p "附加选项：$(un_extra_summary)"
         menu_note 'd) 完成选择，生成卸载清单'
         menu_note 'q) 取消并退出（零变更）'
-        ans=$(menu_pick '输入序号选择 / p 附加选项 / d 完成' d '1 2 3 4 5 6 7 8 9 p d q')
+        ans=$(menu_pick '输入序号选择 / p 附加选项 / d 完成' d '1 2 3 4 5 6 7 8 9 10 p d q')
         case $ans in
             1) un_toggle_scope nginx ;;
             2) un_toggle_scope php ;;
@@ -1250,10 +1305,11 @@ un_wizard_scopes() {
             7) un_toggle_scope redis ;;
             8) un_toggle_scope composer ;;
             9) un_toggle_scope fail2ban ;;
+            10) un_toggle_scope memcached ;;
             p) un_wizard_extras ;;
             d)
                 if ((${#UN_SCOPES[@]} == 0)); then
-                    log_warn '还没有选中任何内容：请先输入 1-9 选择，或输入 q 取消'
+                    log_warn '还没有选中任何内容：请先输入 1-10 选择，或输入 q 取消'
                     continue
                 fi
                 return 0 ;;
@@ -1318,14 +1374,14 @@ un_init_from_cli() {
             case $token in
                 ''|none) ;;
                 nginx|php|mysql|mariadb) UN_SCOPES+=("$token") ;;
-                node|jdk|maven|redis|composer|fail2ban) UN_SCOPES+=("$token") ;;
+                node|jdk|maven|redis|memcached|composer|fail2ban) UN_SCOPES+=("$token") ;;
                 runtime|runtimes) UN_SCOPES+=(runtime) ;;
                 db)     UN_SCOPES+=(db) ;;
                 site|vhost|sites) UN_SCOPES+=(site) ;;
                 https|cert|certs) UN_SCOPES+=(https) ;;
                 all)    UN_SCOPES+=(all) ;;
                 stack|webstack) UN_SCOPES+=(webstack) ;;
-                *) die "未知卸载范围：$token（可用：nginx php mysql mariadb node jdk maven composer redis fail2ban runtime site https all webstack）" ;;
+                *) die "未知卸载范围：$token（可用：nginx php mysql mariadb node jdk maven composer redis memcached fail2ban runtime site https all webstack）" ;;
             esac
         done
         IFS=$' \t\n'
@@ -1406,7 +1462,7 @@ do_uninstall() {
     if ((${#UN_SCOPES[@]} == 0)); then
         un_inventory
         if (( ASSUME_YES )); then
-            die 'uninstall 需要指定范围：--with nginx,php,mysql,site,https,node,jdk,maven,composer,redis,fail2ban,runtime,all（或加 --domain 只卸某个站点）'
+            die 'uninstall 需要指定范围：--with nginx,php,mysql,site,https,node,jdk,maven,composer,redis,memcached,fail2ban,runtime,all（或加 --domain 只卸某个站点）'
         fi
         un_wizard_scopes
     fi

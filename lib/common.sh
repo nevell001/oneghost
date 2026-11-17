@@ -1524,6 +1524,21 @@ ws_install_report() {
         printf '    Redis    未安装（本次选择安装但未找到，请查看日志）\n' >&2
     fi
 
+    # Memcached（可选组件）：本脚本托管的 drop-in 与既有安装分开标注
+    if declare -F memcached_present >/dev/null 2>&1; then
+        if memcached_present 2>/dev/null; then
+            local _mcver _mcsrc
+            _mcver=$(memcached_installed_version 2>/dev/null || printf '已安装')
+            if memcached_managed 2>/dev/null; then _mcsrc='本次已就绪'; else _mcsrc='沿用本机已有、未改动'; fi
+            printf '    Memcached %s（%s）\n' "$_mcver" "$_mcsrc" >&2
+            printf '             监听 %s:%s  托管 drop-in %s\n' \
+                "${MEMCACHED_BIND_ADDRESS:-127.0.0.1}" "${MEMCACHED_PORT:-11211}" \
+                "$(memcached_dropin)" >&2
+        elif list_contains "${WS_PLAN_COMPS:-}" memcached; then
+            printf '    Memcached 未安装（本次选择安装但未找到，请查看日志）\n' >&2
+        fi
+    fi
+
     # fail2ban（可选组件）：如实标注服务是否由本次启用
     if declare -F fail2ban_present >/dev/null 2>&1; then
         if fail2ban_present 2>/dev/null; then

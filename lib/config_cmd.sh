@@ -464,6 +464,7 @@ _cc_group_lines() {
         '健康检查' 'HEALTH_SCHEDULE HEALTH_TIME HEALTH_CHECK_PORTS HEALTH_DISK_WARN HEALTH_DISK_CRIT HEALTH_MEM_WARN HEALTH_MEM_CRIT HEALTH_CERT_WARN_DAYS HEALTH_CERT_CRIT_DAYS HEALTH_BACKUP_WARN_HOURS HEALTH_BACKUP_CRIT_HOURS' \
         '系统基线' 'SYSCTL_TUNE SWAP_SIZE AUTO_SECURITY_UPDATES' \
         'Composer' 'COMPOSER_VERSION COMPOSER_SHA256 COMPOSER_DOWNLOAD_BASE' \
+        'Memcached' 'MEMCACHED_PKG MEMCACHED_UNIT MEMCACHED_DROPIN MEMCACHED_BIND_ADDRESS MEMCACHED_PORT MEMCACHED_MEMORY_MB MEMCACHED_MAX_CONNECTIONS' \
         'fail2ban' 'FAIL2BAN_ENABLE FAIL2BAN_IGNOREIP FAIL2BAN_BANTIME FAIL2BAN_FINDITIME FAIL2BAN_MAXRETRY FAIL2BAN_JAILS FAIL2BAN_JAIL_FILE'
 }
 
@@ -612,7 +613,7 @@ _cc_is_path_key() {
         NGINX_PREFIX | NGINX_CONF | NGINX_VHOST_DIR | NGINX_SNIPPET_DIR | NGINX_LOG_DIR | NGINX_BIN | \
             WEB_ROOT_BASE | ACME_WEBROOT | SSL_DIR | ACME_HOME | STATE_DIR | BACKUP_ROOT | LOG_DIR | \
             SRC_CACHE_DIR | RUNTIME_PREFIX | RUNTIME_PROFILE_DIR | COMPOSER_BIN | DB_CONFIG_FILE | DB_CONFIG_DIR | DB_DATA_DIR | \
-            FAIL2BAN_JAIL_FILE | *_DIR | *_CONF | *_ROOT | *_HOME)
+            FAIL2BAN_JAIL_FILE | MEMCACHED_DROPIN | *_DIR | *_CONF | *_ROOT | *_HOME)
             return 0
             ;;
     esac
@@ -889,6 +890,48 @@ _cc_check_file() {
             _cc_check_item FAIL "FAIL2BAN_JAILS=${vals[FAIL2BAN_JAILS]}" "含不支持的 jail：$badj（可选 sshd / nginx-http-auth / nginx-limit-req）"
         else
             _cc_check_item OK "FAIL2BAN_JAILS=${vals[FAIL2BAN_JAILS]}" 'sshd / nginx-http-auth / nginx-limit-req'
+        fi
+    fi
+
+    # 4e) Memcached：只允许回环监听，端口 / 内存 / 连接数在安全范围
+    if [[ -n ${vals[MEMCACHED_BIND_ADDRESS]+x} ]]; then
+        local mcb=${vals[MEMCACHED_BIND_ADDRESS]}
+        case $mcb in
+            127.*|::1) _cc_check_item OK "MEMCACHED_BIND_ADDRESS=$mcb" '回环地址（无认证缓存不对外暴露）' ;;
+            '')        _cc_check_item FAIL 'MEMCACHED_BIND_ADDRESS=空' '必须监听回环地址 127.x / ::1' ;;
+            *)         _cc_check_item FAIL "MEMCACHED_BIND_ADDRESS=$mcb" '只允许回环地址 127.x / ::1' ;;
+        esac
+    fi
+    if [[ -n ${vals[MEMCACHED_PORT]+x} ]]; then
+        local mcp=${vals[MEMCACHED_PORT]}
+        if [[ $mcp =~ ^[0-9]+$ ]] && (( 10#$mcp >= 1 && 10#$mcp <= 65535 )); then
+            _cc_check_item OK "MEMCACHED_PORT=$mcp" '1-65535'
+        else
+            _cc_check_item FAIL "MEMCACHED_PORT=$mcp" '必须是 1-65535 的整数'
+        fi
+    fi
+    if [[ -n ${vals[MEMCACHED_MEMORY_MB]+x} ]]; then
+        local mcm=${vals[MEMCACHED_MEMORY_MB]}
+        if [[ $mcm =~ ^[0-9]+$ ]] && (( 10#$mcm >= 1 && 10#$mcm <= 65536 )); then
+            _cc_check_item OK "MEMCACHED_MEMORY_MB=$mcm" '1-65536'
+        else
+            _cc_check_item FAIL "MEMCACHED_MEMORY_MB=$mcm" '必须是 1-65536 的整数（MB）'
+        fi
+    fi
+    if [[ -n ${vals[MEMCACHED_MAX_CONNECTIONS]+x} ]]; then
+        local mcc=${vals[MEMCACHED_MAX_CONNECTIONS]}
+        if [[ $mcc =~ ^[0-9]+$ ]] && (( 10#$mcc >= 1 && 10#$mcc <= 100000 )); then
+            _cc_check_item OK "MEMCACHED_MAX_CONNECTIONS=$mcc" '1-100000'
+        else
+            _cc_check_item FAIL "MEMCACHED_MAX_CONNECTIONS=$mcc" '必须是 1-100000 的整数'
+        fi
+    fi
+    if [[ -n ${vals[MEMCACHED_UNIT]+x} ]]; then
+        local mcu=${vals[MEMCACHED_UNIT]}
+        if [[ $mcu =~ ^[A-Za-z0-9_.@-]+$ ]]; then
+            _cc_check_item OK "MEMCACHED_UNIT=$mcu" 'systemd unit 名称'
+        else
+            _cc_check_item FAIL "MEMCACHED_UNIT=$mcu" '含非法字符'
         fi
     fi
 
