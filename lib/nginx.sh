@@ -98,6 +98,27 @@ nginx_sha256_for() {
     printf '%s' "$val"
 }
 
+# 编译并发：显式 NGINX_MAKE_JOBS 优先；否则按可用内存封顶（每进程约 512MB），
+# 小内存机器上 nproc 全开会让 cc1 被 OOM killer 杀掉。
+nginx_make_jobs() {
+    local jobs mem_mb cap
+    if [[ -n ${NGINX_MAKE_JOBS:-} ]]; then
+        printf '%s' "$NGINX_MAKE_JOBS"; return 0
+    fi
+    jobs=$(nproc 2>/dev/null || printf 1)
+    [[ $jobs =~ ^[0-9]+$ ]] && (( jobs > 0 )) || jobs=1
+    mem_mb=$(awk '/MemAvailable/{print int($2/1024)}' "${WS_MEMINFO_FILE:-/proc/meminfo}" 2>/dev/null || printf 0)
+    if [[ $mem_mb =~ ^[0-9]+$ ]] && (( mem_mb > 0 )); then
+        cap=$(( mem_mb / 512 ))
+        (( cap < 1 )) && cap=1
+        if (( jobs > cap )); then
+            log_info "内存感知：可用 ${mem_mb}MB，make 并发 ${jobs} → ${cap}"
+            jobs=$cap
+        fi
+    fi
+    printf '%s' "$jobs"
+}
+
 nginx_compile() {
     local ver=$1 tarball src jobs etc sha
     tarball="$SRC_CACHE_DIR/nginx-${ver}.tar.gz"
@@ -135,7 +156,7 @@ nginx_compile() {
     mkdir -p "$NGINX_LOG_DIR" "$NGINX_VHOST_DIR" "$NGINX_SNIPPET_DIR" \
              "$(dirname "$NGINX_CONF")" "$ACME_WEBROOT"
 
-    jobs=${NGINX_MAKE_JOBS:-$(nproc 2>/dev/null || printf 1)}
+    jobs=$(nginx_make_jobs)
     log_info "开始编译（configure → make -j${jobs} → make install），日志见 $WS_LOG"
     local rc=0
     # --with-pcre-jit / --with-http_v2_module 依赖系统 PCRE2/OpenSSL，已在 ensure_base_deps 安装

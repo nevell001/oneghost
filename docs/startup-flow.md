@@ -152,7 +152,7 @@
 | 12 | `SRC_CACHE_DIR` | 源码缓存目录 | `/var/cache/webstack/src` | path |
 | 13 | `RUN_USER` | 服务运行用户 | `www` | user |
 | 14 | `RUN_GROUP` | 服务运行组 | `www` | user |
-| 15 | `NGINX_MAKE_JOBS` | 编译并发数（空 = CPU 核数） | 空 | scalar |
+| 15 | `NGINX_MAKE_JOBS` | 编译并发数（空 = CPU 核数，按可用内存封顶） | 空 | scalar |
 | 16 | `PHP_MEMORY_LIMIT` | PHP 内存上限 | `256M` | scalar |
 | 17 | `PHP_UPLOAD_MAX_FILESIZE` | PHP 上传上限 | `64M` | scalar |
 | 18 | `CLIENT_MAX_BODY_SIZE` | Nginx 请求体上限 | `64m` | scalar |

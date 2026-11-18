@@ -97,6 +97,19 @@ db_configure mysql >/dev/null 2>&1
 has "$(cat "$DB_SAFE")" 'innodb_redo_log_capacity = 256M' 'MySQL 用 redo capacity'
 hasnt "$(cat "$DB_SAFE")" 'innodb_log_file_size' 'MySQL 不写 log_file_size'
 
+echo '== 3) Nginx 编译并发 =='
+# shellcheck disable=SC1091
+. "$ROOT/lib/nginx.sh"
+STUB_BIN=$TMP/bin
+mkdir -p "$STUB_BIN"
+printf '#!/bin/sh\necho 8\n' >"$STUB_BIN/nproc"; chmod +x "$STUB_BIN/nproc"
+mem1g=$TMP/mem-1g
+printf 'MemTotal: 1048576 kB\nMemAvailable:  1048576 kB\n' >"$mem1g"
+eq "$(PATH="$STUB_BIN:$PATH" WS_MEMINFO_FILE=$mem1g nginx_make_jobs)" '2' '1G 可用内存 → 2 并发'
+printf 'MemAvailable:  262144 kB\n' >"$TMP/mem-256m"
+eq "$(PATH="$STUB_BIN:$PATH" WS_MEMINFO_FILE=$TMP/mem-256m nginx_make_jobs)" '1' '小内存至少 1 并发'
+eq "$(PATH="$STUB_BIN:$PATH" NGINX_MAKE_JOBS=3 WS_MEMINFO_FILE=$TMP/mem-256m nginx_make_jobs)" '3' '显式 NGINX_MAKE_JOBS 优先'
+
 echo
 printf 'perf-tuning: %d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
