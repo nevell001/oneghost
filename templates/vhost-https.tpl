@@ -33,7 +33,9 @@ server {
     location ~* \.(?:css|js|jpg|jpeg|png|gif|ico|webp|svg|woff2?|ttf|eot|map)$ {
         expires 30d;
         access_log off;
-        add_header Cache-Control "public, immutable";
+        # 不要在 location 里 add_header：那会让 ssl-params.conf 的
+        # nosniff / X-Frame-Options / Referrer-Policy / HSTS 全部失效。
+        # expires 已生成 Cache-Control；文件名无哈希，不标 immutable。
     }
 
     location ~ /\.(?!well-known) { deny all; }

@@ -96,6 +96,15 @@ out=$(verify_key_fingerprint "$keyf" '' '测试公钥' 2>&1); rc=$?
 [[ $rc -eq 0 ]] && ok '期望值为空时跳过（MySQL 年度轮换）' || bad "空期望应跳过（rc=$rc）"
 unset -f gpg
 
+echo '== 3) 静态资源 location 安全头 =='
+https_tpl=$ROOT/templates/vhost-https.tpl
+http_tpl=$ROOT/templates/vhost-http.tpl
+hasnt "$(cat "$https_tpl")" 'add_header Cache-Control' 'https 静态 location 不再覆盖 add_header'
+hasnt "$(cat "$http_tpl")" 'add_header Cache-Control' 'http 静态 location 不再覆盖 add_header'
+has "$(cat "$https_tpl")" 'expires 30d;' '仍保留 30 天缓存'
+hasnt "$(cat "$https_tpl")" 'immutable"' '不再对非哈希文件名标 immutable'
+hasnt "$(cat "$http_tpl")" 'immutable"' 'http 站点同样不标 immutable'
+
 echo '== 4) fail2ban nginx jail =='
 JAIL=$TMP/jail.conf
 export NGINX_LOG_DIR=/srv/www/logs
