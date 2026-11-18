@@ -1444,6 +1444,13 @@ menu_apply_preset() {
     log_info "已套用推荐预设：${DEFAULT_COMPONENTS:-（空）}（站点 / 证书 / 密码策略保持不变）"
 }
 
+# 主菜单动作完成后的去向：安装成功是终态，直接退出；其它动作（升级 / 卸载 /
+# 备份 / 恢复 / 状态等）仍回到主菜单。失败也回菜单，方便修复后重试。
+menu_should_exit_after_action() {
+    local action=${1:-} rc=${2:-1}
+    [[ $action == menu && $rc == 0 ]]
+}
+
 # 阶段 2 的默认动作：什么都没选时回车应得到「推荐预设」，否则才是「完成」。
 # 单独成函数便于离线测试锁定这条交互契约。
 catalog_default_action() {

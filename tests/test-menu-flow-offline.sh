@@ -321,5 +321,23 @@ grep -qF "14) menu_snapshot 'fail2ban'" "$ROOT/lib/wizard.sh" \
 grep -qF '${FAIL2BAN_IGNOREIP:-127.0.0.1/8 ::1}' "$ROOT/lib/wizard.sh" \
     && ok 'fail2ban ignoreip 默认值展开正确' || bad 'fail2ban ignoreip 默认值仍写错'
 
+echo '== 12) 安装成功退出 / 其它动作回到菜单 =='
+menu_should_exit_after_action menu 0 && ok '安装成功 → 退出主菜单' || bad '安装成功仍回到菜单'
+menu_should_exit_after_action menu 1 && bad '安装失败不应退出菜单' || ok '安装失败 → 保留菜单'
+for act in upgrade uninstall db-upgrade self-update backup restore health; do
+    menu_should_exit_after_action "$act" 0 && bad "$act 不应自动退出" || ok "$act 成功 → 保留菜单"
+done
+grep -qF 'menu_should_exit_after_action "$ACTION" "$_ws_menu_rc"' "$ROOT/webstack.sh" \
+    && ok '主入口按动作类型判断是否退出' || bad '主入口未接退出判断'
+grep -qF '安装完成，已退出主菜单' "$ROOT/webstack.sh" \
+    && ok '安装成功给出退出提示' || bad '安装成功缺少退出提示'
+exit_line=$(grep -n 'exec bash "$SCRIPT_DIR/webstack.sh"' "$ROOT/webstack.sh" | tail -n1 | cut -d: -f1)
+exit_guard_line=$(grep -n '安装完成，已退出主菜单' "$ROOT/webstack.sh" | cut -d: -f1)
+if [[ -n $exit_line && -n $exit_guard_line ]] && (( exit_guard_line < exit_line )); then
+    ok '退出判断发生在菜单重入之前'
+else
+    bad "退出判断位置不对（guard=$exit_guard_line exec=$exit_line）"
+fi
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

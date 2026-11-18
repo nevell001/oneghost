@@ -1958,6 +1958,11 @@ esac
 # 同时关闭 self-update 的 flock fd（9），否则新进程会一直持有上一次的锁。
 _ws_menu_rc=$?
 if (( ${WS_MENU_LOOP:-0} == 1 )); then
+    if declare -F menu_should_exit_after_action >/dev/null 2>&1 \
+       && menu_should_exit_after_action "$ACTION" "$_ws_menu_rc"; then
+        printf '\n[ OK ] 安装完成，已退出主菜单（需要继续配置时重新运行 webstack.sh）。\n' >&2
+        exit 0
+    fi
     if (( _ws_menu_rc != 0 )); then
         printf '\n[WARN] 动作退出码 %d，已返回主菜单。\n' "$_ws_menu_rc" >&2
     else
