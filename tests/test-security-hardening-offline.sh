@@ -120,6 +120,75 @@ has "$jailtext" '表单登录' '文件里说明 http-auth 不覆盖表单登录'
 has "$jailtext" '[sshd]' 'sshd jail 仍启用'
 hasnt "$jailtext" '/var/log/nginx' '不再依赖发行版默认路径'
 
+echo '== 5) --php-pool no 隔离告警 =='
+out=$(DRY_RUN=0 bash -c '
+    . "$1/lib/common.sh"
+    . "$1/lib/vhost.sh"
+    STATE_DIR=$2/state; mkdir -p "$STATE_DIR/state"
+    NGINX_CONF=$2/nginx/nginx.conf
+    NGINX_SNIPPET_DIR=$2/nginx/snippets; mkdir -p "$NGINX_SNIPPET_DIR"
+    WS_TPL_DIR=$1/templates
+    WS_LOG=$2/vhost.log; : >"$WS_LOG"
+    log_info()  { printf "info:%s\n"  "$*" >>"$WS_LOG"; }
+    log_warn()  { printf "warn:%s\n"  "$*" >>"$WS_LOG"; }
+    log_error() { printf "error:%s\n" "$*" >>"$WS_LOG"; }
+    log_debug() { :; }
+    php_fpm_present() { return 0; }
+    command() {
+        if [[ $1 == -v && $2 == php-fpm* ]]; then return 1; fi
+        builtin command "$@"
+    }
+    vhost_php_setup no-pool.example.com "$2/www" 8.4 no >/dev/null 2>&1
+    cat "$WS_LOG"
+' _ "$ROOT" "$TMP" 2>&1)
+has "$out" '复用发行版默认 pool' '保留原有提示'
+has "$out" 'open_basedir' '明确说明丢失 open_basedir'
+has "$out" '进程级隔离' '明确说明丢失隔离'
+has "$out" '--php-pool yes' '给出生产建议'
+
+echo '== 6) 卸载路径前缀守卫 =='
+# shellcheck disable=SC1091
+. "$ROOT/lib/uninstall.sh"
+NGINX_BIN=/usr/sbin/nginx
+ACME_HOME=/root/.acme.sh
+guard_ok() { if un_path_guard "$1" "${3:-dir}" >/dev/null 2>&1; then ok "$2"; else bad "$2（$UN_GUARD_MSG）"; fi; }
+guard_no() { if un_path_guard "$1" "${3:-dir}" >/dev/null 2>&1; then bad "$2"; else ok "$2"; fi; }
+
+guard_no /etc/nginx '精确系统目录仍拒绝'
+guard_no /etc/nginx/../ '含 .. 拒绝'
+guard_no /etc/ssh '系统目录下非托管子树拒绝'
+guard_no /etc/foo '二级未知配置目录拒绝' dir
+guard_no /root dir '根用户目录本身拒绝'
+guard_no /root/other '非 acme 的 root 子目录拒绝'
+guard_no /usr/sbin '系统二进制目录本身拒绝'
+guard_no /usr/sbin/sshd '非托管系统二进制拒绝' file
+guard_ok /etc/nginx/sites-enabled 'nginx 托管子树放行'
+guard_ok /etc/php/8.4/fpm/pool.d 'PHP 托管子树放行'
+guard_ok /root/.acme.sh 'acme.sh 目录放行'
+guard_ok /usr/sbin/nginx '脚本编译的 nginx 二进制放行' file
+guard_ok /usr/local/node/24.11.0 '运行时托管目录放行'
+guard_no /etc/cron.d/evil/.. '路径穿越仍拒绝' file
+
+echo '== 7) 日志 / 状态 / 备份权限 =='
+out=$(LOG_DIR=$TMP/run/log BACKUP_ROOT=$TMP/run/backup STATE_DIR=$TMP/run/state \
+      SRC_CACHE_DIR=$TMP/run/src WS_ROOT=$TMP/run/ws WS_TIMESTAMP=test DRY_RUN=0 \
+      bash -c '
+        . "$1/lib/common.sh"
+        LOG_DIR=$2/run/log BACKUP_ROOT=$2/run/backup
+        STATE_DIR=$2/run/state SRC_CACHE_DIR=$2/run/src
+        WS_ROOT=$2/run/ws WS_TIMESTAMP=test
+        log_info() { :; }; log_warn() { printf "warn:%s\n" "$*" >&2; }
+        ws_prepare_runtime_dirs
+        stat -c "%a %n" "$LOG_DIR" "$STATE_DIR" "$BACKUP_ROOT" "$WS_BACKUP_DIR" "$WS_LOG"
+' _ "$ROOT" "$TMP" 2>&1)
+has "$out" '750 ' '日志 / 状态目录 750'
+eq "$(grep -c '^750 ' <<<"$out")" '2' '日志与状态目录各一条 750'
+has "$out" '700 ' '备份根目录与本次目录 700'
+eq "$(grep -c '^700 ' <<<"$out")" '2' '备份根与 run 目录各一条 700'
+has "$out" '640 ' '日志文件 640'
+eq "$(grep -c '^755 ' <<<"$out")" '0' '不再创建 755 目录'
+eq "$(grep -c '^644 ' <<<"$out")" '0' '不再创建 644 日志'
+
 echo
 printf 'security-hardening: %d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

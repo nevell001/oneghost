@@ -147,7 +147,7 @@ vhost_php_setup() {
             debian) socket="/run/php/php${phpver}-fpm.sock" ;;
             *)      socket=/run/php-fpm/www.sock ;;
         esac
-        log_info "复用发行版默认 pool：$socket"
+        log_warn "复用发行版默认 pool：$socket —— 无独立 FPM 池，丢失 open_basedir 与进程级隔离（同机任一 PHP 站点可读取其它站点文件）；生产建议 --php-pool yes"
     fi
 
     # fastcgi location 片段（单行 include 引入，避免多行模板替换）

@@ -53,6 +53,26 @@ UN_FORBIDDEN=(
     /usr/local/sbin /usr/local/lib /usr/share /etc/nginx /etc/php /etc/mysql
     /etc/systemd /etc/logrotate.d /var/lib /var/log /var/cache /var/backups
 )
+# 等值黑名单挡不住「变量被改成 /etc/foo」这类事故：系统根下只允许删除
+# 脚本确实托管过的子树（按路径边界匹配；数据类目录 /var、/data 不在此列，
+# 由 wipedir 的显式 --purge-data / --purge-all 控制）。
+UN_PROTECTED_ROOTS=(/etc /usr /boot /bin /sbin /lib /lib64 /root)
+UN_MANAGED_PATHS=(
+    /etc/nginx /etc/php /etc/php-fpm.d /etc/mysql /etc/my.cnf.d /etc/redis
+    /etc/webstack /etc/apt /etc/yum.repos.d /etc/systemd /etc/cron.d
+    /etc/logrotate.d /etc/fail2ban /etc/sysctl.d /etc/profile.d /etc/dnf
+    /usr/local /usr/share /usr/lib /usr/lib64
+    /root/.acme.sh
+)
+_un_managed_path() {
+    local p=$1 m
+    for m in "${UN_MANAGED_PATHS[@]}" \
+             "${NGINX_BIN:-}" "${NGINX_PREFIX:-}" "${UN_PHP_KEYRING:-}" \
+             "${ACME_HOME:-}" "${SSL_DIR:-}"; do
+        [[ -n $m && ( $p == "$m" || $p == "$m"/* ) ]] && return 0
+    done
+    return 1
+}
 un_path_guard() {
     local p=${1:-} kind=${2:-file} f segs
     UN_GUARD_MSG=''
@@ -63,6 +83,17 @@ un_path_guard() {
     esac
     for f in "${UN_FORBIDDEN[@]}"; do
         [[ $p == "$f" ]] && { UN_GUARD_MSG="$p 是系统或公共目录，拒绝删除"; return 1; }
+        [[ $f == "$p"/* ]] && { UN_GUARD_MSG="$p 包含系统目录 $f，拒绝删除"; return 1; }
+    done
+    for f in "${UN_PROTECTED_ROOTS[@]}"; do
+        case $p in
+            "$f"/*)
+                _un_managed_path "$p" || {
+                    UN_GUARD_MSG="$p 位于系统目录 $f 下，且不是脚本托管路径，拒绝删除"
+                    return 1
+                }
+                break ;;
+        esac
     done
     segs=$(printf '%s' "${p#/}" | awk -F/ '{print NF}')
     if [[ $kind != file ]] && (( segs < 2 )); then
