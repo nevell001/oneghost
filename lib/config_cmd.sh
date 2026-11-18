@@ -456,6 +456,7 @@ _cc_fit() {
 _cc_group_lines() {
     printf '%s\t%s\n' \
         '网络与镜像' 'MIRROR_PROFILE MIRROR_PROVIDER MIRROR_OS_REPOS MIRROR_AUTO_LATENCY' \
+        '仓库公钥' 'SURY_KEY_FINGERPRINT MARIADB_KEY_FINGERPRINT MYSQL_KEY_FINGERPRINT ALLOW_UNVERIFIED_REPO_KEYS' \
         '版本' 'NGINX_VERSION_DEFAULT PHP_VERSION_DEFAULT DB_DEFAULT MARIADB_VERSION_DEFAULT MYSQL_VERSION_DEFAULT NODE_VERSION_DEFAULT JDK_VERSION_DEFAULT MAVEN_VERSION_DEFAULT REDIS_VERSION_DEFAULT' \
         '目录' 'NGINX_PREFIX NGINX_CONF WEB_ROOT_BASE LOG_DIR BACKUP_ROOT STATE_DIR SRC_CACHE_DIR SSL_DIR ACME_HOME RUNTIME_PREFIX RUNTIME_PROFILE_DIR COMPOSER_BIN' \
         '运行身份与参数' 'RUN_USER RUN_GROUP CLIENT_MAX_BODY_SIZE PHP_MEMORY_LIMIT PHP_UPLOAD_MAX_FILESIZE DB_BIND_ADDRESS DB_BACKUP_BEFORE_UPGRADE RENEW_CHECK_TIME REDIS_BIND_ADDRESS REDIS_PORT FIREWALL_AUTO_OPEN SELINUX_AUTO_ADAPT' \
@@ -894,7 +895,29 @@ _cc_check_file() {
         fi
     fi
 
-    # 4d) Redis 源码版：默认无密码，只允许回环监听；端口在合法区间
+    # 4e) 仓库公钥指纹：留空 = 不校验；填写时必须是 40 位十六进制。
+    local fpk fpv fvp
+    for fpk in MARIADB_KEY_FINGERPRINT MYSQL_KEY_FINGERPRINT SURY_KEY_FINGERPRINT; do
+        [[ -n ${vals[$fpk]+x} ]] || continue
+        fpv=${vals[$fpk]}
+        fvp=${fpv//[[:space:]]/}
+        if [[ -z $fvp ]]; then
+            _cc_check_item OK "$fpk=空" '不校验（MySQL 公钥按年份轮换）'
+        elif [[ $fvp =~ ^[0-9A-Fa-f]{40}$ ]]; then
+            _cc_check_item OK "$fpk=${fvp^^}" '40 位十六进制指纹'
+        else
+            _cc_check_item FAIL "$fpk=$fpv" '应为 40 位十六进制指纹（gpg --show-keys 的 fpr）'
+        fi
+    done
+    if [[ -n ${vals[ALLOW_UNVERIFIED_REPO_KEYS]+x} ]]; then
+        case ${vals[ALLOW_UNVERIFIED_REPO_KEYS]} in
+            no)  _cc_check_item OK 'ALLOW_UNVERIFIED_REPO_KEYS=no' '公钥指纹不符时中止导入' ;;
+            yes) _cc_check_item WARN 'ALLOW_UNVERIFIED_REPO_KEYS=yes' '指纹不符仅告警：仅限临时手工操作' ;;
+            *)   _cc_check_item FAIL "ALLOW_UNVERIFIED_REPO_KEYS=${vals[ALLOW_UNVERIFIED_REPO_KEYS]}" '只能是 yes / no' ;;
+        esac
+    fi
+
+    # 4f) Redis 源码版：默认无密码，只允许回环监听；端口在合法区间
     if [[ -n ${vals[REDIS_BIND_ADDRESS]+x} ]]; then
         local rb=${vals[REDIS_BIND_ADDRESS]} rbad=''
         local -a raddrs=()
@@ -925,7 +948,7 @@ _cc_check_file() {
         fi
     fi
 
-    # 4e) Memcached：只允许回环监听，端口 / 内存 / 连接数在安全范围
+    # 4g) Memcached：只允许回环监听，端口 / 内存 / 连接数在安全范围
     if [[ -n ${vals[MEMCACHED_BIND_ADDRESS]+x} ]]; then
         local mcb=${vals[MEMCACHED_BIND_ADDRESS]}
         case $mcb in
@@ -967,7 +990,7 @@ _cc_check_file() {
         fi
     fi
 
-    # 4f) PostgreSQL：只允许回环监听，包名 / unit / 端口合法
+    # 4h) PostgreSQL：只允许回环监听，包名 / unit / 端口合法
     if [[ -n ${vals[POSTGRESQL_BIND_ADDRESS]+x} ]]; then
         local pgb=${vals[POSTGRESQL_BIND_ADDRESS]}
         case $pgb in

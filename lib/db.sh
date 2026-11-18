@@ -5,6 +5,10 @@ if [ -z "${BASH_VERSION:-}" ]; then
     printf '%s\n' '[FAIL] webstack 数据库模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
     exit 1
 fi
+: "${MARIADB_KEY_FINGERPRINT:=177F4010FE56CA3336300305F1656F24C74CD1D8}"
+: "${MYSQL_KEY_FINGERPRINT:=}"
+: "${ALLOW_UNVERIFIED_REPO_KEYS:=no}"
+
 # MySQL / MariaDB 安装（官方仓库）+ 安全初始化 + 调优片段 + 开机自启
 # 重要：检测到已有数据库实例时，只确保服务在跑，绝不重置密码、绝不改写已有 my.cnf。
 
@@ -602,6 +606,10 @@ db_mariadb_setup_from_mirror() {
                 break
             fi
         done
+        if [[ -s $keytmp ]] && declare -F verify_key_fingerprint >/dev/null 2>&1; then
+            verify_key_fingerprint "$keytmp" "${MARIADB_KEY_FINGERPRINT:-}" 'MariaDB 仓库公钥' \
+                || { rm -f "$keytmp" "$keyring" 2>/dev/null; die 'MariaDB 公钥指纹校验失败，已中止导入'; }
+        fi
         if [[ ! -s $keytmp ]] || ! gpg --dearmor -o "$keyring" "$keytmp" >>"$WS_LOG" 2>&1; then
             rm -f "$keytmp" "$keyring" 2>/dev/null || true
             log_warn 'MariaDB 国内镜像可用，但签名公钥下载失败；回落到官方 repo_setup'
@@ -702,6 +710,10 @@ db_mariadb_rpm_key_install() {
     local -a urls=()
     if [[ -f $keyfile ]]; then
         if grep -q 'BEGIN PGP PUBLIC KEY BLOCK' "$keyfile" 2>/dev/null; then
+            if declare -F verify_key_fingerprint >/dev/null 2>&1; then
+                verify_key_fingerprint "$keyfile" "${MARIADB_KEY_FINGERPRINT:-}" 'MariaDB 仓库公钥' \
+                    || die "已有 MariaDB 公钥指纹不符，拒绝导入：$keyfile（如确认上游轮换，更新 MARIADB_KEY_FINGERPRINT）"
+            fi
             command -v rpm >/dev/null 2>&1 && rpm --import "$keyfile" >>"${WS_LOG:-/dev/null}" 2>&1 || true
             return 0
         fi
@@ -724,6 +736,10 @@ db_mariadb_rpm_key_install() {
         [[ -n $url ]] || continue
         if curl -fsSL --connect-timeout 6 --max-time 30 "$url" -o "$tmp" 2>/dev/null \
            && grep -q 'BEGIN PGP PUBLIC KEY BLOCK' "$tmp"; then
+            if declare -F verify_key_fingerprint >/dev/null 2>&1; then
+                verify_key_fingerprint "$tmp" "${MARIADB_KEY_FINGERPRINT:-}" 'MariaDB 仓库公钥' \
+                    || { rm -f "$tmp"; die "MariaDB 公钥指纹校验失败（来源 $url），已中止导入"; }
+            fi
             safe_install "$tmp" "$keyfile" 0644
             rm -f "$tmp"
             command -v rpm >/dev/null 2>&1 && rpm --import "$keyfile" >>"${WS_LOG:-/dev/null}" 2>&1 || true
@@ -908,6 +924,10 @@ db_repo_setup() {
                             rm -f "$key_tmp"
                             die 'MySQL 仓库公钥下载失败（检查网络，或加 --mirror cn）'
                         fi
+                        if declare -F verify_key_fingerprint >/dev/null 2>&1; then
+                            verify_key_fingerprint "$key_tmp" "${MYSQL_KEY_FINGERPRINT:-}" 'MySQL 仓库公钥' \
+                                || { rm -f "$key_tmp"; die 'MySQL 公钥指纹校验失败，已中止导入'; }
+                        fi
                         gpg --dearmor -o "$keyring" "$key_tmp" >>"$WS_LOG" 2>&1 \
                             || { rm -f "$key_tmp" "$keyring"; die 'MySQL 仓库公钥 dearmor 失败'; }
                         rm -f "$key_tmp"
@@ -1056,6 +1076,10 @@ db_mysql_rpm_key_install() {
 
     if [[ -f $keyfile ]]; then
         if db_mysql_rpm_key_check "$keyfile"; then
+            if declare -F verify_key_fingerprint >/dev/null 2>&1; then
+                verify_key_fingerprint "$keyfile" "${MYSQL_KEY_FINGERPRINT:-}" 'MySQL 仓库公钥' \
+                    || die "已有 MySQL 公钥指纹不符：$keyfile（如确认上游轮换，更新 MYSQL_KEY_FINGERPRINT）"
+            fi
             db_mysql_rpm_key_import "$keyfile"
             DB_MYSQL_GPGKEYS="file://$keyfile"
             log_debug "MySQL 公钥校验通过，复用：$keyfile"
@@ -1100,6 +1124,10 @@ db_mysql_rpm_key_install() {
         tmp=$(mktemp) || continue
         if curl -fsSL --connect-timeout 6 --max-time 30 "$url" -o "$tmp" 2>/dev/null \
            && db_mysql_rpm_key_check "$tmp"; then
+            if declare -F verify_key_fingerprint >/dev/null 2>&1; then
+                verify_key_fingerprint "$tmp" "${MYSQL_KEY_FINGERPRINT:-}" 'MySQL 仓库公钥' \
+                    || { rm -f "$tmp"; die "MySQL 公钥指纹校验失败（来源 $url）"; }
+            fi
             safe_install "$tmp" "$keyfile" 0644
             db_mysql_rpm_key_import "$keyfile"
             rm -f "$tmp"

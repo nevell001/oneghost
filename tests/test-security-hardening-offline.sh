@@ -68,6 +68,34 @@ chmod 600 "$CFG/versions.conf"
 out=$(run_guard "$CFG/versions.conf"); rc=$?
 [[ $rc -eq 0 ]] && ok '600 正常加载' || bad "600 应放行（rc=$rc，$out）"
 
+echo '== 2) 第三方公钥指纹校验 =='
+# gpg 未安装也要能测：用函数桩提供 show-keys 输出
+cat >"$TMP/fake-fpr" <<'EOF'
+pub:u:255:22:ABCDEF0123456789:1::::
+fpr:::::::::177F4010FE56CA3336300305F1656F24C74CD1D8:
+EOF
+gpg() { cat "$TMP/fake-fpr"; }
+export -f gpg 2>/dev/null || true
+
+keyf=$TMP/key.asc
+printf 'dummy\n' >"$keyf"
+out=$(ALLOW_UNVERIFIED_REPO_KEYS=no verify_key_fingerprint "$keyf" '177F4010FE56CA3336300305F1656F24C74CD1D8' '测试公钥' 2>&1); rc=$?
+[[ $rc -eq 0 ]] && ok '指纹一致通过' || bad "一致应通过（rc=$rc，$out）"
+has "$out" '指纹校验通过' '通过时有留痕'
+
+out=$(ALLOW_UNVERIFIED_REPO_KEYS=no verify_key_fingerprint "$keyf" '0000000000000000000000000000000000000000' '测试公钥' 2>&1); rc=$?
+[[ $rc -ne 0 ]] && ok '指纹不符默认拒绝' || bad "不符应拒绝（rc=$rc）"
+has "$out" '指纹不符' '错误信息说明原因'
+has "$out" 'ALLOW_UNVERIFIED_REPO_KEYS=yes' '给出 override 方式'
+
+out=$(ALLOW_UNVERIFIED_REPO_KEYS=yes verify_key_fingerprint "$keyf" '0000000000000000000000000000000000000000' '测试公钥' 2>&1); rc=$?
+[[ $rc -eq 0 ]] && ok 'override 可放行' || bad "override 应放行（rc=$rc）"
+has "$out" '已放行' 'override 有告警'
+
+out=$(verify_key_fingerprint "$keyf" '' '测试公钥' 2>&1); rc=$?
+[[ $rc -eq 0 ]] && ok '期望值为空时跳过（MySQL 年度轮换）' || bad "空期望应跳过（rc=$rc）"
+unset -f gpg
+
 echo
 printf 'security-hardening: %d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

@@ -5,6 +5,9 @@ if [ -z "${BASH_VERSION:-}" ]; then
     printf '%s\n' '[FAIL] webstack PHP 模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
     exit 1
 fi
+: "${SURY_KEY_FINGERPRINT:=15058500A0235D97F5D10063B188E2B695BD4743}"
+: "${ALLOW_UNVERIFIED_REPO_KEYS:=no}"
+
 # PHP-FPM 安装（Debian: sury / Ubuntu: ondrej PPA / RHEL 系: remi）
 # 扩展、缓存组件按包名映射；仓库里不存在的包只告警跳过，不中断整批安装。
 
@@ -127,6 +130,10 @@ php_repo_setup() {
                     if ! mirror_download sury_key "$tmp" 'sury 签名公钥'; then
                         rm -f "$tmp"
                         die 'sury 公钥下载失败（检查网络，或加 --mirror cn 走国内镜像）'
+                    fi
+                    if declare -F verify_key_fingerprint >/dev/null 2>&1; then
+                        verify_key_fingerprint "$tmp" "${SURY_KEY_FINGERPRINT:-}" 'sury 仓库公钥' \
+                            || { rm -f "$tmp"; die 'sury 公钥指纹校验失败，已中止导入'; }
                     fi
                     gpg --dearmor -o "$keyring" "$tmp" >>"$WS_LOG" 2>&1 \
                         || { rm -f "$tmp" "$keyring"; die 'sury 公钥 dearmor 失败（检查 gnupg）'; }

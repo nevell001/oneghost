@@ -48,10 +48,10 @@
 | 组件 | 官方上游 | 配置键 | 校验 / 说明 |
 |---|---|---|---|
 | Nginx 源码 | [nginx.org/download](https://nginx.org/download/) | `NGINX_DOWNLOAD_BASE` / `NGINX_DOWNLOAD_CHECKSUM_REQUIRED` | 固定版本 tarball + SHA256；缺哈希拒绝编译 |
-| PHP（Debian / Ubuntu） | [packages.sury.org/php](https://packages.sury.org/php/)、[ondrej PPA](https://launchpad.net/~ondrej/+archive/ubuntu/php) | `PHP_REPO_DEBIAN` / `PHP_REPO_UBUNTU` | Debian 用 sury；Ubuntu 默认 ondrej，启用国内镜像时改用 sury |
+| PHP（Debian / Ubuntu） | [packages.sury.org/php](https://packages.sury.org/php/)、[ondrej PPA](https://launchpad.net/~ondrej/+archive/ubuntu/php) | `PHP_REPO_DEBIAN` / `PHP_REPO_UBUNTU` / `SURY_KEY_FINGERPRINT` | Debian 用 sury；Ubuntu 默认 ondrej，启用国内镜像时改用 sury；sury 公钥导入前校验指纹 |
 | PHP（RHEL 系） | [rpms.remirepo.net](https://rpms.remirepo.net/) | `PHP_REPO_RHEL` | remi 仓库包 |
-| MariaDB | [mariadb_repo_setup](https://downloads.mariadb.com/MariaDB/mariadb_repo_setup)、[apt](https://apt.mariadb.org/mariadb/repo/)、[yum](http://yum.mariadb.org/) | `MIRROR_MARIADB_*` / `MARIADB_SETUP_SHA256` | setup 脚本固定 SHA256；国内网络可直写镜像源并导入官方公钥 |
-| MySQL | [repo.mysql.com/apt](https://repo.mysql.com/apt/)、[repo.mysql.com/yum](https://repo.mysql.com/yum/) | `MIRROR_MYSQL_*` | 官方仓库；RHEL 系校验公钥有效期与签名 UID |
+| MariaDB | [mariadb_repo_setup](https://downloads.mariadb.com/MariaDB/mariadb_repo_setup)、[apt](https://apt.mariadb.org/mariadb/repo/)、[yum](http://yum.mariadb.org/) | `MIRROR_MARIADB_*` / `MARIADB_SETUP_SHA256` / `MARIADB_KEY_FINGERPRINT` | setup 脚本固定 SHA256；国内网络可直写镜像源并导入官方公钥；公钥导入前校验指纹 |
+| MySQL | [repo.mysql.com/apt](https://repo.mysql.com/apt/)、[repo.mysql.com/yum](https://repo.mysql.com/yum/) | `MIRROR_MYSQL_*` / `MYSQL_KEY_FINGERPRINT` | 官方仓库；RHEL 系校验公钥有效期与签名 UID；需要固定时填当年公钥指纹 |
 | Node.js | [nodejs.org/dist](https://nodejs.org/dist/) | `NODE_DOWNLOAD_BASES` | 官方 tarball + `SHASUMS256.txt` |
 | JDK | [Adoptium Temurin](https://adoptium.net/temurin/releases/)、[assets API](https://api.adoptium.net/v3/assets) | `JDK_DOWNLOAD_BASES` | 预编译 Temurin；通过 assets API 校验 sha256（可关） |
 | Maven | [archive.apache.org/dist](https://archive.apache.org/dist/) | `MAVEN_DOWNLOAD_BASES` | 官方二进制 + `.sha512` |

@@ -255,10 +255,10 @@ n_key=$(grep -o '"key":' <<<"${LAST_OUT:-}" | wc -l)
 n_val=$(grep -o '"value":' <<<"${LAST_OUT:-}" | wc -l)
 n_src=$(grep -o '"source":' <<<"${LAST_OUT:-}" | wc -l)
 n_grp=$(grep -o '"group":' <<<"${LAST_OUT:-}" | wc -l)
-if [[ $n_key -eq $n_val && $n_key -eq $n_src && $n_key -eq $n_grp && $n_key -eq 80 ]]; then
-    ok "JSON 键值成对且共 80 项（key/value/source/group 各 $n_key）"
+if [[ $n_key -eq $n_val && $n_key -eq $n_src && $n_key -eq $n_grp && $n_key -eq 84 ]]; then
+    ok "JSON 键值成对且共 84 项（key/value/source/group 各 $n_key）"
 else
-    bad "JSON 结构数量不一致：key=$n_key value=$n_val source=$n_src group=$n_grp（期望各 80）"
+    bad "JSON 结构数量不一致：key=$n_key value=$n_val source=$n_src group=$n_grp（期望各 84）"
 fi
 # 单行输出：命令替换会去掉末尾换行，因此内部不应再有换行/制表符裸字符。
 if [[ ${LAST_OUT:-} != *$'\n'* && ${LAST_OUT:-} != *$'\t'* && ${LAST_OUT:-} != *$'\r'* ]]; then
@@ -378,6 +378,28 @@ has '点名 REDIS_PORT' 'REDIS_PORT'
 printf '%s\n' 'REDIS_BIND_ADDRESS="127.0.0.1 ::1"' 'REDIS_PORT="6380"' >"$TMP/bad/ok-redis.conf"
 run config_cmd_main check "$TMP/bad/ok-redis.conf"
 expect_rc '回环地址 + 合法端口通过' 0
+
+echo '== 6c) config check：仓库公钥指纹格式 =='
+printf '%s\n' 'MARIADB_KEY_FINGERPRINT="not-a-fingerprint"' >"$TMP/bad/bad-fpr.conf"
+run config_cmd_main check "$TMP/bad/bad-fpr.conf"
+expect_rc '非法指纹 → 退出码 1' 1
+has '点名 MARIADB_KEY_FINGERPRINT' 'MARIADB_KEY_FINGERPRINT'
+has '提示 40 位十六进制' '40 位十六进制'
+
+printf '%s\n' 'MARIADB_KEY_FINGERPRINT="177F4010FE56CA3336300305F1656F24C74CD1D8"' \
+    'MYSQL_KEY_FINGERPRINT=""' 'ALLOW_UNVERIFIED_REPO_KEYS="no"' >"$TMP/bad/ok-fpr.conf"
+run config_cmd_main check "$TMP/bad/ok-fpr.conf"
+expect_rc '合法指纹 + 空指纹 + no 通过' 0
+
+printf '%s\n' 'ALLOW_UNVERIFIED_REPO_KEYS="maybe"' >"$TMP/bad/bad-override.conf"
+run config_cmd_main check "$TMP/bad/bad-override.conf"
+expect_rc 'override 非 yes/no → 退出码 1' 1
+has '点名 ALLOW_UNVERIFIED_REPO_KEYS' 'ALLOW_UNVERIFIED_REPO_KEYS'
+
+printf '%s\n' 'ALLOW_UNVERIFIED_REPO_KEYS="yes"' >"$TMP/bad/warn-override.conf"
+run config_cmd_main check "$TMP/bad/warn-override.conf"
+expect_rc 'override=yes 只 WARN，不失败' 0
+has 'override=yes 有告警' '[WARN]'
 
 echo '== 7) config check：notify.conf 权限宽松只 WARN，不判失败 =='
 mkdir -p "$TMP/perm"

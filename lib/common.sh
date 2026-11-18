@@ -1258,6 +1258,37 @@ _ws_config_guard() {
     return 0
 }
 
+# 校验第三方仓库公钥指纹。expect 为空表示跳过（MySQL 官方公钥按年份轮换）。
+# 指纹必须与上游公布值一致，否则说明下载到的公钥被替换，不能导入 apt / rpm。
+verify_key_fingerprint() {
+    local f=${1:?} expect=${2:-} label=${3:-仓库公钥} fp
+    [[ -n $expect ]] || return 0
+    expect=${expect//[[:space:]]/}
+    expect=${expect^^}
+    if ! command -v gpg >/dev/null 2>&1; then
+        if [[ ${ALLOW_UNVERIFIED_REPO_KEYS:-no} == yes ]]; then
+            log_warn "未安装 gnupg，跳过 $label 指纹校验（ALLOW_UNVERIFIED_REPO_KEYS=yes）"
+            return 0
+        fi
+        log_error "无法校验 $label 指纹：未安装 gnupg（可先装 gnupg，或设 ALLOW_UNVERIFIED_REPO_KEYS=yes 放行）"
+        return 1
+    fi
+    fp=$(gpg --show-keys --with-colons -- "$f" 2>/dev/null \
+        | awk -F: '/^fpr:/ {print $10; exit}')
+    fp=${fp^^}
+    if [[ -n $fp && $fp == "$expect" ]]; then
+        log_info "$label 指纹校验通过：$fp"
+        return 0
+    fi
+    if [[ ${ALLOW_UNVERIFIED_REPO_KEYS:-no} == yes ]]; then
+        log_warn "$label 指纹不符（期望 $expect，实际 ${fp:-无法读取}）；ALLOW_UNVERIFIED_REPO_KEYS=yes 已放行"
+        return 0
+    fi
+    log_error "$label 指纹不符：期望 $expect，实际 ${fp:-无法读取}"
+    log_error '公钥可能被替换。确认上游确实轮换了密钥后，更新配置或设 ALLOW_UNVERIFIED_REPO_KEYS=yes 再执行'
+    return 1
+}
+
 # ws_init <版本配置文件>：加载配置、（按需）建立运行目录、启用 DEBUG trap
 ws_init() {
     local cfg=${1:-$WS_CONFIG_DIR/versions.conf}
