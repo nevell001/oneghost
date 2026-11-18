@@ -1610,6 +1610,9 @@ do_install() {
             "$(opt issue_mode "$ACME_ISSUE_MODE")" "$(opt dns_plugin "$ACME_DNS_PLUGIN")"
     fi
 
+    if (( ! DRY_RUN )) && declare -F ws_logrotate_install >/dev/null 2>&1; then
+        ws_logrotate_install || log_warn '日志轮转规则写入失败；不影响本次安装，可稍后重跑 refresh'
+    fi
     if (( ! DRY_RUN )) && declare -F backup_install_schedule >/dev/null 2>&1; then
         backup_install_schedule || log_warn '备份定时任务配置失败；不影响本次安装，可稍后重跑 refresh'
     fi

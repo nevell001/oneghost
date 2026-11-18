@@ -919,6 +919,26 @@ safe_install() {
     esac
 }
 
+# 脚本日志 / PHP-FPM pool 日志 / 数据库慢日志统一轮转；
+# 只写一个 webstack-core 文件，避免各组件安装时互相覆盖。
+ws_logrotate_install() {
+    local tmp db_user=mysql db_group=mysql
+    local slow=${DB_SLOW_LOG_FILE:-/var/log/webstack/db-slow.log}
+    local logdir=${LOG_DIR:-/var/log/webstack}
+    [[ ${DRY_RUN:-0} -eq 1 ]] && { log_info '[dry-run] 将写入日志轮转规则：/etc/logrotate.d/webstack-core'; return 0; }
+    id -u "$db_user" >/dev/null 2>&1 || { db_user=root; db_group=root; }
+    tmp=$(mktemp) || return 1
+    render_tpl "$WS_TPL_DIR/webstack-logrotate.tpl" "$tmp" \
+        "LOG_DIR=$logdir" \
+        "RUN_USER=${RUN_USER:-www}" \
+        "RUN_GROUP=${RUN_GROUP:-www}" \
+        "DB_SLOW_LOG_FILE=$slow" \
+        "DB_RUN_USER=$db_user" \
+        "DB_RUN_GROUP=$db_group"
+    safe_install "$tmp" /etc/logrotate.d/webstack-core 0644
+    rm -f "$tmp"
+}
+
 state_key() { local k=${1//[^A-Za-z0-9_.-]/_}; printf '%s' "$k"; }
 state_set() {
     mkdir -p "$STATE_DIR/state" 2>/dev/null || return 0

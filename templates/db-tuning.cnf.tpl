@@ -11,6 +11,7 @@ skip_name_resolve = ON
 
 # 慢查询（MySQL 与 MariaDB 都支持这些通用项）
 slow_query_log = {{DB_SLOW_QUERY}}
+slow_query_log_file = {{DB_SLOW_LOG_FILE}}
 long_query_time = 2
 
 [client]

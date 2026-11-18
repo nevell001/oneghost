@@ -1279,12 +1279,21 @@ db_configure() {
     local _mark=${#WS_CHANGED_DST[@]}
     pool=$(db_buffer_pool)
     tmp=$(mktemp)
-    local slow=0
+    local slow=0 slow_log=${DB_SLOW_LOG_FILE:-/var/log/webstack/db-slow.log}
     is_true "${DB_SLOW_QUERY_LOG:-yes}" && slow=1
+    # 慢日志显式落盘到固定路径，logrotate 才能覆盖；mysql 运行用户需要可写文件。
+    if [[ -n $slow_log ]]; then
+        mkdir -p "$(dirname "$slow_log")" 2>/dev/null || log_warn "无法创建慢日志目录：$(dirname "$slow_log")"
+        touch "$slow_log" 2>/dev/null || log_warn "无法创建慢日志文件：$slow_log"
+        if id -u mysql >/dev/null 2>&1; then
+            chown mysql:mysql "$slow_log" 2>/dev/null || true
+        fi
+    fi
     render_tpl "$WS_TPL_DIR/db-tuning.cnf.tpl" "$tmp" \
         "DB_BIND_ADDRESS=${DB_BIND_ADDRESS:-127.0.0.1}" \
         "DB_INNODB_BUFFER_POOL=$pool" \
-        "DB_SLOW_QUERY=$slow"
+        "DB_SLOW_QUERY=$slow" \
+        "DB_SLOW_LOG_FILE=$slow_log"
     safe_install "$tmp" "$dir/99-webstack.cnf" 0644
     rm -f "$tmp"
     local bin

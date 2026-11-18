@@ -518,6 +518,9 @@ ws_refresh() {
         fi
     fi
 
+    if declare -F ws_logrotate_install >/dev/null 2>&1; then
+        ws_logrotate_install || log_warn '日志轮转规则写入失败；请检查 /etc/logrotate.d/webstack-core'
+    fi
     if declare -F backup_install_schedule >/dev/null 2>&1; then
         backup_install_schedule || log_warn '备份定时任务配置失败；请检查 BACKUP_SCHEDULE / systemd / cron'
     fi
