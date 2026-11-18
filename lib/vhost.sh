@@ -168,7 +168,7 @@ vhost_php_setup() {
             return 1
         fi
         unit=$(php_fpm_unit "$phpver")
-        service_ctl enable-now "$unit"
+        service_ctl enable-reload "$unit"
     else
         log_warn '未找到 php-fpm 二进制，跳过 FPM 配置校验（请手工确认）'
     fi

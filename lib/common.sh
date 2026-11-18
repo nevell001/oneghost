@@ -998,6 +998,23 @@ service_ctl() {
         fi
         return 0
     fi
+    # 配置已通过 -t 校验后使用：已运行则 reload 平滑加载，未运行才 start。
+    # 建站等增量变更不应 restart，否则会打断同版本的所有 PHP 站点请求。
+    if [[ $action == "enable-reload" ]]; then
+        if has_systemd; then
+            run systemctl daemon-reload
+            run systemctl enable "$unit"
+            if systemctl is-active --quiet "$unit"; then
+                run systemctl reload "$unit"
+            else
+                run systemctl start "$unit"
+            fi
+        else
+            run_nofail service "$unit" reload || run_nofail service "$unit" start \
+                || log_warn "非 systemd 环境，请自行配置 $unit 开机自启"
+        fi
+        return 0
+    fi
     if has_systemd; then
         run_nofail systemctl "$action" "$unit"
     else
