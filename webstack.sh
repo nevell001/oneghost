@@ -576,19 +576,30 @@ fi
 # --list-versions / --latest 不需要 root，在初始化日志目录之前完成
 if (( WANT_LIST || WANT_LATEST )); then
     [[ -f $CONFIG_FILE ]] || { printf '配置文件不存在：%s\n' "$CONFIG_FILE" >&2; exit 1; }
+    _ws_config_guard "$CONFIG_FILE" '版本配置'
     # shellcheck disable=SC1090
     . "$CONFIG_FILE"
     # 运行时版本（Node.js / JDK / Maven）独立配置：与 versions.conf 一起展示，
     # 否则改完 runtimes.conf 的用户会以为 --list-versions 没生效。
     _lv_dir=$(dirname "$CONFIG_FILE")
-    [[ -f "$_lv_dir/runtimes.conf" ]] && . "$_lv_dir/runtimes.conf"
+    if [[ -f "$_lv_dir/runtimes.conf" ]]; then
+        _ws_config_guard "$_lv_dir/runtimes.conf" '运行时配置'
+        . "$_lv_dir/runtimes.conf"
+    fi
     # 自定义配置目录只放了 versions.conf 时，运行时版本回落到仓库默认
     if [[ -z ${NODE_VERSION_CHOICES:-} && -f "$WS_CONFIG_DIR/runtimes.conf" ]]; then
+        _ws_config_guard "$WS_CONFIG_DIR/runtimes.conf" '运行时配置'
         . "$WS_CONFIG_DIR/runtimes.conf"
     fi
-    [[ -f "$_lv_dir/mirrors.conf" ]]  && . "$_lv_dir/mirrors.conf"
+    if [[ -f "$_lv_dir/mirrors.conf" ]]; then
+        _ws_config_guard "$_lv_dir/mirrors.conf" '镜像配置'
+        . "$_lv_dir/mirrors.conf"
+    fi
     # local.conf 覆盖层最后加载：与 ws_init 的优先级保持一致
-    [[ -f "$_lv_dir/local.conf" ]]    && . "$_lv_dir/local.conf"
+    if [[ -f "$_lv_dir/local.conf" ]]; then
+        _ws_config_guard "$_lv_dir/local.conf" '本地覆盖配置'
+        . "$_lv_dir/local.conf"
+    fi
 fi
 
 list_versions() {

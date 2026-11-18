@@ -1153,13 +1153,17 @@ confirm() {
 # dry-run 严格零系统写入：不建安装前缀 / 站点目录 / 备份目录 / 状态目录，
 # 预演日志写到临时文件（仍然可查、可复制），避免「预演本身改机器」。
 ws_prepare_runtime_dirs() {
-    local d
+    local d old_umask
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
         WS_LOG=$(mktemp "${TMPDIR:-/tmp}/webstack-dryrun.XXXXXX.log" 2>/dev/null) || WS_LOG=/dev/null
         WS_BACKUP_DIR=''
         log_info "dry-run：不创建日志 / 备份 / 状态目录（预演日志：$WS_LOG）"
         return 0
     fi
+    # 日志里有域名、证书路径、数据库名；备份与状态目录还含凭据。
+    # 统一用 027 建目录，避免同机普通用户读取。
+    old_umask=$(umask)
+    umask 027
     for d in "$LOG_DIR" "$BACKUP_ROOT" "$STATE_DIR" "$SRC_CACHE_DIR"; do
         mkdir -p "$d" 2>/dev/null || log_warn "无法创建 $d（只读动作可忽略）"
     done
@@ -1171,6 +1175,11 @@ ws_prepare_runtime_dirs() {
     }
     WS_BACKUP_DIR="$BACKUP_ROOT/run-$WS_TIMESTAMP"
     mkdir -p "$WS_BACKUP_DIR" 2>/dev/null || log_warn '备份目录不可写，回滚能力受限'
+    umask "$old_umask"
+    # 目录 / 日志可能早已存在（旧版本建的 755 / 644）：显式收紧，幂等执行。
+    chmod 750 "$LOG_DIR" "$STATE_DIR" 2>/dev/null || true
+    chmod 700 "$BACKUP_ROOT" "$WS_BACKUP_DIR" 2>/dev/null || true
+    if [[ $WS_LOG != /dev/null ]]; then chmod 640 "$WS_LOG" 2>/dev/null || true; fi
     if [[ -d $WS_BACKUP_DIR ]]; then
         printf '# webstack 备份清单  %s\n' "$(date -Iseconds)" > "$WS_BACKUP_DIR/MANIFEST.txt"
         printf '# 原始路径\t备份路径\n' >> "$WS_BACKUP_DIR/MANIFEST.txt"
@@ -1217,10 +1226,43 @@ ws_apply_cli_sets() {
     return 0
 }
 
+# ---------------------------------------------------------------------------
+# 配置文件安全检查
+# ---------------------------------------------------------------------------
+# 配置文件在 root 下 source，等同于以 root 执行其中的任意 shell 代码。
+# 组/其他可写 = 任何本机账户都能改配置，下次安装/刷新就会以 root 执行；
+# 属主不是 root（常见于用户目录里的 git clone + sudo）只告警不阻断，
+# 否则大量「克隆到 /home 再 sudo」的部署会被直接卡死。
+# 确需在共享目录里运行时，可用 WS_ALLOW_UNSAFE_CONFIG=1 放行可写检查。
+_ws_config_mode() {
+    stat -L -c '%a' -- "$1" 2>/dev/null || stat -L -f '%Lp' -- "$1" 2>/dev/null
+}
+_ws_config_uid() {
+    stat -L -c '%u' -- "$1" 2>/dev/null || stat -L -f '%u' -- "$1" 2>/dev/null
+}
+_ws_config_guard() {
+    local f=${1:?} label=${2:-配置文件} mode uid
+    [[ -f $f ]] || die "$label 不是普通文件：$f"
+    mode=$(_ws_config_mode "$f") || die "无法读取 $label 的权限：$f"
+    uid=$(_ws_config_uid "$f" || printf '')
+    if [[ $mode =~ ^[0-7]+$ ]] && (( (8#$mode) & 8#022 )); then
+        if [[ ${WS_ALLOW_UNSAFE_CONFIG:-0} == 1 ]]; then
+            log_warn "$label 对其他用户可写（$f，权限 $mode）；WS_ALLOW_UNSAFE_CONFIG=1 已放行"
+        else
+            die "拒绝加载 $label：$f 权限为 $mode（组/其他用户可写），本机其他账户可注入以 root 执行的代码；请执行 chmod go-w $f 后重试（确需放行：WS_ALLOW_UNSAFE_CONFIG=1）"
+        fi
+    fi
+    if (( EUID == 0 )) && [[ -n $uid ]] && (( uid != 0 )); then
+        log_warn "$label 属主不是 root（UID $uid）：$f 可被该用户改写后以 root 执行，建议 chown root:root $f"
+    fi
+    return 0
+}
+
 # ws_init <版本配置文件>：加载配置、（按需）建立运行目录、启用 DEBUG trap
 ws_init() {
     local cfg=${1:-$WS_CONFIG_DIR/versions.conf}
     [[ -f $cfg ]] || die "找不到版本配置文件：$cfg"
+    _ws_config_guard "$cfg" '版本配置'
     # shellcheck disable=SC1090
     . "$cfg"
     local cfgdir ncfg mcfg rcfg lcfg
@@ -1246,10 +1288,22 @@ ws_init() {
     WS_LOADED_CONFIGS=("$cfg")
     # 运行时配置（Node.js / JDK / Maven）独立成文件：与 versions.conf 一起加载，
     # 默认值全部可被 --set / --config 副本覆盖。
-    if [[ -f $rcfg ]]; then . "$rcfg"; WS_LOADED_CONFIGS+=("$rcfg"); fi
-    if [[ -f $ncfg ]]; then . "$ncfg"; WS_LOADED_CONFIGS+=("$ncfg"); fi
-    if [[ -f $mcfg ]]; then . "$mcfg"; WS_LOADED_CONFIGS+=("$mcfg"); fi
-    if [[ -f $lcfg ]]; then . "$lcfg"; WS_LOADED_CONFIGS+=("$lcfg"); fi
+    if [[ -f $rcfg ]]; then
+        _ws_config_guard "$rcfg" '运行时配置'
+        . "$rcfg"; WS_LOADED_CONFIGS+=("$rcfg")
+    fi
+    if [[ -f $ncfg ]]; then
+        _ws_config_guard "$ncfg" '通知配置'
+        . "$ncfg"; WS_LOADED_CONFIGS+=("$ncfg")
+    fi
+    if [[ -f $mcfg ]]; then
+        _ws_config_guard "$mcfg" '镜像配置'
+        . "$mcfg"; WS_LOADED_CONFIGS+=("$mcfg")
+    fi
+    if [[ -f $lcfg ]]; then
+        _ws_config_guard "$lcfg" '本地覆盖配置'
+        . "$lcfg"; WS_LOADED_CONFIGS+=("$lcfg")
+    fi
     # --set 覆盖在配置加载之后、任何路径计算之前应用，保证 LOG_DIR 之类的覆盖真实生效。
     ws_apply_cli_sets
 
