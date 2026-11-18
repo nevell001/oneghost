@@ -242,7 +242,9 @@ fail2ban_render_jail() {
     {
         printf '# %s\n' "${MANAGED_MARKER:-Managed by webstack.sh}"
         printf '# fail2ban 本地 jail：由 webstack.sh 生成，重跑 install / refresh 会覆盖。\n'
-        printf '# 用户自己的 jail 请写在 jail.local 或其它 jail.d/*.conf，不要改本文件。\n\n'
+        printf '# 用户自己的 jail 请写在 jail.local 或其它 jail.d/*.conf，不要改本文件。\n'
+        printf '# 注意：nginx-http-auth 只覆盖 HTTP Basic Auth；PHP / WordPress 等表单登录\n'
+        printf '# 失败不会写进 nginx 错误日志，需要应用侧插件或自定义访问日志过滤器。\n\n'
         printf '[DEFAULT]\n'
         printf 'ignoreip = %s\n' "$FAIL2BAN_IGNOREIP"
         printf 'bantime = %s\n' "$FAIL2BAN_BANTIME"
@@ -254,6 +256,12 @@ fail2ban_render_jail() {
             printf 'enabled = true\n'
             case $j in
                 sshd) printf 'port = ssh\n' ;;
+                nginx-http-auth|nginx-limit-req)
+                    # 显式用文件后端：systemd 机器上 backend=auto 会改读 journal，
+                    # 而 nginx 的错误日志不在 journal 里，jail 会静默失效。
+                    printf 'backend = polling\n'
+                    printf 'logpath = %s/*error.log\n' "${NGINX_LOG_DIR:-/var/log/nginx}"
+                    ;;
             esac
         done
         for j in sshd nginx-http-auth nginx-limit-req; do

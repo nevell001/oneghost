@@ -190,6 +190,9 @@ has "$CONTENT" '[nginx-http-auth]' '启用 nginx-http-auth jail'
 has "$CONTENT" '[nginx-limit-req]' '启用 nginx-limit-req jail'
 eq "$(grep -c '^enabled = true$' "$RENDER")" '3' '三个默认 jail 全部启用'
 hasnt "$CONTENT" 'evil' '不写入未请求的 jail'
+has "$CONTENT" 'logpath = /var/log/nginx/*error.log' 'nginx jail 使用显式 logpath'
+eq "$(grep -c '^backend = polling$' "$RENDER")" '2' 'nginx jail 强制文件后端（systemd 机器上 auto 会读 journal）'
+has "$CONTENT" '表单登录' '明确 http-auth 不覆盖表单登录'
 
 _fail2ban_nginx_available() { return 1; }
 out=$(fail2ban_render_jail "$RENDER" 2>&1)

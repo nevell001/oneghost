@@ -96,6 +96,21 @@ out=$(verify_key_fingerprint "$keyf" '' '测试公钥' 2>&1); rc=$?
 [[ $rc -eq 0 ]] && ok '期望值为空时跳过（MySQL 年度轮换）' || bad "空期望应跳过（rc=$rc）"
 unset -f gpg
 
+echo '== 4) fail2ban nginx jail =='
+JAIL=$TMP/jail.conf
+export NGINX_LOG_DIR=/srv/www/logs
+# shellcheck disable=SC1091
+. "$ROOT/lib/fail2ban.sh"
+FAIL2BAN_JAILS='sshd nginx-http-auth nginx-limit-req'
+fail2ban_active_jails() { printf '%s\n' sshd nginx-http-auth nginx-limit-req; }
+fail2ban_render_jail "$JAIL"
+jailtext=$(cat "$JAIL")
+has "$jailtext" 'logpath = /srv/www/logs/*error.log' 'nginx jail 使用显式 logpath'
+eq "$(grep -c '^backend = polling$' "$JAIL")" '2' '两个 nginx jail 都指定文件后端'
+has "$jailtext" '表单登录' '文件里说明 http-auth 不覆盖表单登录'
+has "$jailtext" '[sshd]' 'sshd jail 仍启用'
+hasnt "$jailtext" '/var/log/nginx' '不再依赖发行版默认路径'
+
 echo
 printf 'security-hardening: %d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
