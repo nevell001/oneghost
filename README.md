@@ -110,7 +110,7 @@ sudo bash webstack.sh install --with node --node-version 24
 | 数据库跨大版本 | `sudo bash webstack.sh db-upgrade --db-version 9.7 --dry-run`（确认后去掉 `--dry-run`） |
 | 方案自更新 | `bash webstack.sh self-update`（只读检查）、`sudo bash webstack.sh self-update -y`、`self-update --rollback`、`refresh` |
 | 备份 / 恢复 | `sudo bash webstack.sh backup`、`restore --list`、`restore --latest-backup --only db --dry-run` |
-| 状态 / 健康 | `bash webstack.sh status`、`bash webstack.sh health`、`health --json` |
+| 状态 / 健康 | `bash webstack.sh status`、`status --json`、`bash webstack.sh health`、`health --json` |
 | 卸载 | `sudo bash webstack.sh uninstall --with all --dry-run`、`uninstall --all`、`uninstall --purge-all --dry-run` |
 | 完整帮助 | `bash webstack.sh --help`、`--list-versions`、`config show --sources` |
 

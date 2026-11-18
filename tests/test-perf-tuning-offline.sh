@@ -148,6 +148,22 @@ has "$(cat "$renew")" 'reload_cmds[' 'reload 命令去重收集'
 has "$(cat "$renew")" 'bash -c "$cmd"' '汇总后统一执行 reload'
 has "$(cat "$ROOT/lib/https.sh")" '--reloadcmd true' '签发路径同样不逐证书 reload'
 
+echo '== 5) status --json =='
+out=$(bash "$ROOT/webstack.sh" status --json 2>/dev/null)
+rc=$?
+eq "$rc" '0' 'status --json 退出码 0'
+has "$out" '"components"' '包含组件段'
+has "$out" '"services"' '包含服务段'
+has "$out" '"database"' '包含数据库段'
+has "$out" '"mirror"' '包含镜像段'
+hasnt "$out" '===== webstack 运行状态 =====' 'JSON 模式不输出文本表头'
+eq "$(printf '%s' "$out" | head -c1)" '{' '以 { 开头'
+eq "$(printf '%s' "$out" | tail -c1)" '}' '以 } 结尾'
+eq "$(printf '%s' "$out" | wc -l | tr -d ' ')" '0' '单行输出（无裸换行）'
+eq "$(printf '%s' "$out" | tr -cd '{' | wc -c | tr -d ' ')" \
+   "$(printf '%s' "$out" | tr -cd '}' | wc -c | tr -d ' ')" '花括号数量平衡'
+has "$(bash "$ROOT/webstack.sh" status 2>/dev/null)" '===== webstack 运行状态 =====' '文本模式保持原样'
+
 echo
 printf 'perf-tuning: %d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

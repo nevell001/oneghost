@@ -99,7 +99,8 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   db-passwd       重置已安装数据库的 root 密码（默认交互输入；-y 时自动生成）
   db-upgrade      数据库跨大版本升级（显式 --db-version）：备份 → 停服 → 切仓库 → 升级包
                   → 启动校验；不可逆，需输入 yes（-y 需配合 --force）
-  status          查看组件版本、服务状态、站点与证书到期日（只读）
+  status          查看组件版本、服务状态、站点与证书到期日（只读）；
+                  --json 输出机器可读结果（退出码 0 正常 / 1 内部错误）
   health          只读健康检查：服务 / 80·443 / 磁盘 / 内存 / 证书 / 最近备份 / 待重启；
                   --json 输出机器可读结果；退出码 0 正常 / 1 告警 / 2 严重
   version-check   只读版本体检：配置基线 / 本机已装 / 上游最新 / EOL（无需 root）
@@ -1691,8 +1692,171 @@ do_db_passwd() {
     return 1
 }
 
+_ws_json_escape() {
+    local s=${1:-}
+    s=${s//\\/\\\\}
+    s=${s//\"/\\\"}
+    s=${s//$'\n'/\\n}
+    s=${s//$'\r'/\\r}
+    s=${s//$'\t'/\\t}
+    printf '%s' "$s"
+}
+
+# 把只读列表函数的文本输出转成 JSON 字符串数组（逐行，忽略空行与文本装饰行）
+_status_json_lines() {
+    local fn=$1 line first=1
+    local out
+    out=$("$fn" 2>/dev/null || true)
+    while IFS= read -r line; do
+        [[ -n $line ]] || continue
+        [[ $line == --* || $line == '  （'* ]] && continue
+        (( first )) || printf ','
+        first=0
+        printf '"%s"' "$(_ws_json_escape "$line")"
+    done <<<"$out"
+}
+
+do_status_json() {
+    local osid osver nginx_line nginx_ok=false php_line php_ok=false
+    local line first u units pu
+    osid=$(. /etc/os-release 2>/dev/null; printf '%s' "${ID:-?}")
+    osver=$(. /etc/os-release 2>/dev/null; printf '%s' "${VERSION_ID:-?}")
+
+    printf '{"ok":true'
+    printf ',"os":{"id":"%s","version":"%s"}' "$(_ws_json_escape "$osid")" "$(_ws_json_escape "$osver")"
+
+    # 配置来源（去重；--set 不落盘，不在这里出现）
+    printf ',"config":['
+    local -A seen_cfg=()
+    first=1
+    for u in "${WS_LOADED_CONFIGS[@]:-}" "${CONFIG_FILE:-}"; do
+        [[ -n $u && -z ${seen_cfg[$u]:-} ]] || continue
+        seen_cfg[$u]=1
+        (( first )) || printf ','
+        first=0
+        printf '"%s"' "$(_ws_json_escape "$u")"
+    done
+    printf ']'
+
+    printf ',"components":{'
+    if [[ -x $NGINX_BIN ]]; then
+        nginx_ok=true
+        nginx_line=$("$NGINX_BIN" -v 2>&1 | head -n1)
+    else
+        nginx_line=''
+    fi
+    printf '"nginx":{"installed":%s,"version":"%s"}' "$nginx_ok" "$(_ws_json_escape "$nginx_line")"
+    if command -v php >/dev/null 2>&1; then
+        php_ok=true
+        php_line=$(php -v 2>/dev/null | head -n1)
+    else
+        php_line=''
+    fi
+    printf ',"php_cli":{"installed":%s,"version":"%s"}' "$php_ok" "$(_ws_json_escape "$php_line")"
+    for u in redis composer memcached postgresql fail2ban; do
+        printf ',"%s":{' "$u"
+        if declare -F "${u}_status_line" >/dev/null 2>&1; then
+            line=$("${u}_status_line" 2>/dev/null || printf '未安装')
+        else
+            line='未安装'
+        fi
+        if [[ -z $line || $line == *未安装* ]]; then
+            printf '"installed":false,"detail":"%s"' "$(_ws_json_escape "${line:-未安装}")"
+        else
+            printf '"installed":true,"detail":"%s"' "$(_ws_json_escape "$line")"
+        fi
+        printf '}'
+    done
+    printf ',"runtimes":['
+    if declare -F runtime_ids >/dev/null 2>&1; then
+        first=1
+        local rid rver rhome rlabel rok
+        for rid in $(runtime_ids); do
+            rlabel=$(component_label "$rid" 2>/dev/null || printf '%s' "$rid")
+            rok=false; rver=''; rhome=''
+            if runtime_present "$rid" 2>/dev/null; then
+                rok=true
+                rver=$(runtime_detect "$rid" 2>/dev/null || printf '')
+                rhome=$(runtime_home "$rid" 2>/dev/null || printf '')
+            fi
+            (( first )) || printf ','
+            first=0
+            printf '{"id":"%s","label":"%s","installed":%s,"version":"%s","home":"%s"}' \
+                "$(_ws_json_escape "$rid")" "$(_ws_json_escape "$rlabel")" "$rok" \
+                "$(_ws_json_escape "$rver")" "$(_ws_json_escape "$rhome")"
+        done
+    fi
+    printf ']}'
+
+    printf ',"services":['
+    units=''
+    command -v systemctl >/dev/null 2>&1 && \
+        units=$(systemctl list-unit-files --type=service --no-legend --no-pager 2>/dev/null)
+    first=1
+    for u in nginx mariadb mysql mysqld php-fpm redis-server redis memcached postgresql fail2ban; do
+        if text_has "^${u}\.service" "$units"; then
+            (( first )) || printf ','
+            first=0
+            printf '{"unit":"%s","active":"%s","enabled":"%s"}' "$u" \
+                "$(_ws_json_escape "$(systemctl is-active "$u" 2>/dev/null)")" \
+                "$(_ws_json_escape "$(systemctl is-enabled "$u" 2>/dev/null)")"
+        fi
+    done
+    if [[ -n $units ]]; then
+        while IFS= read -r pu; do
+            [[ -n $pu ]] || continue
+            (( first )) || printf ','
+            first=0
+            printf '{"unit":"%s","active":"%s","enabled":"%s"}' "$pu" \
+                "$(_ws_json_escape "$(systemctl is-active "$pu" 2>/dev/null)")" \
+                "$(_ws_json_escape "$(systemctl is-enabled "$pu" 2>/dev/null)")"
+        done < <(printf '%s\n' "$units" | awk '$1 ~ /^php[0-9.]+-fpm\.service$/ { sub(/\.service$/, "", $1); print $1 }' | sort -u)
+    fi
+    printf ']'
+
+    local db_present=false db_type='' db_ver='' db_unit='' db_managed=false cred_ok=false cred_file cred_status
+    if declare -F db_server_present >/dev/null 2>&1 && db_server_present; then
+        db_present=true
+        db_type=$(db_installed_type 2>/dev/null || printf '')
+        db_ver=$(db_installed_version 2>/dev/null || printf '')
+        [[ -n $db_type ]] || db_type=${WS_ENV_DB_TYPE:-}
+        [[ -n $db_ver ]] || db_ver=${WS_ENV_DB_VER:-}
+        db_unit=$(db_detect_unit "$db_type" 2>/dev/null || printf '')
+        [[ -n $db_unit ]] || db_unit=${WS_ENV_DB_UNIT:-}
+        if [[ -n $db_type && -n $db_ver ]] && state_has "db-${db_type}-${db_ver}"; then
+            db_managed=true
+        elif [[ -n $db_type ]] && state_has "db-${db_type}-unit"; then
+            db_managed=true
+        fi
+        cred_file=$(db_cred_file 2>/dev/null || printf '')
+        if [[ -n $cred_file && -f $cred_file ]]; then
+            cred_status=$(db_cred_status "$cred_file" 2>/dev/null || printf '')
+            [[ $cred_status == ok* ]] && cred_ok=true
+        fi
+    fi
+    printf ',"database":{"present":%s,"type":"%s","version":"%s","unit":"%s","managed":%s,"credential_ok":%s}' \
+        "$db_present" "$(_ws_json_escape "$db_type")" "$(_ws_json_escape "$db_ver")" \
+        "$(_ws_json_escape "$db_unit")" "$db_managed" "$cred_ok"
+
+    printf ',"php_fpm":[%s]' "$(_status_json_lines php_fpm_list)"
+    printf ',"sites":[%s]' "$(_status_json_lines vhost_list)"
+    printf ',"certificates":[%s]' "$(_status_json_lines https_list)"
+    printf ',"apps":[%s]' "$(_status_json_lines app_list)"
+
+    printf ',"mirror":{"profile":"%s"}' "$(_ws_json_escape "${MIRROR_PROFILE:-off}")"
+    printf ',"paths":{"config":"%s","log_dir":"%s","backup_root":"%s"}' \
+        "$(_ws_json_escape "${CONFIG_FILE:-}")" "$(_ws_json_escape "${LOG_DIR:-}")" \
+        "$(_ws_json_escape "${BACKUP_ROOT:-}")"
+    printf '}\n'
+}
+
 do_status() {
+    local mode=${1:-text}
     mirror_init
+    if [[ $mode == json ]]; then
+        do_status_json
+        return 0
+    fi
     printf '\n===== webstack 运行状态 =====\n'
     printf '%-12s %s\n' '系统' "$(. /etc/os-release 2>/dev/null; printf '%s %s' "${ID:-?}" "${VERSION_ID:-?}")"
     printf '%-12s %s\n' '配置' "${WS_LOADED_CONFIGS[*]:-${CONFIG_FILE:-未知}}"
@@ -1866,7 +2030,12 @@ case $ACTION in
             ws_summary
         fi ;;
     status)
-        do_status ;;
+        # --json：机器可读；退出码 0 正常 / 1 内部错误（die）。健康告警见 health。
+        if flag json; then
+            do_status json
+        else
+            do_status text
+        fi ;;
     health)
         # 只读：0 正常 / 1 告警 / 2 严重；交互主菜单里不因非 0 退出整个会话
         _health_rc=0
