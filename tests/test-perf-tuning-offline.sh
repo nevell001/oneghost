@@ -67,6 +67,36 @@ eq "$(awk -F'= *' '/^pm.max_children/{print $2}' "$POOL_DIR/a.conf")" '4' '托�
 eq "$(awk -F'= *' '/^pm.max_children/{print $2}' "$POOL_DIR/b.conf")" '4' '新增 pool 同步重算'
 eq "$(awk -F'= *' '/^pm.max_children/{print $2}' "$POOL_DIR/user.conf")" '9' '用户 pool 不被改写'
 
+echo '== 2) 数据库调优分档 =='
+# shellcheck disable=SC1091
+. "$ROOT/lib/db.sh"
+eq "$(db_size_mb 2G)" '2048' '2G → 2048MB'
+eq "$(db_size_mb bad)" '0' '非法容量 → 0'
+eq "$(db_tuning_sizes mariadb 512M)" '200 1000 32M 128M innodb_log_file_size' '512M 档（MariaDB）'
+eq "$(db_tuning_sizes mariadb 1G)" '300 2000 64M 256M innodb_log_file_size' '1G 档'
+eq "$(db_tuning_sizes mariadb 2G)" '500 4000 64M 512M innodb_log_file_size' '2G 档'
+eq "$(db_tuning_sizes mysql 2G)" '500 4000 64M 512M innodb_redo_log_capacity' 'MySQL 用 redo capacity'
+
+DB_SAFE=$TMP/db.cnf
+safe_install() { cp -f -- "$1" "$DB_SAFE"; }
+db_config_dir() { printf '%s' "$TMP/dbconf"; }
+DB_BIND_ADDRESS=127.0.0.1
+DB_SLOW_LOG_FILE=$TMP/log/db-slow.log
+DB_SLOW_QUERY_LOG=yes
+WS_CHANGED_DST=()
+WS_CHANGED_BAK=()
+DB_INNODB_BUFFER_POOL=2G
+db_configure mariadb >/dev/null 2>&1
+has "$(cat "$DB_SAFE")" 'table_open_cache = 4000' '模板写入表缓存'
+has "$(cat "$DB_SAFE")" 'max_connections = 500' '模板写入连接数'
+has "$(cat "$DB_SAFE")" 'tmp_table_size = 64M' '模板写入临时表'
+has "$(cat "$DB_SAFE")" 'innodb_log_file_size = 512M' 'MariaDB 用 log_file_size'
+hasnt "$(cat "$DB_SAFE")" 'innodb_redo_log_capacity' 'MariaDB 不写 redo capacity'
+DB_INNODB_BUFFER_POOL=1G
+db_configure mysql >/dev/null 2>&1
+has "$(cat "$DB_SAFE")" 'innodb_redo_log_capacity = 256M' 'MySQL 用 redo capacity'
+hasnt "$(cat "$DB_SAFE")" 'innodb_log_file_size' 'MySQL 不写 log_file_size'
+
 echo
 printf 'perf-tuning: %d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

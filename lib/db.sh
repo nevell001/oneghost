@@ -1300,12 +1300,53 @@ db_buffer_pool() {
     printf '%sM' "$mb"
 }
 
+db_size_mb() {
+    local v=${1:-0} n u
+    [[ $v =~ ^([0-9]+)([GgMmKk]?)$ ]] || { printf '0'; return 0; }
+    n=${BASH_REMATCH[1]}; u=${BASH_REMATCH[2],,}
+    case $u in
+        g) n=$(( n * 1024 )) ;;
+        k) n=$(( n / 1024 )) ;;
+    esac
+    printf '%s' "$n"
+}
+
+# 按 buffer pool 分档输出：连接数 表缓存 临时表 redo/log 容量 日志参数名
+# MySQL 8.0.30+ 用 innodb_redo_log_capacity（8.4 已移除 innodb_log_file_size）；
+# MariaDB 仍只认 innodb_log_file_size。
+db_tuning_sizes() {
+    local engine=${1:-mariadb} pool=${2:-128M}
+    local pool_mb maxconn toc tmpsize logsize logkey
+    pool_mb=$(db_size_mb "$pool")
+    (( pool_mb < 128 )) && pool_mb=128
+    if (( pool_mb >= 2048 )); then
+        maxconn=500; toc=4000
+    elif (( pool_mb >= 1024 )); then
+        maxconn=300; toc=2000
+    elif (( pool_mb >= 512 )); then
+        maxconn=200; toc=1000
+    else
+        maxconn=150; toc=400
+    fi
+    tmpsize=32M
+    (( pool_mb >= 1024 )) && tmpsize=64M
+    logsize=$(( pool_mb / 4 ))
+    (( logsize < 128 )) && logsize=128
+    (( logsize > 1024 )) && logsize=1024
+    case $engine in
+        mysql) logkey=innodb_redo_log_capacity ;;
+        *)     logkey=innodb_log_file_size ;;
+    esac
+    printf '%s %s %s %sM %s\n' "$maxconn" "$toc" "$tmpsize" "$logsize" "$logkey"
+}
+
 db_configure() {
-    local type=$1 dir tmp pool
+    local type=$1 dir tmp pool maxconn toc tmpsize logsize logkey
     dir=$(db_config_dir)
     mkdir -p "$dir"
     local _mark=${#WS_CHANGED_DST[@]}
     pool=$(db_buffer_pool)
+    read -r maxconn toc tmpsize logsize logkey <<<"$(db_tuning_sizes "$type" "$pool")"
     tmp=$(mktemp)
     local slow=0 slow_log=${DB_SLOW_LOG_FILE:-/var/log/webstack/db-slow.log}
     is_true "${DB_SLOW_QUERY_LOG:-yes}" && slow=1
@@ -1320,6 +1361,10 @@ db_configure() {
     render_tpl "$WS_TPL_DIR/db-tuning.cnf.tpl" "$tmp" \
         "DB_BIND_ADDRESS=${DB_BIND_ADDRESS:-127.0.0.1}" \
         "DB_INNODB_BUFFER_POOL=$pool" \
+        "DB_INNODB_LOG_SETTING=$logkey = $logsize" \
+        "DB_MAX_CONNECTIONS=$maxconn" \
+        "DB_TABLE_OPEN_CACHE=$toc" \
+        "DB_TMP_TABLE_SIZE=$tmpsize" \
         "DB_SLOW_QUERY=$slow" \
         "DB_SLOW_LOG_FILE=$slow_log"
     safe_install "$tmp" "$dir/99-webstack.cnf" 0644
@@ -1334,7 +1379,7 @@ db_configure() {
         fi
         log_debug '数据库配置校验通过'
     fi
-    log_info "数据库调优片段：$dir/99-webstack.cnf（buffer pool=${pool}）"
+    log_info "数据库调优片段：$dir/99-webstack.cnf（buffer pool=${pool}，max_connections=${maxconn}，table_open_cache=${toc}，redo/log=${logsize}）"
 }
 
 # ---------------------------------------------------------------------------
