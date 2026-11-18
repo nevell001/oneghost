@@ -1877,10 +1877,109 @@ db_reset_cleanup() {
         log_error "请立刻手工执行：rm -f $cnf && systemctl restart $unit"
         die 'skip-grant-tables 临时配置清理失败，出于安全必须中止'
     fi
+    # 文件已删除：解除 EXIT trap 的兜底登记（重启失败也不该再走应急删除）
+    DB_RESET_CNF=''
+    DB_RESET_UNIT=''
     db_restart_unit "$unit" || {
         log_error "重启 $unit 失败，请手工 systemctl restart $unit 恢复"
         return 1
     }
+    return 0
+}
+
+# 本脚本写过的临时免密配置：路径登记在这里，进程被 Ctrl-C / kill 打断时
+# webstack.sh 的 EXIT trap 会据此兜底删除，避免实例长期不校验密码。
+DB_RESET_CNF=''
+DB_RESET_UNIT=''
+
+# 各发行版的片段目录布局不同，残留文件可能落在任意一个；测试可用 DB_CONFIG_DIR 注入。
+db_skip_grant_candidates() {
+    local d cfg
+    cfg=$(db_config_dir 2>/dev/null) || cfg=''
+    for d in "$cfg" /etc/mysql /etc/mysql/conf.d /etc/mysql/mysql.conf.d \
+             /etc/mysql/mariadb.conf.d /etc/my.cnf.d /etc/mariadb /etc/mariadb/conf.d; do
+        [[ -n $d && -d $d ]] || continue
+        printf '%s\n' "$d"
+    done
+}
+
+# 只认带本脚本标记的残留文件：绝不动用户自己写的 skip-grant 配置。
+db_skip_grant_residual_files() {
+    local d f
+    while IFS= read -r d; do
+        [[ -n $d ]] || continue
+        f=$d/zz-webstack-root-reset.cnf
+        [[ -f $f ]] || continue
+        grep -qF 'Managed by webstack.sh' "$f" 2>/dev/null && printf '%s\n' "$f"
+    done < <(db_skip_grant_candidates)
+}
+
+# 清掉上一次中断留下的免密配置并重启，恢复密码校验。
+# --warn-only：只告警不处理（只读动作 / dry-run / 非 root 使用）。
+db_skip_grant_residual_sweep() {
+    local warn_only=0 f unit='' rc=0 deleted=0
+    [[ ${1:-} == --warn-only ]] && warn_only=1
+    local -a files=()
+    while IFS= read -r f; do
+        [[ -n $f ]] && files+=("$f")
+    done < <(db_skip_grant_residual_files)
+    ((${#files[@]})) || return 0
+
+    if ((warn_only)); then
+        for f in "${files[@]}"; do
+            log_warn "检测到 skip-grant-tables 临时配置残留：$f"
+        done
+        log_warn '数据库可能正在不校验密码地运行：请用 root 执行任意写操作（如 install）自动清理，或手工 rm 后重启数据库'
+        return 0
+    fi
+
+    for f in "${files[@]}"; do
+        log_warn "发现上次中断留下的免密配置，正在清理：$f"
+        if rm -f -- "$f" 2>/dev/null && [[ ! -f $f ]]; then
+            deleted=1
+        else
+            log_error "无法删除 $f —— 数据库可能仍在不校验密码地运行"
+            log_error "请立刻手工执行：rm -f $f && systemctl restart（mysql/mariadb 服务）"
+            rc=1
+        fi
+    done
+    ((deleted)) || return "$rc"
+
+    unit=$(db_detect_unit '' 2>/dev/null) || unit=''
+    if [[ -z $unit ]]; then
+        log_info '临时免密配置已删除（未找到数据库服务单元，无需重启）'
+        return "$rc"
+    fi
+    if db_wait_ready 1 || { has_systemd && systemctl is-active --quiet "$unit" 2>/dev/null; }; then
+        if db_restart_unit "$unit"; then
+            log_info "已重启 $unit：密码校验恢复"
+        else
+            log_error "重启 $unit 失败：临时配置已删除，请手工 systemctl restart $unit"
+            rc=1
+        fi
+    else
+        log_info '临时免密配置已删除；数据库当前未运行，下次启动即恢复密码校验'
+    fi
+    return "$rc"
+}
+
+# EXIT trap 兜底：只处理「本进程正在写临时配置时被打断」这一种情况。
+db_reset_emergency_cleanup() {
+    local cnf=${DB_RESET_CNF:-} unit=${DB_RESET_UNIT:-}
+    [[ -n $cnf && -f $cnf ]] || { DB_RESET_CNF=''; DB_RESET_UNIT=''; return 0; }
+    rm -f -- "$cnf" 2>/dev/null || true
+    if [[ -f $cnf ]]; then
+        printf '\n[严重] 临时免密配置未能删除：%s\n请立刻手工执行：rm -f %s && systemctl restart %s\n' \
+            "$cnf" "$cnf" "${unit:-mysql/mariadb}" >&2
+        return 1
+    fi
+    printf '\n[webstack] 中断退出：已删除 skip-grant-tables 临时配置 %s\n' "$cnf" >&2
+    if [[ -n $unit ]] && has_systemd; then
+        systemctl restart "$unit" >/dev/null 2>&1 \
+            || printf '[webstack] 重启 %s 失败，请手工重启以恢复密码校验\n' "$unit" >&2
+    fi
+    DB_RESET_CNF=''
+    DB_RESET_UNIT=''
     return 0
 }
 
@@ -1900,8 +1999,20 @@ db_reset_root_by_skip_grant() {
 skip-grant-tables
 skip-networking
 EOF
+    if ! mkdir -p -- "$dir" 2>/dev/null; then
+        log_error "无法创建数据库配置目录：$dir"
+        rm -f "$tmp"
+        return 1
+    fi
+    DB_RESET_CNF=$cnf
+    DB_RESET_UNIT=$unit
     safe_install "$tmp" "$cnf" 0644
     rm -f "$tmp"
+    if [[ ! -f $cnf ]]; then
+        DB_RESET_CNF=''; DB_RESET_UNIT=''
+        log_error "无法写入临时免密配置：$cnf"
+        return 1
+    fi
 
     if ! db_restart_unit "$unit"; then
         log_error '写入临时免密配置后服务启动失败'
@@ -1943,6 +2054,14 @@ EOF
 # 因为密码失败不该把已装好的 Nginx/PHP 一起废掉）
 db_secure_new() {
     local type=$1 cred pass client tmp_pass strategy='' pw_note='' align_auth=''
+
+    # 上次兜底被中断留下的免密配置会污染这里的所有登录判定（socket / 临时密码都会
+    # 「假成功」），必须先把实例恢复到密码校验状态，再开始改密。
+    if (( ${EUID:-0} == 0 )) && [[ ${DRY_RUN:-0} -eq 0 ]]; then
+        db_skip_grant_residual_sweep || true
+    else
+        db_skip_grant_residual_sweep --warn-only || true
+    fi
 
     cred=$(db_cred_file)
     client=$(db_client_or_warn)

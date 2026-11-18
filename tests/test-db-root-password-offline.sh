@@ -265,6 +265,8 @@ eq '兜底后密码为目标值' "$(cat "$FAKE_DB/pass" 2>/dev/null)" 'RootPass-
 [[ -f $DB_CONFIG_DIR/zz-webstack-root-reset.cnf ]] && bad '临时免密配置没删掉（严重安全隐患）' \
     || ok '临时免密配置已删除'
 eq '重启两次（进免密 + 恢复）' "$(grep -c '^systemctl:restart' "$LOG")" '2'
+[[ -z ${DB_RESET_CNF:-} ]] && ok '成功后解除 EXIT trap 的免密配置登记' \
+    || bad "成功后仍登记着临时配置：${DB_RESET_CNF:-}"
 rm -f "$DB_UNIT_DIRS/mysqld.service"
 
 echo '== 10) 禁止兜底：非本脚本新装实例绝不动 skip-grant-tables =='
@@ -480,6 +482,78 @@ grep -q 'webstack.sh" db-passwd' "$RESET_TOOL" 2>/dev/null && ok '独立脚本�
     || bad '独立脚本没有转发到 db-passwd'
 grep -qF '"$@"' "$RESET_TOOL" 2>/dev/null && ok '独立脚本透传全部参数' \
     || bad '独立脚本没有透传参数'
+
+echo '== 20) skip-grant 残留：写操作清理并重启，只读只告警，不动别人的配置 =='
+reset_db
+: >"$DB_UNIT_DIRS/mysqld.service"
+# 没有本脚本标记的同名文件是用户自己写的：绝不能删
+printf '[mysqld]\nskip-grant-tables\n' >"$DB_CONFIG_DIR/zz-webstack-root-reset.cnf"
+db_skip_grant_residual_sweep >/dev/null 2>&1
+(( $? == 0 )) && ok '无标记文件不报错' || bad '无标记文件不该报错'
+[[ -f $DB_CONFIG_DIR/zz-webstack-root-reset.cnf ]] && ok '非本脚本的免密配置保留' \
+    || bad '误删了非本脚本的免密配置'
+
+printf '# Managed by webstack.sh — 临时\n[mysqld]\nskip-grant-tables\nskip-networking\n' \
+    >"$DB_CONFIG_DIR/zz-webstack-root-reset.cnf"
+: >"$LOG"
+db_skip_grant_residual_sweep >/dev/null 2>&1
+(( $? == 0 )) && ok '清理残留返回成功' || bad '清理残留应返回成功'
+[[ -f $DB_CONFIG_DIR/zz-webstack-root-reset.cnf ]] && bad '残留的免密配置没删掉' \
+    || ok '残留的免密配置已删除'
+has '日志说明正在清理' '正在清理'
+has '日志说明重启后恢复校验' '密码校验恢复'
+grep -q '^systemctl:restart' "$LOG" && ok '清理后重启了数据库' || bad '清理后没有重启数据库'
+
+printf '# Managed by webstack.sh — 临时\n[mysqld]\nskip-grant-tables\n' \
+    >"$DB_CONFIG_DIR/zz-webstack-root-reset.cnf"
+: >"$LOG"
+db_skip_grant_residual_sweep --warn-only >/dev/null 2>&1
+(( $? == 0 )) && ok '只读模式返回成功' || bad '只读模式应返回成功'
+[[ -f $DB_CONFIG_DIR/zz-webstack-root-reset.cnf ]] && ok '只读模式不删文件' \
+    || bad '只读模式不该改动文件'
+has '只读模式告警风险' '不校验密码'
+grep -q '^systemctl:restart' "$LOG" && bad '只读模式不该重启数据库' || ok '只读模式不重启数据库'
+
+: >"$LOG"
+DB_RESET_CNF=$DB_CONFIG_DIR/zz-webstack-root-reset.cnf
+DB_RESET_UNIT=mysqld
+db_reset_emergency_cleanup >/dev/null 2>&1
+(( $? == 0 )) && ok 'EXIT 兜底返回成功' || bad 'EXIT 兜底应返回成功'
+[[ -f $DB_CONFIG_DIR/zz-webstack-root-reset.cnf ]] && bad 'EXIT 兜底没删掉临时配置' \
+    || ok 'EXIT 兜底删掉了临时配置'
+[[ -z ${DB_RESET_CNF:-} && -z ${DB_RESET_UNIT:-} ]] && ok 'EXIT 兜底后解除登记' \
+    || bad 'EXIT 兜底后登记未清空'
+rm -f "$DB_UNIT_DIRS/mysqld.service"
+
+echo '== 21) 改密前先清残留：免密模式不会让 socket 策略「假成功」 =='
+reset_db
+: >"$FAKE_DB/skipgrant"     # 实例当前处于免密模式
+: >"$FAKE_DB/socket"        # 免密模式下 socket 看起来也能登录
+: >"$DB_UNIT_DIRS/mysqld.service"
+printf '# Managed by webstack.sh — 临时\n[mysqld]\nskip-grant-tables\n' \
+    >"$DB_CONFIG_DIR/zz-webstack-root-reset.cnf"
+: >"$LOG"
+DB_ROOT_PASSWORD='RootPass-sg01' DB_CRED_FILE=$CRED db_secure_new mysql >/dev/null 2>&1
+RC=$?
+(( RC == 0 )) && ok '改密成功' || bad "应成功（实际 $RC）"
+[[ -f $DB_CONFIG_DIR/zz-webstack-root-reset.cnf ]] && bad '残留免密配置仍在' \
+    || ok '改密前已清掉残留'
+eq '密码已写入数据库' "$(cat "$FAKE_DB/pass" 2>/dev/null)" 'RootPass-sg01'
+has '日志记录了残留清理' '正在清理'
+rm -f "$DB_UNIT_DIRS/mysqld.service"
+
+echo '== 22) 入口接线：模块加载后扫描残留，EXIT trap 兜底删除 =='
+awk '/加载功能模块/{f=1} f && /db_skip_grant_residual_sweep/{print; exit}' "$ROOT/webstack.sh" \
+    | grep -q 'db_skip_grant_residual_sweep' && ok '主入口在模块加载后调用了残留扫描' \
+    || bad '主入口缺少残留扫描'
+grep -q 'trap ._ws_on_exit. EXIT' "$ROOT/webstack.sh" && ok 'EXIT trap 指向统一出口' \
+    || bad 'EXIT trap 未统一'
+awk '/^_ws_on_exit\(\) \{/{f=1} f && /db_reset_emergency_cleanup/{print; exit}' "$ROOT/webstack.sh" \
+    | grep -q 'db_reset_emergency_cleanup' && ok 'EXIT 出口调用应急清理' \
+    || bad 'EXIT 出口缺少应急清理'
+grep -q 'DB_RESET_CNF=\$cnf' "$ROOT/lib/db.sh" && ok '写临时配置前登记路径' \
+    || bad '没有登记临时配置路径'
+grep -q 'DS_RESET_CNF' "$ROOT/lib/db.sh" && bad '存在拼写错误的变量名' || ok '变量名一致'
 
 PATH=$SAVED_PATH
 

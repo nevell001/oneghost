@@ -60,8 +60,15 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # 全局取消：任何提示处按 Ctrl-C / 收到 TERM，都走统一出口，绝不落到安装动作。
 trap 'ws_cancel' INT TERM
-# 退出时收掉长命令的心跳子 shell，避免残留进程继续往终端写 \r
-trap '_ws_ticker_stop 2>/dev/null || true' EXIT
+# 退出时收掉长命令的心跳子 shell，并兜底删除 skip-grant-tables 临时配置
+# （db.sh 尚未加载时函数不存在，declare -F 守卫保证安全）。
+_ws_on_exit() {
+    _ws_ticker_stop 2>/dev/null || true
+    if declare -F db_reset_emergency_cleanup >/dev/null 2>&1; then
+        db_reset_emergency_cleanup >/dev/null || true
+    fi
+}
+trap '_ws_on_exit' EXIT
 
 usage() {
     cat <<'EOF'
@@ -868,6 +875,16 @@ for m in components runtime composer redis memcached postgresql fail2ban notify 
     # shellcheck disable=SC1091
     . "$WS_LIB_DIR/$m.sh" || die "加载模块失败：$m.sh"
 done
+
+# 上一次 skip-grant-tables 兜底被中断会留下免密配置，实例会一直不校验密码。
+# 写操作在模块加载后立刻清理并重启；只读动作 / dry-run 只告警。
+if declare -F db_skip_grant_residual_sweep >/dev/null 2>&1; then
+    if (( EUID == 0 )) && [[ ${WS_READONLY_RUN:-0} -eq 0 && ${DRY_RUN:-0} -eq 0 ]]; then
+        db_skip_grant_residual_sweep || true
+    else
+        db_skip_grant_residual_sweep --warn-only || true
+    fi
+fi
 
 # 注册内置组件（Nginx / PHP / MariaDB / MySQL）、运行时（Node.js / JDK / Maven）与 Redis。
 # 注册表让「安装清单 → 进度预算 → 安装循环 → 完成汇总 → 卸载」不再按组件名写死，
