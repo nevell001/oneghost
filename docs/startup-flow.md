@@ -861,7 +861,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 证书失败路径（`tests/test-https-fail-offline.sh`，23 项断言）：签发成功经 `HTTPS_PRIMARY` 返回、www 解析不到时剔除 www、签发/部署失败退出码为 1（`die` 不再被 `$( )` 吞掉）、主域名为空提前拦截、证书为空或文件不存在时拒绝渲染且不落盘、源码层不含 `$(https_issue ...)`、全链路上 CA 失败时原 HTTP vhost 字节级不变且不生成任何 443 配置、进度条超预算不撑大总数。
 - 卸载入口层（`tests/test-uninstall-cli-offline.sh`，31 项断言）：未探测系统时 `pkg_installed` / `pkg_available` / `pkg_candidates` / `_ws_dep_spec` 全部自愈且不出现 `unbound variable`；`ensure_os` 正确认出 apt（debian）/ dnf（rhel）并在已探测时保持幂等；`--all` 等价于 `--with all`、`--purge-all` 打开全部范围与删除开关；直接跑 `--with all --purge-sites --purge-data` 的规划阶段与 `do_uninstall` dry-run 全流程不崩、计划含文件 / 单元 / `wipedir` 条目、dry-run 不删文件不产备份包；静态护栏确保入口分发前调用 `ensure_os` 且全仓没有裸 `$PKG_MGR`。
 - 完整安装（编译 Nginx / 装包 / 签发证书）仍需在目标 Linux 主机复验。
-- 菜单流程（`tests/test-menu-flow-offline.sh`，69 项断言）：空清单默认动作 = `f`、已有选择默认 = `d`；`f` 恢复 `DEFAULT_COMPONENTS` 且不碰站点 / 证书、数据库类型变化时清掉旧版本；`u` 快照恢复组件 / 自动标注 / 选项键值，不误删无关项且只能撤一步；快速部署三种输入（不留域名 / 建站不开 HTTPS / 开 HTTPS 并填邮箱 + 国内镜像）；`configure_site` 根目录采用派生默认值时不写入 `OPT[web_root]`；PHP / 数据库版本补丁号截断、Nginx 保留完整版本；主菜单四条路由（安装 / 卸载全部 / 补丁升级 / 数据库跨大版本）及「主菜单先于阶段 0 体检」的顺序护栏。
+- 菜单流程（`tests/test-menu-flow-offline.sh`，81 项断言）：空清单默认动作 = `f`、已有选择默认 = `d`；`f` 恢复 `DEFAULT_COMPONENTS` 且不碰站点 / 证书、数据库类型变化时清掉旧版本；`u` 快照恢复组件 / 自动标注 / 选项键值，不误删无关项且只能撤一步；快速部署三种输入（不留域名 / 建站不开 HTTPS / 开 HTTPS 并填邮箱 + 国内镜像）；`configure_site` 根目录采用派生默认值时不写入 `OPT[web_root]`；PHP / 数据库版本补丁号截断、Nginx 保留完整版本；主菜单四条路由（安装 / 卸载全部 / 补丁升级 / 数据库跨大版本）及「主菜单先于阶段 0 体检」的顺序护栏。
 - 站点伪静态（`tests/test-rewrite-offline.sh`，73 项断言）：`wp` / `tp` / `关闭` 等别名归一化、未知档位报错、`REWRITE_DEFAULT` / `REWRITE_CHOICES` 可覆盖；三套模板内容与托管标记；片段写入 `${NGINX_SNIPPET_DIR}/rewrite-<fd>.conf`、`none` 不写预设文件；所有站点生成 `rewrite-<fd>-custom.conf` 说明文件（只含注释、重跑保留用户规则）；vhost 模板在 server 级引用该文件，且位于 managed PHP location 之后；HTTPS 重建只引用已有片段（不写盘）、按状态保留 ThinkPHP、`none` 站点仍 `=404`、片段被手工删除时退回通用回退；老站点沿用已有 include 或退回通用回退，且不会把 `-custom.conf` 误当成预设；静态站点固定 `=404`；`vhost_add` dry-run 预告档位且不建目录；CLI / 向导 / 卸载 / 状态记录接线齐全；生成文件首行带 ASCII 编码提示，非 UTF-8 locale 安装时给出 `LANG=C.UTF-8 vim` 告警；自定义模板禁止 `location /` 与 `location ~ \.php$`。
 - 预演边界（`tests/test-dry-run-offline.sh`，23 项断言）：`safe_install` 不建目录、`nginx_install` 不报「源码包损坏」也不建安装前缀、`php_install` 不配置仓库、`vhost_add` 不要求 Nginx 二进制也不建站点目录、`mirror_setup_os_repos` 不改写系统源；`--mirror-check` 在 Debian 不列 remi / yum 候选、在 RHEL 不列 sury / apt 候选，没有镜像候选的类型不显示。
 - 编译失败反馈与链接探测（`tests/test-nginx-configure-fail-offline.sh`，23 项断言）：configure 失败回显真实报错、`objs/autoconf.err`（含 `ld: cannot find -lpcre2-8`）、常见原因与「真实输出」标题，不再只说「详见日志」；完整输出仍进日志；make 失败同样回显；`make` 与 `make install` 分开执行，编译成功但安装失败时精确报「Nginx 安装失败」并回显 `make install` 的真实报错；链接探测在库链接失败时判为不可用并保留编译器报错，无编译器时返回「退回看头文件」。
@@ -1135,7 +1135,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 健康：`health` 增加 `service-postgresql`：优先 `pg_isready`，非 systemd 环境按告警处理；集群显示 online 但连接失败、unit 缺失分别告警 / 严重。
 - 卸载：只对本脚本安装的实例停服务、卸包与 `pdo_pgsql` 扩展、清状态。Debian 按集群登记 `postgresql@<ver>-<cluster>`；数据目录默认保留，`--purge-data` 也只删有安装记录且含 `PG_VERSION` 的目录；`postgresql.conf` / `pg_hba.conf` / `postgresql.auto.conf` 一律保留。`all` 范围与向导第 11 项已包含 `postgresql`。
 - 接线：`webstack.sh` 模块加载 / 注册 / 安装计划 / `status` / `--list-versions` / 帮助；`config show|check` 分组（JSON 项数 80）；`preflight` 现状；`health`；`upgrade`；`backup` / `restore`；`uninstall`；Tab 补全；安装汇总。
-- 回归：新增 `tests/test-postgresql-offline.sh`（112 项：配置校验、实际端口探测（配置 / 状态 / 集群 / 回退）、Debian meta unit 回退、dry-run 零写入、假安装与幂等、沿用既有实例、端口冲突、启动失败保留包归属、`pdo_pgsql`、`pg_dumpall` 备份（模板库排除与 bootstrap 角色过滤）、恢复前终止用户库活跃连接、卸载默认保留数据与 `--purge-data`、非托管保护、CLI / 向导 / 健康 / 升级 / 备份 / 补全接线）。全量自检 **73 个文件 / 39 个脚本 / 2581 项断言全部通过**。
+- 回归：新增 `tests/test-postgresql-offline.sh`（112 项：配置校验、实际端口探测（配置 / 状态 / 集群 / 回退）、Debian meta unit 回退、dry-run 零写入、假安装与幂等、沿用既有实例、端口冲突、启动失败保留包归属、`pdo_pgsql`、`pg_dumpall` 备份（模板库排除与 bootstrap 角色过滤）、恢复前终止用户库活跃连接、卸载默认保留数据与 `--purge-data`、非托管保护、CLI / 向导 / 健康 / 升级 / 备份 / 补全接线）。全量自检 **73 个文件 / 39 个脚本 / 2593 项断言全部通过**。
 - 已实测（开发机 WSL2 Debian 13 + Rocky Linux 10 systemd 容器）：`apt` 安装 PostgreSQL 17.12；集群 `17/main` online，`pg_isready` 通过；`ALTER SYSTEM` 写入 `postgresql.auto.conf`，端口在 5432 ↔ 5433 间切换后 `SHOW` / 监听端口一致；`backup` 生成 600 的 `pg-all-*.sql.gz` 并进入 `SHA256SUMS`；删库后 `restore --from ... --only db -y --force` 恢复出测试库与全部行；`health` / `status` 按实际端口报告 ok。补充验证：（1）临时安装 PHP 8.4 后脚本自动装 `php8.4-pgsql`，CLI / FPM 均加载 `pdo_pgsql`，PDO 经 unix socket 与 TCP 查询成功，验证后清理 PHP；（2）新建独立 PG17 集群（55432）后用 `restore --only db` 导入备份并读回数据；（3）把 17.12 备份导入临时 PG18.7 实例（PGDG 官方包解压运行，未改系统包）并读回数据，验证 17→18 跨大版本恢复；（4）Rocky 10 容器真实安装 PostgreSQL 16.15，`postgresql-setup --initdb`、systemd active/enabled、`ALTER SYSTEM` 落盘均通过；（5）多角色库（属主 / 只读授权 / TCP 登录）备份恢复后属主、授权与口令登录均保持；（6）保持 `pg_sleep` 活跃连接时恢复，导入前自动终止非 `postgres` / 模板库会话，恢复成功且数据回到备份点；（7）100 万行 / 95 MB 表备份为 22 MB gzip，备份与恢复各约 3 秒，恢复后行数、`sum(id)` 与逐行 MD5 校验和一致；（8）备份 `SHA256SUMS` 全量校验通过，`restore --list` / `--dry-run` / 非法来源拒绝符合预期；（9）Rocky 10 容器中完成真实卸载：默认保留 `/var/lib/pgsql/data` 与 `postgresql.auto.conf`，重装后数据可读回；`--purge-data` 删除数据目录且删除前自动打包；Debian 开发机卸载 dry-run 正确选择 `postgresql@17-main`。实测同时修复：`pg_lsclusters` 不反映 `auto.conf` 的端口误判、`pg_dumpall --clean` 的模板库 / `postgres` 角色恢复冲突、恢复预检仍用配置端口、活跃连接阻塞 `DROP DATABASE`。
 - 未验证：SELinux Enforcing 主机。开发机 WSL 内核虽加载 SELinux LSM，但策略处于 permissive（`enforce=0`）且无 refpolicy，无法在不影响整机的前提下验证 Enforcing 行为；离线测试用服务、SQL、包管理与二进制桩覆盖其余失败路径。
 
@@ -1144,11 +1144,17 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 菜单重排为分组平铺：Nginx / PHP / Composer → MariaDB / MySQL / PostgreSQL → Redis / Memcached → Node.js / JDK / Maven → 站点 / HTTPS / fail2ban。`x` 单独作为「清除数据库选择 / 解锁互斥」，不再占用组件序号；锁定提示从「输入 11」改为「输入 x」。
 - 分发序号同步：3 Composer、4 MariaDB、5 MySQL、6 PostgreSQL、7 Redis、8 Memcached、9 Node.js、10 JDK、11 Maven、12 站点、13 HTTPS、14 fail2ban；无效键提示改为 `1-14 / x`。
 - 修复 `configure_fail2ban` 默认值展开：`$(FAIL2BAN_IGNOREIP:-127.0.0.1/8 ::1)` 改为 `${FAIL2BAN_IGNOREIP:-127.0.0.1/8 ::1}`，避免接管单字符时执行命令、`ignoreip` 变成空值。
-- 回归：`test-menu-flow-offline.sh` 增至 69 项（菜单顺序、x 解锁、分发接线、ignoreip 默认值）；`test-postgresql-offline.sh` 的向导菜单断言同步为 `menu_item 6`；`test-system-baseline-offline.sh` 在最小容器中提供假 `sysctl`，避免环境缺命令造成假失败。全量自检 **73 个文件 / 39 个脚本 / 2581 项断言全部通过**。
+- 回归：`test-menu-flow-offline.sh` 增至 81 项（菜单顺序、x 解锁、分发接线、ignoreip 默认值、安装成功退出规则）；`test-postgresql-offline.sh` 的向导菜单断言同步为 `menu_item 6`；`test-system-baseline-offline.sh` 在最小容器中提供假 `sysctl`，避免环境缺命令造成假失败。全量自检 **73 个文件 / 39 个脚本 / 2593 项断言全部通过**。
 
 ### 2026-11-17 增补：Redis 8 只构建核心
 
 - 现场：Redis 8.10.3 顶层默认目标 `make build` 会尝试构建 RedisJSON / RediSearch / RedisBloom / RedisTimeSeries，源码包未带 Rust/Cargo 子模块时核心 `redis-server` 已编出但 `make` 仍以模块失败退出。
 - 修复：改为 `make -C src` 构建核心、`make -C src PREFIX=... install` 安装核心；本脚本只用 `redis-server` / `redis-cli`，不依赖 Redis 模块。Redis 7.x 同样兼容。
 - 验证：Rocky 10 容器中通过真实 `_redis_source_install 8.10.3` 编译、安装、启动并 `PING` 成功；离线断言新增“只构建 src/ 核心”。
-- 回归：`test-redis-offline.sh` 增至 67 项；全量自检 **73 个文件 / 39 个脚本 / 2581 项断言全部通过**。
+- 回归：`test-redis-offline.sh` 增至 67 项；全量自检 **73 个文件 / 39 个脚本 / 2593 项断言全部通过**。
+
+### 2026-11-17 增补：安装成功后退出主菜单
+
+- 规则：交互主菜单里「1 安装/修改组件」成功（`ACTION=menu` 且退出码 0）后打印提示并 `exit 0`；升级、卸载、数据库升级、备份/恢复、状态、健康检查等其它动作仍返回菜单。
+- 失败仍保留菜单并显示动作退出码，方便修复后重试；取消（`q` / Ctrl-C）仍按现有 130 退出。
+- 回归：`menu_should_exit_after_action()` 覆盖安装成功/失败与 7 类其它动作；`test-menu-flow-offline.sh` 增至 81 项；全量自检 **73 个文件 / 39 个脚本 / 2593 项断言全部通过**。
