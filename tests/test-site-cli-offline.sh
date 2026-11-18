@@ -1,0 +1,286 @@
+#!/usr/bin/env bash
+# ===========================================================================
+# tests/test-site-cli-offline.sh
+# ---------------------------------------------------------------------------
+# 离线回归：site list / show / set / remove
+#   1) list/show 只读，能按托管标记过滤站点，并显示 PHP / 伪静态 / HTTPS / pool；
+#   2) set 未指定的项沿用现状（PHP 版本、伪静态、pool、根目录），冲突参数被拒绝；
+#   3) remove 删除 vhost / PHP 片段 / 伪静态 / pool / 证书与状态，站点目录默认保留；
+#      已填写规则的自定义伪静态保留；
+#   4) nginx 校验失败时把删掉的文件按备份还原；
+#   5) --purge-dir 先备份再删目录，必须输入 yes（--force 可跳过），越界路径拒绝；
+#   6) 非脚本托管的 vhost 一律不接管。
+#
+# 全程不联网、不需要 root、不碰真实 nginx / php。
+# 用法：bash tests/test-site-cli-offline.sh
+# ===========================================================================
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-site.XXXXXX")
+trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
+
+PASS=0
+FAIL=0
+ok()  { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1"; }
+has() { case ${1:-} in *"$2"*) ok "$3" ;; *) bad "$3（未出现：$2）" ;; esac; }
+hasnt(){ case ${1:-} in *"$2"*) bad "$3（不应出现：$2）" ;; *) ok "$3" ;; esac; }
+
+# shellcheck disable=SC1091
+. "$ROOT/lib/common.sh"
+# shellcheck disable=SC1091
+. "$ROOT/lib/vhost.sh"
+
+DRY_RUN=0
+FORCE=0
+ASSUME_YES=0
+STATE_DIR=$TMP/state
+mkdir -p "$STATE_DIR/state"
+WEB_ROOT_BASE=$TMP/www
+NGINX_CONF=$TMP/nginx/nginx.conf
+NGINX_VHOST_DIR=$TMP/nginx/conf.d
+NGINX_SNIPPET_DIR=$TMP/nginx/snippets
+NGINX_LOG_DIR=$TMP/nginx/log
+NGINX_BIN=$TMP/nginx/nginx
+SSL_DIR=$TMP/ssl
+WS_BACKUP_DIR=$TMP/backups
+WS_TPL_DIR=$ROOT/templates
+WS_LOG=$TMP/ws.log
+: >"$WS_LOG"
+mkdir -p "$NGINX_VHOST_DIR" "$NGINX_SNIPPET_DIR" "$NGINX_LOG_DIR" "$WEB_ROOT_BASE" \
+         "$SSL_DIR" "$WS_BACKUP_DIR"
+: >"$NGINX_BIN"; chmod +x "$NGINX_BIN"
+REWRITE_DEFAULT=wordpress
+
+log_info()  { printf 'info:%s\n'  "$*" >>"$WS_LOG"; }
+log_warn()  { printf 'warn:%s\n'  "$*" >>"$WS_LOG"; }
+log_error() { printf 'error:%s\n' "$*" >>"$WS_LOG"; }
+log_step()  { :; }
+log_debug() { :; }
+progress_init() { :; }
+progress_step() { :; }
+
+php_pool_dir() { printf '%s/pools/%s' "$TMP" "$1"; }
+php_fpm_present() { return 0; }
+nginx_test_and_reload() { return "${NGINX_TEST_OK:-0}"; }
+
+# set 的行为只验证「最终传给 vhost_add 的参数」；真实写入由 vhost 自己的测试覆盖
+VHOST_ADD_LOG=$TMP/vhost_add.args
+vhost_add() {
+    printf '%s|%s|%s|%s|%s|%s\n' "$1" "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}" >"$VHOST_ADD_LOG"
+}
+
+# mk_site <domain> <phpver> <static 0|1> <rewrite> <pool yes|no>
+mk_site() {
+    local domain=$1 fd
+    fd=$(vhost_file_domain "$domain")
+    state_set "vhost-${fd}-root" "$WEB_ROOT_BASE/$fd"
+    state_set "vhost-${fd}-php" "$NGINX_SNIPPET_DIR/php-${fd}.conf"
+    state_set "vhost-${fd}-static" "$3"
+    state_set "vhost-${fd}-rewrite" "$4"
+    state_set "vhost-${fd}-phpver" "$2"
+    state_set "vhost-${fd}-php-pool" "$5"
+    printf '# Managed by webstack.sh\nserver { listen 80; }\n' >"$NGINX_VHOST_DIR/${fd}.conf"
+    printf 'include fastcgi;\n' >"$NGINX_SNIPPET_DIR/php-${fd}.conf"
+    printf 'location / { try_files $uri $uri/ /index.php?$args; }\n' >"$NGINX_SNIPPET_DIR/rewrite-${fd}.conf"
+    printf '# 只写规则，不删本文件\n' >"$NGINX_SNIPPET_DIR/rewrite-${fd}-custom.conf"
+    mkdir -p "$(php_pool_dir "$2")" "$WEB_ROOT_BASE/$fd"
+    printf '; Managed by webstack.sh\n[%s]\n' "$fd" >"$(php_pool_dir "$2")/${fd}.conf"
+}
+
+row_of() { printf '%s\n' "$1" | grep -F -- "$2" | head -n1; }
+
+echo '== 1) site list / show =='
+mk_site app.example.com 8.4 0 wordpress yes
+mk_site static.example.com 8.4 1 none no
+mk_site '*.wild.example.com' 8.3 0 laravel yes
+out=$(vhost_site_list)
+has "$out" '域名' 'list 打印表头'
+has "$out" 'app.example.com' 'list 包含 PHP 站点'
+has "$out" 'PHP 8.4' 'list 显示 PHP 版本'
+has "$out" 'wordpress' 'list 显示伪静态'
+row=$(row_of "$out" 'static.example.com')
+has "$row" '静态' 'list 标记纯静态站点'
+row=$(row_of "$out" 'wild.example.com')
+printf '%s' "$row" | grep -qF -- '*.wild.example.com' && ok '通配符域名还原为 *. 形式' \
+    || bad "通配符域名行不对：$row"
+row=$(row_of "$out" 'app.example.com')
+hasnt "$row" '是' '未开 HTTPS 的站点显示否'
+
+state_set 'cert-app.example.com' 'app.example.com'
+mkdir -p "$SSL_DIR/app.example.com"
+printf 'dummy\n' >"$SSL_DIR/app.example.com/fullchain.pem"
+out=$(vhost_site_list)
+row=$(row_of "$out" 'app.example.com')
+has "$row" '是' '已有证书的站点显示 HTTPS 是'
+
+out=$(vhost_site_show app.example.com)
+has "$out" 'app.example.com' 'show 打印域名'
+has "$out" '（托管）' 'show 标明配置由脚本托管'
+has "$out" 'PHP 8.4' 'show 显示 PHP 版本'
+has "$out" '伪静态' 'show 显示伪静态'
+has "$out" "$TMP/pools/8.4/app.example.com.conf" 'show 显示独立 pool 路径'
+has "$out" "$NGINX_SNIPPET_DIR/rewrite-app.example.com-custom.conf" 'show 显示自定义伪静态'
+hasnt "$out" '（未生成）' '自定义伪静态存在时不提示未生成'
+has "$out" '已启用' 'show 识别已启用 HTTPS'
+rm -f "$SSL_DIR/app.example.com/fullchain.pem"
+rmdir "$SSL_DIR/app.example.com" 2>/dev/null || true
+rm -f "$STATE_DIR/state/$(state_key 'cert-app.example.com')"
+
+echo '== 2) site set：沿用现状 + 参数校验 =='
+out=$(site_cmd_main set --domain app.example.com --php-version 8.3)
+rc=$?
+[[ $rc -eq 0 ]] && ok 'set 返回 0' || bad "set 应返回 0（实际 $rc）"
+has "$(cat "$VHOST_ADD_LOG")" "app.example.com|$WEB_ROOT_BASE/app.example.com|8.3|0|yes|wordpress" \
+    '只换 PHP 版本，根目录 / 静态 / pool / 伪静态沿用现状'
+
+site_cmd_main set --domain app.example.com --rewrite laravel --php-pool no >/dev/null
+has "$(cat "$VHOST_ADD_LOG")" "app.example.com|$WEB_ROOT_BASE/app.example.com|8.4|0|no|laravel" \
+    '显式伪静态与 pool 覆盖现状'
+
+site_cmd_main set --domain static.example.com --php-version 8.2 >/dev/null
+has "$(cat "$VHOST_ADD_LOG")" 'static.example.com|' '静态站点改回 PHP 时仍走 vhost_add'
+has "$(cat "$VHOST_ADD_LOG")" '|8.2|0|no|none' '改回 PHP 时静态标记清除'
+
+site_cmd_main set --domain app.example.com --static >/dev/null
+has "$(cat "$VHOST_ADD_LOG")" '|8.4|1|yes|wordpress' '--static 置静态标记且保留其它项'
+
+site_cmd_main set --domain app.example.com --root /srv/other >/dev/null
+has "$(cat "$VHOST_ADD_LOG")" 'app.example.com|/srv/other|' '--root 覆盖根目录'
+
+: >"$VHOST_ADD_LOG"
+out=$(site_cmd_main set --domain app.example.com --static --php-version 8.3 2>&1)
+rc=$?
+[[ $rc -eq 2 ]] && ok '--static 与 --php-version 冲突返回 2' || bad "冲突应返回 2（实际 $rc）"
+has "$out" '不能同时给' '冲突提示明确'
+[[ ! -s $VHOST_ADD_LOG ]] && ok '冲突时不调用 vhost_add' || bad '冲突时仍调用了 vhost_add'
+
+out=$(site_cmd_main set --domain app.example.com --php-pool maybe 2>&1)
+rc=$?
+[[ $rc -eq 2 ]] && ok '非法 --php-pool 返回 2' || bad "非法 pool 应返回 2（实际 $rc）"
+has "$out" '只接受 yes / no' '非法 pool 提示明确'
+
+out=$(site_cmd_main set --domain app.example.com --bogus 2>&1)
+rc=$?
+[[ $rc -eq 2 ]] && ok '未知参数返回 2' || bad "未知参数应返回 2（实际 $rc）"
+
+out=$(site_cmd_main set --php-version 8.3 2>&1)
+rc=$?
+[[ $rc -eq 2 ]] && ok '缺少 --domain 返回 2' || bad "缺少 --domain 应返回 2（实际 $rc）"
+has "$out" '需要 --domain' '缺少域名提示明确'
+
+echo '== 3) 非托管站点一律不接管 =='
+mkdir -p "$SSL_DIR"
+printf 'server { listen 80; }\n' >"$NGINX_VHOST_DIR/user.example.com.conf"
+: >"$WS_LOG"
+( vhost_site_show user.example.com ) >/dev/null 2>&1
+rc=$?
+[[ $rc -ne 0 ]] && ok 'show 拒绝非托管站点' || bad 'show 不应接管非托管站点'
+has "$(cat "$WS_LOG")" '没有托管标记' 'show 说明缺少托管标记'
+( vhost_site_set user.example.com '' '' '' '' '' ) >/dev/null 2>&1
+rc=$?
+[[ $rc -ne 0 ]] && ok 'set 拒绝非托管站点' || bad 'set 不应接管非托管站点'
+( vhost_site_remove user.example.com 0 ) >/dev/null 2>&1
+rc=$?
+[[ $rc -ne 0 ]] && ok 'remove 拒绝非托管站点' || bad 'remove 不应接管非托管站点'
+[[ -f $NGINX_VHOST_DIR/user.example.com.conf ]] && ok '非托管配置未被删除' || bad '误删了用户配置'
+
+echo '== 4) site remove：默认保留站点目录 =='
+mk_site rm.example.com 8.4 0 thinkphp yes
+state_set 'cert-rm.example.com' 'rm.example.com'
+state_set 'cert-rm.example.com-primary' 'rm.example.com'
+state_set 'cert-rm.example.com-cert' "$SSL_DIR/rm.example.com/fullchain.pem"
+mkdir -p "$SSL_DIR/rm.example.com"
+printf 'cert\n' >"$SSL_DIR/rm.example.com/fullchain.pem"
+mkdir -p "$WEB_ROOT_BASE/rm.example.com"; printf 'app\n' >"$WEB_ROOT_BASE/rm.example.com/index.php"
+
+out=$(site_cmd_main remove --domain rm.example.com --dry-run 2>&1)
+rc=$?
+[[ $rc -eq 0 ]] && ok 'remove --dry-run 返回 0' || bad "dry-run 应返回 0（实际 $rc）"
+has "$(cat "$WS_LOG")" '[dry-run]' 'dry-run 有明确提示'
+[[ -f $NGINX_VHOST_DIR/rm.example.com.conf ]] && ok 'dry-run 不动 vhost' || bad 'dry-run 删了 vhost'
+[[ -d $SSL_DIR/rm.example.com ]] && ok 'dry-run 不动证书目录' || bad 'dry-run 删了证书目录'
+DRY_RUN=0
+
+printf 'n\n' | ( vhost_site_remove rm.example.com 0 ) >/dev/null 2>&1
+rc=$?
+[[ $rc -ne 0 ]] && ok '未确认时取消删除' || bad '未确认仍执行了删除'
+[[ -f $NGINX_VHOST_DIR/rm.example.com.conf ]] && ok '取消后 vhost 保留' || bad '取消后 vhost 被删'
+
+ASSUME_YES=1
+: >"$WS_LOG"
+site_cmd_main remove --domain rm.example.com >"$TMP/rm.out" 2>&1
+rc=$?
+[[ $rc -eq 0 ]] && ok 'remove 返回 0' || bad "remove 应返回 0（实际 $rc）"
+[[ ! -f $NGINX_VHOST_DIR/rm.example.com.conf ]] && ok 'vhost 已删除' || bad 'vhost 未删除'
+[[ ! -f $NGINX_SNIPPET_DIR/php-rm.example.com.conf ]] && ok 'PHP 片段已删除' || bad 'PHP 片段残留'
+[[ ! -f $NGINX_SNIPPET_DIR/rewrite-rm.example.com.conf ]] && ok '伪静态片段已删除' || bad '伪静态片段残留'
+[[ ! -f "$TMP/pools/8.4/rm.example.com.conf" ]] && ok '独立 pool 已删除' || bad 'pool 残留'
+[[ ! -f $NGINX_SNIPPET_DIR/rewrite-rm.example.com-custom.conf ]] && ok '空的自定义伪静态已删除' || bad '空自定义伪静态残留'
+[[ -d $WEB_ROOT_BASE/rm.example.com ]] && ok '站点根目录默认保留' || bad '默认删除了站点目录'
+[[ ! -d $SSL_DIR/rm.example.com ]] && ok '证书目录已删除' || bad '证书目录残留'
+[[ -f $WS_BACKUP_DIR/site-cert-rm.example.com.tar.gz ]] && ok '证书目录已打包备份' || bad '证书目录未备份'
+for k in root php static rewrite phpver php-pool cert; do
+    [[ ! -f $STATE_DIR/state/$(state_key "vhost-rm.example.com-$k") && \
+       ! -f $STATE_DIR/state/$(state_key "cert-rm.example.com-$k") ]] \
+        && ok "状态键已清理：$k" || bad "状态键残留：$k"
+done
+has "$(cat "$WS_LOG")" '续期记录保留' '提示 acme.sh 续期记录仍在'
+
+echo '== 5) 已填写规则的自定义伪静态保留 =='
+mk_site keep.example.com 8.4 0 wordpress no
+printf 'rewrite ^/old /new permanent;\n' >"$NGINX_SNIPPET_DIR/rewrite-keep.example.com-custom.conf"
+: >"$WS_LOG"
+site_cmd_main remove --domain keep.example.com >/dev/null 2>&1
+[[ -f $NGINX_SNIPPET_DIR/rewrite-keep.example.com-custom.conf ]] && ok '有规则的自定义伪静态保留' \
+    || bad '误删了用户写的自定义伪静态'
+has "$(cat "$WS_LOG")" '保留' '日志说明保留原因'
+
+echo '== 6) nginx 校验失败：按备份还原本次删除 =='
+mk_site fail.example.com 8.4 0 wordpress yes
+NGINX_TEST_OK=1
+: >"$WS_LOG"
+( vhost_site_remove fail.example.com 0 ) >/dev/null 2>&1
+rc=$?
+[[ $rc -ne 0 ]] && ok '校验失败时中止' || bad '校验失败应中止'
+has "$(cat "$WS_LOG")" '已还原' '失败后按备份还原'
+[[ -f $NGINX_VHOST_DIR/fail.example.com.conf ]] && ok 'vhost 已还原' || bad 'vhost 未还原'
+[[ -f $NGINX_SNIPPET_DIR/php-fail.example.com.conf ]] && ok 'PHP 片段已还原' || bad 'PHP 片段未还原'
+[[ -f $NGINX_SNIPPET_DIR/rewrite-fail.example.com.conf ]] && ok '伪静态片段已还原' || bad '伪静态片段未还原'
+[[ -f "$TMP/pools/8.4/fail.example.com.conf" ]] && ok 'pool 已还原' || bad 'pool 未还原'
+NGINX_TEST_OK=0
+
+echo '== 7) --purge-dir：先备份，必须输入 yes =='
+mk_site purge.example.com 8.4 0 wordpress no
+printf 'no\n' | ( ASSUME_YES=1 FORCE=0 vhost_site_remove purge.example.com 1 ) >/dev/null 2>&1
+rc=$?
+[[ $rc -ne 0 ]] && ok '未输入 yes 时取消' || bad '未输入 yes 仍删除了目录'
+[[ -d $WEB_ROOT_BASE/purge.example.com ]] && ok '取消后站点目录保留' || bad '取消后目录被删'
+[[ -f $NGINX_VHOST_DIR/purge.example.com.conf ]] && ok '取消后配置保留' || bad '取消后配置被删'
+
+: >"$WS_LOG"
+( ASSUME_YES=1 FORCE=1 vhost_site_remove purge.example.com 1 ) >/dev/null 2>&1
+rc=$?
+[[ $rc -eq 0 ]] && ok '--force 跳过输入并删除' || bad "--force 删除应成功（实际 $rc）"
+[[ ! -d $WEB_ROOT_BASE/purge.example.com ]] && ok '站点目录已删除' || bad '站点目录残留'
+[[ -f $WS_BACKUP_DIR/site-purge.example.com.tar.gz ]] && ok '删除前已打包站点目录' \
+    || bad '站点目录未打包'
+has "$(cat "$WS_LOG")" '已删除站点根目录' '日志记录目录删除与备份路径'
+
+echo '== 8) --purge-dir 拒绝越界路径 =='
+mk_site outside.example.com 8.4 0 wordpress no
+mkdir -p "$TMP/outside/site"
+state_set 'vhost-outside.example.com-root' "$TMP/outside/site"
+: >"$WS_LOG"
+( ASSUME_YES=1 FORCE=1 vhost_site_remove outside.example.com 1 ) >/dev/null 2>&1
+rc=$?
+[[ $rc -ne 0 ]] && ok '越界路径被拒绝' || bad '越界路径不应删除'
+has "$(cat "$WS_LOG")" '拒绝' '越界拒绝原因写明'
+[[ -f $NGINX_VHOST_DIR/outside.example.com.conf ]] && ok '拒绝后 vhost 保留' || bad '拒绝前已删 vhost'
+[[ -d $TMP/outside/site ]] && ok '越界目录未删除' || bad '删除了越界目录'
+
+echo
+printf ' 结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
+(( FAIL == 0 )) || exit 1
+

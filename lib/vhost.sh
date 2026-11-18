@@ -360,6 +360,7 @@ vhost_add() {
     state_set "vhost-${fd}-static" "$no_php"
     state_set "vhost-${fd}-rewrite" "$rewrite"
     state_set "vhost-${fd}-phpver" "$phpver"
+    state_set "vhost-${fd}-php-pool" "$use_pool"
     # 切换 PHP 版本或改为静态后，清掉旧版本里由本脚本托管的同名 pool：
     # 留着会让旧 FPM 继续监听已无站点使用的 socket，并占用进程 / 内存。
     if [[ -n $prev_phpver && $use_pool == yes ]] \
@@ -393,4 +394,377 @@ vhost_list() {
         found=1
     done
     (( found == 1 )) || return 1
+}
+
+# ---------------------------------------------------------------------------
+# 站点管理：site list|show|set|remove
+# 只接管首行带托管标记的 vhost；站点目录默认保留，--purge-dir 才删除。
+# ---------------------------------------------------------------------------
+VSITE_REMOVED=()
+VSITE_BACKUPS=()
+
+vhost_site_domain_from_fd() {
+    local fd=${1:-}
+    printf '%s' "${fd/#wildcard./*.}"
+}
+
+vhost_site_root_of() {
+    local fd=$1 root
+    root=$(state_get "vhost-${fd}-root" 2>/dev/null || printf '')
+    [[ -n $root ]] || root="${WEB_ROOT_BASE%/}/$fd"
+    printf '%s' "$root"
+}
+
+# 证书剩余天数；证书缺失或到期时间不可读时输出空并返回非 0
+vhost_site_tls_days() {
+    local fd=$1 cert end epoch
+    cert=$(state_get "cert-${fd}-cert" 2>/dev/null || printf '')
+    [[ -n $cert && -n ${SSL_DIR:-} ]] || cert="${SSL_DIR:-}/$fd/fullchain.pem"
+    [[ -s $cert ]] || return 1
+    end=$(openssl x509 -in "$cert" -noout -enddate 2>/dev/null | cut -d= -f2-)
+    [[ -n $end ]] || return 1
+    epoch=$(date -d "$end" +%s 2>/dev/null || printf '')
+    [[ -n $epoch ]] || return 1
+    printf '%s' "$(( (epoch - $(date +%s)) / 86400 ))"
+}
+
+vhost_site_pool_used() {
+    local fd=$1 rec phpver
+    rec=$(state_get "vhost-${fd}-php-pool" 2>/dev/null || printf '')
+    [[ -n $rec ]] && { printf '%s' "$rec"; return 0; }
+    # 旧版本没有 php-pool 记录：按 pool 文件是否存在推断
+    phpver=$(state_get "vhost-${fd}-phpver" 2>/dev/null || printf '')
+    if [[ -n $phpver && -f "$(php_pool_dir "$phpver")/${fd}.conf" ]]; then
+        printf 'yes'; return 0
+    fi
+    if [[ -f "/etc/php-fpm.d/${fd}.conf" ]]; then
+        printf 'yes'; return 0
+    fi
+    printf 'no'
+}
+
+vhost_site_pool_files() {
+    local fd=$1 ver
+    ver=$(state_get "vhost-${fd}-phpver" 2>/dev/null || printf '')
+    [[ -n $ver ]] && printf '%s\n' "$(php_pool_dir "$ver")/${fd}.conf"
+    printf '%s\n' "/etc/php-fpm.d/${fd}.conf"
+}
+
+vhost_site_list() {
+    local f fd domain kind rewrite tls root days found=0
+    printf '  %-28s %-10s %-9s %-14s %s\n' '域名' '类型' '伪静态' 'HTTPS' '根目录'
+    for f in "$STATE_DIR"/state/vhost-*-root; do
+        [[ -f $f ]] || continue
+        fd=${f##*/vhost-}; fd=${fd%-root}
+        domain=$(vhost_site_domain_from_fd "$fd")
+        root=$(vhost_site_root_of "$fd")
+        if [[ $(state_get "vhost-${fd}-static") == 1 ]]; then
+            kind='静态'
+        else
+            kind="PHP $(state_get "vhost-${fd}-phpver")"
+            [[ $kind == 'PHP ' ]] && kind='PHP ?'
+        fi
+        rewrite=$(state_get "vhost-${fd}-rewrite"); [[ -n $rewrite ]] || rewrite='-'
+        if [[ -n $(state_get "cert-${fd}") || -d "${SSL_DIR:-}/$fd" ]]; then
+            if days=$(vhost_site_tls_days "$fd" 2>/dev/null); then
+                tls="是（${days}天）"
+            else
+                tls='是'
+            fi
+        else
+            tls='否'
+        fi
+        printf '  %-28s %-10s %-9s %-14s %s\n' "$domain" "$kind" "$rewrite" "$tls" "$root"
+        found=1
+    done
+    (( found )) || printf '  （无脚本托管的站点）\n'
+    return 0
+}
+
+vhost_site_show() {
+    local domain=$1 fd conf root phpver static rewrite frag pool custom cert days
+    vhost_validate_domain "$domain"
+    fd=$(vhost_file_domain "$domain")
+    conf=$(vhost_conf_path "$fd")
+    [[ -f $conf ]] || die "站点不存在：$domain（配置：$conf）"
+    grep -qF "$MANAGED_MARKER" "$conf" || die "站点 $domain 的配置没有托管标记，site 命令不接管：$conf"
+    root=$(vhost_site_root_of "$fd")
+    phpver=$(state_get "vhost-${fd}-phpver" 2>/dev/null || printf '')
+    static=$(state_get "vhost-${fd}-static" 2>/dev/null || printf '')
+    rewrite=$(state_get "vhost-${fd}-rewrite" 2>/dev/null || printf '')
+    frag=$(state_get "vhost-${fd}-php" 2>/dev/null || printf '')
+    pool=$(vhost_site_pool_used "$fd")
+    custom=$(vhost_rewrite_custom_path "$fd")
+    printf '%-14s %s\n' '域名' "$domain"
+    printf '%-14s %s（托管）\n' '配置文件' "$conf"
+    printf '%-14s %s\n' '根目录' "$root"
+    if [[ $static == 1 ]]; then
+        printf '%-14s %s\n' '类型' '纯静态（不启用 PHP）'
+    else
+        printf '%-14s %s\n' '类型' "PHP ${phpver:-?}"
+    fi
+    printf '%-14s %s\n' '伪静态' "${rewrite:-$([[ $static == 1 ]] && printf none || printf 未记录)}"
+    [[ -n $frag ]] && printf '%-14s %s\n' 'PHP 片段' "$frag"
+    printf '%-14s %s\n' 'PHP-FPM pool' "$([[ $pool == yes ]] && printf '独立 pool（%s）' "$(php_pool_dir "${phpver:-}")/${fd}.conf" || printf '复用发行版默认 pool')"
+    printf '%-14s %s%s\n' '自定义伪静态' "$custom" "$([[ -f $custom ]] && printf '' || printf '（未生成）')"
+    if [[ -n $(state_get "cert-${fd}") || -d "${SSL_DIR:-}/$fd" ]]; then
+        cert=$(state_get "cert-${fd}-cert" 2>/dev/null || printf '')
+        [[ -n $cert ]] || cert="${SSL_DIR:-}/$fd/fullchain.pem"
+        if days=$(vhost_site_tls_days "$fd" 2>/dev/null); then
+            printf '%-14s %s\n' 'HTTPS' "已启用，剩余 ${days} 天"
+        else
+            printf '%-14s %s\n' 'HTTPS' '已启用（到期时间不可读）'
+        fi
+        printf '%-14s %s\n' '证书' "$cert"
+    else
+        printf '%-14s %s\n' 'HTTPS' '未启用'
+    fi
+    return 0
+}
+
+# site set：未指定的项沿用当前记录，最终仍走 vhost_add（保留 PHP 降级 / HTTPS 重建等校验）
+vhost_site_set() {
+    local domain=$1 new_php=$2 new_static=$3 new_rewrite=$4 new_root=$5 new_pool=$6
+    local fd conf root phpver static rewrite pool
+    vhost_validate_domain "$domain"
+    fd=$(vhost_file_domain "$domain")
+    conf=$(vhost_conf_path "$fd")
+    [[ -f $conf ]] || die "站点不存在：$domain（配置：$conf）"
+    grep -qF "$MANAGED_MARKER" "$conf" || die "站点 $domain 的配置没有托管标记，site set 不接管：$conf"
+    root=$(vhost_site_root_of "$fd")
+    phpver=$(state_get "vhost-${fd}-phpver" 2>/dev/null || printf '')
+    [[ -n $phpver ]] || phpver=${PHP_VERSION_DEFAULT:-}
+    static=$(state_get "vhost-${fd}-static" 2>/dev/null || printf '')
+    [[ -n $static ]] || static=0
+    rewrite=$(state_get "vhost-${fd}-rewrite" 2>/dev/null || printf '')
+    pool=$(vhost_site_pool_used "$fd")
+    [[ -n $new_root ]] && root=$new_root
+    [[ -n $new_rewrite ]] && rewrite=$new_rewrite
+    [[ -n $new_pool ]] && pool=$new_pool
+    if [[ -n $new_php ]]; then
+        phpver=$new_php
+        static=0
+    fi
+    [[ -n $new_static ]] && static=$new_static
+    log_info "站点 ${domain} 目标状态：根目录=$root PHP=${phpver} 静态=${static} 伪静态=${rewrite:-默认} pool=${pool}"
+    vhost_add "$domain" "$root" "$phpver" "$static" "$pool" "$rewrite"
+}
+
+vhost_site_rm_file() {
+    local p=$1 b
+    [[ -e $p || -L $p ]] || return 0
+    b=$(backup_path "$p" 2>/dev/null || printf '')
+    rm -f -- "$p" || die "删除失败：$p"
+    VSITE_REMOVED+=("$p")
+    VSITE_BACKUPS+=("$b")
+    log_info "已删除：$p"
+}
+
+vhost_site_remove() {
+    local domain=$1 purge_dir=${2:-0}
+    local fd conf root frag rw custom certdir cert f k ans
+    local -a keys=()
+    progress_step "删除站点：$domain"
+    vhost_validate_domain "$domain"
+    fd=$(vhost_file_domain "$domain")
+    conf=$(vhost_conf_path "$fd")
+    [[ -f $conf ]] || die "站点不存在：$domain（配置：$conf）"
+    grep -qF "$MANAGED_MARKER" "$conf" || die "站点 $domain 的配置没有托管标记，拒绝删除：$conf（用户自建配置请手工处理）"
+    root=$(vhost_site_root_of "$fd")
+    frag=$(state_get "vhost-${fd}-php" 2>/dev/null || printf '')
+    rw=$(vhost_rewrite_snippet_path "$fd")
+    custom=$(vhost_rewrite_custom_path "$fd")
+    certdir=''
+    [[ -n ${SSL_DIR:-} ]] && certdir="$SSL_DIR/$fd"
+    cert=$(state_get "cert-${fd}" 2>/dev/null || printf '')
+
+    log_info "将删除 vhost：$conf"
+    [[ -n $frag && -f $frag ]] && log_info "将删除 PHP 片段：$frag"
+    [[ -f $rw ]] && log_info "将删除伪静态片段：$rw"
+    if [[ -f $custom ]]; then
+        if grep -qvE '^[[:space:]]*(#|$)' "$custom" 2>/dev/null; then
+            log_warn "自定义伪静态含规则，保留：$custom"
+            custom=''
+        else
+            log_info "将删除自定义伪静态说明：$custom（未填写规则）"
+        fi
+    else
+        custom=''
+    fi
+    while IFS= read -r f; do
+        [[ -n $f && -f $f ]] && log_info "将删除 PHP-FPM pool：$f"
+    done < <(vhost_site_pool_files "$fd")
+    [[ -n $certdir && -d $certdir ]] && log_info "将删除证书目录：$certdir"
+    if (( purge_dir )); then
+        log_warn "将删除站点根目录：$root（含站点程序与上传文件，先打包备份）"
+    elif [[ -d $root ]]; then
+        log_info "站点根目录保留：$root（需要一起删除时加 --purge-dir）"
+    fi
+
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        log_info '[dry-run] 未做任何实际变更'
+        return 0
+    fi
+    confirm "确认删除站点 $domain 的上述配置与证书？" || die '已取消'
+    if (( purge_dir )); then
+        local base=${WEB_ROOT_BASE%/}
+        [[ -n $base && $base != / && $root == "$base"/* && $root != "${ACME_WEBROOT:-}" ]] \
+            || die "站点根目录不在 ${WEB_ROOT_BASE} 下或指向 ACME 验证目录，拒绝 --purge-dir：$root"
+        # -y 不足以删除数据目录：必须现场输入 yes（--force 可跳过，供自动化）
+        if (( FORCE == 0 )); then
+            ans=''
+            read -r -p "将永久删除 $root，输入 yes 继续：" ans || true
+            [[ $ans == yes ]] || die '已取消'
+        fi
+    fi
+
+    VSITE_REMOVED=(); VSITE_BACKUPS=()
+    [[ -n $frag ]] && vhost_site_rm_file "$frag"
+    [[ -f $rw ]] && vhost_site_rm_file "$rw"
+    [[ -n $custom && -f $custom ]] && vhost_site_rm_file "$custom"
+    while IFS= read -r f; do
+        [[ -n $f && -f $f ]] && vhost_site_rm_file "$f"
+    done < <(vhost_site_pool_files "$fd")
+    vhost_site_rm_file "$conf"
+
+    # vhost 没了要立刻校验并 reload；失败则按备份还原，避免留下半删状态
+    if [[ -x ${NGINX_BIN:-} ]]; then
+        if ! nginx_test_and_reload; then
+            local i
+            for ((i = 0; i < ${#VSITE_REMOVED[@]}; i++)); do
+                [[ -n ${VSITE_BACKUPS[$i]:-} && -e ${VSITE_BACKUPS[$i]} ]] \
+                    && cp -a -- "${VSITE_BACKUPS[$i]}" "${VSITE_REMOVED[$i]}"
+            done
+            die "nginx 配置校验失败：已还原本次删除的 $domain 配置"
+        fi
+    else
+        log_warn '未找到 nginx 二进制，跳过配置校验与 reload（请手工确认）'
+    fi
+
+    if [[ -n $certdir && -d $certdir ]]; then
+        mkdir -p "$WS_BACKUP_DIR"
+        local archive="$WS_BACKUP_DIR/site-cert-${fd}.tar.gz"
+        if ( umask 077; tar czf "$archive" -C "$(dirname "$certdir")" "$(basename "$certdir")" ) >>"${WS_LOG:-/dev/null}" 2>&1; then
+            chmod 600 "$archive" 2>/dev/null || true
+            rm -rf -- "$certdir" && log_info "已删除证书目录：$certdir（备份：$archive）"
+        else
+            die "证书目录打包失败，未删除：$certdir"
+        fi
+    fi
+
+    keys=( "vhost-${fd}-root" "vhost-${fd}-php" "vhost-${fd}-static"
+           "vhost-${fd}-rewrite" "vhost-${fd}-phpver" "vhost-${fd}-php-pool" )
+    if [[ -n $cert ]]; then
+        keys+=( "cert-${fd}" "cert-${fd}-primary" "cert-${fd}-expiry" "cert-${fd}-mode"
+                "cert-${fd}-cert" "cert-${fd}-key" "cert-${fd}-domain" )
+        log_info "acme.sh 里的续期记录保留；需要一起清理时执行 uninstall --with https --domain $domain"
+    fi
+    for k in "${keys[@]}"; do
+        rm -f -- "$STATE_DIR/state/$(state_key "$k")"
+    done
+
+    if (( purge_dir )) && [[ -d $root ]]; then
+        mkdir -p "$WS_BACKUP_DIR"
+        local archive="$WS_BACKUP_DIR/site-${fd}.tar.gz"
+        if ( umask 077; tar czf "$archive" -C "$(dirname "$root")" "$(basename "$root")" ) >>"${WS_LOG:-/dev/null}" 2>&1; then
+            chmod 600 "$archive" 2>/dev/null || true
+            rm -rf -- "$root" && log_info "已删除站点根目录：$root（备份：$archive）"
+        else
+            die "站点目录打包失败，未删除：$root（已删除的配置可在 $WS_BACKUP_DIR 找到备份）"
+        fi
+    fi
+    log_info "站点已删除：$domain"
+}
+
+site_usage() {
+    cat <<'EOF'
+用法:
+  bash webstack.sh site list
+  bash webstack.sh site show --domain NAME
+  sudo bash webstack.sh site set --domain NAME [--php-version VER] [--static]
+       [--rewrite wordpress|thinkphp|laravel|none] [--root PATH] [--php-pool yes|no]
+  sudo bash webstack.sh site remove --domain NAME [--purge-dir] [--dry-run] [-y]
+
+说明:
+  * 只操作首行带 "Managed by webstack.sh" 的托管站点；用户自建 vhost 不会被改动；
+  * site set 未指定的项沿用站点当前记录；--static 与 --php-version 不能同时给；
+  * site remove 删除 vhost / PHP 片段 / FPM pool / 伪静态片段 / 证书与状态记录，
+    站点根目录默认保留；--purge-dir 会先打包备份再删除目录（要求输入 yes，-y 不够，
+    自动化可再加 --force）；
+  * 自定义伪静态里已经填写规则时，site remove 会保留该文件。
+EOF
+}
+
+site_cmd_main() {
+    local sub=${1:-list}
+    [[ $# -gt 0 ]] && shift
+    case $sub in
+        set|remove) progress_init 1 ;;
+    esac
+    case $sub in
+        list)
+            case ${1:-} in
+                -h|--help) site_usage; return 0 ;;
+                '') ;;
+                *) printf '[FAIL] site list 不接受额外参数：%s\n' "$*" >&2; return 2 ;;
+            esac
+            vhost_site_list ;;
+        show)
+            local domain=''
+            while (($#)); do
+                case $1 in
+                    --domain)
+                        (($# >= 2)) || { printf '[FAIL] site show 参数 --domain 缺少值\n' >&2; return 2; }
+                        domain=${2:-}; shift 2 ;;
+                    -h|--help) site_usage; return 0 ;;
+                    *) printf '[FAIL] site show 未知参数：%s\n' "$1" >&2; return 2 ;;
+                esac
+            done
+            [[ -n $domain ]] || { printf '[FAIL] site show 需要 --domain\n' >&2; return 2; }
+            vhost_site_show "$domain" ;;
+        set)
+            local domain='' new_php='' new_static='' new_rewrite='' new_root='' new_pool=''
+            while (($#)); do
+                case $1 in
+                    --domain|--php-version|--rewrite|--root|--php-pool)
+                        (($# >= 2)) || { printf '[FAIL] site set 参数 %s 缺少值\n' "$1" >&2; return 2; } ;;
+                esac
+                case $1 in
+                    --domain) domain=${2:-}; shift 2 ;;
+                    --php-version) new_php=$(version_branch "${2:-}"); shift 2 ;;
+                    --rewrite) new_rewrite=${2:-}; shift 2 ;;
+                    --root) new_root=${2:-}; shift 2 ;;
+                    --php-pool) new_pool=${2:-}; shift 2 ;;
+                    --static|--no-php) new_static=1; shift ;;
+                    --dry-run) DRY_RUN=1; shift ;;
+                    -h|--help) site_usage; return 0 ;;
+                    *) printf '[FAIL] site set 未知参数：%s\n' "$1" >&2; return 2 ;;
+                esac
+            done
+            [[ -n $domain ]] || { printf '[FAIL] site set 需要 --domain\n' >&2; return 2; }
+            [[ -n $new_php && -n $new_static ]] \
+                && { printf '[FAIL] --static 与 --php-version 不能同时给\n' >&2; return 2; }
+            case $new_pool in ''|yes|no) ;; *)
+                printf '[FAIL] --php-pool 只接受 yes / no\n' >&2; return 2 ;;
+            esac
+            vhost_site_set "$domain" "$new_php" "$new_static" "$new_rewrite" "$new_root" "$new_pool" ;;
+        remove)
+            local domain='' purge=0
+            while (($#)); do
+                case $1 in
+                    --domain)
+                        (($# >= 2)) || { printf '[FAIL] site remove 参数 --domain 缺少值\n' >&2; return 2; }
+                        domain=${2:-}; shift 2 ;;
+                    --purge-dir) purge=1; shift ;;
+                    --dry-run) DRY_RUN=1; shift ;;
+                    -y|--yes) ASSUME_YES=1; shift ;;
+                    -h|--help) site_usage; return 0 ;;
+                    *) printf '[FAIL] site remove 未知参数：%s\n' "$1" >&2; return 2 ;;
+                esac
+            done
+            [[ -n $domain ]] || { printf '[FAIL] site remove 需要 --domain\n' >&2; return 2; }
+            vhost_site_remove "$domain" "$purge" ;;
+        ''|-h|--help|help) site_usage; return 0 ;;
+        *) printf '[FAIL] 未知 site 子命令：%s\n' "$sub" >&2; site_usage >&2; return 2 ;;
+    esac
 }
