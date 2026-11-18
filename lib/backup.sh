@@ -35,8 +35,15 @@ _backup_config_targets() {
     for p in "$NGINX_CONF" "$NGINX_VHOST_DIR" "$NGINX_SNIPPET_DIR" \
              /etc/mysql /etc/my.cnf /etc/php /etc/postgresql \
              /var/lib/pgsql/data/pg_hba.conf /var/lib/pgsql/data/postgresql.conf \
-             "${REDIS_SOURCE_CONF:-}"; do
+             "${REDIS_SOURCE_CONF:-}" \
+             /etc/webstack "${STATE_DIR:-}" "${ACME_HOME:-}"; do
         [[ -n $p ]] && t+=("$p")
+    done
+    # 自定义 SSL_DIR / APP_ENV_DIR 可能不在 /etc/webstack 下；默认位置已由上面覆盖。
+    for p in "${SSL_DIR:-}" "${APP_ENV_DIR:-}"; do
+        [[ -n $p ]] || continue
+        case $p in /etc/webstack|/etc/webstack/*) continue ;; esac
+        t+=("$p")
     done
     for f in /etc/systemd/system/nginx.service /etc/systemd/system/webstack-*.service \
              /etc/cron.d/webstack-* /etc/logrotate.d/webstack-*; do
@@ -69,10 +76,16 @@ _backup_sites_archive() {
             *) ex+=("--exclude=./$x") ;;
         esac
     done
+    local rc=0
     if ((${#ex[@]})); then
-        tar -czf "$out" -C "$WEB_ROOT_BASE" "${ex[@]}" . >>"${WS_LOG:-/dev/null}" 2>&1
+        tar -czf "$out" -C "$WEB_ROOT_BASE" "${ex[@]}" . >>"${WS_LOG:-/dev/null}" 2>&1 || rc=$?
     else
-        tar -czf "$out" -C "$WEB_ROOT_BASE" . >>"${WS_LOG:-/dev/null}" 2>&1
+        tar -czf "$out" -C "$WEB_ROOT_BASE" . >>"${WS_LOG:-/dev/null}" 2>&1 || rc=$?
+    fi
+    if (( rc != 0 )); then
+        log_error "站点目录打包失败（tar 退出码 $rc）：$WEB_ROOT_BASE"
+        rm -f -- "$out"
+        return 1
     fi
     [[ -s $out ]] || { rm -f -- "$out"; return 1; }
     printf '%s' "$out"
@@ -122,6 +135,8 @@ _backup_harden_perms() {
         chmod 600 -- "$WS_BACKUP_DIR/$pg_file" 2>/dev/null || true
     [[ -n $sites_file && -f $WS_BACKUP_DIR/$sites_file ]] && \
         chmod 600 -- "$WS_BACKUP_DIR/$sites_file" 2>/dev/null || true
+    [[ -f $WS_BACKUP_DIR/db/root-credentials ]] && \
+        chmod 600 -- "$WS_BACKUP_DIR/db/root-credentials" 2>/dev/null || true
 }
 
 # 生成一次备份；BACKUP_KIND / BACKUP_INCLUDE_SITES / BACKUP_SKIP_DB /
@@ -150,6 +165,19 @@ backup_create() {
         fi
         db_file=${DB_BACKUP_LAST_FILE:-}
         [[ -n $db_file ]] && db_file=${db_file#"$WS_BACKUP_DIR"/}
+        # root 凭据与数据库备份绑定：恢复配置时不会拿别的主机密码覆盖本机凭据。
+        if [[ -n $db_file ]] && declare -F db_cred_file >/dev/null 2>&1; then
+            local cred=''
+            cred=$(db_cred_file 2>/dev/null || printf '')
+            if [[ -n $cred && -f $cred ]]; then
+                mkdir -p -- "$WS_BACKUP_DIR/db" || return 1
+                cp -a -- "$cred" "$WS_BACKUP_DIR/db/root-credentials" || {
+                    log_error "备份数据库 root 凭据失败：$cred"
+                    return 1
+                }
+                chmod 600 -- "$WS_BACKUP_DIR/db/root-credentials" 2>/dev/null || true
+            fi
+        fi
         if declare -F postgresql_backup_dump >/dev/null 2>&1; then
             if ! postgresql_backup_dump "$WS_BACKUP_DIR/pg" 'PostgreSQL 备份'; then
                 if declare -F postgresql_managed >/dev/null 2>&1 && postgresql_managed; then
@@ -199,8 +227,11 @@ backup_prune() {
     fi
 
     ((count > 0)) || return 0
+    # 只统计完整备份：每次写操作都会创建一个 run-* 回滚目录（没有 .backup-meta），
+    # 把它们算进份数会把真正的备份挤掉。没有元数据的目录交给按天清理。
     while IFS= read -r d; do
-        [[ -n $d ]] && dirs+=("$d")
+        [[ -n $d && -f $d/.backup-meta ]] || continue
+        dirs+=("$d")
     done < <(find "$BACKUP_ROOT" -maxdepth 1 -type d -name 'run-*' -print 2>/dev/null | sort -r)
     n=${#dirs[@]}
     for ((i = count; i < n; i++)); do
@@ -464,15 +495,18 @@ _restore_db_apply() {
     [[ -n $client ]] || { log_error '找不到 mysql / mariadb 客户端，无法恢复数据库'; return 1; }
     pass=$(db_cred_password 2>/dev/null || printf '')
     log_info "导入数据库备份：$file"
+    # dump 里含 mysql 系统库时权限表会被覆盖，必须 FLUSH PRIVILEGES 才会立即生效
     if [[ -n $pass ]]; then
-        if ! gzip -dc -- "$file" | MYSQL_PWD=$pass "$client" --protocol=tcp -h127.0.0.1 \
-                -P "${DB_PORT:-3306}" -uroot --default-character-set=utf8mb4; then
+        if ! { gzip -dc -- "$file"; printf '\nFLUSH PRIVILEGES;\n'; } \
+                | MYSQL_PWD=$pass "$client" --protocol=tcp -h127.0.0.1 \
+                    -P "${DB_PORT:-3306}" -uroot --default-character-set=utf8mb4; then
             log_error '数据库恢复失败（TCP 凭据）'
             return 1
         fi
     else
-        if ! gzip -dc -- "$file" | "$client" $(db_socket_opt) --protocol=socket \
-                -uroot --default-character-set=utf8mb4; then
+        if ! { gzip -dc -- "$file"; printf '\nFLUSH PRIVILEGES;\n'; } \
+                | "$client" $(db_socket_opt) --protocol=socket \
+                    -uroot --default-character-set=utf8mb4; then
             log_error '数据库恢复失败（socket）'
             return 1
         fi
@@ -481,10 +515,12 @@ _restore_db_apply() {
 }
 
 _restore_sites_apply() {
-    local file=$1
+    local file=$1 rc=0
     mkdir -p -- "$WEB_ROOT_BASE" || return 1
     log_info "解压站点归档：$file → $WEB_ROOT_BASE"
-    tar -xzf "$file" -C "$WEB_ROOT_BASE" >>"${WS_LOG:-/dev/null}" 2>&1
+    tar -xzf "$file" -C "$WEB_ROOT_BASE" >>"${WS_LOG:-/dev/null}" 2>&1 || rc=$?
+    (( rc == 0 )) || { log_error "站点归档解压失败（tar 退出码 $rc）：$file"; return 1; }
+    return 0
 }
 
 _restore_pg_apply() {
@@ -615,6 +651,23 @@ do_restore() {
     if ((only_db)); then
         [[ -n $db_file ]] && { _restore_db_apply "$dir/$db_file" || die '数据库恢复失败'; }
         [[ -n $pg_file ]] && { _restore_pg_apply "$dir/$pg_file" || die 'PostgreSQL 恢复失败'; }
+        if [[ -n $db_file ]]; then
+            # 备份里带着当时的 root 凭据：同步回来，否则新 dump 的密码和本地凭据对不上
+            local cred_src=$dir/db/root-credentials cred_dst=''
+            declare -F db_cred_file >/dev/null 2>&1 && cred_dst=$(db_cred_file 2>/dev/null || printf '')
+            if [[ -f $cred_src && -n $cred_dst ]]; then
+                mkdir -p -- "$(dirname -- "$cred_dst")" 2>/dev/null || true
+                if { install -m 600 -- "$cred_src" "$cred_dst"; } 2>/dev/null \
+                   || { cp -a -- "$cred_src" "$cred_dst" && chmod 600 -- "$cred_dst"; }; then
+                    log_info "数据库 root 凭据已同步为备份时的版本：$cred_dst"
+                else
+                    log_warn "数据库 root 凭据同步失败，请手工核对：$cred_dst"
+                fi
+            else
+                log_warn '该备份不含数据库 root 凭据；若 dump 覆盖了 mysql 系统库，当前凭据可能与库内密码不一致'
+            fi
+            log_warn '数据库已恢复：若 dump 含 mysql 系统库，root 密码与授权已回到备份时的状态；登录失败可用 webstack.sh db-passwd 重设'
+        fi
     fi
     if ((only_sites)); then
         _restore_sites_apply "$dir/$sites_file" || die '站点恢复失败'

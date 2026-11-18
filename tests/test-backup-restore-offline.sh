@@ -60,6 +60,8 @@ db_backup_dump() {
 db_server_present() { return 0; }
 db_wait_ready() { return 0; }
 db_cred_password() { printf 'test-pass'; }
+db_cred_file() { printf '%s' "$CRED_SRC"; }
+CRED_SRC=$TMP/root-credentials
 db_root_login_ok() { return 0; }
 db_root_socket_ok() { return 0; }
 db_socket_opt() { printf ''; }
@@ -100,6 +102,8 @@ reset_backup() {
     printf '<?php echo 1;\n' >"$WEB_ROOT_BASE/site1/index.php"
     printf 'cached\n' >"$WEB_ROOT_BASE/site1/cache/x"
     printf 'log\n' >"$WEB_ROOT_BASE/site1/logs/x"
+    printf 'DB_ROOT_PASSWORD=test-pass\n' >"$CRED_SRC"
+    chmod 600 "$CRED_SRC"
     : >"$SAFE_INSTALL_LOG"
     DRY_RUN=0; BACKUP_KIND=manual; BACKUP_INCLUDE_SITES=no
     BACKUP_SKIP_DB=no; BACKUP_SKIP_CONFIG=no; DB_BACKUP_RC=0
@@ -124,6 +128,36 @@ eq '元数据数据库文件' "$(_backup_meta_get "$WS_BACKUP_DIR/.backup-meta" 
 eq '备份目录权限 700' "$(stat -c %a "$WS_BACKUP_DIR")" '700'
 eq 'MANIFEST 权限 600' "$(stat -c %a "$WS_BACKUP_DIR/MANIFEST.txt")" '600'
 eq '数据库备份权限 600' "$(stat -c %a "$WS_BACKUP_DIR/db/db-test.sql.gz")" '600'
+[[ -f $WS_BACKUP_DIR/db/root-credentials ]] && ok '备份包含数据库 root 凭据' || bad '备份缺数据库 root 凭据'
+eq '凭据权限 600' "$(stat -c %a "$WS_BACKUP_DIR/db/root-credentials" 2>/dev/null)" '600'
+eq '凭据内容为备份时版本' "$(cat "$WS_BACKUP_DIR/db/root-credentials" 2>/dev/null)" 'DB_ROOT_PASSWORD=test-pass'
+
+echo '== 1b) 站点归档失败：不可当作成功 =='
+reset_backup
+: >"$WS_LOG"
+out=$( ( tar() { return 2; }; BACKUP_INCLUDE_SITES=yes backup_create ) 2>&1 ); rc=$?
+(( rc != 0 )) && ok 'tar 失败时 backup_create 返回非 0' || bad 'tar 失败仍返回成功'
+[[ ! -f $WS_BACKUP_DIR/sites.tar.gz ]] && ok '清除半成品归档' || bad '残留半成品归档'
+[[ ! -f $WS_BACKUP_DIR/.backup-meta ]] && ok '不写完整备份元数据' || bad '失败却写了元数据'
+has '日志说明站点打包失败' '站点目录打包失败' "$(cat "$WS_LOG")"
+
+reset_backup
+BACKUP_INCLUDE_SITES=yes backup_create >/dev/null 2>&1
+out=$( ( tar() { return 2; }; _restore_sites_apply "$WS_BACKUP_DIR/sites.tar.gz" ) 2>&1 ); rc=$?
+(( rc != 0 )) && ok '解压失败时恢复返回非 0' || bad '解压失败仍返回成功'
+has '日志说明解压失败' '站点归档解压失败' "$(cat "$WS_LOG")"
+
+echo '== 1c) 配置备份范围：证书 / ACME / 应用环境 / 状态 =='
+reset_backup
+mkdir -p "$TMP/state-cfg" "$TMP/acme" "$TMP/ssl" "$TMP/appenv"
+targets=$( ( STATE_DIR=$TMP/state-cfg ACME_HOME=$TMP/acme SSL_DIR=$TMP/ssl \
+    APP_ENV_DIR=$TMP/appenv REDIS_SOURCE_CONF=$TMP/redis.conf
+    . "$ROOT/lib/backup.sh"; _backup_config_targets ) )
+has '包含状态目录' "$TMP/state-cfg" "$targets"
+has '包含 ACME 账户目录' "$TMP/acme" "$targets"
+has '包含自定义证书目录' "$TMP/ssl" "$targets"
+has '包含应用环境文件目录' "$TMP/appenv" "$targets"
+has '包含 Redis 源码配置' "$TMP/redis.conf" "$targets"
 
 echo '== 2) dry-run：不创建备份目录 =='
 reset_backup
@@ -137,12 +171,24 @@ DRY_RUN=0
 
 echo '== 3) 保留策略：按份数删除最旧 =='
 reset_backup
-for i in 1 2 3 4; do mkdir -p "$BACKUP_ROOT/run-2026111$i-000000"; done
+for i in 1 2 3 4; do
+    d=$BACKUP_ROOT/run-2026111$i-000000
+    mkdir -p "$d"
+    printf 'BACKUP_FORMAT=1\nBACKUP_KIND="manual"\n' >"$d/.backup-meta"
+done
 WS_BACKUP_DIR=$BACKUP_ROOT/run-20261114-000000
 BACKUP_KEEP_COUNT=2; BACKUP_KEEP_DAYS=0
 backup_prune >/dev/null 2>&1
 [[ -d $BACKUP_ROOT/run-20261114-000000 && -d $BACKUP_ROOT/run-20261113-000000 ]] && ok '保留最新两份' || bad '最新两份未保留'
 [[ ! -d $BACKUP_ROOT/run-20261112-000000 && ! -d $BACKUP_ROOT/run-20261111-000000 ]] && ok '删除超出份数的最旧备份' || bad '旧备份未删除'
+
+# 回滚目录 / 半成品目录没有 .backup-meta，不能挤掉真正的备份
+mkdir -p "$BACKUP_ROOT/run-20261115-000000"
+WS_BACKUP_DIR=$BACKUP_ROOT/run-20261115-000000
+BACKUP_KEEP_COUNT=2; BACKUP_KEEP_DAYS=0
+backup_prune >/dev/null 2>&1
+[[ -d $BACKUP_ROOT/run-20261114-000000 && -d $BACKUP_ROOT/run-20261113-000000 ]] && ok '无元数据目录不影响保留份数' || bad '无元数据目录挤掉了真实备份'
+[[ -d $BACKUP_ROOT/run-20261115-000000 ]] && ok '本次目录不删除' || bad '本次目录被误删'
 BACKUP_KEEP_COUNT=14
 
 echo '== 4) 恢复源校验：路径 / 元数据 / 哈希 =='
@@ -176,9 +222,13 @@ has 'dry-run 明确不执行' 'dry-run' "$out"
 [[ ! -s $IMPORT_CAPTURE ]] && ok 'dry-run 未导入数据库' || bad 'dry-run 导入了数据库'
 DRY_RUN=0
 RESTORE_FROM=$src; RESTORE_ONLY=db; ASSUME_YES=1; FORCE=1
-do_restore >/dev/null 2>&1; rc=$?
+printf 'DB_ROOT_PASSWORD=changed\n' >"$CRED_SRC"
+out=$(do_restore 2>&1); rc=$?
 eq '恢复数据库返回 0' "$rc" '0'
 has '数据库导入内容正确' 'CREATE DATABASE demo;' "$(cat "$IMPORT_CAPTURE")"
+has '导入后刷新授权' 'FLUSH PRIVILEGES;' "$(cat "$IMPORT_CAPTURE")"
+has '提示 root 密码回到备份时状态' 'db-passwd' "$out"
+eq '恢复后 root 凭据回到备份时版本' "$(cat "$CRED_SRC")" 'DB_ROOT_PASSWORD=test-pass'
 [[ -f $WS_BACKUP_DIR/.backup-meta ]] && ok '恢复前生成安全备份' || bad '恢复前没有安全备份'
 [[ -f $WS_BACKUP_DIR/db/db-test.sql.gz ]] && ok '安全备份含数据库' || bad '安全备份缺数据库'
 
