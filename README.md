@@ -106,6 +106,7 @@ sudo bash webstack.sh install --with node --node-version 24
 | 运行时组合 | `sudo bash webstack.sh install --preset java --jdk-version 21`、`install --with node --node-version 24` |
 | 可选组件 | `install --with composer`、`install --with redis`、`install --with memcached`、`install --with postgresql`、`install --with fail2ban` |
 | 只建站 / 只开 HTTPS | `vhost --domain example.com`、`https --domain example.com --email admin@example.com` |
+| 站点管理 | `site list`、`site show --domain example.com`、`site set --domain example.com --php-version 8.3`、`site remove --domain example.com [--purge-dir]` |
 | 补丁升级 | `sudo bash webstack.sh upgrade --dry-run`、`upgrade -y --with nginx,php,db,node,jdk,maven,redis,memcached,postgresql` |
 | 数据库跨大版本 | `sudo bash webstack.sh db-upgrade --db-version 9.7 --dry-run`（确认后去掉 `--dry-run`） |
 | 方案自更新 | `bash webstack.sh self-update`（只读检查）、`sudo bash webstack.sh self-update -y`、`self-update --rollback`、`refresh` |

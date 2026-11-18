@@ -1158,3 +1158,12 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 规则：交互主菜单里「1 安装/修改组件」成功（`ACTION=menu` 且退出码 0）后打印提示并 `exit 0`；升级、卸载、数据库升级、备份/恢复、状态、健康检查等其它动作仍返回菜单。
 - 失败仍保留菜单并显示动作退出码，方便修复后重试；取消（`q` / Ctrl-C）仍按现有 130 退出。
 - 回归：`menu_should_exit_after_action()` 覆盖安装成功/失败与 7 类其它动作；`test-menu-flow-offline.sh` 增至 81 项；全量自检 **73 个文件 / 39 个脚本 / 2593 项断言全部通过**。
+
+### 2026-11-18 增补：站点管理（site）
+
+- 新动作：`site list|show|set|remove`。只接管首行带 `Managed by webstack.sh` 的 vhost；`list` / `show` 只读，普通用户即可执行，`set` / `remove` 需要 root。
+- `set`：未给出的项沿用站点状态记录（根目录 / PHP 版本 / 静态 / 伪静态 / pool），最终仍走 `vhost_add`，因此保留 PHP 降级拒绝、HTTPS 重建与旧 pool 清理等既有校验；`--static` 与 `--php-version` 互斥。
+- `remove`：删除 vhost / PHP 片段 / 伪静态片段 / FPM pool / 证书目录（先打包到备份目录）与 `vhost-*` / `cert-*` 状态；站点根目录默认保留，`--purge-dir` 先打包再删，且要求现场输入 `yes`（`-y` 不足，自动化可加 `--force`），路径必须位于 `WEB_ROOT_BASE` 下且不能是 ACME 验证目录。已填写规则的自定义伪静态保留。acme.sh 里的续期记录不自动删除，日志提示用 `uninstall --with https --domain` 清理。
+- 回滚：删除后 `nginx -t` 失败时，按删除前备份恢复本次删掉的配置文件，避免留下半删状态。
+- 接线：`webstack.sh` 的 `site` 独立参数空间（`SITE_ARGS`）、只读 / root 白名单（`site list|show`）、帮助与示例；`tools/webstack-completion.bash` 增加子命令与选项补全；README 命令表。
+- 回归：新增 `tests/test-site-cli-offline.sh`（87 项：list/show 输出、set 参数沿用与冲突、非托管拒绝、remove 默认保留目录与状态清理、自定义伪静态保留、nginx 校验失败还原、`--purge-dir` 输入 yes / `--force` / 越界拒绝、CLI 与补全接线）。全量自检 **79 个文件 / 45 个脚本 / 2935 项断言全部通过**。

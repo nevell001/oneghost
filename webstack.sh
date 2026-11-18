@@ -91,6 +91,8 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   preflight       只读环境体检：打印阶段 0 报告，不创建目录、不改任何配置（无需 root）
   install         安装组件（默认动作），可单装或组合安装
   vhost           仅创建/更新站点与虚拟主机（不安装软件）
+  site            站点管理：list 列表、show 详情、set 调整（PHP 版本 / 静态 / 伪静态 /
+                  pool）、remove 删除（站点目录默认保留，--purge-dir 才删）
   app             Node / Java 应用服务：add 生成 systemd unit + 环境文件、
                   list 查看、remove 只删脚本托管的 unit / 环境文件（不删应用目录）
   https           仅给已有站点启用 HTTPS、申请并部署证书、装自动续期
@@ -295,6 +297,20 @@ HTTPS 选项:
   说明：端口在写盘前检查；本应用自己的旧服务占着同一端口时允许更新并重启；
         查看状态 systemctl status webstack-<name>，日志 journalctl -u webstack-<name> -f。
 
+站点管理（site，只接管脚本生成的 vhost）:
+  bash webstack.sh site list                    列出托管站点（类型 / 伪静态 / HTTPS / 根目录）
+  bash webstack.sh site show --domain example.com
+  sudo bash webstack.sh site set --domain example.com --php-version 8.3
+  sudo bash webstack.sh site set --domain example.com --static
+  sudo bash webstack.sh site set --domain example.com --rewrite laravel --php-pool no
+  sudo bash webstack.sh site remove --domain example.com [--purge-dir] [--dry-run]
+                      set 只改给出的项，其余沿用现有记录，内部仍走 vhost 的
+                      PHP 降级 / HTTPS 重建校验；remove 删除 vhost / PHP 片段 /
+                      FPM pool / 伪静态片段 / 证书目录与状态，站点根目录默认保留；
+                      --purge-dir 先打包备份再删目录（要求输入 yes，-y 不够，
+                      自动化可用 --force）；已填写规则的自定义伪静态会保留。
+  说明：非脚本托管的 vhost 不会被 list / show / set / remove 接管。
+
 配置工具（config，无需 root）:
   bash webstack.sh config show [--sources]   有效配置 + 每一项的来源（default / file / cli）
   bash webstack.sh config show --json        机器可读 JSON（适合脚本 / 审计）
@@ -379,6 +395,12 @@ HTTPS 选项:
   # 已有 PHP 站点追加伪静态（默认 wordpress；可选 thinkphp / laravel / none）
   sudo bash webstack.sh vhost --domain example.com --php-version 8.4 --rewrite thinkphp
 
+  # 站点管理：看清单 / 换 PHP 或框架 / 删除站点（目录默认保留）
+  bash webstack.sh site list
+  sudo bash webstack.sh site set --domain example.com --php-version 8.3 --rewrite laravel
+  sudo bash webstack.sh site remove --domain example.com --dry-run
+  sudo bash webstack.sh site remove --domain example.com
+
   # Node / Java 应用服务：生成托管 systemd unit，日志走 journald
   sudo bash webstack.sh app add --type jar --name demo --jar /opt/demo/app.jar --port 8080
   sudo bash webstack.sh app add --type node --name api --node /opt/api/server.js --port 3000
@@ -440,6 +462,7 @@ declare -a WS_ARGV=("$@")   # 保留原始参数：权限不足时拼出可直�
 declare -a WS_SET_KVS=()    # --set KEY=VALUE（在 ws_init 加载配置后应用，仅本次生效）
 declare -a CONFIG_ARGS=()   # config 子命令的原始参数（由 lib/config_cmd.sh 解析）
 declare -a APP_ARGS=()      # app 子命令的原始参数（由 lib/app.sh 解析）
+declare -a SITE_ARGS=()     # site 子命令的原始参数（由 lib/vhost.sh 解析）
 ACTION=""
 CONFIG_FILE="$WS_CONFIG_DIR/versions.conf"
 WANT_HELP=0
@@ -456,6 +479,17 @@ _ws_app_readonly() {
         list|-h|--help|help) return 0 ;;
     esac
     case ${APP_ARGS[1]:-} in
+        -h|--help|help) return 0 ;;
+    esac
+    return 1
+}
+
+# site list / site show / site --help 只读，不需要 root。
+_ws_site_readonly() {
+    case ${SITE_ARGS[0]:-list} in
+        list|show|-h|--help|help) return 0 ;;
+    esac
+    case ${SITE_ARGS[1]:-} in
         -h|--help|help) return 0 ;;
     esac
     return 1
@@ -519,6 +553,11 @@ while (($#)); do
                           # app 子命令同样自带参数空间：app add --type ... --port ...
                           ACTION=app; shift
                           APP_ARGS=("$@")
+                          set -- ;;
+        site)
+                          # site 子命令自带参数空间：site set --domain ... --php-version ...
+                          ACTION=site; shift
+                          SITE_ARGS=("$@")
                           set -- ;;
         --with|--components) OPT[components]=${2:-}; shift 2 ;;
         --nginx-version)  OPT[nginx_version]=${2:-}; shift 2 ;;
@@ -772,6 +811,8 @@ case $ACTION in
     status|health|check|version-check) WS_READONLY_RUN=1 ;;
     app)
         _ws_app_readonly && WS_READONLY_RUN=1 ;;
+    site)
+        _ws_site_readonly && WS_READONLY_RUN=1 ;;
     self-update)
         if (( ! ASSUME_YES )) && ! flag self_update_apply && ! flag rollback; then
             WS_READONLY_RUN=1
@@ -786,6 +827,12 @@ case $ACTION in
     status|health|check|preflight|version-check) WS_PREFLIGHT_NEED_ROOT=0 ;;
     app)
         if _ws_app_readonly; then
+            WS_PREFLIGHT_NEED_ROOT=0
+        else
+            WS_PREFLIGHT_NEED_ROOT=1
+        fi ;;
+    site)
+        if _ws_site_readonly; then
             WS_PREFLIGHT_NEED_ROOT=0
         else
             WS_PREFLIGHT_NEED_ROOT=1
@@ -813,6 +860,8 @@ require_root_or_exit() {
         status|health|check|preflight|config|version-check) return 0 ;;
         app)
             _ws_app_readonly && return 0 ;;
+        site)
+            _ws_site_readonly && return 0 ;;
         self-update)
             # 默认 self-update 只检查；--apply / -y / --rollback 才需要 root。
             if (( ! ASSUME_YES )) && ! flag self_update_apply && ! flag rollback; then
@@ -829,7 +878,7 @@ require_root_or_exit() {
     printf '%s\n' \
         "[FAIL] 权限不足：当前用户 ${WS_ENV_USER:-?}（uid=${WS_ENV_UID:-$EUID}, gid=${WS_ENV_GID:-?}, ${WS_ENV_SUDO:-unknown}），动作 $ACTION 需要 root，脚本已中止，未对系统做任何变更。" \
         "       请改用 root 运行：$cmd" \
-        '       只读动作无需 root：bash webstack.sh status | health | check | preflight | version-check | app list | self-update | --list-versions' >&2
+        '       只读动作无需 root：bash webstack.sh status | health | check | preflight | version-check | app list | site list | self-update | --list-versions' >&2
     exit 1
 }
 require_root_or_exit
@@ -2123,6 +2172,21 @@ case $ACTION in
         else
             app_cmd_main
         fi ;;
+    site)
+        # set / remove 会写系统：与 vhost 一样先补齐发行版前提
+        case ${SITE_ARGS[0]:-list} in
+            set|remove) check_prerequisites ;;
+        esac
+        _site_rc=0
+        if ((${#SITE_ARGS[@]})); then
+            site_cmd_main "${SITE_ARGS[@]}" || _site_rc=$?
+        else
+            site_cmd_main || _site_rc=$?
+        fi
+        case ${SITE_ARGS[0]:-list} in
+            set|remove) progress_finish ;;
+        esac
+        (( _site_rc == 0 )) || exit "$_site_rc" ;;
     vhost)
         check_prerequisites
         [[ -n $(opt domain) ]] || die 'vhost 需要 --domain'

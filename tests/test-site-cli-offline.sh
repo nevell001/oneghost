@@ -280,6 +280,23 @@ has "$(cat "$WS_LOG")" '拒绝' '越界拒绝原因写明'
 [[ -f $NGINX_VHOST_DIR/outside.example.com.conf ]] && ok '拒绝后 vhost 保留' || bad '拒绝前已删 vhost'
 [[ -d $TMP/outside/site ]] && ok '越界目录未删除' || bad '删除了越界目录'
 
+echo '== 9) CLI 集成（只读，无需 root） =='
+out=$(bash "$ROOT/webstack.sh" site --help 2>&1)
+rc=$?
+[[ $rc -eq 0 ]] && ok 'site --help 退出码 0' || bad "site --help 应由主入口正常处理（实际 $rc）"
+has "$out" 'site remove' '帮助里列出 remove 用法'
+out=$(bash "$ROOT/webstack.sh" site list 2>&1)
+rc=$?
+[[ $rc -eq 0 ]] && ok 'site list 退出码 0' || bad "site list 应以只读方式运行（实际 $rc）"
+has "$out" '域名' '主入口 site list 打印的仍是站点表'
+WEBSTACK_TEXT=$(cat "$ROOT/webstack.sh" 2>/dev/null || true)
+COMPLETION_TEXT=$(cat "$ROOT/tools/webstack-completion.bash" 2>/dev/null || true)
+has "$WEBSTACK_TEXT" 'SITE_ARGS=("$@")' '主入口捕获 SITE_ARGS'
+has "$WEBSTACK_TEXT" 'site_cmd_main "${SITE_ARGS[@]}"' '主入口分发 site_cmd_main'
+has "$WEBSTACK_TEXT" '_ws_site_readonly' 'site list/show 无需 root'
+has "$COMPLETION_TEXT" '_WEBSTACK_SITE_SUBS="list show set remove"' '补全含 site 子命令'
+has "$COMPLETION_TEXT" 'vhost site app' '补全含 site 动作'
+
 echo
 printf ' 结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

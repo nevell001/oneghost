@@ -28,7 +28,7 @@ if [ -z "${BASH_VERSION:-}" ]; then
 fi
 
 # 一级动作与常用选项（与 webstack.sh 的参数解析保持一致）
-_WEBSTACK_ACTIONS="install vhost app https renew uninstall db-passwd db-upgrade status health backup check mirror preflight config version-check upgrade self-update refresh menu --help --list-versions"
+_WEBSTACK_ACTIONS="install vhost site app https renew uninstall db-passwd db-upgrade status health backup check mirror preflight config version-check upgrade self-update refresh menu --help --list-versions"
 _WEBSTACK_GLOBAL_OPTS="--config --force --dry-run -y --no-progress --debug --trace --set --mirror --no-mirror --mirror-provider --mirror-os-repos --mirror-check --mirror-restore -V --version --list-versions --latest"
 _WEBSTACK_INSTALL_OPTS="--with --nginx-version --php-version --db --db-version --php-cache --php-ext --domain --root --rewrite --no-php --php-pool --email --issue-mode --dns-plugin --wildcard --no-www --hsts --https --all --node-version --jdk-version --maven-version --composer-version --preset --set"
 _WEBSTACK_UNINSTALL_OPTS="--with --domain --purge-sites --purge-data --keep-packages --purge-acme --purge-backup --purge-all"
@@ -44,6 +44,9 @@ _WEBSTACK_CONFIG_SUBS="show check init get path"
 _WEBSTACK_APP_SUBS="add list remove"
 _WEBSTACK_APP_ADD_OPTS="--type --name --port --jar --node --dir --java --node-bin --dry-run --force"
 _WEBSTACK_APP_REMOVE_OPTS="--name --dry-run"
+_WEBSTACK_SITE_SUBS="list show set remove"
+_WEBSTACK_SITE_SET_OPTS="--domain --php-version --static --rewrite --root --php-pool --dry-run"
+_WEBSTACK_SITE_REMOVE_OPTS="--domain --purge-dir --dry-run"
 
 # 该选项后面是否跟一个参数（用于扫描命令行时跳过选项值）。
 _webstack_takes_arg() {
@@ -124,7 +127,7 @@ _webstack_config_keys() {
 
 # 主补全函数。
 _webstack_complete() {
-    local cur prev action='' config_sub='' app_sub='' seen_action=0 i w
+    local cur prev action='' config_sub='' app_sub='' site_sub='' seen_action=0 i w
     COMPREPLY=()
     cur=${COMP_WORDS[COMP_CWORD]-}
     prev=''
@@ -150,6 +153,8 @@ _webstack_complete() {
                     config_sub=$w
                 elif [[ $action == app && -z $app_sub ]]; then
                     app_sub=$w
+                elif [[ $action == site && -z $site_sub ]]; then
+                    site_sub=$w
                 fi
                 ;;
         esac
@@ -237,6 +242,22 @@ _webstack_complete() {
             COMPREPLY=($(compgen -W "${MARIADB_VERSION_CHOICES:-} ${MYSQL_VERSION_CHOICES:-}" -- "$cur"))
             return 0
             ;;
+        --rewrite)
+            COMPREPLY=($(compgen -W 'wordpress thinkphp laravel none' -- "$cur"))
+            return 0
+            ;;
+        --php-pool)
+            COMPREPLY=($(compgen -W 'yes no' -- "$cur"))
+            return 0
+            ;;
+        --root)
+            COMPREPLY=($(compgen -d -- "$cur"))
+            return 0
+            ;;
+        --domain)
+            COMPREPLY=()
+            return 0
+            ;;
     esac
 
     # 2) 当前词以 - 开头：补全选项。
@@ -254,6 +275,12 @@ _webstack_complete() {
                     add) opts="$_WEBSTACK_APP_ADD_OPTS $opts" ;;
                     remove) opts="$_WEBSTACK_APP_REMOVE_OPTS $opts" ;;
                     *) opts="--dry-run --force $opts" ;;
+                esac ;;
+            site)
+                case $site_sub in
+                    set) opts="$_WEBSTACK_SITE_SET_OPTS $opts" ;;
+                    remove) opts="$_WEBSTACK_SITE_REMOVE_OPTS $opts" ;;
+                    *) opts="--domain $opts" ;;
                 esac ;;
             config) opts="--json --shell --sources --config --force $opts" ;;
         esac
@@ -309,6 +336,16 @@ _webstack_complete() {
             add) COMPREPLY=($(compgen -f -- "$cur")) ;;
             *) COMPREPLY=() ;;
         esac
+        return 0
+    fi
+
+    # 4c) site 子命令：list / show / set / remove。
+    if [[ $action == site ]]; then
+        if [[ -z $site_sub ]]; then
+            COMPREPLY=($(compgen -W "$_WEBSTACK_SITE_SUBS" -- "$cur"))
+        else
+            COMPREPLY=()
+        fi
         return 0
     fi
 
