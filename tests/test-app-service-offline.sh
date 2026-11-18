@@ -147,6 +147,15 @@ has 'Restart=always' "$UTEXT" 'Restart=always'
 has 'stdout 走 journald' "$UTEXT" 'StandardOutput=journal'
 has 'stderr 走 journald' "$UTEXT" 'StandardError=journal'
 has 'WantedBy multi-user' "$UTEXT" 'WantedBy=multi-user.target'
+# 默认 www 不存在（离线容器）→ 退回 root 并告警，而不是让服务起不来
+has '缺少默认用户时告警' "$(cat "$OUT")" '运行用户 www 不存在'
+has 'unit 声明运行用户' "$UTEXT" 'User=root'
+has 'unit 声明运行组' "$UTEXT" 'Group=root'
+has '启用 NoNewPrivileges' "$UTEXT" 'NoNewPrivileges=true'
+has '启用 ProtectSystem=full' "$UTEXT" 'ProtectSystem=full'
+has '默认隐藏家目录' "$UTEXT" 'ProtectHome=true'
+has '启用 PrivateTmp' "$UTEXT" 'PrivateTmp=true'
+has '禁止提权文件' "$UTEXT" 'RestrictSUIDSGID=true'
 has '环境文件带托管标记' "$ETEXT" "$MANAGED_MARKER"
 has '环境文件记录端口' "$ETEXT" 'APP_PORT=8080'
 eq 'unit 权限 644' "$(stat -c %a "$UNIT" 2>/dev/null)" '644'
@@ -157,6 +166,7 @@ eq '状态记录 type' "$(state_get app-demo-type)" 'jar'
 eq '状态记录 port' "$(state_get app-demo-port)" '8080'
 eq '状态记录 dir' "$(state_get app-demo-dir)" "$APP_DIR"
 eq '状态记录 target' "$(state_get app-demo-target)" "$JAR"
+eq '状态记录运行用户' "$(state_get app-demo-user)" 'root'
 SLOG=$(cat "$SYSTEMCTL_LOG" 2>/dev/null || true)
 has 'daemon-reload' "$SLOG" 'daemon-reload'
 has 'enable webstack-demo.service' "$SLOG" 'enable webstack-demo.service'
@@ -179,6 +189,49 @@ has 'Node ExecStart 正确' "$NTEXT" "ExecStart=$NODE $SERVER"
 has 'Node 类型标记' "$NTEXT" '# webstack-app-type=node'
 has 'Node 环境端口' "$(cat "$APP_ENV_DIR/api.env" 2>/dev/null || true)" 'APP_PORT=3000'
 eq 'Node 状态记录类型' "$(state_get app-api-type)" 'node'
+
+# ===========================================================================
+echo '== 3b) 运行身份：--user 显式指定 / 不存在时拒绝 / 家目录例外 =='
+reset_env
+CUR_USER=$(id -un)
+app_add demo jar "$JAR" 8080 "$APP_DIR" "$JAVA" "$CUR_USER" >"$OUT" 2>&1
+eq '显式 --user 安装返回 0' "$?" 0
+UTEXT=$(cat "$UNIT" 2>/dev/null || true)
+has 'unit 使用指定用户' "$UTEXT" "User=$CUR_USER"
+has 'unit 使用该用户主组' "$UTEXT" "Group=$(id -gn "$CUR_USER")"
+eq '状态记录指定用户' "$(state_get app-demo-user)" "$CUR_USER"
+
+reset_env
+app_add demo jar "$JAR" 8080 "$APP_DIR" "$JAVA" 'no-such-user-xyz' >"$OUT" 2>&1
+eq '显式用户不存在时返回 1' "$?" 1
+[[ ! -e $UNIT && ! -e $ENVFILE ]] && ok '用户不存在不写文件' || bad '用户不存在仍写文件'
+has '提示用户不存在' "$(cat "$OUT")" '运行用户不存在'
+
+# 应用目录在 /home 或 /root 下时必须关闭 ProtectHome，否则服务看不到自己的目录
+HOMEBASE=''
+for d in /home /root; do [[ -d $d && -w $d ]] && { HOMEBASE=$d; break; }; done
+if [[ -n $HOMEBASE ]]; then
+    HDIR=$HOMEBASE/ws-app-home-test-$$
+    mkdir -p "$HDIR"
+    cp "$JAR" "$HDIR/app.jar"
+    app_add homeapp jar "$HDIR/app.jar" 8081 "$HDIR" "$JAVA" >"$OUT" 2>&1
+    eq '家目录下的应用安装成功' "$?" 0
+    has '家目录应用关闭 ProtectHome' "$(cat "$APP_UNIT_DIR/webstack-homeapp.service" 2>/dev/null)" 'ProtectHome=false'
+    rm -rf "$HDIR"
+else
+    bad '无法创建家目录测试目录（/home 与 /root 均不可写）'
+fi
+
+# 以非当前用户运行时，环境文件必须转给运行用户，否则 0640 读不到
+if (( EUID == 0 )) && id -u nobody >/dev/null 2>&1; then
+    reset_env
+    app_add demo jar "$JAR" 8080 "$APP_DIR" "$JAVA" nobody >"$OUT" 2>&1
+    eq '--user nobody 安装返回 0' "$?" 0
+    eq '环境文件属主改为运行用户' "$(stat -c %U "$ENVFILE" 2>/dev/null)" 'nobody'
+    eq '环境文件权限仍为 640' "$(stat -c %a "$ENVFILE" 2>/dev/null)" '640'
+else
+    ok '非 root 环境：跳过环境文件属主断言'
+fi
 
 # ===========================================================================
 echo '== 4) 端口冲突：他人占用拒绝；自己的旧服务允许更新 =='

@@ -50,7 +50,7 @@ _app_state_set() {
 _app_state_clear() {
     local name=$1 key f
     [[ -n ${STATE_DIR:-} ]] || return 0
-    for key in unit env type port dir target bin; do
+    for key in unit env type port dir target bin user; do
         f="$STATE_DIR/state/$(state_key "app-$name-$key")"
         [[ -e $f ]] && rm -f -- "$f"
     done
@@ -226,14 +226,15 @@ _app_find_bin() {
 }
 
 _app_render_unit() {
-    local name=$1 type=$2 dir=$3 env=$4 bin=$5 args=$6 out=$7
+    local name=$1 type=$2 dir=$3 env=$4 bin=$5 args=$6 out=$7 user=$8 group=$9 home=${10}
     [[ -f "${WS_TPL_DIR:-}/webstack-app.service.tpl" ]] || {
         _app_error "缺少模板：${WS_TPL_DIR:-}/webstack-app.service.tpl"
         return 1
     }
     render_tpl "$WS_TPL_DIR/webstack-app.service.tpl" "$out" \
         "APP_NAME=$name" "APP_TYPE=$type" "APP_DIR=$dir" "APP_ENV=$env" \
-        "APP_BIN=$bin" "APP_ARGS=$args"
+        "APP_BIN=$bin" "APP_ARGS=$args" \
+        "APP_USER=$user" "APP_GROUP=$group" "APP_PROTECT_HOME=$home"
 }
 
 _app_render_env() {
@@ -249,11 +250,11 @@ EOF
 # ---------------------------------------------------------------------------
 # add / remove / list
 # ---------------------------------------------------------------------------
-# app_add <name> <type> <target> <port> [工作目录] [解释器路径]
+# app_add <name> <type> <target> <port> [工作目录] [解释器路径] [运行用户]
 app_add() {
     local name=${1:-} type=${2:-} target=${3:-} port=${4:-}
-    local dir=${5:-} bin=${6:-} unit env tmp_u tmp_e mark was_active=0 args=''
-    local rc=0
+    local dir=${5:-} bin=${6:-} user_arg=${7:-} unit env tmp_u tmp_e mark was_active=0 args=''
+    local rc=0 run_user='' run_group='' protect_home=true
 
     _app_step "应用服务 ${name:-?}"
     app_valid_name "$name" || return 1
@@ -267,6 +268,31 @@ app_add() {
     app_valid_dir "$dir" || return 1
     [[ -n $bin ]] || bin=$(_app_find_bin "$type")
     app_valid_bin "$([[ $type == jar ]] && printf 'Java' || printf 'Node.js') 可执行文件" "$bin" || return 1
+
+    # 运行身份：显式 --user 必须存在；默认用 RUN_USER（通常 www），
+    # 该用户尚未创建时退回 root 并告警，而不是让应用直接起不来。
+    if [[ -n $user_arg ]]; then
+        id -u -- "$user_arg" >/dev/null 2>&1 || {
+            _app_error "运行用户不存在：$user_arg（先 useradd，或用 --user root 显式指定）"
+            return 1
+        }
+        run_user=$user_arg
+    elif [[ -n ${RUN_USER:-} ]] && id -u -- "$RUN_USER" >/dev/null 2>&1; then
+        run_user=$RUN_USER
+    else
+        run_user=${RUN_USER:-www}
+        _app_warn "运行用户 ${run_user} 不存在：本次 unit 将以 root 运行；建议先安装 Nginx/PHP 或创建该用户后重跑 app add --user"
+        run_user=''
+    fi
+    if [[ -n $run_user ]]; then
+        run_group=$(id -gn -- "$run_user" 2>/dev/null || printf '%s' "$run_user")
+    else
+        run_user=root; run_group=root
+    fi
+    # ProtectHome 会把 /home、/root 设为不可见：应用目录在这些位置时必须关掉
+    case $dir in
+        /home|/home/*|/root|/root/*) protect_home=false ;;
+    esac
 
     unit=$(_app_unit_path "$name")
     env=$(_app_env_path "$name")
@@ -315,7 +341,7 @@ app_add() {
     if (( ${DRY_RUN:-0} == 1 )); then
         _app_info "[dry-run] 将写入环境文件：$env"
         _app_info "[dry-run] 将写入 unit：$unit"
-        _app_info "[dry-run] ExecStart=$bin $args（WorkingDirectory=$dir，端口 $port）"
+        _app_info "[dry-run] ExecStart=$bin $args（WorkingDirectory=$dir，端口 $port，运行用户 ${run_user}:${run_group}）"
         _app_info "[dry-run] 将 daemon-reload 并 $([[ $was_active -eq 1 ]] && printf '重启' || printf '启动') $(_app_unit_name "$name")"
         return 0
     fi
@@ -324,7 +350,8 @@ app_add() {
     tmp_u=$(mktemp) || { _app_error '无法创建临时文件'; return 1; }
     tmp_e=$(mktemp) || { rm -f "$tmp_u"; _app_error '无法创建临时文件'; return 1; }
     if ! _app_render_env "$name" "$type" "$port" "$tmp_e" \
-       || ! _app_render_unit "$name" "$type" "$dir" "$env" "$bin" "$args" "$tmp_u"; then
+       || ! _app_render_unit "$name" "$type" "$dir" "$env" "$bin" "$args" "$tmp_u" \
+            "$run_user" "$run_group" "$protect_home"; then
         rm -f "$tmp_u" "$tmp_e"
         return 1
     fi
@@ -332,6 +359,11 @@ app_add() {
     if ! safe_install "$tmp_e" "$env" 0640; then
         rm -f "$tmp_u" "$tmp_e"
         return 1
+    fi
+    # 服务以非 root 运行时必须能读环境文件（0640 + 属主运行用户）
+    if [[ $run_user != root ]] && _app_is_managed "$env"; then
+        chown -- "$run_user:$run_group" "$env" 2>/dev/null \
+            || _app_warn "无法把环境文件属主改为 ${run_user}:${run_group}：$env"
     fi
     if ! safe_install "$tmp_u" "$unit" 0644; then
         rm -f "$tmp_u" "$tmp_e"
@@ -369,7 +401,8 @@ app_add() {
     _app_state_set "$name" dir "$dir" || true
     _app_state_set "$name" target "$target" || true
     _app_state_set "$name" bin "$bin" || true
-    _app_info "应用服务已就绪：$(_app_unit_name "$name")（端口 ${port}，工作目录 ${dir}）"
+    _app_state_set "$name" user "$run_user" || true
+    _app_info "应用服务已就绪：$(_app_unit_name "$name")（端口 ${port}，工作目录 ${dir}，运行用户 ${run_user}）"
     _app_info "查看状态：systemctl status $(_app_unit_name "$name")；日志：journalctl -u $(_app_unit_name "$name") -f"
     return 0
 }
@@ -495,10 +528,13 @@ add 选项:
   --dir PATH            工作目录（默认入口文件所在目录）
   --java PATH           Java 可执行文件（默认 PATH 中的 java / 运行时 current）
   --node-bin PATH       Node 可执行文件（默认 PATH 中的 node / 运行时 current）
+  --user NAME           运行用户（默认 www；显式指定时必须已存在）
   --dry-run             只打印将写入的 unit / 环境文件与启动动作
   --force               覆盖同路径的非托管 unit / 环境文件（先备份）
 
 说明:
+  * unit 以 www（或 --user 指定用户）运行，并启用 NoNewPrivileges /
+    ProtectSystem=full / ProtectHome 等最小权限选项；
   * unit 固定 Restart=always，stdout/stderr 写 journald：
       systemctl status webstack-NAME
       journalctl -u webstack-NAME -f
@@ -512,10 +548,10 @@ app_cmd_main() {
     [[ $# -gt 0 ]] && shift
     case $sub in
         add)
-            local type='' name='' port='' dir='' jar='' node='' java='' nodebin=''
+            local type='' name='' port='' dir='' jar='' node='' java='' nodebin='' user=''
             while (($#)); do
                 case $1 in
-                    --type|--name|--port|--dir|--jar|--node|--java|--node-bin)
+                    --type|--name|--port|--dir|--jar|--node|--java|--node-bin|--user)
                         (($# >= 2)) || { _app_error "app add 参数 $1 缺少值"; return 2; } ;;
                 esac
                 case $1 in
@@ -527,6 +563,7 @@ app_cmd_main() {
                     --node) node=${2:-}; shift 2 ;;
                     --java) java=${2:-}; shift 2 ;;
                     --node-bin) nodebin=${2:-}; shift 2 ;;
+                    --user) user=${2:-}; shift 2 ;;
                     --dry-run) DRY_RUN=1; shift ;;
                     --force) FORCE=1; shift ;;
                     -h|--help) app_usage; return 0 ;;
@@ -551,7 +588,7 @@ app_cmd_main() {
             esac
             [[ -n $name ]] || { _app_error 'app add 需要 --name NAME'; return 2; }
             [[ -n $port ]] || { _app_error 'app add 需要 --port PORT'; return 2; }
-            app_add "$name" "$type" "$target" "$port" "$dir" "$bin" || return $?
+            app_add "$name" "$type" "$target" "$port" "$dir" "$bin" "$user" || return $?
             if (( DRY_RUN == 1 )); then
                 log_warn '本次为 dry-run，未做任何实际变更'
             else
