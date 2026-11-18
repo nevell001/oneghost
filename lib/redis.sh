@@ -345,9 +345,32 @@ _redis_extracted_src() {
     find "$1" -mindepth 1 -maxdepth 1 -type d -name 'redis-*' -print -quit 2>/dev/null
 }
 
+# 源码版默认没有 requirepass：只允许回环监听。0.0.0.0 暴露出去等于把缓存
+# （以及 CONFIG / FLUSHALL 等命令）开放给所有人，必须在使用前拦下。
+redis_validate_source_net() {
+    local host=${REDIS_BIND_ADDRESS:-127.0.0.1} port=${REDIS_PORT:-6379} addr
+    local -a addrs=()
+    read -r -a addrs <<<"$host"
+    ((${#addrs[@]})) || { log_error 'REDIS_BIND_ADDRESS 不能为空'; return 1; }
+    for addr in "${addrs[@]}"; do
+        if [[ $addr == localhost || $addr == ::1 || $addr =~ ^127(\.[0-9]{1,3}){3}$ ]]; then
+            continue
+        fi
+        log_error "源码版 Redis 只允许监听回环地址（当前：$addr）：默认无密码，监听公网等于把缓存完全开放"
+        log_error '  请把 REDIS_BIND_ADDRESS 改回 127.0.0.1；确需远程访问请走 SSH 隧道 / 内网代理，并在 Redis 侧配置 ACL'
+        return 1
+    done
+    if [[ ! $port =~ ^[0-9]+$ ]] || (( 10#$port < 1 || 10#$port > 65535 )); then
+        log_error "REDIS_PORT 必须是 1-65535 的整数（当前：$port）"
+        return 1
+    fi
+    return 0
+}
+
 # 源码编译安装：独占端口；不碰发行版 redis 的包 / 配置 / 数据
 _redis_source_install() {
     local ver=${1:-} rev='' bin='' service='' port='' host='' build='' src='' jobs='' conf='' unit='' data=''
+    redis_validate_source_net || return 1
     ver=$(redis_resolve_version "$ver")
     rev=${ver%.*}.${ver##*.}
     bin=$(redis_source_bin)
@@ -537,6 +560,8 @@ redis_install() {
     local ver=${2:-auto}
     ver=$(redis_resolve_version "$ver")
     if [[ $ver != auto ]]; then
+        # 校验在 dry-run 之前：预演也应该暴露「配置会监听公网」这种高危错误
+        redis_validate_source_net || return 1
         progress_step "组件：Redis ${ver}（源码编译）"
         if [[ ${DRY_RUN:-0} -eq 1 ]]; then
             if declare -F _rt_mirror_preferred >/dev/null 2>&1 && _rt_mirror_preferred; then

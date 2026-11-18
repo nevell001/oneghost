@@ -248,6 +248,29 @@ UN_ITEMS=(); UN_KEEP=(); UN_STATES=(); UN_SEEN='|'; UN_SCOPES=(redis); UN_KEEP_P
 un_plan_redis >/dev/null 2>&1
 [[ $(printf '%s\n' "${UN_ITEMS[@]-}") == *'pkg|redis|valkey|'* ]] \
     && ok '托管 Valkey 卸载软件包' || bad "托管 Valkey 未登记卸包：${UN_ITEMS[*]-}"
+
+echo '== 9) 源码版监听地址：只允许回环，dry-run 也必须拦下公网绑定 =='
+onnet() { REDIS_BIND_ADDRESS=$1 REDIS_PORT=${2:-6379} redis_validate_source_net >/dev/null 2>&1; }
+onnet_port() { local h=$1; shift; REDIS_BIND_ADDRESS=$h REDIS_PORT=$1 redis_validate_source_net >/dev/null 2>&1; }
+onnet 127.0.0.1       && ok '允许 127.0.0.1'    || bad '127.0.0.1 应允许'
+REDIS_BIND_ADDRESS='127.0.0.1 ::1' REDIS_PORT=6379 redis_validate_source_net >/dev/null 2>&1 \
+    && ok '允许多个回环地址' || bad '回环列表应允许'
+onnet localhost       && ok '允许 localhost'   || bad 'localhost 应允许'
+onnet ::1             && ok '允许 IPv6 回环'   || bad '::1 应允许'
+onnet 0.0.0.0         && bad '拒绝 0.0.0.0'    || ok '拒绝 0.0.0.0（默认无密码）'
+onnet 192.168.1.10    && bad '拒绝内网网卡地址' || ok '拒绝内网网卡地址'
+onnet redis.example.com && bad '拒绝域名'      || ok '拒绝域名'
+onnet_port 127.0.0.1 70000 && bad '拒绝越界端口' || ok '拒绝越界端口'
+onnet_port 127.0.0.1 abc   && bad '拒绝非数字端口' || ok '拒绝非数字端口'
+
+out=$(DRY_RUN=1 REDIS_BIND_ADDRESS=0.0.0.0 REDIS_PORT=6379 redis_install redis 8 2>&1)
+rc=$?
+[[ $rc -ne 0 ]] && ok 'dry-run 也拒绝公网绑定' || bad 'dry-run 不应放行 0.0.0.0'
+has '说明只允许回环' '只允许监听回环地址' "$out"
+DRY_RUN=0
+REDIS_BIND_ADDRESS=127.0.0.1
+REDIS_PORT=6379
+
 PATH=$SAVED_PATH
 
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"

@@ -367,6 +367,18 @@ expect_rc '一次校验多个坏文件 → 退出码 1' 1
 has '多文件检查点名第一个文件' 'one.conf'
 has '多文件检查点名第二个文件' 'two.conf'
 
+echo '== 6b) config check：Redis 源码版只允许回环监听 =='
+printf '%s\n' 'REDIS_BIND_ADDRESS="0.0.0.0"' 'REDIS_PORT="70000"' >"$TMP/bad/bad-redis.conf"
+run config_cmd_main check "$TMP/bad/bad-redis.conf"
+expect_rc 'Redis 监听公网 / 端口越界 → 退出码 1' 1
+has '点名 REDIS_BIND_ADDRESS' 'REDIS_BIND_ADDRESS'
+has '解释源码版不能监听公网' '非回环'
+has '点名 REDIS_PORT' 'REDIS_PORT'
+
+printf '%s\n' 'REDIS_BIND_ADDRESS="127.0.0.1 ::1"' 'REDIS_PORT="6380"' >"$TMP/bad/ok-redis.conf"
+run config_cmd_main check "$TMP/bad/ok-redis.conf"
+expect_rc '回环地址 + 合法端口通过' 0
+
 echo '== 7) config check：notify.conf 权限宽松只 WARN，不判失败 =='
 mkdir -p "$TMP/perm"
 cp "$ROOT/config/notify.conf" "$TMP/perm/notify.conf"

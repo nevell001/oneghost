@@ -894,6 +894,37 @@ _cc_check_file() {
         fi
     fi
 
+    # 4d) Redis 源码版：默认无密码，只允许回环监听；端口在合法区间
+    if [[ -n ${vals[REDIS_BIND_ADDRESS]+x} ]]; then
+        local rb=${vals[REDIS_BIND_ADDRESS]} rbad=''
+        local -a raddrs=()
+        read -r -a raddrs <<<"$rb"
+        if ((${#raddrs[@]} == 0)); then
+            _cc_check_item FAIL 'REDIS_BIND_ADDRESS=空' '必须监听回环地址 127.x / ::1'
+        else
+            local ra
+            for ra in "${raddrs[@]}"; do
+                if [[ $ra == localhost || $ra == ::1 || $ra =~ ^127(\.[0-9]{1,3}){3}$ ]]; then
+                    continue
+                fi
+                rbad=$ra
+            done
+            if [[ -n $rbad ]]; then
+                _cc_check_item FAIL "REDIS_BIND_ADDRESS=$rb" "含非回环地址 $rbad（源码版无密码，禁止监听公网）"
+            else
+                _cc_check_item OK "REDIS_BIND_ADDRESS=$rb" '回环地址（无密码缓存不对外暴露）'
+            fi
+        fi
+    fi
+    if [[ -n ${vals[REDIS_PORT]+x} ]]; then
+        local rp=${vals[REDIS_PORT]}
+        if [[ $rp =~ ^[0-9]+$ ]] && (( 10#$rp >= 1 && 10#$rp <= 65535 )); then
+            _cc_check_item OK "REDIS_PORT=$rp" '1-65535'
+        else
+            _cc_check_item FAIL "REDIS_PORT=$rp" '必须是 1-65535 的整数'
+        fi
+    fi
+
     # 4e) Memcached：只允许回环监听，端口 / 内存 / 连接数在安全范围
     if [[ -n ${vals[MEMCACHED_BIND_ADDRESS]+x} ]]; then
         local mcb=${vals[MEMCACHED_BIND_ADDRESS]}
