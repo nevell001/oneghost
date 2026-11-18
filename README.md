@@ -588,6 +588,7 @@ sudo bash webstack.sh refresh                    # 只重建托管系统配置�
 | 不会做 | 安装 / 升级组件；重写站点 vhost；改软件源；动 `config/local.conf`；覆盖用户手写配置 |
 | 拒绝条件 | 工作区有未提交的受跟踪改动；本地与远端分叉（需先手工 rebase / 合并）；远端不可达（除非 `--to` 指向本机已有 ref） |
 | 回滚 | `--rollback` 仅在**本命令执行过**更新时可用（记录在状态目录），要求工作区干净，`git reset --hard` 到记录的前一提交后 refresh |
+| 运行身份 | 以 root 执行时，`fetch` / `merge` / `reset` 自动切换到仓库属主身份运行（使用该用户的 SSH key / git 配置），避免 root 无凭据导致 fetch 失败，也避免把工作区文件改成 root 属主；`git archive` 仍由 root 写入备份目录 |
 | 离线包 | 非 git 目录不会自动更新；解压新版覆盖后执行 `refresh` 即可 |
 | 并发 | 用 `flock` 防止两个 self-update / refresh 同时改配置；拿不到锁直接中止 |
 

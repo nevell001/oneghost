@@ -22,16 +22,55 @@ WS_SELF_UPDATE_LOCK_FILE=''
 
 ws_su_git_ok() { [[ -d $WS_ROOT/.git ]] && command -v git >/dev/null 2>&1; }
 
-ws_su_git() { git -C "$WS_ROOT" "$@"; }
+# 以仓库属主身份执行 Git：root 通常没有用户的 SSH 私钥，直接 fetch 会失败；
+# merge / reset 若由 root 执行还会把工作区文件改成 root 属主。单测会定义 git
+# shell 函数，此时必须原地调用，不能切到子进程里换用户。
+ws_su_repo_owner() {
+    stat -c '%U' "$WS_ROOT/.git" 2>/dev/null || stat -f '%Su' "$WS_ROOT/.git" 2>/dev/null
+}
+
+ws_su_git() {
+    local owner='' home=''
+    local -a envcmd
+    if (( EUID != 0 )) || declare -F git >/dev/null 2>&1; then
+        git -C "$WS_ROOT" "$@"
+        return
+    fi
+    owner=$(ws_su_repo_owner)
+    if [[ -z $owner || $owner == root ]]; then
+        git -C "$WS_ROOT" "$@"
+        return
+    fi
+    home=$(getent passwd "$owner" 2>/dev/null | cut -d: -f6)
+    if [[ -z $home || ! -d $home ]]; then
+        git -C "$WS_ROOT" "$@"
+        return
+    fi
+    envcmd=(env HOME="$home" USER="$owner" LOGNAME="$owner")
+    [[ -n ${GIT_TERMINAL_PROMPT:-} ]] && envcmd+=(GIT_TERMINAL_PROMPT="$GIT_TERMINAL_PROMPT")
+    [[ -n ${SSH_AUTH_SOCK:-} ]] && envcmd+=(SSH_AUTH_SOCK="$SSH_AUTH_SOCK")
+    if command -v runuser >/dev/null 2>&1; then
+        runuser -u "$owner" -- "${envcmd[@]}" git -C "$WS_ROOT" "$@"
+        return
+    fi
+    if command -v sudo >/dev/null 2>&1; then
+        sudo -u "$owner" -H "${envcmd[@]}" git -C "$WS_ROOT" "$@"
+        return
+    fi
+    git -C "$WS_ROOT" "$@"
+}
+
+# 只读快照写入 root 的备份目录，不能换用户（属主无法写 700 的备份目录）。
+ws_su_git_root() { git -c safe.directory="$WS_ROOT" -C "$WS_ROOT" "$@"; }
 
 # 上游分支：优先跟踪分支；没有 upstream 时回落到 origin/main、origin/master。
 ws_su_upstream() {
     local up=''
-    up=$(git -C "$WS_ROOT" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null) || up=''
+    up=$(ws_su_git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null) || up=''
     if [[ -z $up ]]; then
-        if git -C "$WS_ROOT" show-ref --verify --quiet refs/remotes/origin/main; then
+        if ws_su_git show-ref --verify --quiet refs/remotes/origin/main; then
             up=origin/main
-        elif git -C "$WS_ROOT" show-ref --verify --quiet refs/remotes/origin/master; then
+        elif ws_su_git show-ref --verify --quiet refs/remotes/origin/master; then
             up=origin/master
         fi
     fi
@@ -45,10 +84,15 @@ ws_su_target() {
 }
 
 ws_su_fetch() {
-    local out=''
+    local out='' owner=''
     # 禁止 git 在无 TTY 时等待账号密码，否则 self-update 会静默挂住。
-    if ! out=$(GIT_TERMINAL_PROMPT=0 git -C "$WS_ROOT" fetch --prune --tags origin 2>&1); then
-        log_warn "git fetch 失败：请检查网络 / 远端地址（手工排查：git -C $WS_ROOT fetch origin）"
+    if ! out=$(GIT_TERMINAL_PROMPT=0 ws_su_git fetch --prune --tags origin 2>&1); then
+        log_warn "git fetch 失败：请检查网络 / 远端地址 / Git 凭据（手工排查：git -C $WS_ROOT fetch origin）"
+        owner=$(ws_su_repo_owner)
+        if (( EUID == 0 )) && [[ -n $owner && $owner != root ]]; then
+            log_warn "  已尝试以仓库属主 $owner 身份 fetch；请确认该用户能访问远端"
+        fi
+        [[ -n $out ]] && log_warn "  Git 返回：${out%%$'\n'*}"
         [[ -n $out ]] && log_debug "git fetch 输出：${out:0:300}"
         return 1
     fi
@@ -57,7 +101,7 @@ ws_su_fetch() {
 
 ws_su_remote_version() {
     local target=$1 v=''
-    v=$(git -C "$WS_ROOT" show "$target:VERSION" 2>/dev/null \
+    v=$(ws_su_git show "$target:VERSION" 2>/dev/null \
         | sed -n '1{s/[[:space:]]//g;p;q;}') || v=''
     printf '%s' "$v"
 }
@@ -65,7 +109,7 @@ ws_su_remote_version() {
 # 远端代码里的 schema 目标版本；拿不到时按 0 处理。
 ws_su_remote_schema() {
     local target=$1 v=''
-    v=$(git -C "$WS_ROOT" show "$target:lib/migrations.sh" 2>/dev/null \
+    v=$(ws_su_git show "$target:lib/migrations.sh" 2>/dev/null \
         | sed -n 's/^WS_SCHEMA_TARGET=\([0-9][0-9]*\).*/\1/p' | sed -n '1p') || v=''
     [[ $v =~ ^[0-9]+$ ]] || v=0
     printf '%s' "$v"
@@ -74,7 +118,7 @@ ws_su_remote_schema() {
 # 计算 ahead/behind；失败（无共同祖先、目标不存在等）返回 1。
 ws_su_counts() {
     local target=$1 out ahead behind
-    out=$(git -C "$WS_ROOT" rev-list --left-right --count "HEAD...$target" 2>/dev/null) || return 1
+    out=$(ws_su_git rev-list --left-right --count "HEAD...$target" 2>/dev/null) || return 1
     ahead=${out%%[[:space:]]*}
     behind=${out##*[[:space:]]}
     [[ $ahead =~ ^[0-9]+$ && $behind =~ ^[0-9]+$ ]] || return 1
@@ -83,7 +127,7 @@ ws_su_counts() {
     return 0
 }
 
-ws_su_dirty() { git -C "$WS_ROOT" status --porcelain --untracked-files=no 2>/dev/null; }
+ws_su_dirty() { ws_su_git status --porcelain --untracked-files=no 2>/dev/null; }
 
 # 解析目标 ref；WS_SU_FETCH_NEEDED=1 时先 fetch（整个进程只 fetch 一次）。
 ws_su_inspect() {
@@ -97,7 +141,7 @@ ws_su_inspect() {
             # --to 指定的 ref 若本地已存在，允许离线检查 / 更新；
             # 默认上游分支不做这种回落，避免把上次 fetch 的旧状态当成远端最新。
             if [[ -n $(opt self_update_to) ]] \
-               && git -C "$WS_ROOT" rev-parse --verify --quiet "$WS_SU_TARGET^{commit}" >/dev/null; then
+               && ws_su_git rev-parse --verify --quiet "$WS_SU_TARGET^{commit}" >/dev/null; then
                 log_warn "远端不可达：改用本机已有的 $WS_SU_TARGET（可能不是最新）"
             else
                 return 1
@@ -105,7 +149,7 @@ ws_su_inspect() {
         fi
         WS_SU_FETCH_NEEDED=0
     fi
-    if ! git -C "$WS_ROOT" rev-parse --verify --quiet "$WS_SU_TARGET^{commit}" >/dev/null; then
+    if ! ws_su_git rev-parse --verify --quiet "$WS_SU_TARGET^{commit}" >/dev/null; then
         log_warn "目标 ref 不存在：$WS_SU_TARGET（可先 git fetch，或改用 --to <分支/标签/提交>）"
         return 1
     fi
@@ -147,7 +191,7 @@ ws_self_update_check() {
         printf '    sudo bash %s/webstack.sh refresh\n' "$WS_ROOT"
         return 0
     fi
-    if ! git -C "$WS_ROOT" rev-parse HEAD >/dev/null 2>&1; then
+    if ! ws_su_git rev-parse HEAD >/dev/null 2>&1; then
         printf '  检查失败   当前用户无法读取 git 仓库（常见原因：仓库属主为 root）\n'
         printf '  处理建议   sudo bash %s/webstack.sh self-update\n' "$WS_ROOT"
         return 1
@@ -178,7 +222,7 @@ ws_self_update_check() {
 
     printf '  检查结果   可更新：%d 个新提交\n' "$WS_SU_BEHIND"
     printf '\n  更新内容（HEAD..%s，最多显示 25 条）：\n' "$WS_SU_TARGET"
-    git -C "$WS_ROOT" log --oneline --no-decorate -n 25 "HEAD..$WS_SU_TARGET" 2>/dev/null | sed 's/^/    /'
+    ws_su_git log --oneline --no-decorate -n 25 "HEAD..$WS_SU_TARGET" 2>/dev/null | sed 's/^/    /'
     if (( WS_SU_BEHIND > 25 )); then
         printf '    ...（其余 %d 个提交略）\n' "$((WS_SU_BEHIND - 25))"
     fi
@@ -243,7 +287,7 @@ ws_su_snapshot() {
     dir="${BACKUP_ROOT}/self-update"
     mkdir -p "$dir" 2>/dev/null || { log_error "无法创建代码快照目录：$dir"; return 1; }
     snap="$dir/webstack-code-$old-$(date +%Y%m%d-%H%M%S).tar.gz"
-    if ! git -C "$WS_ROOT" archive --format=tar.gz -o "$snap" "$old" >>"${WS_LOG:-/dev/null}" 2>&1; then
+    if ! ws_su_git_root archive --format=tar.gz -o "$snap" "$old" >>"${WS_LOG:-/dev/null}" 2>&1; then
         rm -f "$snap"
         log_error "代码快照失败：$snap"
         return 1
@@ -298,7 +342,7 @@ ws_self_update_apply() {
     fi
 
     ws_su_lock
-    old=$(git -C "$WS_ROOT" rev-parse HEAD) || die '无法读取当前提交'
+    old=$(ws_su_git rev-parse HEAD) || die '无法读取当前提交'
     oldshort=${old:0:7}
 
     if flag backup_db && declare -F db_backup_dump >/dev/null 2>&1; then
@@ -311,7 +355,7 @@ ws_self_update_apply() {
         || die '配置备份失败，已中止更新（代码未变更）'
     snap=$(ws_su_snapshot "$old") || die '代码快照失败，已中止更新（代码未变更）'
 
-    if ! out=$(git -C "$WS_ROOT" merge --ff-only "$WS_SU_TARGET" 2>&1); then
+    if ! out=$(ws_su_git merge --ff-only "$WS_SU_TARGET" 2>&1); then
         log_error 'git merge --ff-only 失败，代码未变更'
         [[ -n $out ]] && printf '%s\n' "$out" >> "${WS_LOG:-/dev/null}"
         return 1
@@ -321,10 +365,10 @@ ws_self_update_apply() {
     state_set self-update-snapshot "$snap"
     state_set self-update-config-backup "$cfg_backup"
     state_set self-update-from "$oldshort"
-    state_set self-update-to "$(git -C "$WS_ROOT" rev-parse --short HEAD)"
+    state_set self-update-to "$(ws_su_git rev-parse --short HEAD)"
     state_set self-update-at "$(date -Iseconds)"
 
-    log_info "代码已更新：$oldshort → $(git -C "$WS_ROOT" rev-parse --short HEAD)（VERSION $(ws_version_value)）"
+    log_info "代码已更新：$oldshort → $(ws_su_git rev-parse --short HEAD)（VERSION $(ws_version_value)）"
     log_step '用新代码重建脚本托管的系统配置（refresh）'
     if ! ws_su_run_refresh; then
         log_error '代码已更新，但 refresh 失败；系统可能处于「新代码 + 旧托管配置」状态'
@@ -343,7 +387,7 @@ ws_self_update_rollback() {
     if [[ -z $prev ]]; then
         die '没有可回滚的方案更新记录（只记录本命令执行过的自动更新）'
     fi
-    git -C "$WS_ROOT" cat-file -e "$prev^{commit}" 2>/dev/null \
+    ws_su_git cat-file -e "$prev^{commit}" 2>/dev/null \
         || die "回滚目标提交不存在：$prev（可能已被清理）"
 
     dirty=$(ws_su_dirty)
@@ -366,7 +410,7 @@ ws_self_update_rollback() {
     fi
 
     ws_su_lock
-    if ! git -C "$WS_ROOT" reset --hard "$prev" >>"${WS_LOG:-/dev/null}" 2>&1; then
+    if ! ws_su_git reset --hard "$prev" >>"${WS_LOG:-/dev/null}" 2>&1; then
         die '回滚失败（git reset --hard）'
     fi
     rm -f "$STATE_DIR/state/$(state_key self-update-prev)"

@@ -750,6 +750,8 @@ self-update -y / --apply
 
 边界：`refresh` **不安装组件、不改软件源、不重写站点 vhost、不覆盖用户手写文件**；没有检测到任何托管组件时只告警。代码更新成功但 `refresh` 失败时，终端直接给出重跑 `refresh` 或 `--rollback` 的命令。
 
+Git 身份：以 root 运行（`sudo bash webstack.sh self-update`）时，`fetch` / `merge` / `reset` 自动通过 `runuser`（或 `sudo -u`）切换到仓库属主身份，使用该用户的 SSH key 与 git 配置；避免 root 没有私钥导致 fetch 失败，也避免工作区文件变成 root 属主。`git archive` 仍在 root 身份下写入备份目录。
+
 `self-update --rollback` 只对**本命令执行过**的更新有效：要求状态目录里记录了 `self-update-prev`、工作区干净、目标提交仍存在；`git reset --hard` 到该提交后再用回退后的代码执行 `refresh`。
 
 配置覆盖层：`config/local.conf` 与本机配置副本不随代码更新；加载顺序为默认值 → `versions.conf` → `runtimes.conf` → `mirrors.conf` → `notify.conf` → `local.conf` → `--set`。
