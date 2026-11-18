@@ -54,6 +54,8 @@ WS_QUIET=$QUIET
 ws_init "$CONFIG_FILE"
 # shellcheck disable=SC1091
 . "$WS_LIB_DIR/notify.sh"
+# shellcheck disable=SC1091
+. "$WS_LIB_DIR/https.sh"
 [[ -d /run/systemd/system ]] && HAS_SYSTEMD=1 || HAS_SYSTEMD=0
 
 acme() { "$ACME_HOME/acme.sh" "$@"; }
@@ -100,6 +102,8 @@ fi
 failures=()
 ok_list=()
 total=0
+reload_needed=0
+declare -A reload_cmds=()
 
 for meta in "$STATE_DIR"/certs/*; do
     [[ -f $meta ]] || continue
@@ -114,6 +118,11 @@ for meta in "$STATE_DIR"/certs/*; do
     total=$((total + 1))
     log_step "续期检查：$domain"
 
+    before_fp=''
+    src_cert=''
+    src_cert=$(https_acme_cert_path "$primary" 2>/dev/null || printf '')
+    [[ -n $src_cert ]] && before_fp=$(https_cert_fingerprint "$src_cert" 2>/dev/null || printf '')
+
     local_args=(--renew -d "$primary" --server "${ca:-letsencrypt}")
     (( FORCE == 1 )) && local_args+=(--force)
     if ! acme "${local_args[@]}" >>"$WS_LOG" 2>&1; then
@@ -122,14 +131,30 @@ for meta in "$STATE_DIR"/certs/*; do
         continue
     fi
 
-    # 把续期后的证书同步回站点使用的路径，并触发 nginx reload
-    if [[ -n $fullchain && -n $privkey ]]; then
+    # 只有证书真的换了才重新部署：未到期时 acme.sh 返回 0 但文件不变，
+    # 以前每天都会 install-cert + reload 一次，白白抖动线上的 worker。
+    changed=0
+    if (( FORCE == 1 )); then
+        changed=1
+    elif [[ -n $src_cert ]]; then
+        after_fp=$(https_cert_fingerprint "$src_cert" 2>/dev/null || printf '')
+        [[ -n $before_fp && $before_fp == "$after_fp" ]] || changed=1
+    else
+        # 定位不到 acme.sh 的证书副本时保守重新部署（install-cert 幂等）
+        changed=1
+    fi
+    if (( changed == 0 )); then
+        log_info "$domain 证书未变化，跳过部署与 reload"
+    elif [[ -n $fullchain && -n $privkey ]]; then
+        # reloadcmd 用 true：部署与 reload 分离，最后统一 reload 一次
         if ! acme --install-cert -d "$primary" \
                 --fullchain-file "$fullchain" --key-file "$privkey" \
-                --reloadcmd "${reloadcmd:-$NGINX_BIN -c $NGINX_CONF -s reload}" >>"$WS_LOG" 2>&1; then
+                --reloadcmd true >>"$WS_LOG" 2>&1; then
             failures+=("$domain：证书部署到 $fullchain 失败")
             continue
         fi
+        reload_cmds["${reloadcmd:-$NGINX_BIN -c $NGINX_CONF -s reload}"]=1
+        reload_needed=1
     fi
 
     # 第二层判定：证书剩余天数
@@ -157,6 +182,18 @@ for meta in "$STATE_DIR"/certs/*; do
     ok_list+=("$domain（剩余 ${days} 天）")
     log_info "$domain 续期检查通过，剩余 ${days} 天"
 done
+
+# 本次有新证书才 reload；多张证书同时续期也只触发一次（按 reloadcmd 去重）
+if (( reload_needed )); then
+    for cmd in "${!reload_cmds[@]}"; do
+        if bash -c "$cmd" >>"$WS_LOG" 2>&1; then
+            log_info "已 reload：$cmd"
+        else
+            failures+=("证书已部署，但 reload 命令失败：$cmd")
+            log_error "reload 失败：$cmd"
+        fi
+    done
+fi
 
 if (( total == 0 )); then
     log_info "没有匹配的证书记录（--domain ${DOMAIN_FILTER:-未指定}）"

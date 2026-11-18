@@ -242,6 +242,24 @@ https_issue() {
 }
 
 HTTPS_CERT=''
+# 证书指纹用于判断续期是否真的换了文件（续期脚本据此跳过无变化时的部署与 reload）
+https_cert_fingerprint() {
+    local f=${1:-}
+    [[ -s $f ]] || return 1
+    openssl x509 -in "$f" -noout -fingerprint -sha256 2>/dev/null | sed -n 's/^.*=//p'
+}
+
+# acme.sh 自己维护的证书副本：--renew 只更新这里，站点路径要 install-cert 才同步。
+# 判断「有没有续到新证书」必须比对这份文件，站点文件在 install-cert 之前不会变。
+https_acme_cert_path() {
+    local primary=${1:-} c
+    [[ -n $primary && -n ${ACME_HOME:-} ]] || return 1
+    for c in "$ACME_HOME/$primary/fullchain.cer" "$ACME_HOME/${primary}_ecc/fullchain.cer"; do
+        [[ -s $c ]] && { printf '%s' "$c"; return 0; }
+    done
+    return 1
+}
+
 https_deploy_cert() {
     local primary=$1 fd=$2 cert key
     HTTPS_CERT=''
@@ -250,13 +268,14 @@ https_deploy_cert() {
     key="$SSL_DIR/$fd/privkey.pem"
     mkdir -p "$SSL_DIR/$fd"
     chmod 700 "$SSL_DIR/$fd"
-    # --install-cert 会把续期后的新证书自动同步到这两个路径，并执行 reloadcmd
+    # --install-cert 只负责把证书同步到站点路径。reloadcmd 固定为 true：
+    # 续期时的 reload 由 renew-all.sh 汇总执行一次，避免每张证书各 reload 一遍。
     WS_CMD_LABEL="acme.sh 部署证书 $primary"
     WS_LIVE_KIND=tail
     if ! _ws_run_capture acme --install-cert -d "$primary" \
         --fullchain-file "$cert" \
         --key-file "$key" \
-        --reloadcmd "$NGINX_BIN -c $NGINX_CONF -s reload"; then
+        --reloadcmd true; then
         ws_show_cmd_tail
         die "证书部署失败：acme.sh --install-cert -d $primary（详见 $WS_LOG）"
     fi

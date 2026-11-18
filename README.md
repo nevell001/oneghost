@@ -174,7 +174,7 @@ bash webstack.sh config show --sources
 ## HTTPS 与续期
 
 - acme.sh 固定为 tag `v3.1.6`，归档与单文件放在 `vendor/`，按固定 SHA256 校验；`--mirror cn` 优先走 Gitee 固定副本，官方 GitHub 同 tag 兜底，失败再退单文件版。单文件版只支持 webroot / standalone，DNS-01 泛域名需要完整 tarball。
-- 续期统一由 `tools/renew-all.sh` 承担：systemd timer 优先、cron 兜底；同时看 `acme.sh --renew` 退出码和续期后证书剩余天数，能抓到「返回 0 但证书没换上」的假成功。
+- 续期统一由 `tools/renew-all.sh` 承担：systemd timer 优先、cron 兜底；同时看 `acme.sh --renew` 退出码和续期后证书剩余天数，能抓到「返回 0 但证书没换上」的假成功。未续到新证书时跳过部署与 reload，多张证书同时续期只 reload 一次。
 - 告警支持企微 / 钉钉 / 飞书 / Slack webhook 与邮件，带 12 小时节流。
 
 ```bash

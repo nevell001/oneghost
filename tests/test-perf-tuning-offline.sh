@@ -110,6 +110,44 @@ printf 'MemAvailable:  262144 kB\n' >"$TMP/mem-256m"
 eq "$(PATH="$STUB_BIN:$PATH" WS_MEMINFO_FILE=$TMP/mem-256m nginx_make_jobs)" '1' '小内存至少 1 并发'
 eq "$(PATH="$STUB_BIN:$PATH" NGINX_MAKE_JOBS=3 WS_MEMINFO_FILE=$TMP/mem-256m nginx_make_jobs)" '3' '显式 NGINX_MAKE_JOBS 优先'
 
+echo '== 4) 证书续期按变化部署 =='
+# shellcheck disable=SC1091
+. "$ROOT/lib/https.sh"
+# 测试机（debian:slim）通常没有 openssl：用桩固定输出，验证指纹解析与比较链路
+OSSL_BIN=$TMP/osslbin
+mkdir -p "$OSSL_BIN"
+printf '%s\n' '#!/bin/sh' \
+    'case "$*" in' \
+    '  *-fingerprint*) printf "sha256 Fingerprint=AA:BB:CC\\n" ;;' \
+    '  *) exit 1 ;;' \
+    'esac' >"$OSSL_BIN/openssl"
+chmod +x "$OSSL_BIN/openssl"
+cert=$TMP/cert.pem
+printf 'dummy-cert\n' >"$cert"
+fp1=$(PATH="$OSSL_BIN:$PATH" https_cert_fingerprint "$cert")
+eq "$fp1" 'AA:BB:CC' '解析 openssl 指纹输出'
+eq "$(PATH="$OSSL_BIN:$PATH" https_cert_fingerprint "$cert")" "$fp1" '同一证书指纹稳定'
+PATH="$OSSL_BIN:$PATH" https_cert_fingerprint "$TMP/missing.pem" >/dev/null 2>&1
+[[ $? -ne 0 ]] && ok '缺失文件返回非 0' || bad '缺失文件应返回非 0'
+
+# 续期是否真的换了证书，要比对 acme.sh 的副本（站点路径在 install-cert 前不变）
+ACME_HOME=$TMP/acme
+mkdir -p "$ACME_HOME/rsa.example" "$ACME_HOME/ecc.example_ecc"
+printf 'rsa\n' >"$ACME_HOME/rsa.example/fullchain.cer"
+printf 'ecc\n' >"$ACME_HOME/ecc.example_ecc/fullchain.cer"
+eq "$(https_acme_cert_path rsa.example)" "$ACME_HOME/rsa.example/fullchain.cer" '优先定位 RSA 证书副本'
+eq "$(https_acme_cert_path ecc.example)" "$ACME_HOME/ecc.example_ecc/fullchain.cer" '回退 ECC 证书副本'
+https_acme_cert_path absent.example >/dev/null 2>&1
+[[ $? -ne 0 ]] && ok '无副本时返回非 0' || bad '无副本应返回非 0'
+
+renew=$ROOT/tools/renew-all.sh
+has "$(cat "$renew")" '证书未变化，跳过部署' '未变化时跳过部署'
+has "$(cat "$renew")" 'https_acme_cert_path "$primary"' '比对 acme.sh 自己的证书副本'
+has "$(cat "$renew")" '--reloadcmd true' '部署不触发逐证书 reload'
+has "$(cat "$renew")" 'reload_cmds[' 'reload 命令去重收集'
+has "$(cat "$renew")" 'bash -c "$cmd"' '汇总后统一执行 reload'
+has "$(cat "$ROOT/lib/https.sh")" '--reloadcmd true' '签发路径同样不逐证书 reload'
+
 echo
 printf 'perf-tuning: %d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
