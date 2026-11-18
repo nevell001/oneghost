@@ -112,6 +112,69 @@ EOF
     log_info "站点目录：$root（属主 $RUN_USER:$RUN_GROUP）"
 }
 
+# PHP 内存上限换算成 MB（256M / 1G / 512K）；非法值回落 256M
+vhost_php_limit_mb() {
+    local v=${1:-256M} n u
+    [[ $v =~ ^([0-9]+)([GgMmKk]?)$ ]] || { printf '256'; return 0; }
+    n=${BASH_REMATCH[1]}; u=${BASH_REMATCH[2],,}
+    case $u in
+        g) n=$(( n * 1024 )) ;;
+        k) n=$(( (n + 1023) / 1024 )) ;;
+    esac
+    (( n < 16 )) && n=16
+    printf '%s' "$n"
+}
+
+# 已存在的脚本托管 pool 数（用于把 FPM 总预算均摊到各站点）
+vhost_php_pool_count() {
+    local phpver=$1 dir f n=0
+    dir=$(php_pool_dir "$phpver")
+    for f in "$dir"/*.conf; do
+        [[ -f $f ]] || continue
+        grep -qF "$MANAGED_MARKER" "$f" 2>/dev/null && n=$((n + 1))
+    done
+    printf '%s' "$n"
+}
+
+# 单个 pool 的 pm.max_children：可用内存 60% 均摊到各 pool，
+# 每个进程按 memory_limit + 常驻开销估算，避免站点变多后集体 OOM。
+vhost_php_max_children() {
+    local pools=${1:-1}
+    local mem_mb limit_mb overhead=${PHP_FPM_CHILD_OVERHEAD_MB:-24}
+    local usable per_pool children
+    (( pools > 0 )) || pools=1
+    mem_mb=$(awk '/MemTotal/{print int($2/1024)}' "${WS_MEMINFO_FILE:-/proc/meminfo}" 2>/dev/null || printf 1024)
+    [[ $mem_mb =~ ^[0-9]+$ ]] || mem_mb=1024
+    (( mem_mb > 0 )) || mem_mb=1024
+    limit_mb=$(vhost_php_limit_mb "${PHP_MEMORY_LIMIT:-256M}")
+    usable=$(( mem_mb * 60 / 100 ))
+    per_pool=$(( usable / pools ))
+    children=$(( per_pool / (limit_mb + overhead) ))
+    (( children < 4 )) && children=4
+    (( children > 50 )) && children=50
+    printf '%s' "$children"
+}
+
+# 站点增减后重算所有托管 pool，保持总预算不随站点数线性膨胀
+vhost_php_rebalance_pools() {
+    local phpver=$1 dir f total children cur tmp
+    dir=$(php_pool_dir "$phpver")
+    total=$(vhost_php_pool_count "$phpver")
+    (( total > 0 )) || return 0
+    children=$(vhost_php_max_children "$total")
+    for f in "$dir"/*.conf; do
+        [[ -f $f ]] || continue
+        grep -qF "$MANAGED_MARKER" "$f" 2>/dev/null || continue
+        cur=$(awk -F'=' '$1 ~ /^pm\.max_children[[:space:]]*$/ { gsub(/[[:space:]]/, "", $2); print $2; exit }' "$f")
+        [[ $cur == "$children" ]] && continue
+        tmp=$(mktemp)
+        awk -v v="$children" '$1 == "pm.max_children" { print "pm.max_children = " v; next } { print }' "$f" >"$tmp"
+        safe_install "$tmp" "$f" 0644
+        rm -f "$tmp"
+        log_info "FPM 预算重算：$f pm.max_children ${cur:-?} → $children（共 $total 个托管 pool）"
+    done
+}
+
 # 生成站点级 PHP-FPM 配置；返回使用的 socket 路径
 vhost_php_setup() {
     local domain=$1 root=$2 phpver=$3 use_pool=$4 fd etc socket
@@ -125,12 +188,10 @@ vhost_php_setup() {
 
     if [[ $use_pool == yes ]]; then
         socket=$(php_socket_path "$fd" "$phpver")
-        local tmp pool_file max_children mem
+        local tmp pool_file max_children pools
         pool_file="$(php_pool_dir "$phpver")/${fd}.conf"
-        mem=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo 2>/dev/null || printf 1024)
-        max_children=$(( mem / 64 ))
-        (( max_children < 4 )) && max_children=4
-        (( max_children > 50 )) && max_children=50
+        pools=$(( $(vhost_php_pool_count "$phpver") + 1 ))
+        max_children=$(vhost_php_max_children "$pools")
         tmp=$(mktemp)
         render_tpl "$WS_TPL_DIR/php-fpm-pool.conf.tpl" "$tmp" \
             "POOL_NAME=$fd" \
@@ -141,7 +202,8 @@ vhost_php_setup() {
             "PM_MAX_CHILDREN=$max_children"
         safe_install "$tmp" "$pool_file" 0644
         rm -f "$tmp"
-        log_info "独立 PHP-FPM pool：$pool_file（socket=$socket）"
+        log_info "独立 PHP-FPM pool：$pool_file（socket=$socket，pm.max_children=$max_children，共 $pools 个托管 pool）"
+        vhost_php_rebalance_pools "$phpver"
     else
         case ${OS_FAMILY:-debian} in
             debian) socket="/run/php/php${phpver}-fpm.sock" ;;

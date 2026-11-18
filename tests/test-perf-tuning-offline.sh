@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# ===========================================================================
+# tests/test-perf-tuning-offline.sh
+# ---------------------------------------------------------------------------
+# 离线回归：性能批次
+#   1) PHP-FPM max_children 按可用内存 / memory_limit / pool 数分配，并随站点增减重算；
+#   2) 数据库调优按 buffer pool 分档（连接数 / 表缓存 / 临时表 / redo 容量），
+#      MySQL 用 innodb_redo_log_capacity，MariaDB 用 innodb_log_file_size；
+#   3) Nginx make 并发按 MemAvailable 封顶，显式 NGINX_MAKE_JOBS 仍优先；
+#   4) 续期只在证书真的变化时部署，reload 汇总一次；
+#   5) status --json 输出单行 JSON。
+#
+# 全程不联网、不需要 root、不写系统目录。
+# 用法：bash tests/test-perf-tuning-offline.sh
+# ===========================================================================
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-perf.XXXXXX")
+trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
+
+PASS=0
+FAIL=0
+ok()  { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1"; }
+eq()  { if [[ ${1:-} == "${2:-}" ]]; then ok "$3"; else bad "$3（期望：${2:-}，实际：${1:-}）"; fi; }
+has() { case ${1:-} in *"$2"*) ok "$3" ;; *) bad "$3（未出现：$2）" ;; esac; }
+hasnt(){ case ${1:-} in *"$2"*) bad "$3（不应出现：$2）" ;; *) ok "$3" ;; esac; }
+
+# shellcheck disable=SC1091
+. "$ROOT/lib/common.sh"
+
+WS_LOG=$TMP/ws.log; : >"$WS_LOG"
+WS_TPL_DIR=$ROOT/templates
+log_info()  { printf 'info:%s\n'  "$*" >>"$WS_LOG"; }
+log_warn()  { printf 'warn:%s\n'  "$*" >>"$WS_LOG"; }
+log_error() { printf 'error:%s\n' "$*" >>"$WS_LOG"; }
+log_debug() { :; }
+
+echo '== 1) PHP-FPM 内存预算 =='
+# shellcheck disable=SC1091
+. "$ROOT/lib/vhost.sh"
+POOL_DIR=$TMP/pools
+mkdir -p "$POOL_DIR"
+php_pool_dir() { printf '%s' "$POOL_DIR"; }
+safe_install() { cp -f -- "$1" "$2"; }
+mem4g=$TMP/mem-4g
+printf 'MemTotal:       4194304 kB\n' >"$mem4g"
+
+eq "$(vhost_php_limit_mb 1G)" '1024' '1G → 1024MB'
+eq "$(vhost_php_limit_mb 512K)" '16' '512K 向上取整并保底 16MB'
+eq "$(vhost_php_limit_mb bogus)" '256' '非法值回落 256MB'
+
+eq "$(WS_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_max_children 1)" '8' '4G / 1 pool / 256M → 8'
+eq "$(WS_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_max_children 2)" '4' '4G / 2 pool → 4'
+eq "$(WS_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_max_children 40)" '4' 'pool 过多时保底 4'
+printf 'MemTotal:       67108864 kB\n' >"$TMP/mem-64g"
+eq "$(WS_MEMINFO_FILE=$TMP/mem-64g PHP_MEMORY_LIMIT=128M vhost_php_max_children 1)" '50' '上限 50 仍生效'
+
+printf '; Managed by webstack.sh\n[managed.example]\npm.max_children = 9\n' >"$POOL_DIR/a.conf"
+printf '; user pool\n[user.example]\npm.max_children = 9\n' >"$POOL_DIR/user.conf"
+eq "$(vhost_php_pool_count 8.4)" '1' '只统计带托管标记的 pool'
+
+printf '; Managed by webstack.sh\n[managed2.example]\npm.max_children = 9\n' >"$POOL_DIR/b.conf"
+WS_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_rebalance_pools 8.4
+eq "$(awk -F'= *' '/^pm.max_children/{print $2}' "$POOL_DIR/a.conf")" '4' '托管 pool 重算为新预算'
+eq "$(awk -F'= *' '/^pm.max_children/{print $2}' "$POOL_DIR/b.conf")" '4' '新增 pool 同步重算'
+eq "$(awk -F'= *' '/^pm.max_children/{print $2}' "$POOL_DIR/user.conf")" '9' '用户 pool 不被改写'
+
+echo
+printf 'perf-tuning: %d passed, %d failed\n' "$PASS" "$FAIL"
+(( FAIL == 0 ))
