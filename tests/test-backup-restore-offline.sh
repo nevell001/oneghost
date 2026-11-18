@@ -38,7 +38,10 @@ BACKUP_TIME='*-*-* 02:40:00'
 CONFIG_FILE=$TMP/versions.conf
 WS_CONFIG_DIR=$TMP
 WS_ROOT=$TMP/root
-mkdir -p "$WS_ROOT/tools" "$NGINX_VHOST_DIR" "$NGINX_SNIPPET_DIR"
+BACKUP_UNIT_DIR=$TMP/units
+BACKUP_CRON_FILE=$TMP/cron/webstack-backup
+BACKUP_LOCK_FILE=$TMP/backup.lock
+mkdir -p "$WS_ROOT/tools" "$NGINX_VHOST_DIR" "$NGINX_SNIPPET_DIR" "$BACKUP_UNIT_DIR" "$(dirname "$BACKUP_CRON_FILE")"
 printf '#!/bin/sh\n' >"$WS_ROOT/webstack.sh"
 DRY_RUN=0; ASSUME_YES=1; FORCE=1
 RESTORE_FROM=''; RESTORE_ONLY=all
@@ -96,6 +99,8 @@ reset_backup() {
     WS_BACKUP_DIR=$BACKUP_ROOT/run-20261116-000000
     rm -rf "$WS_BACKUP_DIR" "$TMP/backups"/*.tmp 2>/dev/null || true
     find "$BACKUP_ROOT" -mindepth 1 -depth -delete 2>/dev/null || true
+    rm -f "$BACKUP_UNIT_DIR"/webstack-backup.timer "$BACKUP_UNIT_DIR"/webstack-backup.service \
+        "$BACKUP_CRON_FILE" "$BACKUP_LOCK_FILE" 2>/dev/null || true    mkdir -p "$BACKUP_UNIT_DIR" "$(dirname "$BACKUP_CRON_FILE")"
     mkdir -p "$NGINX_VHOST_DIR" "$WEB_ROOT_BASE/site1/cache" "$WEB_ROOT_BASE/site1/logs"
     printf 'worker_processes auto;\n' >"$NGINX_CONF"
     printf 'server { listen 80; }\n' >"$NGINX_VHOST_DIR/site.conf"
@@ -257,24 +262,33 @@ out=$( ( NGINX_TEST_RC=1; do_restore ) 2>&1 ); rc=$?
 has '说明配置已回滚' '回滚' "$out"
 has '配置内容回到恢复前' 'changed-config' "$(cat "$NGINX_CONF")"
 
-echo '== 8) 定时任务：cron / systemd 渲染 =='
+echo '== 8) 定时任务：cron / systemd 渲染与互斥 =='
 reset_backup
-FAKE_SYSTEMD_RC=1 BACKUP_SCHEDULE=yes BACKUP_TIME='03:25'
-backup_install_schedule >/dev/null 2>&1
-has '无 systemd 时写 cron' '/etc/cron.d/webstack-backup' "$(cat "$SAFE_INSTALL_LOG")"
-cron_src=$(awk -F'\t' '$2=="/etc/cron.d/webstack-backup"{print $1; exit}' "$SAFE_INSTALL_LOG")
-has 'cron 使用 HH:MM' '25 3 * * *' "$(cat "$cron_src" 2>/dev/null)"
-has 'cron 标记 scheduled' 'BACKUP_KIND=scheduled' "$(cat "$cron_src" 2>/dev/null)"
-
+# 切到 systemd 前先放一个旧 cron：必须被清掉
+printf '# old cron\n' >"$BACKUP_CRON_FILE"
 : >"$SAFE_INSTALL_LOG"
 FAKE_SYSTEMD_RC=0 BACKUP_SCHEDULE=yes BACKUP_TIME='03:25'
 backup_install_schedule >/dev/null 2>&1
-has 'systemd 写 service' '/etc/systemd/system/webstack-backup.service' "$(cat "$SAFE_INSTALL_LOG")"
-has 'systemd 写 timer' '/etc/systemd/system/webstack-backup.timer' "$(cat "$SAFE_INSTALL_LOG")"
-svc_src=$(awk -F'\t' '$2=="/etc/systemd/system/webstack-backup.service"{print $1; exit}' "$SAFE_INSTALL_LOG")
-timer_src=$(awk -F'\t' '$2=="/etc/systemd/system/webstack-backup.timer"{print $1; exit}' "$SAFE_INSTALL_LOG")
+has 'systemd 写 service' "$BACKUP_UNIT_DIR/webstack-backup.service" "$(cat "$SAFE_INSTALL_LOG")"
+has 'systemd 写 timer' "$BACKUP_UNIT_DIR/webstack-backup.timer" "$(cat "$SAFE_INSTALL_LOG")"
+[[ ! -f $BACKUP_CRON_FILE ]] && ok '启用 timer 时清理旧 cron' || bad '旧 cron 残留会双跑'
+svc_src=$(awk -F'\t' -v p="$BACKUP_UNIT_DIR/webstack-backup.service" '$2==p{print $1; exit}' "$SAFE_INSTALL_LOG")
+timer_src=$(awk -F'\t' -v p="$BACKUP_UNIT_DIR/webstack-backup.timer" '$2==p{print $1; exit}' "$SAFE_INSTALL_LOG")
 has 'service 调用 backup' 'webstack.sh backup' "$(cat "$svc_src" 2>/dev/null)"
 has 'timer 使用 OnCalendar' 'OnCalendar=*-*-* 03:25:00' "$(cat "$timer_src" 2>/dev/null)"
+
+# 切到 cron 前先放旧 timer/service：必须被清掉
+printf '# old timer\n' >"$BACKUP_UNIT_DIR/webstack-backup.timer"
+printf '# old service\n' >"$BACKUP_UNIT_DIR/webstack-backup.service"
+: >"$SAFE_INSTALL_LOG"
+FAKE_SYSTEMD_RC=1 BACKUP_SCHEDULE=yes BACKUP_TIME='03:25'
+backup_install_schedule >/dev/null 2>&1
+has '无 systemd 时写 cron' "$BACKUP_CRON_FILE" "$(cat "$SAFE_INSTALL_LOG")"
+[[ ! -f $BACKUP_UNIT_DIR/webstack-backup.timer && ! -f $BACKUP_UNIT_DIR/webstack-backup.service ]] \
+    && ok '切换到 cron 时清理旧 timer / service' || bad '旧 timer / service 残留会双跑'
+cron_src=$(awk -F'\t' -v p="$BACKUP_CRON_FILE" '$2==p{print $1; exit}' "$SAFE_INSTALL_LOG")
+has 'cron 使用 HH:MM' '25 3 * * *' "$(cat "$cron_src" 2>/dev/null)"
+has 'cron 标记 scheduled' 'BACKUP_KIND=scheduled' "$(cat "$cron_src" 2>/dev/null)"
 eq 'HH:MM 归一化为 OnCalendar' '*-*-* 03:25:00' "$(_backup_oncalendar)"
 BACKUP_TIME='*-*-* 02:40:00'
 eq '完整 OnCalendar 原样保留' '*-*-* 02:40:00' "$(_backup_oncalendar)"
@@ -289,6 +303,31 @@ mkdir -p "$BACKUP_ROOT/run-20261116-999999"
 out=$(_restore_validate "$BACKUP_ROOT/run-20261116-999999" 2>&1); rc=$?
 (( rc != 0 )) && ok '无元数据目录被拒绝' || bad '无元数据目录被接受'
 has '说明缺少元数据' '.backup-meta' "$out"
+
+echo '== 10) 备份 / 恢复互斥锁 =='
+reset_backup
+BACKUP_INCLUDE_SITES=no backup_create >/dev/null 2>&1
+src=$WS_BACKUP_DIR
+exec 7>"$BACKUP_LOCK_FILE"
+if flock -n 7; then ok '测试进程持有备份锁'; else bad '无法持有测试锁'; fi
+: >"$WS_LOG"
+out=$(BACKUP_KIND=manual do_backup 2>&1); rc=$?
+eq '手动备份遇到锁返回 1' "$rc" '1'
+out=$(BACKUP_KIND=scheduled do_backup 2>&1); rc=$?
+eq '定时备份遇到锁跳过并返回 0' "$rc" '0'
+has '说明已有备份 / 恢复任务' '已有备份 / 恢复任务在运行' "$(cat "$WS_LOG")"
+: >"$IMPORT_CAPTURE"
+WS_BACKUP_DIR=$BACKUP_ROOT/run-20261116-040000
+RESTORE_FROM=$src; RESTORE_ONLY=db; ASSUME_YES=1; FORCE=1
+out=$(do_restore 2>&1); rc=$?
+eq '锁被占用时恢复被拒绝' "$rc" '1'
+has '说明已拒绝本次恢复' '已拒绝本次恢复' "$out"
+[[ ! -s $IMPORT_CAPTURE ]] && ok '锁冲突未导入数据库' || bad '锁冲突仍导入了数据库'
+exec 7>&-
+: >"$IMPORT_CAPTURE"
+out=$(do_restore 2>&1); rc=$?
+eq '释放锁后恢复可执行' "$rc" '0'
+has '释放锁后完成导入' 'CREATE DATABASE demo;' "$(cat "$IMPORT_CAPTURE")"
 
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

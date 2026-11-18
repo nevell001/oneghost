@@ -258,7 +258,7 @@ _backup_oncalendar() {
 }
 
 backup_remove_schedule() {
-    local unitd=/etc/systemd/system cronf=/etc/cron.d/webstack-backup changed=0
+    local unitd=${BACKUP_UNIT_DIR:-/etc/systemd/system} cronf=${BACKUP_CRON_FILE:-/etc/cron.d/webstack-backup} changed=0
     if [[ -f $unitd/webstack-backup.timer || -f $unitd/webstack-backup.service ]]; then
         if has_systemd; then
             run_nofail systemctl disable --now webstack-backup.timer || true
@@ -277,6 +277,7 @@ backup_remove_schedule() {
 
 backup_install_schedule() {
     local cfg=${CONFIG_FILE:-$WS_CONFIG_DIR/versions.conf} svc tmp rh=2 rmin=40
+    local unitd=${BACKUP_UNIT_DIR:-/etc/systemd/system} cronf=${BACKUP_CRON_FILE:-/etc/cron.d/webstack-backup}
     if [[ -f $cfg ]]; then
         cfg=$(readlink -f -- "$cfg" 2>/dev/null || printf '%s' "$cfg")
     fi
@@ -287,6 +288,10 @@ backup_install_schedule() {
     fi
 
     if has_systemd; then
+        # 同一台机器只能有一种调度：旧的 cron 不删会和 timer 双跑
+        if [[ -f $cronf ]]; then
+            rm -f -- "$cronf" && log_info "已移除旧的备份 cron 任务：$cronf"
+        fi
         tmp=$(mktemp) || return 1
         cat >"$tmp" <<EOF
 # Managed by webstack.sh — DO NOT EDIT
@@ -299,7 +304,7 @@ Type=oneshot
 Environment=BACKUP_KIND=scheduled
 ExecStart=/bin/bash ${WS_ROOT}/webstack.sh backup --config ${cfg} --no-progress
 EOF
-        safe_install "$tmp" /etc/systemd/system/webstack-backup.service 0644 || { rm -f "$tmp"; return 1; }
+        safe_install "$tmp" "$unitd/webstack-backup.service" 0644 || { rm -f "$tmp"; return 1; }
         rm -f "$tmp"
 
         tmp=$(mktemp) || return 1
@@ -317,7 +322,7 @@ Unit=webstack-backup.service
 [Install]
 WantedBy=timers.target
 EOF
-        safe_install "$tmp" /etc/systemd/system/webstack-backup.timer 0644 || { rm -f "$tmp"; return 1; }
+        safe_install "$tmp" "$unitd/webstack-backup.timer" 0644 || { rm -f "$tmp"; return 1; }
         rm -f "$tmp"
         run_nofail systemctl daemon-reload || true
         if run_nofail systemctl enable --now webstack-backup.timer; then
@@ -328,14 +333,21 @@ EOF
         return 0
     fi
 
-    # cron 兜底：从 OnCalendar / HH:MM 里取时间
+    # cron 兜底：先摘掉旧的 systemd timer，避免 timer + cron 双跑
+    if [[ -f $unitd/webstack-backup.timer || -f $unitd/webstack-backup.service ]]; then
+        has_systemd && run_nofail systemctl disable --now webstack-backup.timer || true
+        rm -f -- "$unitd/webstack-backup.timer" "$unitd/webstack-backup.service"
+        has_systemd && run_nofail systemctl daemon-reload || true
+        log_info '已移除旧的备份 systemd timer，改用 cron 调度'
+    fi
+    # 从 OnCalendar / HH:MM 里取时间
     if [[ ${BACKUP_TIME:-} =~ ([0-9]{1,2}):([0-9]{2}) ]]; then
         rh=$((10#${BASH_REMATCH[1]})); rmin=$((10#${BASH_REMATCH[2]}))
     fi
     tmp=$(mktemp) || return 1
     printf '# Managed by webstack.sh — DO NOT EDIT\n%d %d * * * root env BACKUP_KIND=scheduled /bin/bash %s/webstack.sh backup --config %s --no-progress\n' \
         "$rmin" "$rh" "${WS_ROOT}" "$cfg" >"$tmp"
-    safe_install "$tmp" /etc/cron.d/webstack-backup 0644 || { rm -f "$tmp"; return 1; }
+    safe_install "$tmp" "$cronf" 0644 || { rm -f "$tmp"; return 1; }
     rm -f "$tmp"
     if command -v crond >/dev/null 2>&1 || command -v cron >/dev/null 2>&1; then
         log_info "备份定时任务已启用（cron，每日 ${rh}:$(printf '%02d' "$rmin")）"
@@ -348,7 +360,35 @@ EOF
 # ---------------------------------------------------------------------------
 # 手动 / 定时备份入口
 # ---------------------------------------------------------------------------
+# 备份 / 恢复共用一个锁：timer 与手动备份、恢复与备份不能同时写同一份数据。
+_backup_lock_file() {
+    printf '%s' "${BACKUP_LOCK_FILE:-${STATE_DIR:-${TMPDIR:-/tmp}}/webstack-backup.lock}"
+}
+
 do_backup() {
+    local lock rc=0 lock_fd
+    # dry-run 零写入：锁文件也不创建
+    if [[ ${DRY_RUN:-0} -eq 1 ]] || ! command -v flock >/dev/null 2>&1; then
+        _do_backup_locked
+        return $?
+    fi
+    lock=$(_backup_lock_file)
+    mkdir -p -- "$(dirname -- "$lock")" 2>/dev/null || true
+    exec {lock_fd}>"$lock" || return 1
+    if ! flock -n "$lock_fd"; then
+        log_warn "已有备份 / 恢复任务在运行（锁：$lock），跳过本次备份"
+        exec {lock_fd}>&-
+        # 定时任务下一天还会再跑；手动执行的跳过必须让用户看到失败退出码
+        [[ ${BACKUP_KIND:-manual} == scheduled ]] && return 0
+        return 1
+    fi
+    _do_backup_locked
+    rc=$?
+    exec {lock_fd}>&-
+    return $rc
+}
+
+_do_backup_locked() {
     local kind=${BACKUP_KIND:-manual} sites_desc=''
     if is_true "${BACKUP_INCLUDE_SITES:-no}"; then sites_desc=' / 站点'; fi
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
@@ -532,7 +572,28 @@ _restore_pg_apply() {
     postgresql_restore_file "$file"
 }
 
+# 只读列表 / dry-run 不拿锁；真正写入前与备份互斥，避免恢复过程中 timer 又做一次备份。
 do_restore() {
+    local lock rc=0 lock_fd
+    if flag restore_list || [[ ${DRY_RUN:-0} -eq 1 ]] || ! command -v flock >/dev/null 2>&1; then
+        _do_restore_locked
+        return $?
+    fi
+    lock=$(_backup_lock_file)
+    mkdir -p -- "$(dirname -- "$lock")" 2>/dev/null || true
+    exec {lock_fd}>"$lock" || return 1
+    if ! flock -n "$lock_fd"; then
+        log_error "已有备份 / 恢复任务在运行（锁：$lock），已拒绝本次恢复"
+        exec {lock_fd}>&-
+        return 1
+    fi
+    _do_restore_locked
+    rc=$?
+    exec {lock_fd}>&-
+    return $rc
+}
+
+_do_restore_locked() {
     local dir='' only=${RESTORE_ONLY:-all} only_db=0 only_config=0 only_sites=0
     local meta db_file pg_file sites_file safety pg_port=''
     only=${only,,}
