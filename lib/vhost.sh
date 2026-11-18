@@ -175,6 +175,18 @@ vhost_php_setup() {
     printf '%s' "$frag"
 }
 
+# 该站点当前是否为 PHP 站点：状态记录优先，其次看现有 vhost 是否引用 PHP 片段。
+# 用于阻止「目标 PHP 不可用 → 静默降级为静态」，那会让线上应用直接 404 / 泄露源码。
+vhost_php_site_in_use() {
+    local fd=$1 conf rec
+    rec=$(state_get "vhost-${fd}-php" 2>/dev/null || printf '')
+    [[ -n $rec ]] && return 0
+    [[ $(state_get "vhost-${fd}-static" 2>/dev/null || printf '') == 0 ]] && return 0
+    conf=$(vhost_conf_path "$fd")
+    [[ -f $conf ]] && grep -qF "php-${fd}.conf" "$conf" && return 0
+    return 1
+}
+
 vhost_add() {
     local domain=$1 root=$2 phpver=$3 no_php=${4:-0} use_pool=${5:-yes} rewrite=${6:-}
     progress_step "创建站点：$domain"
@@ -184,6 +196,8 @@ vhost_add() {
         ws_guard_site_root "$root" "${WEB_ROOT_BASE:-}" || die "站点根目录不安全：$root"
     fi
     local fd; fd=$(vhost_file_domain "$domain")
+    local prev_phpver=''
+    prev_phpver=$(state_get "vhost-${fd}-phpver" 2>/dev/null || printf '')
     # 未显式指定时沿用该站点已记录的预设：重跑 vhost 不应把 ThinkPHP 改回默认。
     [[ -n $rewrite ]] || rewrite=$(state_get "vhost-${fd}-rewrite")
     rewrite=$(vhost_rewrite_normalize "$rewrite") || rewrite=$(vhost_rewrite_default)
@@ -214,7 +228,15 @@ vhost_add() {
     vhost_rewrite_custom_setup "$fd"
 
     if [[ $no_php -ne 1 ]]; then
+        # 已存在的 PHP 站点：目标版本的 FPM 不可用时拒绝降级，避免线上应用被打成静态
+        if vhost_php_site_in_use "$fd" && ! php_fpm_present "$phpver"; then
+            die "站点 $domain 当前是 PHP 站点，但目标 PHP ${phpver} 的 FPM 不可用：已拒绝降级为静态。请先安装 PHP ${phpver}（install --with php --php-version ${phpver}），或确需静态站点时显式传 --static（会先备份现有配置）"
+        fi
         frag=$(vhost_php_setup "$domain" "$root" "$phpver" "$use_pool") || {
+            if vhost_php_site_in_use "$fd"; then
+                rollback_since "$mark"
+                die "站点 $domain 的 PHP ${phpver} 配置生成失败：已拒绝降级为静态并回滚本次写入；请修复 PHP FPM 后重试"
+            fi
             log_warn 'PHP 配置不可用，自动降级为静态站点'
             frag=""
             no_php=1
@@ -275,6 +297,25 @@ vhost_add() {
     state_set "vhost-${fd}-php" "${frag:-}"
     state_set "vhost-${fd}-static" "$no_php"
     state_set "vhost-${fd}-rewrite" "$rewrite"
+    state_set "vhost-${fd}-phpver" "$phpver"
+    # 切换 PHP 版本或改为静态后，清掉旧版本里由本脚本托管的同名 pool：
+    # 留着会让旧 FPM 继续监听已无站点使用的 socket，并占用进程 / 内存。
+    if [[ -n $prev_phpver && $use_pool == yes ]] \
+       && { [[ $no_php -eq 1 ]] || [[ $prev_phpver != "$phpver" ]]; }; then
+        local oldpool oldunit
+        oldpool="$(php_pool_dir "$prev_phpver")/${fd}.conf"
+        if [[ -f $oldpool ]] && grep -qF 'Managed by webstack.sh' "$oldpool" 2>/dev/null; then
+            if rm -f -- "$oldpool"; then
+                log_info "已移除旧 PHP ${prev_phpver} 的站点 pool：$oldpool"
+                oldunit=$(php_fpm_unit "$prev_phpver" 2>/dev/null || printf '')
+                if [[ -n $oldunit ]] && php_fpm_present "$prev_phpver"; then
+                    service_ctl reload "$oldunit"
+                fi
+            else
+                log_warn "旧 pool 删除失败，请手工处理：$oldpool"
+            fi
+        fi
+    fi
     log_info "站点已生效：http://${domain}  →  $root"
     log_info "配置文件：$conf（带托管标记；手工改动后请去掉首行以免被覆盖）"
 }
