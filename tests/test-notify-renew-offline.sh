@@ -102,7 +102,7 @@ mk_cfg() {
     cat >"$f" <<EOF
 LOG_DIR="$TMP/rlog"
 BACKUP_ROOT="$TMP/rbak"
-STATE_DIR="$TMP/rstate"
+STATE_DIR="$RUN_STATE"
 SRC_CACHE_DIR="$TMP/rsrc"
 ACME_HOME="$acme"
 NGINX_BIN="$TMP/no-nginx"
