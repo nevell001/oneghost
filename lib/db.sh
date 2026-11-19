@@ -2784,8 +2784,32 @@ _dbu_remove_mariadb_rpm_stack() {
     return 0
 }
 
+# 同分支补丁升级后的系统表兜底检查。MariaDB 会按当前版本判断是否需要真正执行；
+# 补丁级通常直接返回 0。MySQL 8.4+ 在启动时自动升级字典，不需要调用。
+db_upgrade_system_tables() {
+    local type=${1:-mariadb} pass=${2-} up='' rc=0
+    [[ $type == mariadb ]] || return 0
+    up=$(db_find_bin mariadb-upgrade mysql_upgrade 2>/dev/null || printf '')
+    if [[ -z $up ]]; then
+        log_warn '未找到 mariadb-upgrade：跳过系统表升级（新版服务端通常会在启动时自动处理）'
+        return 0
+    fi
+    log_info "执行系统表升级：$up"
+    if [[ -n $pass ]]; then
+        MYSQL_PWD=$pass "$up" --protocol=tcp -h127.0.0.1 -P "${DB_PORT:-3306}" -uroot \
+            >>"${WS_LOG:-/dev/null}" 2>&1 || rc=$?
+    else
+        "$up" $(db_socket_opt) --protocol=socket -uroot >>"${WS_LOG:-/dev/null}" 2>&1 || rc=$?
+    fi
+    if (( rc != 0 )); then
+        log_error 'mariadb-upgrade 失败：系统表可能未完全升级（详见日志）'
+        return 1
+    fi
+    return 0
+}
+
 _dbu_start_and_verify() {
-    local up='' pass=${DBU_PASS:-}
+    local pass=${DBU_PASS:-}
     if ! service_start_soft "$DBU_UNIT"; then
         log_error "数据库启动失败（unit=${DBU_UNIT}）"
         db_show_start_failure "$DBU_UNIT"
@@ -2810,27 +2834,7 @@ _dbu_start_and_verify() {
         return 1
     fi
 
-    # MySQL 8.4+ 已移除 mysql_upgrade（启动时自动升级字典）；MariaDB 仍需 mariadb-upgrade。
-    if [[ $DBU_TYPE == mariadb ]]; then
-        up=$(db_find_bin mariadb-upgrade mysql_upgrade 2>/dev/null || printf '')
-        if [[ -n $up ]]; then
-            log_info "执行系统表升级：$up"
-            if [[ -n $pass ]]; then
-                if ! MYSQL_PWD=$pass "$up" --protocol=tcp -h127.0.0.1 -P "${DB_PORT:-3306}" -uroot \
-                        >>"${WS_LOG:-/dev/null}" 2>&1; then
-                    log_error 'mariadb-upgrade 失败：系统表可能未完全升级（详见日志）'
-                    return 1
-                fi
-            else
-                if ! "$up" $(db_socket_opt) --protocol=socket -uroot >>"${WS_LOG:-/dev/null}" 2>&1; then
-                    log_error 'mariadb-upgrade 失败：系统表可能未完全升级（详见日志）'
-                    return 1
-                fi
-            fi
-        else
-            log_warn '未找到 mariadb-upgrade：跳过系统表升级（新版服务端通常会在启动时自动处理）'
-        fi
-    fi
+    db_upgrade_system_tables "$DBU_TYPE" "$pass"
     return 0
 }
 

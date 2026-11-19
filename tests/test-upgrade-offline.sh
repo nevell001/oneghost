@@ -11,6 +11,7 @@ ok()  { PASS=$((PASS + 1)); printf '  \033[32mPASS\033[0m %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf '  \033[31mFAIL\033[0m %s\n' "$1"; }
 eq()  { if [[ ${1:-} == "${2:-}" ]]; then ok "$3"; else bad "$3（期望 '${2:-}'，实际 '${1:-}'）"; fi; }
 has() { case ${1:-} in *"$2"*) ok "$3" ;; *) bad "$3（未出现：$2）" ;; esac; }
+not_has() { case ${1:-} in *"$2"*) bad "$3（不应出现：$2）" ;; *) ok "$3" ;; esac; }
 
 # shellcheck disable=SC1091
 . "$ROOT/lib/common.sh"
@@ -48,8 +49,19 @@ nginx_version_installed() { printf '1.30.6'; }
 runtime_detect() { case $1 in node) printf '24.22.2' ;; jdk) printf '21.0.13' ;; maven) printf '3.9.16' ;; esac; }
 _rt_resolve_version() { printf '24.23.0'; }
 _rt_jdk_latest_version() { printf '21.0.14'; }
-db_installed_version() { printf '8.4.12'; }
+DB_BIN_VERSION=8.4.12
+DB_STATE_VERSION=8.4.12
+db_installed_version() { printf '%s' "$DB_STATE_VERSION"; }
+db_server_binary_version() { printf '%s' "$DB_BIN_VERSION"; }
 db_server_pkg() { printf 'mysql-server'; }
+db_cred_password() { printf ''; }
+db_root_login_ok() { return 0; }
+db_root_socket_ok() { return 0; }
+db_wait_ready() { printf 'wait:%s\n' "${1:-}" >>"$TMP/actions"; return 0; }
+db_upgrade_system_tables() {
+    [[ ${1:-} == mariadb ]] || return 0
+    printf 'db_upgrade_system_tables:%s\n' "$1" >>"$TMP/actions"
+}
 redis_present() { return 0; }
 redis_source_mode() { return 1; }
 redis_version_installed() { printf '8.0.2'; }
@@ -89,7 +101,8 @@ _rt_resolve_version() { printf '24.22.2'; }
 _rt_jdk_latest_version() { printf '21.0.13'; }
 _up_pkg_candidate() { printf ''; }
 UP_ACTIONS=(); UP_ROWS=()
-out=$(upgrade_plan 2>&1)
+upgrade_plan >"$TMP/plan.out" 2>&1
+out=$(cat "$TMP/plan.out")
 ((${#UP_ACTIONS[@]} == 0)) && ok '无可用更新时动作数为 0' || bad "无更新仍产生动作：${UP_ACTIONS[*]-}"
 has "$out" '无需升级' '明确提示无需升级'
 
@@ -114,6 +127,35 @@ case $out in
     *) ok 'php 主版本不匹配时不张冠李戴' ;;
 esac
 
+echo '== 3c) DB 计划按实际二进制补丁比较，状态分支不触发重复升级 =='
+DB_BIN_VERSION=8.4.13
+DB_STATE_VERSION=8.4.12
+_up_pkg_candidate() { case $1 in mysql-server) printf '8.4.13' ;; *) printf '' ;; esac; }
+UP_ACTIONS=(); UP_ROWS=()
+upgrade_plan db >"$TMP/plan.out" 2>&1
+out=$(cat "$TMP/plan.out")
+((${#UP_ACTIONS[@]} == 0)) && ok '实际版本已是最新时动作数为 0' || bad "实际版本已最新仍产生动作：${UP_ACTIONS[*]-}"
+has "$out" '8.4.13 已是仓库最新' '计划显示实际补丁已是最新'
+
+echo '== 3d) 读不到二进制版本时回退状态分支 =='
+DB_BIN_VERSION=''
+DB_STATE_VERSION=8.4
+UP_ACTIONS=(); UP_ROWS=()
+upgrade_plan db >"$TMP/plan.out" 2>&1
+out=$(cat "$TMP/plan.out")
+eq "${UP_ACTIONS[0]-}" 'db|mysql|8.4|8.4.13|mysql-server' '回退状态分支后仍生成升级动作'
+has "$out" '8.4 → 8.4.13' '计划使用状态分支作为当前版本'
+
+echo '== 3e) 仓库候选跨分支时 upgrade 不接管 =='
+DB_BIN_VERSION=8.4.12
+DB_STATE_VERSION=8.4.12
+_up_pkg_candidate() { printf '9.7.1'; }
+UP_ACTIONS=(); UP_ROWS=()
+upgrade_plan db >"$TMP/plan.out" 2>&1
+out=$(cat "$TMP/plan.out")
+((${#UP_ACTIONS[@]} == 0)) && ok '跨分支候选不生成动作' || bad "跨分支仍生成动作：${UP_ACTIONS[*]-}"
+has "$out" '跨分支' '提示改用 db-upgrade'
+
 echo '== 4) 分发执行：函数 / 包 / 服务重启参数正确 =='
 # 恢复上游桩，构造 7 项动作后只调 upgrade_apply（不真实安装）
 version_check_latest() {
@@ -122,12 +164,21 @@ version_check_latest() {
 _rt_resolve_version() { printf '24.23.0'; }
 _rt_jdk_latest_version() { printf '21.0.14'; }
 _up_pkg_candidate() { case $1 in php8.4-cli) printf '8.4.27' ;; mysql-server) printf '8.4.13' ;; redis-server) printf '8.0.6' ;; *) printf '' ;; esac; }
+DB_BIN_VERSION=8.4.12
+DB_STATE_VERSION=8.4.12
 _up_collect_plan ''
 : >"$TMP/actions"
 nginx_install() { printf 'nginx_install:%s\n' "$1" >>"$TMP/actions"; }
 runtime_install() { printf 'runtime_install:%s:%s\n' "$1" "$2" >>"$TMP/actions"; }
 redis_install() { printf 'redis_install:%s:%s\n' "$1" "$2" >>"$TMP/actions"; }
-_up_pkg_upgrade() { printf 'pkg_upgrade:%s\n' "$*" >>"$TMP/actions"; }
+_up_pkg_upgrade_ok() {
+    printf 'pkg_upgrade:%s\n' "$*" >>"$TMP/actions"
+    case ${1:-} in
+        mysql-server) DB_BIN_VERSION=8.4.13 ;;
+        mariadb-server) DB_BIN_VERSION=12.3.4 ;;
+    esac
+}
+_up_pkg_upgrade() { _up_pkg_upgrade_ok "$@"; }
 out=$(upgrade_apply 2>&1); rc=$?
 eq "$rc" '0' 'upgrade_apply 返回 0'
 ACTS=$(cat "$TMP/actions")
@@ -139,7 +190,53 @@ has "$ACTS" 'pkg_upgrade:php8.4' 'PHP 包升级'
 has "$ACTS" 'pkg_upgrade:mysql-server' 'DB 包升级'
 has "$ACTS" 'pkg_upgrade:redis-server' 'Redis 包升级'
 has "$ACTS" 'php8.4-fpm' 'PHP-FPM 重启'
-has "$ACTS" 'mysqld' 'MySQL 重启' 
+has "$ACTS" 'mysqld' 'MySQL 重启'
+not_has "$ACTS" 'db_upgrade_system_tables' 'MySQL 补丁升级不跑 mariadb-upgrade'
+
+echo '== 4b) MariaDB 补丁升级后：就绪验证 + 系统表升级 =='
+DB_BIN_VERSION=12.3.3
+printf 'mariadb\n' >"$STATE_DIR/state/db-mariadb-12.3-unit"
+UP_ACTIONS=("db|mariadb|12.3.3|12.3.4|mariadb-server")
+: >"$TMP/actions"
+out=$(upgrade_apply 2>&1); rc=$?
+eq "$rc" '0' 'MariaDB 补丁升级成功'
+ACTS=$(cat "$TMP/actions")
+has "$ACTS" 'pkg_upgrade:mariadb-server' '升级 MariaDB 服务端包'
+has "$ACTS" 'svc:restart mariadb' '重启 MariaDB'
+has "$ACTS" 'wait:60' '等待数据库就绪'
+has "$ACTS" 'db_upgrade_system_tables:mariadb' '执行 mariadb-upgrade'
+has "$out" '升级步骤完成：db → 12.3.4' '日志显示目标补丁版本'
+
+echo '== 4c) 包升级后实际版本未达目标：失败且跳过系统表升级 =='
+DB_BIN_VERSION=12.3.3
+_up_pkg_upgrade() { printf 'pkg_upgrade:%s\n' "$*" >>"$TMP/actions"; return 0; }
+UP_ACTIONS=("db|mariadb|12.3.3|12.3.4|mariadb-server")
+: >"$TMP/actions"
+out=$(upgrade_apply 2>&1); rc=$?
+eq "$rc" '1' '版本未达目标返回失败'
+has "$out" '未达到目标 12.3.4' '指出实际版本未达目标'
+not_has "$(cat "$TMP/actions")" 'db_upgrade_system_tables' '版本未达目标不跑系统表升级'
+
+echo '== 4d) mariadb-upgrade 失败时 upgrade 返回失败 =='
+_up_pkg_upgrade() { _up_pkg_upgrade_ok "$@"; }
+db_upgrade_system_tables() {
+    [[ ${1:-} == mariadb ]] || return 0
+    printf 'db_upgrade_system_tables:%s\n' "$1" >>"$TMP/actions"
+    log_error 'mariadb-upgrade 失败：系统表可能未完全升级（详见日志）'
+    return 1
+}
+DB_BIN_VERSION=12.3.3
+UP_ACTIONS=("db|mariadb|12.3.3|12.3.4|mariadb-server")
+: >"$TMP/actions"
+out=$(upgrade_apply 2>&1); rc=$?
+eq "$rc" '1' 'mariadb-upgrade 失败向上返回'
+has "$out" 'mariadb-upgrade 失败' '输出系统表升级失败'
+db_upgrade_system_tables() {
+    [[ ${1:-} == mariadb ]] || return 0
+    printf 'db_upgrade_system_tables:%s\n' "$1" >>"$TMP/actions"
+}
+rm -f "$STATE_DIR/state"/db-mariadb-*
+DB_BIN_VERSION=8.4.12
 
 echo '== 5) dry-run 不改系统 =='
 DRY_RUN=1

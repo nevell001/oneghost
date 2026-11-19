@@ -73,6 +73,54 @@ _up_restart_unit() {
     fi
 }
 
+# 补丁升级装完包后：重启 → 等就绪 → 验证登录 → 回读实际版本 → MariaDB 系统表兜底。
+_up_db_after_upgrade() {
+    local type=$1 target=$2 unit=$3 pass='' cur='' cur_branch='' tgt_branch=''
+    _up_restart_unit "$unit"
+
+    if ! declare -F db_wait_ready >/dev/null 2>&1; then
+        return 0
+    fi
+    if ! { db_wait_ready 60 || db_wait_ready 60; }; then
+        log_error "数据库在 120 秒内未能连接：${unit:-未知服务}"
+        declare -F db_show_start_failure >/dev/null 2>&1 && db_show_start_failure "$unit"
+        return 1
+    fi
+
+    if declare -F db_cred_password >/dev/null 2>&1; then
+        pass=$(db_cred_password 2>/dev/null || printf '')
+    fi
+    if [[ -n $pass ]]; then
+        if ! db_root_login_ok "$pass"; then
+            log_error '数据库已启动，但凭据文件中的 root 密码无法登录'
+            log_error '  升级包已安装；先排查认证插件 / root@127.0.0.1，再执行 db-passwd'
+            return 1
+        fi
+    elif ! db_root_socket_ok; then
+        log_error '数据库已启动，但 socket 免密登录失败：请检查 socket 路径与 root 认证方式'
+        return 1
+    fi
+
+    cur=$(db_server_binary_version "$type" 2>/dev/null || printf '')
+    if [[ -n $cur && -n $target ]]; then
+        cur_branch=$(version_branch "$cur" 2>/dev/null || printf '')
+        tgt_branch=$(version_branch "$target" 2>/dev/null || printf '')
+        if [[ -n $cur_branch && -n $tgt_branch && $cur_branch != "$tgt_branch" ]]; then
+            log_error "数据库实际分支 ${cur_branch} 与目标 ${tgt_branch} 不一致"
+            return 1
+        fi
+        if _up_vgt "$target" "$cur"; then
+            log_error "数据库包升级后版本仍为 ${cur}，未达到目标 ${target}"
+            return 1
+        fi
+    fi
+
+    if declare -F db_upgrade_system_tables >/dev/null 2>&1; then
+        db_upgrade_system_tables "$type" "$pass" || return 1
+    fi
+    return 0
+}
+
 # 当前已安装的 PHP 分支（从 state/php-<branch> 读取，排除 -pkgs 等）
 _up_php_branches() {
     local f b
@@ -151,17 +199,25 @@ _up_collect_plan() {
 
     # ---- 数据库：按已安装类型 / 分支升级服务端包 ----
     if _up_wanted db; then
-        local dbinfo type ver pkg
+        local dbinfo type ver pkg cur_branch tgt_branch
         dbinfo=$(_up_installed_db 2>/dev/null || printf '')
         if [[ -n $dbinfo ]]; then
             type=${dbinfo%%-*}; ver=${dbinfo#*-}
-            cur=$(db_installed_version 2>/dev/null || printf '')
+            # 状态文件只存分支；优先用服务端二进制的实际补丁，避免仓库已是
+            # 12.3.4 时仍拿状态里的 12.3 去比较，反复备份 / 重启。
+            cur=$(db_server_binary_version "$type" 2>/dev/null || printf '')
+            [[ -n $cur ]] || cur=$(db_installed_version 2>/dev/null || printf '')
             pkg=$(state_get "db-${type}-${ver}-pkg" 2>/dev/null || printf '')
             [[ -n $pkg ]] || pkg=$(db_server_pkg "${type:-mysql}" 2>/dev/null || printf '')
             tgt=$( [[ -n $pkg ]] && _up_pkg_candidate "$pkg" 2>/dev/null || printf '')
-            if [[ -n $tgt ]] && { [[ -z $cur ]] || _up_vgt "$tgt" "$cur"; }; then
+            cur_branch=$(version_branch "$cur" 2>/dev/null || printf '')
+            [[ -n $cur_branch ]] || cur_branch=$ver
+            tgt_branch=$(version_branch "$tgt" 2>/dev/null || printf '')
+            if [[ -n $tgt && -n $cur_branch && -n $tgt_branch && $tgt_branch != "$cur_branch" ]]; then
+                UP_ROWS+=("$type    ${cur:-?}（仓库候选 ${tgt} 跨分支，跳过；跨版本用 db-upgrade）")
+            elif [[ -n $tgt ]] && { [[ -z $cur ]] || _up_vgt "$tgt" "$cur"; }; then
                 UP_ACTIONS+=("db|$type|$cur|$tgt|$pkg")
-                UP_ROWS+=("$type    $cur → $tgt（服务端包升级；数据目录不动，建议先备份）")
+                UP_ROWS+=("$type    ${cur:-?} → $tgt（服务端包升级；数据目录不动，建议先备份）")
             else
                 UP_ROWS+=("$type    ${cur:-?} 已是仓库最新")
             fi
@@ -295,10 +351,12 @@ upgrade_plan() {
 }
 
 upgrade_apply() {
-    local a id f2 f3 f4 f5 branch target unit pkg type major rc=0 failed=0
+    local a id f2 f3 f4 f5 branch target unit pkg type major step_target rc=0 failed=0
     for a in "${UP_ACTIONS[@]}"; do
         IFS='|' read -r id f2 f3 f4 f5 <<< "$a"
-        log_step "升级：$id ${f2} → ${f3}"
+        step_target=$f3
+        [[ $id == db ]] && step_target=$f4
+        log_step "升级：$id ${f2} → ${step_target}"
         rc=0
         case $id in
             nginx)
@@ -316,12 +374,15 @@ upgrade_apply() {
                 unit=$(php_fpm_unit "$branch" 2>/dev/null || printf '')
                 _up_restart_unit "$unit" ;;
             db)
-                type=$f2; target=$f3; pkg=$f5
-                _up_pkg_upgrade "${pkg:-}" || rc=$?
-                local _dbver _dbunit
-                _dbver=${target%.*}
-                _dbunit=$(state_get "db-${type}-${_dbver}-unit" 2>/dev/null || state_get "db-${type}-unit" 2>/dev/null || printf '')
-                _up_restart_unit "$_dbunit" ;;
+                type=$f2; target=$f4; pkg=$f5
+                if _up_pkg_upgrade "${pkg:-}"; then
+                    local _dbver _dbunit
+                    _dbver=${target%.*}
+                    _dbunit=$(state_get "db-${type}-${_dbver}-unit" 2>/dev/null || state_get "db-${type}-unit" 2>/dev/null || printf '')
+                    _up_db_after_upgrade "$type" "$target" "$_dbunit" || rc=$?
+                else
+                    rc=$?
+                fi ;;
             redis-source)
                 redis_install redis "$f3" || rc=$? ;;
             composer)
@@ -346,10 +407,10 @@ upgrade_apply() {
                 runtime_install maven "$f3" || rc=$? ;;
         esac
         if (( rc != 0 )); then
-            log_warn "升级步骤失败：$id ${f2} → ${f3}（继续处理其余组件）"
+            log_warn "升级步骤失败：$id ${f2} → ${step_target}（继续处理其余组件）"
             ((failed += 1))
         else
-            log_info "升级步骤完成：$id → ${f3}"
+            log_info "升级步骤完成：$id → ${step_target}"
         fi
     done
     return "$failed"
