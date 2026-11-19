@@ -194,6 +194,8 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   --composer-version VER      Composer 版本（默认 2.11.2；需在 COMPOSER_VERSION_CHOICES 内
                               且配置固定 SHA256；安装到 /usr/local/bin/composer）
   --redis-version VER         Redis 版本：auto（发行版仓库）/ 8（源码 8.10.3）/ 7（源码 7.4.12）
+  --postgresql-version VER    PostgreSQL 大版本：auto（发行版默认）/ 18 / 17 / 16；
+                              发行版无版本化包时启用 PGDG 官方仓库
   --set FAIL2BAN_ENABLE=yes   fail2ban 默认只写托管 jail 不启用；yes 前会检查 SSH 登录方式
                               检测到密码登录仍可能可用时需加 --force（避免误封锁死）
   --db TYPE                   mariadb | mysql | none
@@ -277,6 +279,8 @@ HTTPS 选项:
          默认 127.0.0.1:11211、64 MB、1024 连接并禁用 UDP（MEMCACHED_* 可调）
   PostgreSQL：--with postgresql 安装发行版包，默认只监听 127.0.0.1:5432；不改发行版
          postgresql.conf / pg_hba.conf，监听配置通过 ALTER SYSTEM 写入 auto.conf；
+         --postgresql-version 18/17/16 可指定大版本（auto=发行版默认；发行版仓库没有
+         对应版本化包时启用 PGDG 官方仓库，公钥按指纹校验）；本机已有其它大版本时拒绝；
          已存在的用户安装只确保服务运行，不接管；跨大版本只支持 pg_dumpall / restore
          （POSTGRESQL_* 可调；检测到 PHP-FPM 时自动补 pdo_pgsql）
   fail2ban：--with fail2ban 安装发行版包并写托管 jail.d/99-webstack.local；
@@ -504,7 +508,7 @@ _opt_takes_value() {
     case $1 in
         --config|--set|--preset|--mirror|--mirror-provider|--mirror-os-repos|\
         --with|--components|--nginx-version|--php-version|--node-version|--jdk-version|\
-        --maven-version|--composer-version|--redis-version|--db|--db-version|--db-root-password|--php-cache|--php-ext|\
+        --maven-version|--composer-version|--redis-version|--postgresql-version|--db|--db-version|--db-root-password|--php-cache|--php-ext|\
         --domain|--root|--rewrite|--php-pool|--email|--issue-mode|--dns-plugin|--to|--from|--only) return 0 ;;
     esac
     return 1
@@ -571,6 +575,10 @@ while (($#)); do
         --maven-version)  OPT[maven_version]=${2:-}; shift 2 ;;
         --composer-version) OPT[composer_version]=${2:-}; shift 2 ;;
         --redis-version)  OPT[redis_version]=${2:-}; shift 2 ;;
+        --postgresql-version)
+                          _pgv=$(version_branch "${2:-}"); _pgv=${_pgv,,}
+                          _pgv=${_pgv#postgresql}; _pgv=${_pgv#-}; _pgv=${_pgv%%.*}
+                          OPT[postgresql_version]=$_pgv; shift 2 ;;
         --db)             OPT[db]=${2:-}; shift 2 ;;
         --db-version)     OPT[db_version]=$(version_branch "${2:-}"); shift 2 ;;
         --db-root-password) OPT[db_root_password]=${2:-}; OPT[db_pw_mode]=manual; shift 2 ;;
@@ -660,7 +668,7 @@ list_versions() {
     printf '%-10s %-12s %s\n' 'Composer' "${COMPOSER_VERSION:-}" "${COMPOSER_VERSION_CHOICES:-}（固定 SHA256 ${COMPOSER_SHA256:0:12}…）"
     printf '%-10s %-12s %s\n' 'Redis'   "${REDIS_VERSION_DEFAULT:-auto}" "auto=发行版仓库 / 8=$(printf '%s' "${REDIS_PATCH_8:-}") 源码 / 7=$(printf '%s' "${REDIS_PATCH_7:-}") 源码（端口 ${REDIS_PORT:-6379}）"
     printf '%-10s %-12s %s\n' 'Memcached' '发行版包' "${MEMCACHED_BIND_ADDRESS:-127.0.0.1}:${MEMCACHED_PORT:-11211}；托管 drop-in；仅回环监听"
-    printf '%-10s %-12s %s\n' 'PostgreSQL' '发行版包' "${POSTGRESQL_BIND_ADDRESS:-127.0.0.1}:${POSTGRESQL_PORT:-5432}；ALTER SYSTEM 配置；仅回环监听"
+    printf '%-10s %-12s %s\n' 'PostgreSQL' "${POSTGRESQL_VERSION:-auto}" "可选 ${POSTGRESQL_VERSION_CHOICES:-auto}（auto=发行版默认；显式版本走 PGDG）；监听 ${POSTGRESQL_BIND_ADDRESS:-127.0.0.1}:${POSTGRESQL_PORT:-5432}"
     printf '%-10s %-12s %s\n' 'fail2ban' "${FAIL2BAN_ENABLE:-no}" "发行版包；no=只写托管 jail 不启用 / yes=检查 SSH 登录后启用"
     printf '%-10s %-12s %s\n' 'PHP缓存' "${PHP_CACHE_DEFAULT:-}"       "${PHP_CACHE_CHOICES:-}"
     printf '%-10s %-12s %s\n' 'PHP扩展' '-'                            "${PHP_EXT_CHOICES:-}"
@@ -711,7 +719,7 @@ if [[ -z $ACTION ]]; then
     # 带了参数但没写动作 → 直接按 install 处理；完全无参数 → 交互向导
     if flag mirror_check || flag mirror_restore; then ACTION=mirror
     elif flag components || flag all || flag domain || [[ -n $(opt preset) ]] \
-         || [[ -n $(opt node_version) || -n $(opt jdk_version) || -n $(opt maven_version) || -n $(opt composer_version) || -n $(opt redis_version) ]]; then ACTION=install
+         || [[ -n $(opt node_version) || -n $(opt jdk_version) || -n $(opt maven_version) || -n $(opt composer_version) || -n $(opt redis_version) || -n $(opt postgresql_version) ]]; then ACTION=install
     else ACTION=menu; fi
 fi
 
@@ -1355,7 +1363,8 @@ show_plan() {
             "${MEMCACHED_MEMORY_MB:-64}" >&2
     fi
     if list_contains "$comps" postgresql; then
-        local pg_state pg_ver
+        local pg_state pg_ver pg_req
+        pg_req=$(postgresql_requested_version "$(opt postgresql_version "${POSTGRESQL_VERSION:-auto}")" 2>/dev/null || true)
         if postgresql_present 2>/dev/null; then
             pg_ver=$(postgresql_installed_version 2>/dev/null || printf '已安装')
             if postgresql_managed 2>/dev/null; then
@@ -1363,6 +1372,8 @@ show_plan() {
             else
                 pg_state="${pg_ver}（本机已有，保留配置不接管）"
             fi
+        elif [[ -n $pg_req ]]; then
+            pg_state="新装 PostgreSQL ${pg_req}（发行版无版本化包时启用 PGDG；RHEL 系首次初始化数据目录）"
         else
             pg_state='新装（发行版仓库；RHEL 系首次初始化数据目录）'
         fi
@@ -1548,6 +1559,7 @@ plan_validate_versions() {
         fi
     fi
     if list_contains "$WS_PLAN_COMPS" postgresql; then
+        validate_choice 'PostgreSQL 版本' "$(opt postgresql_version "${POSTGRESQL_VERSION:-auto}")" "${POSTGRESQL_VERSION_CHOICES:-auto}"
         if declare -F postgresql_validate_config >/dev/null 2>&1; then
             postgresql_validate_config || die 'PostgreSQL 配置无效：请按上方告警修正 versions.conf 后重跑'
         fi

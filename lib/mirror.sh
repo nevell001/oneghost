@@ -35,7 +35,7 @@ declare -gA MIRROR_URLS=() MIRROR_OFFICIAL=() MIRROR_PROBE=()
 declare -gA MIRROR_PROBE_CACHE=() MIRROR_CHOSEN=()
 WS_MIRROR_ORIG_FILES=()
 MIRROR_USED_URL=""
-MIRROR_KEYS="nginx sury_key sury_base remi_rpm remi_base mariadb_setup mariadb_apt mariadb_yum mysql_apt mysql_yum mysql_key acme acme_single"
+MIRROR_KEYS="nginx sury_key sury_base remi_rpm remi_base mariadb_setup mariadb_apt mariadb_yum mysql_apt mysql_yum mysql_key pgdg_key pgdg_apt pgdg_rpm_key pgdg_rpm acme acme_single"
 
 # ---------------------------------------------------------------------------
 # 档位
@@ -103,6 +103,10 @@ mirror_load_table() {
     mirror_register mysql_apt "${MIRROR_MYSQL_APT_URLS:-}" "${MIRROR_MYSQL_APT_OFFICIAL:-https://repo.mysql.com/apt/%OS%}" "${MIRROR_MYSQL_APT_PROBE:-dists/%CODENAME%/Release}"
     mirror_register mysql_yum "${MIRROR_MYSQL_YUM_URLS:-}" "${MIRROR_MYSQL_YUM_OFFICIAL:-https://repo.mysql.com/yum}" "${MIRROR_MYSQL_YUM_PROBE:-mysql-%VER%-community/el/%OS_MAJOR%/%ARCH%/repodata/repomd.xml}"
     mirror_register mysql_key "${MIRROR_MYSQL_KEY_URLS:-}" "${MIRROR_MYSQL_KEY_OFFICIAL:-https://repo.mysql.com/RPM-GPG-KEY-mysql-2025}" ''
+    mirror_register pgdg_key "${MIRROR_PGDG_KEY_URLS:-}" "${MIRROR_PGDG_KEY_OFFICIAL:-https://www.postgresql.org/media/keys/ACCC4CF8.asc}" ''
+    mirror_register pgdg_apt "${MIRROR_PGDG_APT_URLS:-}" "${MIRROR_PGDG_APT_OFFICIAL:-https://apt.postgresql.org/pub/repos/apt}" "${MIRROR_PGDG_APT_PROBE:-dists/%CODENAME%-pgdg/Release}"
+    mirror_register pgdg_rpm_key "${MIRROR_PGDG_RPM_KEY_URLS:-}" "${MIRROR_PGDG_RPM_KEY_OFFICIAL:-https://download.postgresql.org/pub/repos/yum/keys/PGDG-RPM-GPG-KEY-RHEL}" ''
+    mirror_register pgdg_rpm "${MIRROR_PGDG_RPM_URLS:-}" "${MIRROR_PGDG_RPM_OFFICIAL:-https://download.postgresql.org/pub/repos/yum}" ''
     mirror_register acme "${MIRROR_ACME_URLS:-}" "$acme_official" ''
     mirror_register acme_single "${MIRROR_ACME_SINGLE_URLS:-}" "${MIRROR_ACME_SINGLE_OFFICIAL:-}" ''
 }

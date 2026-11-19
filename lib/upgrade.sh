@@ -319,7 +319,7 @@ _up_collect_plan() {
             pgtgt=$(_up_pkg_candidate "$pgpkg" 2>/dev/null || printf '')
             if [[ -n $pgtgt ]] && { [[ -z $cur ]] || _up_vgt "$pgtgt" "$cur"; }; then
                 UP_ACTIONS+=("postgresql-pkg|$cur|$pgtgt|$pgpkg")
-                UP_ROWS+=("PostgreSQL  ${cur:-?} → $pgtgt（发行版包升级；跨大版本需 dump/restore）")
+                UP_ROWS+=("PostgreSQL  ${cur:-?} → $pgtgt（同大版本包升级；跨大版本需 dump/restore）")
             else
                 UP_ROWS+=("PostgreSQL  ${cur:-?} 已是仓库最新")
             fi

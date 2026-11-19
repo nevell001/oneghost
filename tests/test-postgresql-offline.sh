@@ -18,7 +18,8 @@
 #   9) PHP pdo_pgsql 自动补装并记录；
 #  10) pg_dumpall 备份与未就绪失败；
 #  11) 卸载：只停托管服务、卸本脚本包、数据默认保留、--purge-data 才删；
-#  12) CLI / 健康 / 升级 / 备份 / 补全 / 配置 / 卸载接线。
+#  12) 显式大版本：PGDG 仓库、公钥指纹、版本化包 / unit / 数据目录、冲突拒绝；
+#  13) CLI / 健康 / 升级 / 备份 / 补全 / 配置 / 卸载接线。
 #
 # 用法：bash tests/test-postgresql-offline.sh
 # ===========================================================================
@@ -55,7 +56,11 @@ eq 'RHEL 默认软件包' "$POSTGRESQL_PKG_RHEL" 'postgresql-server'
 eq '默认 unit' "$POSTGRESQL_UNIT" 'postgresql'
 eq '默认只监听回环' "$POSTGRESQL_BIND_ADDRESS" '127.0.0.1'
 eq '默认端口 5432' "$POSTGRESQL_PORT" '5432'
-has "$PHP_EXT_CHOICES" 'pgsql' 'PHP 扩展清单包含 pgsql'
+eq '默认版本 auto' "$POSTGRESQL_VERSION" 'auto'
+has '版本可选清单' 'auto 18 17 16' "$POSTGRESQL_VERSION_CHOICES"
+eq 'PGDG apt 指纹已固定' "$PGDG_APT_KEY_FINGERPRINT" 'B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8'
+eq 'PGDG RPM 指纹已固定' "$PGDG_RPM_KEY_FINGERPRINT" 'D4BF08AE67A0B4C7A1DBCCD240BCA2B408B40D20'
+has 'PHP 扩展清单包含 pgsql' 'pgsql' "$PHP_EXT_CHOICES"
 
 # ===========================================================================
 # 隔离环境
@@ -71,6 +76,10 @@ DRY_RUN=0
 WS_QUIET=0
 LOG_LEVEL=INFO
 OS_FAMILY=debian
+OS_CODENAME=trixie
+OS_MAJOR=''
+POSTGRESQL_VERSION=auto
+INSTALLED_VERSION=17.4
 declare -A OPT=()
 opt() { printf '%s' "${OPT[$1]-${2-}}"; }
 
@@ -85,7 +94,18 @@ START_RC=0
 START_READY=1
 INSTALL_RC=0
 READY_PORTS=''
-: >"$PKG_LOG"; : >"$SVC_LOG"; : >"$SQL_LOG"
+PKG_AVAIL_MODE=always
+REPO_FLAG=''
+KEY_FP_MODE=ok
+KEY_FP_LOG=$TMP/key-fingerprint.log
+DOWNLOAD_LOG=$TMP/download.log
+PGDG_DIR=$TMP/pgdg
+PGDG_KEYRING=$PGDG_DIR/pgdg.gpg
+PGDG_APT_LIST=$PGDG_DIR/webstack-pgdg.list
+PGDG_RPM_KEY_FILE=$PGDG_DIR/RPM-GPG-KEY-PGDG
+PGDG_YUM_REPO=$PGDG_DIR/webstack-pgdg.repo
+mkdir -p "$PGDG_DIR"
+: >"$PKG_LOG"; : >"$SVC_LOG"; : >"$SQL_LOG"; : >"$KEY_FP_LOG"; : >"$DOWNLOAD_LOG"
 
 # 释放测试对命令的依赖，避免调用到宿主真实环境。
 postgresql_present() { [[ -f $PRESENT_FLAG ]]; }
@@ -97,7 +117,7 @@ postgresql_ready() {
 postgresql_wait_ready() { postgresql_ready "${2:-}"; }
 postgresql_data_dir() { printf '%s' "$TMP/pgdata"; }
 postgresql_clusters() { return 1; }
-postgresql_installed_version() { printf '17.4'; }
+postgresql_installed_version() { printf '%s' "${INSTALLED_VERSION:-17.4}"; }
 postgresql_psql() {
     local sql=${1:-}
     printf '%s\n' "$sql" >>"$SQL_LOG"
@@ -138,9 +158,18 @@ ws_port_owner() {
     [[ -n ${PORT_OWNER:-} ]] || return 1
     printf '%s' "$PORT_OWNER"
 }
-pkg_available() { return 0; }
+pkg_available() {
+    printf '%s\n' "$1" >>"$TMP/pkg-available.log"
+    case ${PKG_AVAIL_MODE:-always} in
+        always) return 0 ;;
+        never)  return 1 ;;
+        after-repo)
+            [[ -n ${REPO_FLAG:-} && -f ${REPO_FLAG:-} ]] ;;
+        *) return 1 ;;
+    esac
+}
 apt_update_once() { return 0; }
-pkg_installed() { [[ ${1:-} == postgresql && -f $PKG_FLAG ]]; }
+pkg_installed() { case ${1:-} in postgresql*) [[ -f $PKG_FLAG ]] ;; *) return 1 ;; esac; }
 pkg_install() {
     printf 'install %s\n' "$*" >>"$PKG_LOG"
     (( INSTALL_RC == 0 )) || return "$INSTALL_RC"
@@ -157,7 +186,29 @@ php_install_soft() {
     printf 'php-install %s\n' "$*" >>"$TMP/php.log"
     return 0
 }
-pkg_available() { return 0; }
+# PGDG 仓库测试桩：只记录并落文件，不联网、不碰真实 keyring / 软件源。
+verify_key_fingerprint() {
+    printf '%s|%s|%s\n' "${1:-}" "${2:-}" "${3:-}" >>"$KEY_FP_LOG"
+    [[ ${KEY_FP_MODE:-ok} == ok ]]
+}
+mirror_download() {
+    printf 'download %s -> %s\n' "${1:-}" "${2:-}" >>"$DOWNLOAD_LOG"
+    printf '%s\n' '-----BEGIN PGP PUBLIC KEY BLOCK-----' >"${2:?}"
+    printf '%s\n' 'test-key' >>"${2:?}"
+    return 0
+}
+gpg() {
+    local dest=''
+    while (($#)); do
+        case $1 in
+            -o) dest=${2:-}; shift 2 ;;
+            *) shift ;;
+        esac
+    done
+    [[ -n $dest ]] || return 1
+    printf '%s\n' 'dearmored-key' >"$dest"
+    return 0
+}
 
 cat >"$TMP/bin/pg_dumpall" <<'EOF'
 #!/bin/sh
@@ -172,16 +223,30 @@ chmod +x "$TMP/bin/pg_dumpall"
 
 reset_pg() {
     rm -f "$PKG_FLAG" "$PRESENT_FLAG" "$READY_FLAG"
-    rm -rf "$STATE_DIR/state" "$TMP/pgdata" "$TMP/php" "$WS_BACKUP_DIR"
-    mkdir -p "$STATE_DIR/state" "$TMP/pgdata" "$TMP/php" "$WS_BACKUP_DIR"
+    rm -rf "$STATE_DIR/state" "$TMP/pgdata" "$TMP/php" "$WS_BACKUP_DIR" "$PGDG_DIR"
+    mkdir -p "$STATE_DIR/state" "$TMP/pgdata" "$TMP/php" "$WS_BACKUP_DIR" "$PGDG_DIR"
     : >"$PKG_LOG"; : >"$SVC_LOG"; : >"$SQL_LOG"; : >"$TMP/php.log"; : >"$TMP/cluster.log"
-    : >"$TMP/psql.log"
+    : >"$TMP/psql.log"; : >"$TMP/pkg-available.log"; : >"$KEY_FP_LOG"; : >"$DOWNLOAD_LOG"
     : >"$PG_DUMP_ARGS_LOG"
     PORT_OWNER=''; START_RC=0; START_READY=1; INSTALL_RC=0; DRY_RUN=0
     READY_PORTS=''
     POSTGRESQL_BIND_ADDRESS=127.0.0.1
     POSTGRESQL_PORT=5432
     POSTGRESQL_UNIT=postgresql
+    POSTGRESQL_VERSION=auto
+    POSTGRESQL_VERSION_CHOICES='auto 18 17 16'
+    OS_FAMILY=debian
+    OS_CODENAME=trixie
+    OS_MAJOR=''
+    INSTALLED_VERSION=17.4
+    PKG_AVAIL_MODE=always
+    REPO_FLAG=''
+    KEY_FP_MODE=ok
+    PGDG_KEYRING=$PGDG_DIR/pgdg.gpg
+    PGDG_APT_LIST=$PGDG_DIR/webstack-pgdg.list
+    PGDG_RPM_KEY_FILE=$PGDG_DIR/RPM-GPG-KEY-PGDG
+    PGDG_YUM_REPO=$PGDG_DIR/webstack-pgdg.repo
+    APT_UPDATED=0
 }
 
 echo '== 1) 组件注册 =='
@@ -190,7 +255,9 @@ postgresql_register_components
 eq '注册了 postgresql' "$(component_exists postgresql && printf yes)" 'yes'
 eq '组件类型 db' "$(component_kind postgresql)" 'db'
 eq '安装函数' "${COMP_INSTALL_FN[postgresql]}" 'postgresql_install'
-eq '无版本选项' "$(component_version_opt postgresql)" ''
+eq '版本选项' "$(component_version_opt postgresql)" 'postgresql_version'
+eq '版本清单' "$(component_choices postgresql)" 'auto 18 17 16'
+eq '版本默认值' "$(component_default_version postgresql)" 'auto'
 
 echo '== 2) 配置校验 =='
 eq '默认配置通过' "$(postgresql_validate_config >/dev/null 2>&1; printf '%s' $?)" '0'
@@ -208,6 +275,44 @@ POSTGRESQL_UNIT=postgresql
 POSTGRESQL_PKG_DEBIAN='bad/pkg'
 eq '拒绝非法包名' "$(postgresql_validate_config >/dev/null 2>&1; printf '%s' $?)" '1'
 POSTGRESQL_PKG_DEBIAN=postgresql
+
+echo '== 2a) 版本归一化与校验 =='
+reset_pg
+eq 'auto 不指定大版本' "$(postgresql_requested_version auto)" ''
+eq '空值不指定大版本' "$(postgresql_requested_version '')" ''
+eq 'PostgreSQL-17 归一化' "$(postgresql_requested_version PostgreSQL-17)" '17'
+eq '17.5 取大版本 17' "$(postgresql_requested_version 17.5)" '17'
+eq '空白与大小写' "$(postgresql_requested_version '  16 ')" '16'
+eq '非法值原样交给校验' "$(postgresql_requested_version banana)" 'banana'
+POSTGRESQL_VERSION=17
+eq '清单内版本通过' "$(postgresql_validate_config >/dev/null 2>&1; printf '%s' $?)" '0'
+POSTGRESQL_VERSION=19
+out=$(postgresql_validate_config 2>&1); rc=$?
+eq '清单外版本拒绝' "$rc" '1'
+has '提示允许清单' '不在允许清单内' "$out"
+POSTGRESQL_VERSION=banana
+out=$(postgresql_validate_config 2>&1); rc=$?
+eq '非数字版本拒绝' "$rc" '1'
+has '提示只接受大版本号' '只接受 auto 或大版本号' "$out"
+POSTGRESQL_VERSION=16
+eq 'Debian 版本化包名' "$(postgresql_pkg)" 'postgresql-16'
+eq 'Debian 仍用 meta unit' "$(postgresql_unit)" 'postgresql'
+OS_FAMILY=rhel
+eq 'RHEL 版本化包名' "$(postgresql_pkg)" 'postgresql16-server'
+eq 'RHEL 版本化 unit' "$(postgresql_unit)" 'postgresql-16'
+eq 'RHEL 版本化数据目录' "$(unset -f postgresql_data_dir; . "$ROOT/lib/postgresql.sh"; postgresql_data_dir)" '/var/lib/pgsql/16/data'
+mkdir -p "$TMP/bin-client" "$TMP/bin-cluster"
+printf '#!/bin/sh\nexit 0\n' >"$TMP/bin-client/psql"
+printf '#!/bin/sh\nprintf "15 main 5432 online postgres /var/lib/postgresql/15/main\\n"\n' >"$TMP/bin-cluster/pg_lsclusters"
+ln -s "$(command -v awk)" "$TMP/bin-cluster/awk"
+ln -s "$(command -v tr)" "$TMP/bin-client/tr"
+ln -s "$(command -v tr)" "$TMP/bin-cluster/tr"
+chmod +x "$TMP/bin-client/psql" "$TMP/bin-cluster/pg_lsclusters"
+eq '显式版本不把 psql 客户端当成已安装' \
+    "$(unset -f postgresql_present; . "$ROOT/lib/postgresql.sh"; export PATH="$TMP/bin-client"; postgresql_present; printf '%s' $?)" '1'
+eq '显式版本能识别其它大版本的已有集群（用于冲突检测）' \
+    "$(unset -f postgresql_present postgresql_clusters; . "$ROOT/lib/postgresql.sh"; export PATH="$TMP/bin-cluster"; postgresql_present; printf '%s' $?)" '0'
+reset_pg
 
 echo '== 2b) 实际端口与 Debian meta unit =='
 POSTGRESQL_PORT=5439
@@ -402,7 +507,156 @@ keeps=$(printf '%s\n' "${UN_KEEP[@]}")
 eq '无卸载项' "$(grep -c '^\(unit\|pkg\|wipedir\)|' <<<"$items" || true)" '0'
 has '提示非托管' '但不是本脚本托管' "$keeps"
 
-echo '== 16) 接线：CLI / 健康 / 升级 / 备份 / 配置 / 向导 / 补全 =='
+echo '== 16) 显式 Debian 大版本：PGDG 源 + 版本化包 =='
+reset_pg
+POSTGRESQL_VERSION=16
+INSTALLED_VERSION=16.4
+DRY_RUN=1
+out=$(postgresql_install postgresql '' 2>&1); rc=$?
+eq 'dry-run 返回 0' "$rc" '0'
+has '提示安装指定大版本' '[dry-run] 将安装 PostgreSQL 16' "$out"
+has '提示 PGDG 回退' 'PGDG 官方仓库' "$out"
+no_path 'dry-run 不写 PGDG 源' "$PGDG_APT_LIST"
+no_path 'dry-run 不写 PGDG 公钥' "$PGDG_KEYRING"
+no_path 'dry-run 不记录仓库状态' "$STATE_DIR/state/postgresql-pgdg-list"
+DRY_RUN=0
+
+PKG_AVAIL_MODE=after-repo
+REPO_FLAG=$PGDG_APT_LIST
+out=$(postgresql_install postgresql '' 2>&1); rc=$?
+eq '显式版本安装返回 0' "$rc" '0'
+has '装版本化包' 'install postgresql-16' "$(cat "$PKG_LOG")"
+has '按指定版本建集群' 'createcluster 16 main --start' "$(cat "$TMP/cluster.log")"
+eq '启动 meta unit' 'start postgresql' "$(cat "$SVC_LOG")"
+yes_path '写入 PGDG keyring' "$PGDG_KEYRING"
+yes_path '写入 PGDG 源' "$PGDG_APT_LIST"
+pgdg_src=$(cat "$PGDG_APT_LIST" 2>/dev/null || true)
+has '源使用签名校验' "signed-by=$PGDG_KEYRING" "$pgdg_src"
+has '源 suite 带 -pgdg' 'trixie-pgdg' "$pgdg_src"
+has '源使用 PGDG 地址' 'apt.postgresql.org/pub/repos/apt' "$pgdg_src"
+has '源带托管标记' 'Managed by webstack.sh' "$pgdg_src"
+has '校验 apt 公钥指纹' "B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8" "$(cat "$KEY_FP_LOG")"
+has '下载 apt 公钥' 'download pgdg_key' "$(cat "$DOWNLOAD_LOG")"
+eq '记录 PGDG keyring' "$(state_get postgresql-pgdg-keyring)" "$PGDG_KEYRING"
+eq '记录 PGDG 源' "$(state_get postgresql-pgdg-list)" "$PGDG_APT_LIST"
+eq '记录版本化包' "$(state_get postgresql-pkg)" 'postgresql-16'
+eq '记录实际版本' "$(state_get postgresql-version)" '16.4'
+eq '记录大版本' "$(state_get postgresql-major)" '16'
+eq '记录 unit' "$(state_get postgresql-unit)" 'postgresql'
+has '完成提示带版本' 'PostgreSQL 16.4 已就绪' "$out"
+: >"$KEY_FP_LOG"
+out=$(postgresql_install postgresql '' 2>&1); rc=$?
+eq '重跑返回 0' "$rc" '0'
+eq '重跑不重复装包' "$(grep -c '^install' "$PKG_LOG")" '1'
+eq '重跑不重复下载公钥' "$(grep -c '^download' "$DOWNLOAD_LOG")" '1'
+eq '重跑不重复校验指纹' "$(wc -l <"$KEY_FP_LOG" | tr -d ' ')" '0'
+
+echo '== 17) PGDG 公钥指纹不符：中止且不落源 =='
+reset_pg
+POSTGRESQL_VERSION=16
+PKG_AVAIL_MODE=after-repo
+REPO_FLAG=$PGDG_APT_LIST
+KEY_FP_MODE=fail
+out=$(postgresql_install postgresql '' 2>&1); rc=$?
+eq '指纹失败返回 1' "$rc" '1'
+has '提示指纹校验失败' 'PGDG apt 公钥指纹校验失败' "$out"
+has '提示已中止' '已中止导入' "$out"
+eq '未装包' "$(grep -c '^install' "$PKG_LOG" || true)" '0'
+no_path '未写入 PGDG 源' "$PGDG_APT_LIST"
+no_path '未写入 keyring' "$PGDG_KEYRING"
+
+echo '== 18) 跨大版本冲突：拒绝原地切换 =='
+reset_pg
+: >"$PRESENT_FLAG"
+INSTALLED_VERSION=17.4
+POSTGRESQL_VERSION=16
+out=$(postgresql_install postgresql '' 2>&1); rc=$?
+eq '冲突返回 1' "$rc" '1'
+has '拒绝跨大版本' '与请求的大版本 16 不一致' "$out"
+has '提示先备份' 'pg_dumpall' "$out"
+eq '冲突不装包' "$(grep -c '^install' "$PKG_LOG" || true)" '0'
+no_path '冲突不写 PGDG 源' "$PGDG_APT_LIST"
+
+echo '== 19) 显式 RHEL 大版本：版本化 RPM / unit / 数据目录 =='
+reset_pg
+OS_FAMILY=rhel
+state_set postgresql-pkg postgresql16-server
+state_set postgresql-major 16
+POSTGRESQL_VERSION=auto
+eq '配置 auto 时按状态识别 unit' "$(postgresql_unit)" 'postgresql-16'
+state_set postgresql-pkg postgresql-server
+printf '#!/bin/sh\nexit 0\n' >"$TMP/bin/postgres"; chmod +x "$TMP/bin/postgres"
+PATH="$TMP/bin:$PATH"
+eq '发行版包不按状态误用版本化 unit' "$(postgresql_unit)" 'postgresql'
+eq '发行版包使用默认数据目录' "$(unset -f postgresql_data_dir; . "$ROOT/lib/postgresql.sh"; postgresql_data_dir)" '/var/lib/pgsql/data'
+PATH=${PATH#"$TMP/bin:"}
+reset_pg
+POSTGRESQL_VERSION=16
+OS_FAMILY=rhel
+OS_MAJOR=10
+INSTALLED_VERSION=16.4
+PKG_AVAIL_MODE=after-repo
+REPO_FLAG=$PGDG_YUM_REPO
+_postgresql_initdb() { return 0; }
+out=$(postgresql_install postgresql '' 2>&1); rc=$?
+unset -f _postgresql_initdb
+arch=$(_postgresql_rpm_arch)
+eq '显式 RHEL 安装返回 0' "$rc" '0'
+has '装版本化 RPM' 'install postgresql16-server' "$(cat "$PKG_LOG")"
+has '启动版本化 unit' 'start postgresql-16' "$(cat "$SVC_LOG")"
+yes_path '写入 RPM 公钥' "$PGDG_RPM_KEY_FILE"
+yes_path '写入 yum 源' "$PGDG_YUM_REPO"
+rpm_src=$(cat "$PGDG_YUM_REPO" 2>/dev/null || true)
+has '源含 common 仓库' '[pgdg-common]' "$rpm_src"
+has '源含版本仓库' '[pgdg16]' "$rpm_src"
+has '源指向 el10' "rhel-10-$arch" "$rpm_src"
+has 'RPM 源开启 gpgcheck' 'gpgcheck=1' "$rpm_src"
+has 'RPM 源绑定公钥' "gpgkey=file://$PGDG_RPM_KEY_FILE" "$rpm_src"
+has '校验 RPM 公钥指纹' 'D4BF08AE67A0B4C7A1DBCCD240BCA2B408B40D20' "$(cat "$KEY_FP_LOG")"
+eq '记录版本化包' "$(state_get postgresql-pkg)" 'postgresql16-server'
+eq '记录大版本' "$(state_get postgresql-major)" '16'
+eq '记录版本化 unit' "$(state_get postgresql-unit)" 'postgresql-16'
+no_path '不写 apt 源' "$PGDG_APT_LIST"
+
+echo '== 20) 非托管 PGDG 源文件拒绝覆盖 =='
+reset_pg
+POSTGRESQL_VERSION=16
+PKG_AVAIL_MODE=never
+printf '%s\n' 'deb http://user.example/pgdg trixie main' >"$PGDG_APT_LIST"
+before=$(cat "$PGDG_APT_LIST")
+out=$(postgresql_install postgresql '' 2>&1); rc=$?
+eq '拒绝覆盖返回 1' "$rc" '1'
+has '提示非本脚本托管' '不是本脚本托管，拒绝覆盖' "$out"
+eq '原文件保持不变' "$(cat "$PGDG_APT_LIST")" "$before"
+eq '未装包' "$(grep -c '^install' "$PKG_LOG" || true)" '0'
+
+echo '== 21) 卸载清理脚本托管的 PGDG 文件 =='
+reset_pg
+: >"$PRESENT_FLAG"; : >"$READY_FLAG"; : >"$TMP/pgdata/PG_VERSION"
+POSTGRESQL_VERSION=auto
+state_set postgresql-pkg postgresql-16
+state_set postgresql-version 16.4
+state_set postgresql-major 16
+state_set postgresql-datadir "$TMP/pgdata"
+printf '%s\n' '# Managed by webstack.sh — DO NOT EDIT' >"$PGDG_APT_LIST"
+printf '%s\n' '# Managed by webstack.sh — DO NOT EDIT' >"$PGDG_YUM_REPO"
+printf '%s\n' 'keyring' >"$PGDG_KEYRING"
+printf '%s\n' 'rpm-key' >"$PGDG_RPM_KEY_FILE"
+state_set postgresql-pgdg-list "$PGDG_APT_LIST"
+state_set postgresql-pgdg-yum-repo "$PGDG_YUM_REPO"
+state_set postgresql-pgdg-keyring "$PGDG_KEYRING"
+state_set postgresql-pgdg-rpm-key "$PGDG_RPM_KEY_FILE"
+UN_ITEMS=(); UN_KEEP=(); UN_STATES=(); UN_SEEN='|'
+UN_KEEP_PKGS=0; UN_PURGE_DATA=0
+un_plan_postgresql
+items=$(printf '%s\n' "${UN_ITEMS[@]}")
+has '卸载 apt 源文件' "file|postgresql|$PGDG_APT_LIST|" "$items"
+has '卸载 yum 源文件' "file|postgresql|$PGDG_YUM_REPO|" "$items"
+has '卸载 apt 公钥' "file|postgresql|$PGDG_KEYRING|" "$items"
+has '卸载 RPM 公钥' "file|postgresql|$PGDG_RPM_KEY_FILE|" "$items"
+has '卸载版本化包' 'pkg|postgresql|postgresql-16|' "$items"
+
+echo '== 22) 接线：CLI / 健康 / 升级 / 备份 / 配置 / 向导 / 补全 =='
 has 'webstack 组件清单' 'postgresql' "$(grep -- '--with, --components' "$ROOT/webstack.sh")"
 has 'webstack 模块循环' 'postgresql' "$(grep '^for m in ' "$ROOT/webstack.sh")"
 has 'webstack 注册调用' 'postgresql_register_components' "$(grep -F 'postgresql_register_components' "$ROOT/webstack.sh")"
@@ -421,6 +675,12 @@ has 'uninstall 范围解析' 'postgresql' "$(grep '未知卸载范围' "$ROOT/li
 has 'uninstall 向导项' "menu_item 11 'PostgreSQL" "$(cat "$ROOT/lib/uninstall.sh")"
 has 'wizard 菜单项' "menu_item 6 'PostgreSQL" "$(cat "$ROOT/lib/wizard.sh")"
 has 'wizard 配置函数' 'configure_postgresql' "$(cat "$ROOT/lib/wizard.sh")"
+has 'wizard 询问版本' 'wizard_pick_version' "$(sed -n '/^configure_postgresql()/,/^}/p' "$ROOT/lib/wizard.sh")"
+has 'wizard 记录版本选项' 'OPT[postgresql_version]' "$(cat "$ROOT/lib/wizard.sh")"
+has 'CLI 版本参数' '--postgresql-version' "$(cat "$ROOT/webstack.sh")"
+has 'CLI 版本校验' 'PostgreSQL 版本' "$(cat "$ROOT/webstack.sh")"
+has '补全版本参数' '--postgresql-version' "$(cat "$ROOT/tools/webstack-completion.bash")"
+has '配置默认版本键' 'POSTGRESQL_VERSION="auto"' "$(cat "$ROOT/config/versions.conf")"
 has '补全清单' 'postgresql' "$(grep '_WEBSTACK_COMPONENTS_DEFAULT=' "$ROOT/tools/webstack-completion.bash")"
 
 echo

@@ -73,7 +73,7 @@
 | 14 | 运行时现状（Node.js / JDK / Maven） | `runtime_detect`：读 `${RUNTIME_PREFIX}/<id>/current/.webstack-version`，再回落执行 `node --version` / `java -version` / `mvn -version`（统一超时） | 未安装 → OK（选择运行时才会下载）；已装 Maven 但没有 JDK / `java` → WARN | Maven 缺 JDK 时提示「--with maven 会自动补齐」 |
 | 15 | Redis 现状 | `redis_present` / `redis_version_installed` / `redis_unit`：包名或源码 current、`redis-server` / `valkey-server --version`、systemd 单元 | 未安装 → OK（`auto` 发行版仓库，RHEL 10 为 Valkey；`8`/`7` 源码编译，需 6379 空闲）；已装 → 显示版本与 unit 状态 | 只读探测，不改发行版配置 |
 | 16 | Memcached 现状 | `memcached_present` / `memcached_installed_version` / `memcached_unit`：`memcached -h` 版本、systemd 单元 | 未安装 → OK（发行版包 + 托管 drop-in，只监听 `127.0.0.1:11211`、关闭 UDP）；已装 → 显示版本、运行状态与是否脚本托管 | 只读探测，不改发行版配置 |
-| 17 | PostgreSQL 现状 | `postgresql_present` / `postgresql_installed_version` / `postgresql_status_line`：服务端包、`postgres` / `psql` 二进制、集群与服务单元 | 未安装 → OK（发行版包 + `ALTER SYSTEM` 回环监听，不改 `pg_hba.conf`）；已装 → 显示版本、运行状态与是否脚本托管 | 只读探测，不改发行版配置 |
+| 17 | PostgreSQL 现状 | `postgresql_present` / `postgresql_installed_version` / `postgresql_status_line`：服务端包、`postgres` / `psql` 二进制、集群与服务单元；配置为 `auto` 时按状态记录的 `postgresql-major` 识别已装的显式大版本 | 未安装 → OK（发行版包或显式大版本 + `ALTER SYSTEM` 回环监听，不改 `pg_hba.conf`）；已装 → 显示版本、运行状态与是否脚本托管 | 只读探测，不改发行版配置 |
 
 **数据库现状为什么单列**：安装阶段对已有实例只做「确保启动」，不重置 root 密码、不改写 `my.cnf`。阶段 0 提前把类型 / 版本 / 运行状态 / 开机自启摆出来，阶段 3 清单再标注「新装 / 跳过沿用 / 已就绪 / 冲突」，避免装到一半才发现 3306 已被占用。探测优先级与 `db_installed_type` 一致：本脚本状态记录 → 服务端包 → 服务单元；只有客户端时只提示，不算服务端。
 
@@ -227,7 +227,7 @@
 | `3` | Composer | 不装 | `1 安装/修改版本`（固定 `2.11.2` + SHA256）/ `2 不安装` / `3 返回`；依赖 PHP CLI，本机已有 `php` 时不重复装 PHP 服务 |
 | `4` | MariaDB LTS | 未选 | `1 安装`（`12.3`）→ 问 root 密码策略 / `2 不安装数据库` / `3 返回` |
 | `5` | MySQL LTS | 未选 | `1 安装`（`8.4`）→ 问 root 密码策略 / `2 不安装数据库` / `3 返回` |
-| `6` | PostgreSQL | 不装 | `1 安装/更新`（发行版包，仅监听 `127.0.0.1:5432`、`ALTER SYSTEM` 写 `auto.conf`）/ `2 不安装` / `3 返回`；有 PHP-FPM 时自动补 `pdo_pgsql` |
+| `6` | PostgreSQL | 不装 | `1 安装/更新`（先选 auto / 18 / 17 / 16；发行版无版本化包时启用 PGDG，仅监听 `127.0.0.1:5432`、`ALTER SYSTEM` 写 `auto.conf`）/ `2 不安装` / `3 返回`；有 PHP-FPM 时自动补 `pdo_pgsql` |
 | `x` | 清除数据库选择 | — | 解锁 MariaDB / MySQL |
 | `7` | Redis | 不装 | `1 安装/修改版本`（`auto` 发行版 / `8` 源码 8.10.3 / `7` 源码 7.4.12）/ `2 不安装` / `3 返回`；源码版需 6379 空闲，使用独立 `redis-webstack` 服务 |
 | `8` | Memcached | 不装 | `1 安装/更新托管 drop-in`（发行版包，仅监听 `127.0.0.1:11211`、关 UDP）/ `2 不安装` / `3 返回` |
@@ -260,7 +260,7 @@
   依赖来自组件注册表的 `COMP_DEPS`，新增运行时组件不需要改向导代码。
 - **Redis**：与 LNMP 同级；选择只表示「装包 + 启动 + 开机自启」，不改写发行版 `/etc/redis/redis.conf`，默认 `127.0.0.1:6379`。国内网络（`--mirror cn`）时 apt 系统源已切换为国内镜像，Redis 随系统源下载；国际网络直连发行版官方源。
 - **Memcached**：与 LNMP 同级；发行版包 + 托管 drop-in（`/etc/systemd/system/memcached.service.d/99-webstack.conf`），只监听 `127.0.0.1:11211` 并关闭 UDP；无认证，不允许改成非回环地址。不改写发行版 `/etc/memcached.conf` / `/etc/sysconfig/memcached`，本机已有实例只沿用不接管。
-- **PostgreSQL**：与 LNMP 同级；发行版包，只监听 `127.0.0.1:5432`，监听地址与端口通过 `ALTER SYSTEM` 写 `postgresql.auto.conf`，不改写发行版 `postgresql.conf` / `pg_hba.conf`。RHEL 系首次 `postgresql-setup --initdb`，Debian 包未建集群时 `pg_createcluster`；有 PHP-FPM 时自动补对应 `pdo_pgsql` 包。本机已有实例只确保服务运行、不接管配置；端口被其它进程占用时拒绝安装。
+- **PostgreSQL**：与 LNMP 同级；默认 `auto` 使用发行版包，也可用 `--postgresql-version` / `POSTGRESQL_VERSION` 选 18 / 17 / 16。显式大版本装版本化包（Debian `postgresql-<ver>`，RHEL `postgresql<ver>-server` + `postgresql-<ver>` unit）；发行版仓库没有时启用 PGDG，apt / RPM 公钥先按固定指纹校验。只监听 `127.0.0.1:5432`，监听地址与端口通过 `ALTER SYSTEM` 写 `postgresql.auto.conf`，不改写发行版 `postgresql.conf` / `pg_hba.conf`。Debian 按指定大版本 `pg_createcluster`，RHEL 首次执行版本化 `postgresql-<ver>-setup initdb`；有 PHP-FPM 时自动补对应 `pdo_pgsql` 包。本机已有实例只确保服务运行、不接管配置；请求的大版本与已装实例不一致时直接拒绝（不做原地跨大版本升级）；端口被其它进程占用时拒绝安装。
 - **fail2ban**：与其它组件同级，但默认只写托管 `/etc/fail2ban/jail.d/99-webstack.local`、不启用服务；开启前读取 `sshd_config` 并展示 SSH 登录方式，检测到密码登录仍可能可用时要求输入 `yes` 确认已有可用密钥会话，否则保持关闭。默认 jail 为 `sshd` / `nginx-http-auth` / `nginx-limit-req`，缺 sshd / Nginx 时自动跳过。
 - **域名**：`站点域名（例 example.com；输入 s 跳过站点与 HTTPS，q 取消向导）`。空域名重问最多 3 次，然后 `menu_abort` 以退出码 2 终止；输入 `s` 只跳过站点/HTTPS，不留下「只为证书补的组件」。
 - **站点根目录默认值不写死**：`configure_site` 的根目录提示默认是 `${WEB_ROOT_BASE}/${domain}`；直接回车时**不把它写入 `OPT[web_root]`**，之后改域名根目录会跟着变。只有用户显式填写了不同路径才持久化。
@@ -784,7 +784,7 @@ Git 身份：以 root 运行（`sudo bash webstack.sh self-update`）时，`fetc
 | 运行时归属 | `state/runtime-<id>-*` 且 `${RUNTIME_PREFIX}/<id>/current/.webstack-version` 存在 | 非托管（用户自己解压的 `/usr/local/node` 等）：保留目录 / 环境脚本 / 软链；同名无托管标记的 profile.d 文件也不删 |
 | Redis 归属 | `state/redis-pkg` / `state/redis-<ver>` 存在 | 非托管：不停服务、不卸包；配置 `/etc/redis/redis.conf` 与 `/var/lib/redis` 默认保留 |
 | Memcached 归属 | `state/memcached-*` 存在或托管 drop-in 路径吻合 | 非托管：不停服务、不卸包；`/etc/memcached.conf`、`/etc/sysconfig/memcached` 与用户其它 drop-in 保留 |
-| PostgreSQL 归属 | `state/postgresql-*` 存在（尤其 `postgresql-pkg`）且服务端仍在 | 非托管：不停服务、不卸包；发行版 `postgresql.conf` / `pg_hba.conf` / `postgresql.auto.conf` 保留；数据目录默认保留，`--purge-data` 也只删本脚本安装且含 `PG_VERSION` 的目录 |
+| PostgreSQL 归属 | `state/postgresql-*` 存在（尤其 `postgresql-pkg`）且服务端仍在；配置为 `auto` 时按 `postgresql-major` 识别显式大版本 | 非托管：不停服务、不卸包；发行版 `postgresql.conf` / `pg_hba.conf` / `postgresql.auto.conf` 保留；数据目录默认保留，`--purge-data` 也只删本脚本安装且含 `PG_VERSION` 的目录；只清理状态记录且带托管标记的 PGDG 源文件 / 公钥 |
 | 数据库 datadir | `my.cnf` 里的 `datadir`，否则 `/var/lib/mysql`、`/var/lib/mariadb`；且必须是本脚本装过的实例 | 默认保留；`--purge-data` 也只删本脚本装过的数据目录 |
 | 软件包 | 安装时记录在 `state/php-<ver>-pkgs`、`state/db-<type>-<ver>-pkg`；兼容旧状态里的逗号分隔清单 | 无记录时不动软件包（只删脚本托管配置），避免误删用户自己装的 PHP / 数据库 |
 | PHP apt 源 / 公钥 | `webstack-php.list` 带托管标记；公钥有 `state/php-sury-keyring` 记录 | 源文件按标记删；公钥无导入记录时保留（可能是你自建的 sury 源） |
@@ -1168,3 +1168,11 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 回滚：删除后 `nginx -t` 失败时，按删除前备份恢复本次删掉的配置文件，避免留下半删状态。
 - 接线：`webstack.sh` 的 `site` 独立参数空间（`SITE_ARGS`）、只读 / root 白名单（`site list|show`）、帮助与示例；`tools/webstack-completion.bash` 增加子命令与选项补全；README 命令表。
 - 回归：新增 `tests/test-site-cli-offline.sh`（87 项：list/show 输出、set 参数沿用与冲突、非托管拒绝、remove 默认保留目录与状态清理、自定义伪静态保留、nginx 校验失败还原、`--purge-dir` 输入 yes / `--force` / 越界拒绝、CLI 与补全接线）。全量自检 **79 个文件 / 45 个脚本 / 2935 项断言全部通过**。
+
+### 2026-11-19 增补：PostgreSQL 大版本选择
+
+- 配置：新增 `POSTGRESQL_VERSION`（默认 `auto`）与 `POSTGRESQL_VERSION_CHOICES`（默认 `auto 18 17 16`）；CLI 增加 `--postgresql-version`，向导 PostgreSQL 项在加入清单前询问版本，`config show` / `list-versions` / 帮助与补全同步。
+- 行为：`auto` 保持原样，继续使用发行版包；显式大版本装版本化包（Debian `postgresql-<ver>`，RHEL `postgresql<ver>-server`）。只有发行版仓库找不到版本化包时才启用 PGDG 官方仓库：apt 写 `signed-by` 源并导入 `ACCC4CF8` 公钥，RPM 写 `pgdg-common` + `pgdg<ver>` 仓库并导入 `B408B40D20` 公钥；两者都先校验固定指纹，源文件带托管标记，已存在的非托管同名文件拒绝覆盖。
+- 服务：RHEL 显式版本使用 `postgresql-<ver>` unit 与 `/var/lib/pgsql/<ver>/data`，首次执行版本化 `postgresql-<ver>-setup initdb`；Debian 用 `pg_createcluster <ver> main --start`。查询版本、数据目录、启动 / 重启与 SQL 工具都优先走 `/usr/pgsql-<ver>/bin` 或 `/usr/lib/postgresql/<ver>/bin`，只操作目标大版本的集群。
+- 状态与安全：安装后记录 `postgresql-major`，配置仍为 `auto` 时 status / 重跑 / 卸载也按该大版本识别实例；已装实例与请求大版本不一致时拒绝安装，提示先 `pg_dumpall` 备份并停用旧实例；卸载只清理状态记录且带托管标记的 PGDG 源文件 / 公钥。
+- 验证：`tests/test-postgresql-offline.sh` 覆盖版本归一化与非法值拒绝、Debian / RHEL 版本化包与 unit、PGDG 源与指纹失败中止、非托管文件拒绝覆盖、跨大版本冲突、dry-run 零写入、卸载清理（209 项通过）。已在 Debian 13 一次性容器联网实装 PostgreSQL 16.16：发行版仓库无 `postgresql-16` 时自动写入 PGDG apt 源与 keyring、指纹校验通过、集群 `16/main` online、`ALTER SYSTEM` 后实际监听 `127.0.0.1:5432`。尚未在 RHEL 实机联网验证 PGDG RPM 安装；上线前请在目标发行版先 `--dry-run`，再实装验证仓库可达性与公钥指纹。

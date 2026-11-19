@@ -8,8 +8,10 @@
 #  2) 不覆盖发行版 postgresql.conf / pg_hba.conf：监听地址与端口通过
 #     `ALTER SYSTEM` 写入 postgresql.auto.conf，跨 Debian / RHEL 通用；
 #  3) 已存在 PostgreSQL（用户自己装的）只确保服务在跑，不改配置、不接管；
-#  4) 从 PostgreSQL 官方仓库装到发行版默认大版本，跨大版本只支持 dump/restore，
-#     本模块不做原地 pg_upgrade；
+#  4) 默认安装发行版仓库的大版本（POSTGRESQL_VERSION=auto）；显式指定大版本时，
+#     若发行版没有该版本的版本化包则启用 PGDG 官方仓库（apt / yum），公钥按指纹
+#     校验后导入；本机已有其它大版本时拒绝安装（跨大版本只支持 dump/restore，
+#     本模块不做原地 pg_upgrade）；
 #  5) 卸载只停本脚本安装的服务、卸本脚本安装的包、按 --purge-data 决定是否删
 #     数据目录；用户配置与数据默认保留。
 # ===========================================================================
@@ -25,6 +27,18 @@ fi
 : "${POSTGRESQL_UNIT:=postgresql}"
 : "${POSTGRESQL_BIND_ADDRESS:=127.0.0.1}"
 : "${POSTGRESQL_PORT:=5432}"
+: "${POSTGRESQL_VERSION:=auto}"
+: "${POSTGRESQL_VERSION_CHOICES:=auto 18 17 16}"
+: "${PGDG_APT_BASE:=https://apt.postgresql.org/pub/repos/apt}"
+: "${PGDG_APT_KEY_URL:=https://www.postgresql.org/media/keys/ACCC4CF8.asc}"
+: "${PGDG_APT_KEY_FINGERPRINT:=B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8}"
+: "${PGDG_KEYRING:=/usr/share/keyrings/pgdg-webstack.gpg}"
+: "${PGDG_APT_LIST:=/etc/apt/sources.list.d/webstack-pgdg.list}"
+: "${PGDG_RPM_BASE:=https://download.postgresql.org/pub/repos/yum}"
+: "${PGDG_RPM_KEY_URL:=https://download.postgresql.org/pub/repos/yum/keys/PGDG-RPM-GPG-KEY-RHEL}"
+: "${PGDG_RPM_KEY_FINGERPRINT:=D4BF08AE67A0B4C7A1DBCCD240BCA2B408B40D20}"
+: "${PGDG_RPM_KEY_FILE:=/etc/pki/rpm-gpg/RPM-GPG-KEY-PGDG}"
+: "${PGDG_YUM_REPO:=/etc/yum.repos.d/webstack-pgdg.repo}"
 
 # ---------------------------------------------------------------------------
 # 小工具：公共库缺失时优雅降级（测试可只 source 本文件）
@@ -68,19 +82,101 @@ _postgresql_state_has() {
 # ---------------------------------------------------------------------------
 # 查询：包 / 版本 / 集群 / 数据目录
 # ---------------------------------------------------------------------------
-postgresql_pkg() {
+# 只取大版本；auto / 空 / none 输出空。17.5 这类写法按 17 处理，非法值原样返回
+# 交给 postgresql_validate_config 报错。
+postgresql_requested_version() {
+    local v=${1-${POSTGRESQL_VERSION:-auto}}
+    v=$(printf '%s' "$v" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+    v=${v#postgresql}
+    v=${v#-}
+    case $v in ''|auto|default|distro|none) return 0 ;; esac
+    if [[ $v =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+        printf '%s' "${v%%.*}"
+    else
+        printf '%s' "$v"
+    fi
+}
+
+postgresql_major_of() {
+    local v=${1:-}
+    printf '%s' "${v%%.*}"
+}
+
+# 查询已安装实例时优先用配置里的显式版本；配置是 auto 但之前用 CLI 装过
+# 版本化包时，退回状态里记录的 major（否则 status / 重跑会找不到 PGDG 实例）。
+# 只认版本化包：发行版包安装也会记录 major，但它的 unit / 路径不是版本化的。
+_postgresql_state_versioned_pkg() {
+    local p
+    p=$(_postgresql_state_get postgresql-pkg 2>/dev/null || true)
     case ${OS_FAMILY:-debian} in
-        rhel) printf '%s' "${POSTGRESQL_PKG_RHEL:-postgresql-server}" ;;
-        *)    printf '%s' "${POSTGRESQL_PKG_DEBIAN:-postgresql}" ;;
+        rhel) [[ $p =~ ^postgresql[0-9]+-server$ ]] ;;
+        *)    [[ $p =~ ^postgresql-[0-9]+$ ]] ;;
+    esac
+}
+
+_postgresql_active_major() {
+    local m
+    m=$(postgresql_requested_version)
+    if [[ -z $m ]] && _postgresql_state_versioned_pkg; then
+        m=$(_postgresql_state_get postgresql-major 2>/dev/null || true)
+    fi
+    printf '%s' "$m"
+}
+
+# 优先取版本化安装目录里的工具（RHEL 的 PGDG 包只放 /usr/pgsql-<ver>/bin，
+# 不写 /usr/bin），找不到再退回 PATH。
+_postgresql_tool_path() {
+    local name=$1 req p
+    req=$(_postgresql_active_major)
+    if [[ -n $req ]]; then
+        for p in "/usr/pgsql-${req}/bin/${name}" "/usr/lib/postgresql/${req}/bin/${name}"; do
+            [[ -x $p ]] && { printf '%s' "$p"; return 0; }
+        done
+    fi
+    command -v "$name" 2>/dev/null || true
+}
+
+postgresql_pkg() {
+    local req
+    req=$(postgresql_requested_version)
+    case ${OS_FAMILY:-debian} in
+        rhel)
+            if [[ -n $req ]]; then
+                printf 'postgresql%s-server' "$req"
+            else
+                printf '%s' "${POSTGRESQL_PKG_RHEL:-postgresql-server}"
+            fi ;;
+        *)
+            if [[ -n $req ]]; then
+                printf 'postgresql-%s' "$req"
+            else
+                printf '%s' "${POSTGRESQL_PKG_DEBIAN:-postgresql}"
+            fi ;;
     esac
 }
 
 postgresql_unit() {
-    local u=${POSTGRESQL_UNIT:-postgresql}
+    local u=${POSTGRESQL_UNIT:-postgresql} req
+    req=$(_postgresql_active_major)
+    # RHEL 的 PGDG 包使用版本化 unit（postgresql-16）；Debian 仍是 meta unit，
+    # 真正干活的是 postgresql@<ver>-<cluster>，由 pg_ctlcluster 逐集群处理。
+    # 显式版本但本机是发行版同大版本包时，发行版 unit 仍是 postgresql，不能套版本化名字。
+    if [[ ${OS_FAMILY:-debian} == rhel && -n $req && $u == postgresql ]]; then
+        if _postgresql_state_versioned_pkg || [[ -x "/usr/pgsql-${req}/bin/postgres" ]]; then
+            u="postgresql-${req}"
+        elif ! command -v postgres >/dev/null 2>&1; then
+            u="postgresql-${req}"   # 全新安装，等 PGDG 包落地
+        fi
+    fi
     printf '%s' "${u%.service}"
 }
 
 _postgresql_pkg_installed() {
+    local spkg
+    spkg=$(_postgresql_state_get postgresql-pkg 2>/dev/null || true)
+    if [[ -n $spkg ]] && declare -F pkg_installed >/dev/null 2>&1; then
+        pkg_installed "$spkg" && return 0
+    fi
     if declare -F pkg_installed >/dev/null 2>&1; then
         pkg_installed "$(postgresql_pkg)"
         return $?
@@ -89,6 +185,18 @@ _postgresql_pkg_installed() {
 }
 
 postgresql_present() {
+    local req
+    req=$(_postgresql_active_major)
+    if [[ -n $req ]]; then
+        # 显式版本时不要让「只有 psql 客户端」或其它大版本的实例冒充目标版本：
+        # 先认该版本的服务端 / 包，再认本机已有集群（用于跨大版本冲突检测）。
+        [[ -x "/usr/pgsql-${req}/bin/postgres" || -x "/usr/lib/postgresql/${req}/bin/postgres" ]] && return 0
+        _postgresql_pkg_installed && return 0
+        command -v postgres >/dev/null 2>&1 && return 0
+        command -v pg_ctl >/dev/null 2>&1 && return 0
+        [[ -n $(postgresql_clusters 2>/dev/null || true) ]] && return 0
+        return 1
+    fi
     command -v postgres >/dev/null 2>&1 && return 0
     command -v pg_ctl >/dev/null 2>&1 && return 0
     _postgresql_pkg_installed && return 0
@@ -97,13 +205,13 @@ postgresql_present() {
 
 postgresql_bin() {
     local b
-    b=$(command -v psql 2>/dev/null || printf '')
+    b=$(_postgresql_tool_path psql)
     [[ -n $b ]] || b=/usr/bin/psql
     printf '%s' "$b"
 }
 
 postgresql_dump_bin() {
-    command -v pg_dumpall 2>/dev/null || printf ''
+    _postgresql_tool_path pg_dumpall
 }
 
 # 集群清单：Ver|Cluster|Port|Status|Owner|DataDir
@@ -113,8 +221,18 @@ postgresql_clusters() {
 }
 
 postgresql_data_dir() {
-    local line
+    local line req
+    req=$(_postgresql_active_major)
     if command -v pg_lsclusters >/dev/null 2>&1; then
+        # 显式版本时只认该大版本的集群，避免把机器上另一个大版本的数据目录当成目标
+        if [[ -n $req ]]; then
+            line=$(pg_lsclusters --no-header 2>/dev/null | awk -v v="$req" '$1 == v && $4 == "online" { print $6; exit }')
+            [[ -n $line ]] || line=$(pg_lsclusters --no-header 2>/dev/null | awk -v v="$req" '$1 == v { print $6; exit }')
+            if [[ -n $line ]]; then
+                printf '%s' "$line"
+                return 0
+            fi
+        fi
         line=$(pg_lsclusters --no-header 2>/dev/null | awk '$4 == "online" { print $6; exit }')
         [[ -n $line ]] || line=$(pg_lsclusters --no-header 2>/dev/null | awk 'NR == 1 { print $6 }')
         if [[ -n $line ]]; then
@@ -123,7 +241,14 @@ postgresql_data_dir() {
         fi
     fi
     case ${OS_FAMILY:-debian} in
-        rhel) printf '%s' "${POSTGRESQL_DATA_DIR:-/var/lib/pgsql/data}" ;;
+        rhel)
+            if [[ -n ${POSTGRESQL_DATA_DIR:-} ]]; then
+                printf '%s' "$POSTGRESQL_DATA_DIR"
+            elif [[ -n $req ]] && { _postgresql_state_versioned_pkg || [[ -x "/usr/pgsql-${req}/bin/postgres" ]] || ! command -v postgres >/dev/null 2>&1; }; then
+                printf '%s' "/var/lib/pgsql/${req}/data"
+            else
+                printf '%s' '/var/lib/pgsql/data'
+            fi ;;
         *)
             line=$(find /var/lib/postgresql -maxdepth 3 -type f -name PG_VERSION -print 2>/dev/null | head -n1)
             if [[ -n $line ]]; then
@@ -145,16 +270,24 @@ postgresql_conf_dir() {
 }
 
 postgresql_installed_version() {
-    local bin out=''
+    local bin out='' req
+    req=$(_postgresql_active_major)
     bin=$(postgresql_bin)
     if [[ -x $bin ]]; then
         out=$("$bin" --version 2>/dev/null || printf '')
+    fi
+    if [[ -z $out ]]; then
+        bin=$(_postgresql_tool_path postgres)
+        [[ -n $bin && -x $bin ]] && out=$("$bin" --version 2>/dev/null || printf '')
     fi
     if [[ -z $out ]] && command -v postgres >/dev/null 2>&1; then
         out=$(postgres --version 2>/dev/null || printf '')
     fi
     if [[ -z $out ]] && command -v pg_lsclusters >/dev/null 2>&1; then
-        out=$(pg_lsclusters --no-header 2>/dev/null | awk 'NR == 1 { print $1 }')
+        if [[ -n $req ]]; then
+            out=$(pg_lsclusters --no-header 2>/dev/null | awk -v v="$req" '$1 == v { print $1; exit }')
+        fi
+        [[ -n $out ]] || out=$(pg_lsclusters --no-header 2>/dev/null | awk 'NR == 1 { print $1 }')
     fi
     printf '%s' "$out" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n1
 }
@@ -180,11 +313,13 @@ postgresql_state_keys() {
 # 配置校验
 # ---------------------------------------------------------------------------
 postgresql_validate_config() {
-    local ok=0 bind port unit pkg
+    local ok=0 bind port unit pkg req choices
     bind=${POSTGRESQL_BIND_ADDRESS:-}
     port=${POSTGRESQL_PORT:-}
     unit=$(postgresql_unit)
     pkg=$(postgresql_pkg)
+    req=$(postgresql_requested_version)
+    choices=${POSTGRESQL_VERSION_CHOICES:-}
 
     case $bind in
         127.*|::1) ;;
@@ -203,6 +338,15 @@ postgresql_validate_config() {
         _postgresql_warn "POSTGRESQL 软件包名含非法字符：${pkg:-空}"
         ok=1
     fi
+    if [[ -n $req ]]; then
+        if [[ ! $req =~ ^[0-9]+$ ]]; then
+            _postgresql_warn "POSTGRESQL_VERSION 只接受 auto 或大版本号（如 17）：${req}"
+            ok=1
+        elif [[ -n $choices && " $choices " != *" $req "* ]]; then
+            _postgresql_warn "POSTGRESQL_VERSION='$req' 不在允许清单内：$choices（可在 versions.conf 调整 POSTGRESQL_VERSION_CHOICES）"
+            ok=1
+        fi
+    fi
     return $ok
 }
 
@@ -210,13 +354,18 @@ postgresql_validate_config() {
 # 服务状态 / SQL
 # ---------------------------------------------------------------------------
 postgresql_ready() {
-    local host=${POSTGRESQL_BIND_ADDRESS:-127.0.0.1} port=${1:-${POSTGRESQL_PORT:-5432}}
-    if command -v pg_isready >/dev/null 2>&1; then
-        pg_isready -q -h "$host" -p "$port" >/dev/null 2>&1
+    local host=${POSTGRESQL_BIND_ADDRESS:-127.0.0.1} port=${1:-${POSTGRESQL_PORT:-5432}} bin
+    bin=$(_postgresql_tool_path pg_isready)
+    if [[ -z $bin ]]; then
+        bin=$(command -v pg_isready 2>/dev/null || true)
+    fi
+    if [[ -n $bin ]]; then
+        "$bin" -q -h "$host" -p "$port" >/dev/null 2>&1
         return $?
     fi
-    if command -v psql >/dev/null 2>&1; then
-        psql -X -Atqc 'SELECT 1' -d postgres -p "$port" >/dev/null 2>&1
+    bin=$(_postgresql_tool_path psql)
+    if [[ -n $bin ]]; then
+        "$bin" -X -Atqc 'SELECT 1' -d postgres -p "$port" >/dev/null 2>&1
         return $?
     fi
     return 1
@@ -255,41 +404,70 @@ postgresql_wait_ready() {
 
 # 以 postgres 系统账号执行 SQL：本地 peer 认证，不需要密码，也不改 pg_hba.conf。
 postgresql_psql() {
-    local sql=${1:-} db=${2:-postgres} port=${3:-}
+    local sql=${1:-} db=${2:-postgres} port=${3:-} psql_bin
     [[ -n $sql ]] || return 1
-    command -v psql >/dev/null 2>&1 || return 1
+    psql_bin=$(_postgresql_tool_path psql)
+    [[ -n $psql_bin ]] || psql_bin=$(command -v psql 2>/dev/null || true)
+    [[ -n $psql_bin ]] || return 1
     [[ -n $port ]] || port=$(postgresql_running_port)
     if [[ ${EUID:-0} -eq 0 ]]; then
         if command -v runuser >/dev/null 2>&1; then
-            runuser -u postgres -- psql -X -v ON_ERROR_STOP=1 -d "$db" -p "$port" -Atqc "$sql"
+            runuser -u postgres -- "$psql_bin" -X -v ON_ERROR_STOP=1 -d "$db" -p "$port" -Atqc "$sql"
             return $?
         fi
         if command -v su >/dev/null 2>&1; then
-            su -s /bin/sh postgres -c "psql -X -v ON_ERROR_STOP=1 -d '$db' -p '$port' -Atqc \"$sql\""
+            su -s /bin/sh postgres -c "\"$psql_bin\" -X -v ON_ERROR_STOP=1 -d '$db' -p '$port' -Atqc \"$sql\""
             return $?
         fi
         return 1
     fi
-    psql -X -v ON_ERROR_STOP=1 -d "$db" -p "$port" -Atqc "$sql"
+    "$psql_bin" -X -v ON_ERROR_STOP=1 -d "$db" -p "$port" -Atqc "$sql"
 }
 
 # 初始化实例：Debian 包会自动创建集群；RHEL 需要 postgresql-setup --initdb。
 _postgresql_initdb() {
-    local data
+    local data req setup
     data=$(postgresql_data_dir)
+    req=${1:-$(_postgresql_active_major)}
     [[ -f $data/PG_VERSION ]] && return 0
     case ${OS_FAMILY:-debian} in
         debian)
             if command -v pg_createcluster >/dev/null 2>&1; then
                 local ver
-                ver=$(find /usr/lib/postgresql -maxdepth 1 -mindepth 1 -type d -printf '%f\n' 2>/dev/null \
-                    | sort -V | tail -n1)
+                if [[ -n $req ]]; then
+                    ver=$req
+                else
+                    ver=$(find /usr/lib/postgresql -maxdepth 1 -mindepth 1 -type d -printf '%f\n' 2>/dev/null \
+                        | sort -V | tail -n1)
+                fi
                 if [[ -n $ver ]]; then
                     _postgresql_info "创建 PostgreSQL 集群：$ver/main"
                     pg_createcluster "$ver" main --start || return 1
                 fi
             fi ;;
         *)
+            if [[ -n $req ]]; then
+                # PGDG 的版本化包：优先用随包安装的初始化脚本，把数据目录固定到该版本
+                setup="/usr/pgsql-${req}/bin/postgresql-${req}-setup"
+                if [[ -x $setup ]]; then
+                    _postgresql_info "初始化 PostgreSQL ${req} 数据目录（${setup} initdb）"
+                    "$setup" initdb || return 1
+                    return 0
+                fi
+                if [[ -x "/usr/pgsql-${req}/bin/initdb" ]]; then
+                    _postgresql_info "初始化 PostgreSQL ${req} 数据目录（initdb -D $data）"
+                    install -d -m 0700 -o postgres -g postgres "$data" 2>/dev/null \
+                        || install -d -m 0700 "$data" || return 1
+                    if [[ ${EUID:-0} -eq 0 ]] && command -v runuser >/dev/null 2>&1; then
+                        runuser -u postgres -- "/usr/pgsql-${req}/bin/initdb" -D "$data" || return 1
+                    else
+                        "/usr/pgsql-${req}/bin/initdb" -D "$data" || return 1
+                    fi
+                    return 0
+                fi
+                _postgresql_die "未找到 PostgreSQL ${req} 的初始化工具（postgresql-${req}-setup / initdb）"
+                return 1
+            fi
             if command -v postgresql-setup >/dev/null 2>&1; then
                 _postgresql_info '初始化 PostgreSQL 数据目录（postgresql-setup --initdb）'
                 postgresql-setup --initdb || return 1
@@ -301,8 +479,9 @@ _postgresql_initdb() {
 }
 
 postgresql_start() {
-    local unit ver cluster status line port
+    local unit ver cluster status line port req
     unit=$(postgresql_unit)
+    req=$(_postgresql_active_major)
     if declare -F service_start_soft >/dev/null 2>&1; then
         service_start_soft "$unit" || true
     fi
@@ -317,6 +496,7 @@ postgresql_start() {
             cluster=${line%%|*}; line=${line#*|}
             line=${line#*|}
             status=${line%%|*}
+            [[ -n $req && $ver != "$req" ]] && continue
             [[ $status == online ]] && continue
             pg_ctlcluster "$ver" "$cluster" start >>"${WS_LOG:-/dev/null}" 2>&1 || true
         done < <(postgresql_clusters)
@@ -327,8 +507,9 @@ postgresql_start() {
 }
 
 postgresql_restart() {
-    local unit rc=0 ver cluster status line
+    local unit rc=0 ver cluster status line req
     unit=$(postgresql_unit)
+    req=$(_postgresql_active_major)
     # Debian 的 postgresql.service 只是 meta unit，真正干活的是 postgresql@<ver>-<cluster>：
     # 用 pg_ctlcluster 逐集群重启，避免 systemctl restart postgresql 只重启一个空壳。
     # 只重启 online 集群，不把用户刻意停掉的其它集群顺手拉起来。
@@ -339,6 +520,7 @@ postgresql_restart() {
             cluster=${line%%|*}; line=${line#*|}
             line=${line#*|}
             status=${line%%|*}
+            [[ -n $req && $ver != "$req" ]] && continue
             [[ $status == online ]] || continue
             pg_ctlcluster "$ver" "$cluster" restart >>"${WS_LOG:-/dev/null}" 2>&1 || rc=1
         done < <(postgresql_clusters)
@@ -391,11 +573,213 @@ _postgresql_owner_is_self() {
 }
 
 # ---------------------------------------------------------------------------
+# PGDG 官方仓库：只有发行版仓库拿不到版本化包时才启用
+# ---------------------------------------------------------------------------
+_postgresql_download() {
+    local key=$1 dest=$2 label=$3 url=$4
+    if declare -F mirror_download >/dev/null 2>&1; then
+        if mirror_download "$key" "$dest" "$label"; then
+            return 0
+        fi
+        _postgresql_warn "$label 镜像候选均不可用，回退官方地址"
+    fi
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --retry 2 --retry-delay 1 --connect-timeout 10 --max-time 120 \
+            -o "$dest" "$url" >>"${WS_LOG:-/dev/null}" 2>&1
+        return $?
+    fi
+    if command -v wget >/dev/null 2>&1; then
+        wget -q -O "$dest" "$url" >>"${WS_LOG:-/dev/null}" 2>&1
+        return $?
+    fi
+    _postgresql_warn '未找到 curl / wget，无法下载仓库公钥'
+    return 1
+}
+
+_postgresql_apt_base() {
+    if declare -F mirror_enabled >/dev/null 2>&1 && mirror_enabled; then
+        if declare -F mirror_pick >/dev/null 2>&1; then
+            mirror_pick pgdg_apt "CODENAME=${OS_CODENAME:-}"
+            return 0
+        fi
+    fi
+    printf '%s' "${PGDG_APT_BASE:-https://apt.postgresql.org/pub/repos/apt}"
+}
+
+_postgresql_rpm_base() {
+    if declare -F mirror_enabled >/dev/null 2>&1 && mirror_enabled; then
+        if declare -F mirror_pick >/dev/null 2>&1; then
+            mirror_pick pgdg_rpm
+            return 0
+        fi
+    fi
+    printf '%s' "${PGDG_RPM_BASE:-https://download.postgresql.org/pub/repos/yum}"
+}
+
+_postgresql_rpm_arch() {
+    case $(uname -m 2>/dev/null || printf '') in
+        x86_64|amd64)   printf 'x86_64' ;;
+        aarch64|arm64)  printf 'aarch64' ;;
+        ppc64le)        printf 'ppc64le' ;;
+        s390x)          printf 's390x' ;;
+        *)              printf '%s' "$(uname -m 2>/dev/null || printf 'x86_64')" ;;
+    esac
+}
+
+_postgresql_apt_repo_setup() {
+    local base=$1 suite=$2 keytmp src want
+    local marker='# Managed by webstack.sh — DO NOT EDIT'
+    [[ -n $OS_CODENAME ]] || {
+        _postgresql_die '无法识别 Debian/Ubuntu 版本代号（/etc/os-release 缺少 VERSION_CODENAME），无法配置 PGDG 源'
+        return 1
+    }
+    suite="${OS_CODENAME}-pgdg"
+
+    if [[ ! -s $PGDG_KEYRING ]] || ! _postgresql_state_has postgresql-pgdg-keyring; then
+        keytmp=$(mktemp 2>/dev/null) || { _postgresql_die '无法创建临时文件'; return 1; }
+        if ! _postgresql_download pgdg_key "$keytmp" 'PGDG apt 签名公钥' "$PGDG_APT_KEY_URL"; then
+            rm -f "$keytmp"
+            _postgresql_die 'PGDG 公钥下载失败（检查网络，或加 --mirror cn 走国内镜像）'
+            return 1
+        fi
+        if declare -F verify_key_fingerprint >/dev/null 2>&1; then
+            if ! verify_key_fingerprint "$keytmp" "${PGDG_APT_KEY_FINGERPRINT:-}" 'PGDG apt 仓库公钥'; then
+                rm -f "$keytmp"
+                _postgresql_die 'PGDG apt 公钥指纹校验失败，已中止导入'
+                return 1
+            fi
+        fi
+        if ! gpg --dearmor -o "$PGDG_KEYRING" "$keytmp" >>"${WS_LOG:-/dev/null}" 2>&1; then
+            rm -f "$keytmp" "$PGDG_KEYRING"
+            _postgresql_die 'PGDG 公钥 dearmor 失败（检查 gnupg）'
+            return 1
+        fi
+        chmod 0644 "$PGDG_KEYRING" 2>/dev/null || true
+        _postgresql_state_set postgresql-pgdg-keyring "$PGDG_KEYRING"
+        rm -f "$keytmp"
+        _postgresql_info "已导入 PGDG apt 公钥：$PGDG_KEYRING"
+    fi
+
+    if [[ -f $PGDG_APT_LIST ]] && ! grep -qF "$marker" "$PGDG_APT_LIST" 2>/dev/null; then
+        _postgresql_die "$PGDG_APT_LIST 已存在且不是本脚本托管，拒绝覆盖（请手工合并或改名后重跑）"
+        return 1
+    fi
+    src=$(mktemp 2>/dev/null) || { _postgresql_die '无法创建临时文件'; return 1; }
+    printf '%s\ndeb [signed-by=%s] %s %s main\n' "$marker" "$PGDG_KEYRING" "$base" "$suite" >"$src"
+    if [[ -f $PGDG_APT_LIST ]] && cmp -s "$src" "$PGDG_APT_LIST"; then
+        _postgresql_info "PGDG 源无变化，跳过：$PGDG_APT_LIST"
+    else
+        install -m 0644 -- "$src" "$PGDG_APT_LIST" || {
+            rm -f "$src"
+            _postgresql_die "写入 PGDG 源失败：$PGDG_APT_LIST"
+            return 1
+        }
+        _postgresql_info "已配置 PGDG apt 源：$base $suite"
+    fi
+    rm -f "$src"
+    _postgresql_state_set postgresql-pgdg-list "$PGDG_APT_LIST"
+    APT_UPDATED=0
+    if declare -F apt_update_once >/dev/null 2>&1; then
+        apt_update_once force
+    fi
+    return 0
+}
+
+_postgresql_yum_repo_setup() {
+    local req=$1 base arch osmajor keytmp src marker
+    marker='# Managed by webstack.sh — DO NOT EDIT'
+    base=$(_postgresql_rpm_base)
+    base=${base%/}
+    arch=$(_postgresql_rpm_arch)
+    osmajor=${OS_MAJOR:-}
+    if [[ -z $osmajor ]]; then
+        osmajor=$(sed -n 's/^VERSION_ID="\{0,1\}\([0-9][0-9]*\).*/\1/p' /etc/os-release 2>/dev/null | head -n1)
+    fi
+    if [[ -z $osmajor ]]; then
+        _postgresql_die '无法识别 RHEL 系主版本号，无法配置 PGDG 源'
+        return 1
+    fi
+
+    if [[ ! -s $PGDG_RPM_KEY_FILE ]] || ! _postgresql_state_has postgresql-pgdg-rpm-key; then
+        keytmp=$(mktemp 2>/dev/null) || { _postgresql_die '无法创建临时文件'; return 1; }
+        if ! _postgresql_download pgdg_rpm_key "$keytmp" 'PGDG RPM 签名公钥' "$PGDG_RPM_KEY_URL"; then
+            rm -f "$keytmp"
+            _postgresql_die 'PGDG RPM 公钥下载失败（检查网络，或加 --mirror cn 走国内镜像）'
+            return 1
+        fi
+        if declare -F verify_key_fingerprint >/dev/null 2>&1; then
+            if ! verify_key_fingerprint "$keytmp" "${PGDG_RPM_KEY_FINGERPRINT:-}" 'PGDG RPM 仓库公钥'; then
+                rm -f "$keytmp"
+                _postgresql_die 'PGDG RPM 公钥指纹校验失败，已中止导入'
+                return 1
+            fi
+        fi
+        install -d -m 0755 "$(dirname "$PGDG_RPM_KEY_FILE")" 2>/dev/null || true
+        install -m 0644 -- "$keytmp" "$PGDG_RPM_KEY_FILE" || {
+            rm -f "$keytmp"
+            _postgresql_die "写入 PGDG 公钥失败：$PGDG_RPM_KEY_FILE"
+            return 1
+        }
+        _postgresql_state_set postgresql-pgdg-rpm-key "$PGDG_RPM_KEY_FILE"
+        rm -f "$keytmp"
+        _postgresql_info "已导入 PGDG RPM 公钥：$PGDG_RPM_KEY_FILE"
+    fi
+
+    if [[ -f $PGDG_YUM_REPO ]] && ! grep -qF "$marker" "$PGDG_YUM_REPO" 2>/dev/null; then
+        _postgresql_die "$PGDG_YUM_REPO 已存在且不是本脚本托管，拒绝覆盖（请手工合并或改名后重跑）"
+        return 1
+    fi
+    src=$(mktemp 2>/dev/null) || { _postgresql_die '无法创建临时文件'; return 1; }
+    {
+        printf '%s\n' "$marker"
+        printf '[pgdg-common]\nname=PostgreSQL common RPMs (webstack)\nbaseurl=%s/common/redhat/rhel-%s-%s\nenabled=1\ngpgcheck=1\ngpgkey=file://%s\n' \
+            "$base" "$osmajor" "$arch" "$PGDG_RPM_KEY_FILE"
+        printf '[pgdg%s]\nname=PostgreSQL %s RPMs (webstack)\nbaseurl=%s/%s/redhat/rhel-%s-%s\nenabled=1\ngpgcheck=1\ngpgkey=file://%s\n' \
+            "$req" "$req" "$base" "$req" "$osmajor" "$arch" "$PGDG_RPM_KEY_FILE"
+    } >"$src"
+    if [[ -f $PGDG_YUM_REPO ]] && cmp -s "$src" "$PGDG_YUM_REPO"; then
+        _postgresql_info "PGDG 源无变化，跳过：$PGDG_YUM_REPO"
+    else
+        install -m 0644 -- "$src" "$PGDG_YUM_REPO" || {
+            rm -f "$src"
+            _postgresql_die "写入 PGDG 源失败：$PGDG_YUM_REPO"
+            return 1
+        }
+        _postgresql_info "已配置 PGDG yum 源：$req（el${osmajor}/${arch}）"
+    fi
+    rm -f "$src"
+    _postgresql_state_set postgresql-pgdg-yum-repo "$PGDG_YUM_REPO"
+    # RHEL 8/9 的 AppStream 模块会挡住 PGDG 版本化包；RHEL 10 没有 modules，失败可忽略
+    if [[ ${PKG_MGR:-} == dnf ]] && command -v dnf >/dev/null 2>&1; then
+        dnf -qy module disable postgresql >>"${WS_LOG:-/dev/null}" 2>&1 || true
+        dnf -q clean metadata >>"${WS_LOG:-/dev/null}" 2>&1 || true
+    elif command -v yum >/dev/null 2>&1; then
+        yum -qy module disable postgresql >>"${WS_LOG:-/dev/null}" 2>&1 || true
+        yum -q clean metadata >>"${WS_LOG:-/dev/null}" 2>&1 || true
+    fi
+    return 0
+}
+
+# 确保指定大版本的软件包在仓库里可见；返回非 0 表示仓库配置失败。
+postgresql_repo_setup() {
+    local req=$1
+    case ${OS_FAMILY:-debian} in
+        debian) _postgresql_apt_repo_setup "$(_postgresql_apt_base)" "${OS_CODENAME:-}-pgdg" ;;
+        rhel)   _postgresql_yum_repo_setup "$req" ;;
+        *)      _postgresql_die "不支持的发行版族：${OS_FAMILY:-unknown}"; return 1 ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
 # 安装（component_install_one 以 postgresql_install <id> <ver> 调用）
 # ---------------------------------------------------------------------------
 postgresql_install() {
     local id=${1:-postgresql} ver=${2:-}
-    local pkg unit data owned=0 had=0 owner='' rc=0
+    local pkg unit data owned=0 had=0 owner='' rc=0 req curmajor=''
+    # 组件版本一路由 --postgresql-version / POSTGRESQL_VERSION 传入；后续
+    # postgresql_pkg / unit / data_dir 都读这个全局值，保证本次安装口径一致。
+    [[ -n ${2:-} ]] && POSTGRESQL_VERSION=$2
+    req=$(postgresql_requested_version)
     pkg=$(postgresql_pkg)
     unit=$(postgresql_unit)
     _postgresql_step 'PostgreSQL'
@@ -407,6 +791,17 @@ postgresql_install() {
 
     _postgresql_state_has postgresql-pkg && owned=1
     postgresql_present && had=1
+
+    # 显式大版本时先核对现有实例：跨大版本不做原地升级，避免把另一个版本的
+    # 数据目录当成目标、或让 ALTER SYSTEM 改到错误的实例上。
+    if (( had )) && [[ -n $req ]]; then
+        curmajor=$(postgresql_installed_version 2>/dev/null || printf '')
+        curmajor=$(postgresql_major_of "$curmajor")
+        if [[ -n $curmajor && $curmajor != "$req" ]]; then
+            _postgresql_die "本机已安装 PostgreSQL ${curmajor}，与请求的大版本 ${req} 不一致；本脚本不做原地跨大版本升级，请先 pg_dumpall 备份、停用旧实例后再安装 ${req}"
+            return 1
+        fi
+    fi
 
     # 已有安装但不是本脚本托管：只确保服务在跑，不覆盖任何配置。
     if (( had == 1 && owned == 0 )); then
@@ -437,10 +832,14 @@ postgresql_install() {
         if (( had )); then
             _postgresql_info "[dry-run] 已安装 PostgreSQL：更新回环监听配置并重启服务"
         else
-            _postgresql_info "[dry-run] 将安装软件包 $pkg"
+            if [[ -n $req ]]; then
+                _postgresql_info "[dry-run] 将安装 PostgreSQL ${req}（软件包 $pkg；发行版仓库没有时启用 PGDG 官方仓库）"
+            else
+                _postgresql_info "[dry-run] 将安装软件包 $pkg（发行版默认大版本）"
+            fi
         fi
         _postgresql_info "[dry-run] 监听 ${POSTGRESQL_BIND_ADDRESS}:${POSTGRESQL_PORT}（ALTER SYSTEM，不改发行版 postgresql.conf）"
-        _postgresql_info "[dry-run] 启用并启动 ${unit}；RHEL 系首次会执行 postgresql-setup --initdb"
+        _postgresql_info "[dry-run] 启用并启动 ${unit}；RHEL 系首次会执行版本化 postgresql-setup --initdb"
         _postgresql_php_pdo
         return 0
     fi
@@ -450,7 +849,22 @@ postgresql_install() {
             apt_update_once || true
         fi
         if declare -F pkg_available >/dev/null 2>&1 && ! pkg_available "$pkg"; then
-            _postgresql_die "软件源中找不到 $pkg：请检查系统源后重跑（RHEL / Rocky 需启用 postgresql 模块）"
+            if [[ -n $req ]]; then
+                _postgresql_info "发行版仓库没有 $pkg：启用 PGDG 官方仓库（${OS_FAMILY:-debian}）"
+                if ! postgresql_repo_setup "$req"; then
+                    return 1
+                fi
+                if declare -F apt_update_once >/dev/null 2>&1; then
+                    apt_update_once force
+                fi
+            fi
+        fi
+        if declare -F pkg_available >/dev/null 2>&1 && ! pkg_available "$pkg"; then
+            if [[ -n $req ]]; then
+                _postgresql_die "软件源中仍找不到 $pkg：请检查网络 / 镜像，或在 versions.conf 调整 PGDG 仓库配置"
+            else
+                _postgresql_die "软件源中找不到 $pkg：请检查系统源后重跑（RHEL / Rocky 可显式加 --postgresql-version 启用 PGDG 版本化包）"
+            fi
             return 1
         fi
         if declare -F pkg_install >/dev/null 2>&1; then
@@ -466,7 +880,7 @@ postgresql_install() {
         _postgresql_warn '非 systemd 环境：请手工确认 PostgreSQL 只监听回环地址并设置开机自启'
     fi
 
-    if ! _postgresql_initdb; then
+    if ! _postgresql_initdb "$req"; then
         _postgresql_die 'PostgreSQL 数据目录初始化失败；请查看日志后重跑'
         return 1
     fi
@@ -492,6 +906,8 @@ postgresql_install() {
     ver=$(postgresql_installed_version 2>/dev/null || printf 'unknown')
     data=$(postgresql_data_dir 2>/dev/null || printf '')
     _postgresql_state_set postgresql-version "$ver"
+    curmajor=$(postgresql_major_of "$ver")
+    [[ -n $curmajor ]] && _postgresql_state_set postgresql-major "$curmajor"
     _postgresql_state_set postgresql-unit "$unit"
     _postgresql_state_set postgresql-port "$POSTGRESQL_PORT"
     [[ -n $data ]] && _postgresql_state_set postgresql-datadir "$data"
@@ -680,13 +1096,15 @@ postgresql_register_components() {
         return 1
     fi
     component_register postgresql 'PostgreSQL（本地数据库）' db \
-        '' '' '' postgresql_install 1
+        postgresql_version POSTGRESQL_VERSION_CHOICES POSTGRESQL_VERSION postgresql_install 1
     return 0
 }
 
 postgresql_help_text() {
-    printf '  postgresql                  随 --with postgresql 安装发行版 PostgreSQL，\n'
-    printf '                              默认只监听 127.0.0.1:5432；不改 pg_hba.conf，\n'
-    printf '                              跨大版本请用 pg_dumpall / restore 迁移\n'
+    printf '  postgresql                  随 --with postgresql 安装 PostgreSQL，默认发行版大版本\n'
+    printf '                              （--postgresql-version auto / 18 / 17 / 16）；显式版本且\n'
+    printf '                              发行版无版本化包时启用 PGDG 官方仓库（公钥按指纹校验）。\n'
+    printf '                              默认只监听 127.0.0.1:5432；不改 pg_hba.conf，跨大版本\n'
+    printf '                              请用 pg_dumpall / restore 迁移\n'
     return 0
 }

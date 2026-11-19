@@ -466,7 +466,7 @@ _cc_group_lines() {
         '系统基线' 'SYSCTL_TUNE SWAP_SIZE AUTO_SECURITY_UPDATES' \
         'Composer' 'COMPOSER_VERSION COMPOSER_SHA256 COMPOSER_DOWNLOAD_BASE' \
         'Memcached' 'MEMCACHED_PKG MEMCACHED_UNIT MEMCACHED_DROPIN MEMCACHED_BIND_ADDRESS MEMCACHED_PORT MEMCACHED_MEMORY_MB MEMCACHED_MAX_CONNECTIONS' \
-        'PostgreSQL' 'POSTGRESQL_PKG_DEBIAN POSTGRESQL_PKG_RHEL POSTGRESQL_UNIT POSTGRESQL_BIND_ADDRESS POSTGRESQL_PORT' \
+        'PostgreSQL' 'POSTGRESQL_VERSION POSTGRESQL_PKG_DEBIAN POSTGRESQL_PKG_RHEL POSTGRESQL_UNIT POSTGRESQL_BIND_ADDRESS POSTGRESQL_PORT PGDG_APT_BASE PGDG_APT_KEY_FINGERPRINT PGDG_RPM_BASE PGDG_RPM_KEY_FINGERPRINT' \
         'fail2ban' 'FAIL2BAN_ENABLE FAIL2BAN_IGNOREIP FAIL2BAN_BANTIME FAIL2BAN_FINDITIME FAIL2BAN_MAXRETRY FAIL2BAN_JAILS FAIL2BAN_JAIL_FILE'
 }
 
@@ -1006,6 +1006,20 @@ _cc_check_file() {
         else
             _cc_check_item FAIL "POSTGRESQL_PORT=$pgp" '必须是 1-65535 的整数'
         fi
+    fi
+    if [[ -n ${vals[POSTGRESQL_VERSION]+x} ]]; then
+        local pgv=${vals[POSTGRESQL_VERSION]}
+        case $pgv in
+            auto|'') _cc_check_item OK 'POSTGRESQL_VERSION=auto' '跟随发行版默认大版本' ;;
+            *)
+                if [[ ! $pgv =~ ^[0-9]+$ ]]; then
+                    _cc_check_item FAIL "POSTGRESQL_VERSION=$pgv" '只接受 auto 或大版本号（如 17）'
+                elif [[ -n ${POSTGRESQL_VERSION_CHOICES:-} && " ${POSTGRESQL_VERSION_CHOICES} " != *" $pgv "* ]]; then
+                    _cc_check_item FAIL "POSTGRESQL_VERSION=$pgv" "不在 POSTGRESQL_VERSION_CHOICES（${POSTGRESQL_VERSION_CHOICES}）内"
+                else
+                    _cc_check_item OK "POSTGRESQL_VERSION=$pgv" '显式大版本（发行版无版本化包时用 PGDG 官方仓库）'
+                fi ;;
+        esac
     fi
     if [[ -n ${vals[POSTGRESQL_UNIT]+x} ]]; then
         local pgu=${vals[POSTGRESQL_UNIT]}

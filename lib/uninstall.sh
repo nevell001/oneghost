@@ -914,6 +914,22 @@ un_plan_postgresql() {
             un_keep "$data（PostgreSQL 数据）：默认保留（需要删除时加 --purge-data）"
         fi
     fi
+    # 显式版本安装时可能由本脚本写入 PGDG 源与公钥：只删有托管标记 / 状态记录的
+    local pgdg_file
+    pgdg_file=$(state_get postgresql-pgdg-list 2>/dev/null || printf '')
+    [[ -n $pgdg_file && -f $pgdg_file ]] && is_managed "$pgdg_file" \
+        && un_add file "$scope" "$pgdg_file" 'PGDG apt 软件仓库定义（脚本托管）'
+    pgdg_file=$(state_get postgresql-pgdg-yum-repo 2>/dev/null || printf '')
+    [[ -n $pgdg_file && -f $pgdg_file ]] && is_managed "$pgdg_file" \
+        && un_add file "$scope" "$pgdg_file" 'PGDG yum 软件仓库定义（脚本托管）'
+    pgdg_file=$(state_get postgresql-pgdg-keyring 2>/dev/null || printf '')
+    if [[ -n $pgdg_file && -f $pgdg_file ]]; then
+        un_add file "$scope" "$pgdg_file" 'PGDG apt 软件源公钥（本脚本导入）'
+    fi
+    pgdg_file=$(state_get postgresql-pgdg-rpm-key 2>/dev/null || printf '')
+    if [[ -n $pgdg_file && -f $pgdg_file ]]; then
+        un_add file "$scope" "$pgdg_file" 'PGDG RPM 软件源公钥（本脚本导入）'
+    fi
     un_keep '发行版 postgresql.conf / pg_hba.conf 与 postgresql.auto.conf：保留（脚本只通过 ALTER SYSTEM 追加监听设置）'
     while IFS= read -r k; do
         [[ -n $k ]] && UN_STATES+=("$k")

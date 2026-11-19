@@ -1179,7 +1179,7 @@ configure_memcached() {
 
 # PostgreSQL：发行版包 + ALTER SYSTEM 回环监听；不改发行版配置、不接管既有安装
 configure_postgresql() {
-    local ans=''
+    local ans='' ver=''
     menu_sub 'PostgreSQL（本地数据库）'
     if postgresql_present 2>/dev/null; then
         if postgresql_managed 2>/dev/null; then
@@ -1189,17 +1189,22 @@ configure_postgresql() {
         fi
     fi
     menu_note "监听 ${POSTGRESQL_BIND_ADDRESS:-127.0.0.1}:${POSTGRESQL_PORT:-5432}；不改 postgresql.conf / pg_hba.conf；跨大版本只用 dump/restore"
-    menu_item 1 '安装 / 更新托管配置' normal '发行版包；ALTER SYSTEM 写 auto.conf；RHEL 系首次初始化'
+    menu_note "auto = 发行版默认；18 / 17 / 16 = 版本化包，发行版仓库没有时启用 PGDG（公钥按指纹校验）"
+    menu_item 1 '安装 / 更新托管配置' normal "可选版本：${POSTGRESQL_VERSION_CHOICES:-auto 18 17 16}；ALTER SYSTEM 写 auto.conf"
     menu_item 2 '不安装（从清单移除）' normal
     menu_item 3 '返回组件清单' normal
     ans=$(menu_pick '请选择 1 / 2 / 3' 1 '1 2 3')
     case $ans in
         1)
+            ver=$(wizard_pick_version '  PostgreSQL 版本' "$(opt postgresql_version "${POSTGRESQL_VERSION:-auto}")" \
+                "${POSTGRESQL_VERSION_CHOICES:-auto 18 17 16}" 'PostgreSQL')
+            OPT[postgresql_version]=$ver
             menu_add postgresql
             MENU_LAST_KEY=postgresql
-            log_info "PostgreSQL 已加入清单：监听 ${POSTGRESQL_BIND_ADDRESS:-127.0.0.1}:${POSTGRESQL_PORT:-5432}" ;;
+            log_info "PostgreSQL 已加入清单：${ver}，监听 ${POSTGRESQL_BIND_ADDRESS:-127.0.0.1}:${POSTGRESQL_PORT:-5432}" ;;
         2)
             menu_remove postgresql
+            unset 'OPT[postgresql_version]'
             MENU_LAST_KEY=postgresql
             log_info 'PostgreSQL 已从清单移除' ;;
     esac

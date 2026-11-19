@@ -38,7 +38,7 @@
 | Composer | **2.11.2** | 固定版本 + 固定 SHA256 |
 | Redis | **auto**（发行版稳定版） | auto / 8 / 7（源码编译） |
 | Memcached | 发行版稳定版 | 发行版包 |
-| PostgreSQL | 发行版稳定版 | 发行版包 |
+| PostgreSQL | **auto**（发行版默认） | auto / 18 / 17 / 16（显式大版本；发行版无版本化包时启用 PGDG） |
 | fail2ban | **不启用** | 发行版包（`FAIL2BAN_ENABLE=no`） |
 
 最后核对：2026-11-19。推荐组合：**Nginx 1.30.7 + PHP 8.4 + MariaDB 12.3**。1.30.7 / 1.31.9 为 2026-11-18 安全修复版，修复 HTTP/2 流控、TLS 1.3 请求体死循环等漏洞；`version-check` 可联网核对上游最新版与 EOL。
@@ -59,7 +59,8 @@
 | Redis（源码 8/7） | [download.redis.io/releases](https://download.redis.io/releases/) | `REDIS_SOURCE_BASES` | 固定源码包 SHA256；独立 `redis-webstack` 服务 |
 | acme.sh | [GitHub v3.1.6](https://github.com/acmesh-official/acme.sh/releases/tag/v3.1.6) | `ACME_TARBALL_URL` / `MIRROR_ACME_*` | `vendor/` 固定副本 + SHA256；Gitee 镜像兜底；不使用下载即执行管道 |
 | 版本 / EOL | [endoflife.date](https://endoflife.date/) | `lib/version_check.sh` | 只读查询；无 jq 依赖 |
-| 系统包 | 发行版仓库 | apt / dnf | fail2ban、Memcached、PostgreSQL 与编译依赖都走发行版仓库 |
+| PostgreSQL（显式大版本） | [apt.postgresql.org](https://apt.postgresql.org/)、[yum.postgresql.org](https://download.postgresql.org/pub/repos/yum/) | `POSTGRESQL_VERSION` / `PGDG_*` / `MIRROR_PGDG_*` | 发行版仓库没有版本化包时才启用 PGDG；apt / RPM 公钥导入前按固定指纹校验 |
+| 系统包 | 发行版仓库 | apt / dnf | fail2ban、Memcached 与编译依赖都走发行版仓库；PostgreSQL 默认仍用发行版包 |
 
 国内镜像默认关闭（`MIRROR_PROFILE=off`）。可选候选包括 [USTC](https://mirrors.ustc.edu.cn/)、[TUNA](https://mirrors.tuna.tsinghua.edu.cn/)、[Aliyun](https://mirrors.aliyun.com/)、[华为云](https://repo.huaweicloud.com/)、[腾讯云](https://mirrors.cloud.tencent.com/)、[搜狐](https://mirrors.sohu.com/)、[npmmirror](https://npmmirror.com/mirrors/node)。完整 URL 模板见 [config/mirrors.conf](config/mirrors.conf)：每个候选先探活，失败自动回落官方上游；系统源只做白名单域名替换，并保留 `*.webstack-orig`。
 
@@ -104,7 +105,7 @@ sudo bash webstack.sh install --with node --node-version 24
 | 只读检查 | `bash webstack.sh preflight`、`config check`、`version-check`、`health` |
 | 安装 LNMP + 站点 + HTTPS | `sudo bash webstack.sh --mirror cn install --all --domain example.com --email you@example.com --https` |
 | 运行时组合 | `sudo bash webstack.sh install --preset java --jdk-version 21`、`install --with node --node-version 24` |
-| 可选组件 | `install --with composer`、`install --with redis`、`install --with memcached`、`install --with postgresql`、`install --with fail2ban` |
+| 可选组件 | `install --with composer`、`install --with redis`、`install --with memcached`、`install --with postgresql --postgresql-version 16`、`install --with fail2ban` |
 | 只建站 / 只开 HTTPS | `vhost --domain example.com`、`https --domain example.com --email admin@example.com` |
 | 站点管理 | `site list`、`site show --domain example.com`、`site set --domain example.com --php-version 8.3`、`site remove --domain example.com [--purge-dir]` |
 | 补丁升级 | `sudo bash webstack.sh upgrade --dry-run`、`upgrade -y --with nginx,php,db,node,jdk,maven,redis,memcached,postgresql` |

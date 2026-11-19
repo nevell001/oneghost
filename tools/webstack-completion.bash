@@ -30,7 +30,7 @@ fi
 # 一级动作与常用选项（与 webstack.sh 的参数解析保持一致）
 _WEBSTACK_ACTIONS="install vhost site app https renew uninstall db-passwd db-upgrade status health backup check mirror preflight config version-check upgrade self-update refresh menu --help --list-versions"
 _WEBSTACK_GLOBAL_OPTS="--config --force --dry-run -y --no-progress --debug --trace --set --mirror --no-mirror --mirror-provider --mirror-os-repos --mirror-check --mirror-restore -V --version --list-versions --latest"
-_WEBSTACK_INSTALL_OPTS="--with --nginx-version --php-version --db --db-version --php-cache --php-ext --domain --root --allow-outside-webroot --rewrite --no-php --php-pool --email --issue-mode --dns-plugin --wildcard --no-www --hsts --https --all --node-version --jdk-version --maven-version --composer-version --preset --set"
+_WEBSTACK_INSTALL_OPTS="--with --nginx-version --php-version --db --db-version --php-cache --php-ext --domain --root --allow-outside-webroot --rewrite --no-php --php-pool --email --issue-mode --dns-plugin --wildcard --no-www --hsts --https --all --node-version --jdk-version --maven-version --composer-version --postgresql-version --preset --set"
 _WEBSTACK_UNINSTALL_OPTS="--with --domain --purge-sites --purge-data --keep-packages --purge-acme --purge-backup --purge-all"
 _WEBSTACK_DBPASSWD_OPTS="--force-reset --allow-weak-db-password"
 _WEBSTACK_DBUPGRADE_OPTS="--db --db-version"
@@ -56,7 +56,7 @@ _webstack_takes_arg() {
             --db | --db-version | --db-root-password | --php-cache | --php-ext | \
             --domain | --root | --rewrite | --php-pool | --email | --issue-mode | --dns-plugin | \
             --preset | --set | --node-version | --jdk-version | --maven-version | \
-            --composer-version | --to | --type | --name | --port | --jar | --node | \
+            --composer-version | --postgresql-version | --to | --type | --name | --port | --jar | --node | \
             --dir | --java | --node-bin)
             return 0
             ;;
@@ -220,6 +220,10 @@ _webstack_complete() {
                     COMPREPLY=("${set_out[@]}")
                 fi
             fi
+            return 0
+            ;;
+        --postgresql-version)
+            COMPREPLY=($(compgen -W "${POSTGRESQL_VERSION_CHOICES:-auto 18 17 16}" -- "$cur"))
             return 0
             ;;
         --db)

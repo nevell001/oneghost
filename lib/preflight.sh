@@ -860,7 +860,7 @@ preflight_check() {
         if postgresql_present 2>/dev/null; then
             pf_ok 'PostgreSQL 现状' "$(postgresql_status_line 2>/dev/null || printf '已安装')"
         else
-            pf_ok 'PostgreSQL 现状' '未安装（发行版包 + ALTER SYSTEM 回环监听，不改 pg_hba.conf）'
+            pf_ok 'PostgreSQL 现状' '未安装（发行版包或显式大版本 + ALTER SYSTEM 回环监听，不改 pg_hba.conf）'
         fi
     fi
 
