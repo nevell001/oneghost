@@ -124,6 +124,18 @@ eq 'dnf 记录锁定条目' "$(state_get version-nginx-pin-entry)" 'nginx-1.30.7
 pin_release_pkg nginx
 hasnt 'dnf 释放删除条目' "$(cat "$ENTRY_LOG")" 'nginx-1.30.7-1.el10.ngx'
 
+echo '== 5b) 多包锁定（PHP 核心包场景） =='
+PKG_MGR=apt
+CANDIDATES=''
+pin_apply_pkgs php 'php8.4-cli=8.4.14-1~deb13' 'php8.4-fpm=8.4.14-1~deb13'
+file=$VERSION_PIN_APT_DIR/webstack-php.pref
+[[ -f $file ]] && ok '多包写入同一 pin 文件' || bad '多包 pin 文件缺失'
+eq '多包 Package 段数量' "$(grep -c '^Package:' "$file" 2>/dev/null)" '2'
+has '多包保留版本' "$(cat "$file")" 'Pin: version 8.4.14-1~deb13'
+eq '多包状态记录' "$(state_get version-php-pin-pkgs)" 'php8.4-cli=8.4.14-1~deb13 php8.4-fpm=8.4.14-1~deb13'
+pin_release_pkg php
+[[ ! -e $file ]] && ok '多包释放删除 pin 文件' || bad '多包释放后 pin 文件仍在'
+
 echo '== 6) Nginx source / repo 分发 =='
 PKG_MGR=apt
 OS_FAMILY=debian

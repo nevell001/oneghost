@@ -48,6 +48,9 @@ eq "$RUNTIME_PROFILE_DIR" '/etc/profile.d' 'RUNTIME_PROFILE_DIR 来自配置文�
 eq "$RUNTIME_CACHE_SUBDIR" 'runtimes' 'RUNTIME_CACHE_SUBDIR 来自配置文件'
 eq "$NODE_VERSION_DEFAULT" '24' 'Node 默认版本'
 eq "$JDK_VERSION_DEFAULT" '21' 'JDK 默认版本'
+eq "$NODE_VERSION_POLICY" 'branch' 'Node 默认版本策略'
+eq "$JDK_VERSION_POLICY" 'branch' 'JDK 默认版本策略'
+eq "$MAVEN_VERSION_POLICY" 'branch' 'Maven 默认版本策略'
 eq "$MAVEN_VERSION_DEFAULT" '3.9.16' 'Maven 默认版本'
 eq "$JDK_VERIFY_CHECKSUM" 'yes' 'JDK 默认开启哈希校验'
 has "$NODE_MIRROR_BASES" 'npmmirror' 'Node 国内镜像候选含 npmmirror'
@@ -390,6 +393,7 @@ done
 
 yes_path '状态键 runtime-node-24.0.0' "$STATE_DIR/state/runtime-node-24.0.0"
 eq "$(state_get runtime-node-profile)" "$NODE_PROFILE" '状态键记录环境脚本路径'
+eq "$(state_get runtime-node-policy)" 'branch' '状态键记录 branch 策略'
 eq "$(runtime_detect node)" '24.0.0' 'detect 从版本标记读到版本'
 out=$(runtime_status_line node); has "$out" '24.0.0' 'status 行含版本'
 out=$(runtime_report_lines node); has "$out" '安装目录' 'report 行含安装目录'

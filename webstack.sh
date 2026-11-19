@@ -662,13 +662,13 @@ list_versions() {
     printf '版本清单（配置：%s，基线核对日 2026-11-11）\n' "$CONFIG_FILE"
     printf '%-10s %-12s %s\n' '组件' '默认' '可选版本'
     printf '%-10s %-12s %s\n' 'Nginx'   "${NGINX_VERSION_DEFAULT:-}"   "${NGINX_VERSION_CHOICES:-}（${NGINX_METHOD:-source}）"
-    printf '%-10s %-12s %s\n' 'PHP'     "${PHP_VERSION_DEFAULT:-}"     "${PHP_VERSION_CHOICES:-}"
+    printf '%-10s %-12s %s\n' 'PHP'     "${PHP_VERSION_DEFAULT:-}"     "${PHP_VERSION_CHOICES:-}（${PHP_VERSION_POLICY:-branch}）"
     printf '%-10s %-12s %s\n' 'MariaDB' "${MARIADB_VERSION_DEFAULT:-}"  "${MARIADB_VERSION_CHOICES:-}"
     printf '%-10s %-12s %s\n' 'MySQL'   "${MYSQL_VERSION_DEFAULT:-}"   "${MYSQL_VERSION_CHOICES:-}"
     printf '%-10s %-12s %s\n' 'DB类型'  "${DB_DEFAULT:-}"              "${DB_CHOICES:-}"
-    printf '%-10s %-12s %s\n' 'Node.js' "${NODE_VERSION_DEFAULT:-}"    "${NODE_VERSION_CHOICES:-}"
-    printf '%-10s %-12s %s\n' 'JDK'     "${JDK_VERSION_DEFAULT:-}"     "${JDK_VERSION_CHOICES:-}"
-    printf '%-10s %-12s %s\n' 'Maven'   "${MAVEN_VERSION_DEFAULT:-}"   "${MAVEN_VERSION_CHOICES:-}"
+    printf '%-10s %-12s %s\n' 'Node.js' "${NODE_VERSION_DEFAULT:-}"    "${NODE_VERSION_CHOICES:-}（${NODE_VERSION_POLICY:-branch}）"
+    printf '%-10s %-12s %s\n' 'JDK'     "${JDK_VERSION_DEFAULT:-}"     "${JDK_VERSION_CHOICES:-}（${JDK_VERSION_POLICY:-branch}）"
+    printf '%-10s %-12s %s\n' 'Maven'   "${MAVEN_VERSION_DEFAULT:-}"   "${MAVEN_VERSION_CHOICES:-}（${MAVEN_VERSION_POLICY:-branch}）"
     printf '%-10s %-12s %s\n' 'Composer' "${COMPOSER_VERSION:-}" "${COMPOSER_VERSION_CHOICES:-}（固定 SHA256 ${COMPOSER_SHA256:0:12}…）"
     printf '%-10s %-12s %s\n' 'Redis'   "${REDIS_VERSION_DEFAULT:-auto}" "auto=发行版仓库 / 8=$(printf '%s' "${REDIS_PATCH_8:-}") 源码 / 7=$(printf '%s' "${REDIS_PATCH_7:-}") 源码（端口 ${REDIS_PORT:-6379}）"
     printf '%-10s %-12s %s\n' 'Memcached' '发行版包' "${MEMCACHED_BIND_ADDRESS:-127.0.0.1}:${MEMCACHED_PORT:-11211}；托管 drop-in；仅回环监听"
@@ -1151,7 +1151,7 @@ validate_install_relations() {
 show_plan() {
     local comps=$1 dbtype=${2:-} dbver=${3:-} net_label='国际 / 海外' db_label
     local site_label cert_label domain a nginx_label php_label rewrite_label
-    local want_db_type want_db_ver plan_php_branch
+    local want_db_type want_db_ver plan_php_branch plan_php_label
     case ${MIRROR_PROFILE:-off} in
         cn|china|on|yes|custom) net_label='国内' ;;
         auto)                   net_label='自动判断（安装时按上游延迟决定）' ;;
@@ -1167,12 +1167,16 @@ show_plan() {
         db_label='不安装'
     fi
     plan_php_branch=$(version_branch "$(opt php_version "$PHP_VERSION_DEFAULT")")
+    plan_php_label=$plan_php_branch
+    if [[ ${PHP_VERSION_POLICY:-branch} == pin ]]; then
+        plan_php_label=$(opt php_version "$PHP_VERSION_DEFAULT")
+    fi
     if [[ $(opt nginx_method "${NGINX_METHOD:-source}") == repo ]]; then
         nginx_label="$(opt nginx_version "$NGINX_VERSION_DEFAULT")（仓库二进制 $(nginx_pkg)，精确锁定）"
     else
         nginx_label="$(opt nginx_version "$NGINX_VERSION_DEFAULT")（源码编译 → $NGINX_PREFIX）"
     fi
-    php_label="$plan_php_branch  缓存=$(opt php_cache "$PHP_CACHE_DEFAULT")  扩展=$(opt php_ext "$PHP_EXT_DEFAULT")"
+    php_label="$plan_php_label  缓存=$(opt php_cache "$PHP_CACHE_DEFAULT")  扩展=$(opt php_ext "$PHP_EXT_DEFAULT")"
     if ! list_contains "$comps" nginx && ! flag all; then
         if [[ -x $NGINX_BIN ]] || command -v nginx >/dev/null 2>&1; then
             nginx_label='不安装（沿用本机已有 Nginx）'
@@ -1477,7 +1481,10 @@ plan_compute() {
 
     WS_PLAN_NGVER=$(opt nginx_version "$NGINX_VERSION_DEFAULT")
     # 版本默认值可能来自自定义的 versions.conf，同样按分支号兜底
-    WS_PLAN_PHPVER=$(version_branch "$(opt php_version "$PHP_VERSION_DEFAULT")")
+    WS_PLAN_PHPVER=$(opt php_version "$PHP_VERSION_DEFAULT")
+    if [[ ${PHP_VERSION_POLICY:-branch} != pin ]]; then
+        WS_PLAN_PHPVER=$(version_branch "$WS_PLAN_PHPVER")
+    fi
     WS_PLAN_DBTYPE=$(opt db "$DB_DEFAULT")
     WS_PLAN_DBVER=$(opt db_version)
     if [[ -z $WS_PLAN_DBVER ]]; then
@@ -1539,7 +1546,13 @@ plan_validate_versions() {
         npolicy=${NGINX_VERSION_POLICY:-pin}
         validate_choice 'Nginx 版本策略' "$npolicy" 'branch pin'
     fi
-    validate_choice 'PHP 版本'     "$WS_PLAN_PHPVER" "$PHP_VERSION_CHOICES"
+    if [[ ${PHP_VERSION_POLICY:-branch} == pin ]]; then
+        pin_is_full_version "$WS_PLAN_PHPVER" \
+            || die "PHP pin 策略需要完整补丁版本号（如 8.4.14），当前：$WS_PLAN_PHPVER"
+        validate_choice 'PHP 版本分支' "$(version_branch "$WS_PLAN_PHPVER")" "$PHP_VERSION_CHOICES"
+    else
+        validate_choice 'PHP 版本'     "$WS_PLAN_PHPVER" "$PHP_VERSION_CHOICES"
+    fi
     validate_choice '数据库类型'   "$WS_PLAN_DBTYPE" "$DB_CHOICES"
     if [[ $WS_PLAN_DBTYPE == mysql ]]; then
         validate_choice 'MySQL 版本' "$WS_PLAN_DBVER" "$MYSQL_VERSION_CHOICES"
@@ -1548,14 +1561,28 @@ plan_validate_versions() {
     fi
     # 运行时版本：只校验本次真正入选的组件，避免「没装 Node 却报 Node 版本非法」
     if declare -F runtime_ids >/dev/null 2>&1; then
-        local rid rvopt rver rchoices rlabel
+        local rid rvopt rver rchoices rlabel rpolicy_key rpolicy
         for rid in $(runtime_ids); do
             list_contains "$WS_PLAN_COMPS" "$rid" || continue
             rvopt=$(runtime_arg_name "$rid" 2>/dev/null || printf '%s_version' "$rid")
             rver=$(opt "$rvopt" "$(component_default_version "$rid" 2>/dev/null || printf '')")
             rchoices=$(component_choices "$rid" 2>/dev/null || printf '')
             rlabel=$(component_label "$rid" 2>/dev/null || printf '%s' "$rid")
-            validate_choice "$rlabel 版本" "$rver" "$rchoices"
+            rpolicy_key="$(printf '%s' "$rid" | tr '[:lower:]' '[:upper:]')_VERSION_POLICY"
+            rpolicy=${!rpolicy_key:-branch}
+            if [[ $rpolicy == pin ]]; then
+                pin_is_full_version "$rver" \
+                    || die "$rlabel pin 策略需要完整版本号（当前：$rver）"
+                if [[ $rid == node || $rid == jdk ]]; then
+                    validate_choice "$rlabel 版本分支" "$(version_branch "$rver")" "$rchoices"
+                else
+                    validate_choice "$rlabel 版本" "$rver" "$rchoices"
+                fi
+            elif [[ $rid != maven ]] && pin_is_full_version "$rver"; then
+                die "$rlabel $rver 是完整版本；持续锁定需要 ${rpolicy_key}=pin（或改用主版本）"
+            else
+                validate_choice "$rlabel 版本" "$rver" "$rchoices"
+            fi
         done
     fi
     if list_contains "$WS_PLAN_COMPS" redis; then
@@ -1588,7 +1615,7 @@ plan_validate_versions() {
             fail2ban_validate_config || die 'fail2ban 配置无效：请按上方告警修正 versions.conf 后重跑'
         fi
     fi
-    case $WS_PLAN_PHPVER in
+    case $(version_branch "$WS_PLAN_PHPVER") in
         8.2) log_warn 'PHP 8.2 仅安全修复，2026-12-31 EOL：短期可用，生产建议 8.4 / 8.5' ;;
         8.3) log_warn 'PHP 8.3 已进入仅安全维护（EOL 2027-12-31）：新项目建议 8.4 / 8.5' ;;
         8.1) log_warn 'PHP 8.1 已 EOL：生产请升级到 8.4 / 8.5' ;;
@@ -1694,9 +1721,9 @@ do_install() {
         domain=$(opt domain)
         root=$(opt web_root "${WEB_ROOT_BASE}/${domain}")
         flag no_php && no_php=1
-        if ! list_contains "$WS_PLAN_COMPS" php && ! php_fpm_present "$WS_PLAN_PHPVER"; then no_php=1; fi
+        if ! list_contains "$WS_PLAN_COMPS" php && ! php_fpm_present "$(version_branch "$WS_PLAN_PHPVER")"; then no_php=1; fi
         # 进度格由 vhost_add 自己打（该函数也用于单独的 vhost 动作），此处不再重复
-        vhost_add "$domain" "$root" "$WS_PLAN_PHPVER" "$no_php" "$(opt php_pool yes)" "$(opt rewrite)"
+        vhost_add "$domain" "$root" "$(version_branch "$WS_PLAN_PHPVER")" "$no_php" "$(opt php_pool yes)" "$(opt rewrite)"
     fi
 
     if flag https; then

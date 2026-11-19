@@ -239,7 +239,18 @@ php_install_soft() {
 }
 
 php_install() {
-    local ver=$1 cache_list=${2:-} ext_list=${3:-}
+    local requested=${1:-} cache_list=${2:-} ext_list=${3:-}
+    local ver pin=0 exact=0 policy=${PHP_VERSION_POLICY:-branch}
+    ver=$(version_branch "$requested")
+    if [[ $policy == pin ]]; then
+        pin_is_full_version "$requested" \
+            || die "PHP pin 策略需要完整补丁版本号（如 8.4.14），当前：${requested:-空}"
+        pin=1
+        exact=1
+    elif pin_is_full_version "$requested"; then
+        exact=1
+        log_info "PHP ${requested} 按精确版本安装（未设置 PHP_VERSION_POLICY=pin，不写持久锁定）"
+    fi
     progress_step "组件：PHP ${ver}（FPM + 缓存 + 扩展）"
     # dry-run 不碰仓库与公钥：跳过 php_repo_setup（它会下载 gpg 公钥，
     # 预演时文件根本不存在，必然报「dearmor 失败」）。
@@ -248,8 +259,23 @@ php_install() {
         log_info "[dry-run] 缓存=${cache_list:-无} 扩展=${ext_list:-无}；跳过 php-fpm -t 与服务重启"
         return 0
     fi
-    local key="php-${ver}"
+    local key="php-${ver}" core_ok=0
     if php_fpm_present "$ver" && state_has "$key"; then
+        core_ok=1
+        if (( pin || exact )); then
+            local _curpkg _curup
+            _curpkg=$(pin_installed_pkg_version "php${ver}-fpm" 2>/dev/null || printf '')
+            _curup=$(pin_pkg_upstream "$_curpkg" 2>/dev/null || printf '')
+            if [[ -z $_curup || $_curup != "$requested" ]]; then
+                core_ok=0
+                log_warn "PHP ${ver} 当前核心包 ${_curpkg:-未知} 与锁定版本 $requested 不一致，将重装核心包"
+            fi
+        fi
+    fi
+    if (( pin == 0 )) && state_has version-php-policy; then
+        pin_release_pkg php || log_warn 'PHP 旧版本锁定释放失败，请检查 apt preferences / dnf versionlock'
+    fi
+    if (( core_ok )); then
         log_info "PHP ${ver} FPM 已安装且状态标记存在 → 跳过核心安装"
         # 已装环境重跑：仍要补齐本次请求的缓存 / 扩展（尤其是后来加了 redis / zip），
         # 否则「已装 → 整段跳过」会让扩展永远装不上。
@@ -320,7 +346,21 @@ php_install() {
         IFS=$' \t\n'
         # 核心包先装：cli/fpm/common/mysql 是 PHP 能启动的最低要求。
         log_info "将安装 ${#core_pkgs[@]} 个 PHP 核心包：${core_pkgs[*]}"
-        pkg_install "${core_pkgs[@]}"
+        if (( pin || exact )); then
+            local -a pin_specs=()
+            local fp
+            for p in "${core_pkgs[@]}"; do
+                fp=$(pin_resolve_pkg "$p" "$requested" 2>/dev/null || true)
+                [[ -n $fp ]] || die "仓库没有 $p $requested 的精确版本；可用版本：$(pin_available_text "$p")"
+                pin_install_pkg "$p" "$fp" || die "PHP 核心包精确安装失败：$p=$fp"
+                pin_specs+=("$p=$fp")
+            done
+            if (( pin )); then
+                pin_apply_pkgs php "${pin_specs[@]}" || die 'PHP 核心包版本锁定失败'
+            fi
+        else
+            pkg_install "${core_pkgs[@]}"
+        fi
         php_fpm_present "$ver" || die "安装核心包后仍未找到 PHP ${ver} FPM 配置目录，请检查 $WS_LOG"
         state_set "$key" "$ver"
 

@@ -894,7 +894,7 @@ _rt_repair_install() {
 # 进度契约：本函数正好占用一格进度（第一行 progress_step）。
 runtime_install() {
     local id=${1:-} ver=${2:-}
-    local label='' home='' profile='' cache='' tmpdir='' target='' cur='' rc=0
+    local label='' home='' profile='' cache='' tmpdir='' target='' cur='' rc=0 download_ver=''
     ver=$(_rt_normalize_version "$ver")
     label=$(_rt_label "$id")
     progress_step "运行时：${label} ${ver}"
@@ -907,6 +907,13 @@ runtime_install() {
         node|jdk|maven) ;;
         *) _rt_die "未知运行时：$id（仅支持 node / jdk / maven）"; return 1 ;;
     esac
+    local policy_key policy
+    policy_key="$(printf '%s' "$id" | tr '[:lower:]' '[:upper:]')_VERSION_POLICY"
+    policy=${!policy_key:-branch}
+    if [[ $policy == pin ]]; then
+        [[ $ver =~ ^[0-9]+(\.[0-9]+)+$ ]] \
+            || _rt_die "${id} 的 pin 策略需要完整版本号（如 24.11.0 / 21.0.13.1 / 3.9.16），当前：${ver:-空}"
+    fi
     home=$(runtime_home "$id")
     profile=$(runtime_configured_profile "$id")
     # 先做架构校验：预演也要能拦住「当前 CPU 没有对应官方包」，不能等实装才失败。
@@ -929,6 +936,28 @@ runtime_install() {
             log_info "[dry-run] Node.js 主版本 ${ver} 会先联网解析成最新补丁版本（预演不联网，仅说明流程）"
         fi
         return 0
+    fi
+
+    download_ver=$ver
+    if [[ $id == jdk && $ver =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+        local _cur_jdk _latest_jdk _ver_base=${ver%%+*}
+        _cur_jdk=$(runtime_detect "$id" 2>/dev/null || printf '')
+        if [[ -n $_cur_jdk && ${_cur_jdk%%+*} == "$_ver_base" ]]; then
+            log_info "JDK ${ver} 已安装（实际 ${_cur_jdk}）→ 跳过（重复执行安全）"
+            _rt_repair_install "$id" "$_cur_jdk" "$(runtime_home "$id")" "$(runtime_configured_profile "$id")"
+            state_set "runtime-${id}-policy" "$policy" 2>/dev/null || true
+            return 0
+        fi
+        _latest_jdk=$(_rt_jdk_latest_version "${ver%%.*}" 2>/dev/null || printf '')
+        if [[ -z $_latest_jdk ]]; then
+            _rt_die "无法从 Adoptium 解析 JDK ${ver} 的精确构建；请检查网络或改用 JDK 主版本"
+            return 1
+        fi
+        if [[ ${_latest_jdk%%+*} != "$_ver_base" ]]; then
+            _rt_die "Adoptium 当前最新构建为 ${_latest_jdk}，无法下载历史精确版本 ${ver}；请改用主版本或先在该分支安装当前构建"
+            return 1
+        fi
+        download_ver=${ver%%.*}
     fi
 
     # 补丁策略 latest：同一 LTS 主版本先向上游解析最新补丁；Node.js 直接把 ver
@@ -1012,13 +1041,13 @@ runtime_install() {
     if [[ -s $cache ]]; then
         log_info "使用已缓存的安装包：$cache"
     else
-        if ! rt_download "$id" "$ver" "$cache" "${label} ${install_ver}"; then
+        if ! rt_download "$id" "$download_ver" "$cache" "${label} ${install_ver}"; then
             declare -F ws_show_cmd_tail >/dev/null 2>&1 && ws_show_cmd_tail
             _rt_die "${label} ${install_ver} 下载失败：请检查网络 / 镜像，或手工把安装包放到 $cache"
             return 1
         fi
     fi
-    if ! rt_verify "$id" "$ver" "$cache"; then
+    if ! rt_verify "$id" "$download_ver" "$cache"; then
         rm -f -- "$cache" 2>/dev/null || true
         _rt_die "${label} ${install_ver} 安装包校验失败（已删除坏包），请重试或检查下载源"
         return 1
@@ -1108,6 +1137,7 @@ runtime_install() {
 
     if declare -F state_set >/dev/null 2>&1; then
         state_set "runtime-${id}-${install_ver}" "$install_ver"
+        state_set "runtime-${id}-policy" "$policy"
         state_set "runtime-${id}-profile" "$profile"
     fi
     if [[ -f $profile ]] && ! grep -qF "${MANAGED_MARKER:-Managed by webstack.sh}" "$profile" 2>/dev/null; then

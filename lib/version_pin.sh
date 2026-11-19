@@ -126,13 +126,12 @@ _pin_dnf_ensure_versionlock() {
     "$mgr" versionlock list >/dev/null 2>&1
 }
 
-# pin_apply_pkg <component> <pkg> <完整版本>
-pin_apply_pkg() {
-    local component=${1:-} pkg=${2:-} ver=${3:-} file tmp entry
-    [[ -n $component && -n $pkg && -n $ver ]] || return 1
+# pin_apply_pkgs <component> <pkg=version> [...]
+pin_apply_pkgs() {
+    local component=${1:-} spec pkg ver file tmp entry
+    shift || true
+    [[ -n $component && $# -gt 0 ]] || return 1
     state_set "version-${component}-policy" pin
-    state_set "version-${component}-pin-pkg" "$pkg"
-    state_set "version-${component}-pin-version" "$ver"
     case ${PKG_MGR:-} in
         apt)
             file="$VERSION_PIN_APT_DIR/webstack-${component}.pref"
@@ -141,35 +140,61 @@ pin_apply_pkg() {
                 return 1
             fi
             tmp=$(mktemp) || return 1
-            printf '# %s\nPackage: %s\nPin: version %s\nPin-Priority: 1001\n' \
-                "$MANAGED_MARKER" "$pkg" "$ver" >"$tmp"
+            printf '# %s\n' "$MANAGED_MARKER" >"$tmp"
+            for spec in "$@"; do
+                pkg=${spec%%=*}; ver=${spec#*=}
+                [[ -n $pkg && -n $ver && $spec == *=* ]] || { rm -f "$tmp"; log_error "锁定参数无效：$spec"; return 1; }
+                printf '\nPackage: %s\nPin: version %s\nPin-Priority: 1001\n' "$pkg" "$ver" >>"$tmp"
+            done
             safe_install "$tmp" "$file" 0644 || { rm -f "$tmp"; return 1; }
             rm -f "$tmp"
             state_set "version-${component}-pin-file" "$file"
-            log_info "已锁定 $pkg $ver（apt preferences：$file）"
+            state_set "version-${component}-pin-pkgs" "$*"
+            if [[ $# -eq 1 ]]; then
+                state_set "version-${component}-pin-pkg" "${1%%=*}"
+                state_set "version-${component}-pin-version" "${1#*=}"
+            fi
+            log_info "已锁定 ${component}：$*（apt preferences：$file）"
             ;;
         dnf|yum)
             _pin_dnf_ensure_versionlock || return 1
-            entry="$pkg-$ver"
-            if ! run_nofail "${PKG_MGR:-}" versionlock add "$entry"; then
-                log_error "dnf versionlock 添加失败：$entry"
-                return 1
-            fi
-            if ! "${PKG_MGR:-}" versionlock list 2>/dev/null | grep -qF -- "$entry"; then
-                log_error "dnf versionlock 未生效：$entry（请检查插件版本）"
-                return 1
-            fi
-            state_set "version-${component}-pin-entry" "$entry"
+            local entries=''
+            for spec in "$@"; do
+                pkg=${spec%%=*}; ver=${spec#*=}
+                [[ -n $pkg && -n $ver && $spec == *=* ]] || { log_error "锁定参数无效：$spec"; return 1; }
+                entry="$pkg-$ver"
+                if ! run_nofail "${PKG_MGR:-}" versionlock add "$entry"; then
+                    log_error "dnf versionlock 添加失败：$entry"
+                    return 1
+                fi
+                if ! "${PKG_MGR:-}" versionlock list 2>/dev/null | grep -qF -- "$entry"; then
+                    log_error "dnf versionlock 未生效：$entry（请检查插件版本）"
+                    return 1
+                fi
+                entries+=" $entry"
+            done
+            state_set "version-${component}-pin-entries" "${entries# }"
             state_set "version-${component}-pin-mgr" "${PKG_MGR:-dnf}"
-            log_info "已锁定 $pkg $ver（dnf versionlock）"
+            if [[ $# -eq 1 ]]; then
+                state_set "version-${component}-pin-pkg" "${1%%=*}"
+                state_set "version-${component}-pin-version" "${1#*=}"
+                state_set "version-${component}-pin-entry" "${entries# }"
+            fi
+            log_info "已锁定 ${component}：$*（dnf versionlock）"
             ;;
         *) return 1 ;;
     esac
 }
 
+# pin_apply_pkg <component> <pkg> <完整版本>
+pin_apply_pkg() {
+    local component=${1:-} pkg=${2:-} ver=${3:-}
+    pin_apply_pkgs "$component" "$pkg=$ver"
+}
+
 # 释放本组件持久锁定；不碰用户自己写的 pin。
 pin_release_pkg() {
-    local component=${1:-} file entry mgr
+    local component=${1:-} file entry entries e mgr
     [[ -n $component ]] || return 1
     file=$(state_get "version-${component}-pin-file" 2>/dev/null || printf '')
     if [[ -n $file && -f $file ]] && grep -qF "$MANAGED_MARKER" "$file" 2>/dev/null; then
@@ -179,10 +204,14 @@ pin_release_pkg() {
         log_warn "保留非托管锁定文件：$file"
     fi
     entry=$(state_get "version-${component}-pin-entry" 2>/dev/null || printf '')
+    entries=$(state_get "version-${component}-pin-entries" 2>/dev/null || printf '')
     mgr=$(state_get "version-${component}-pin-mgr" 2>/dev/null || printf '')
+    [[ -n $entries ]] && entry="${entry:+$entry }$entries"
     if [[ -n $entry && -n $mgr ]]; then
-        run_nofail "$mgr" versionlock delete "$entry" \
-            || log_warn "dnf versionlock 删除失败（可手工执行：$mgr versionlock delete $entry）"
+        for e in $entry; do
+            run_nofail "$mgr" versionlock delete "$e" \
+                || log_warn "dnf versionlock 删除失败（可手工执行：$mgr versionlock delete $e）"
+        done
     fi
     local k f
     for k in "version-${component}-policy" \
@@ -190,6 +219,8 @@ pin_release_pkg() {
              "version-${component}-pin-version" \
              "version-${component}-pin-file" \
              "version-${component}-pin-entry" \
+             "version-${component}-pin-entries" \
+             "version-${component}-pin-pkgs" \
              "version-${component}-pin-mgr"; do
         f="$STATE_DIR/state/$(state_key "$k")"
         [[ -f $f ]] && rm -f -- "$f"

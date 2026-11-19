@@ -299,6 +299,8 @@ un_plan_php() {
         un_keep "$f（sury 公钥，没有本脚本导入记录）：保留，避免破坏你自建的 sury 源"
     fi
     UN_STATES+=('php-sury-keyring')
+    f=$(state_get version-php-pin-file 2>/dev/null || printf '')
+    [[ -n $f && -f $f ]] && is_managed "$f" && un_add file "$scope" "$f" 'PHP 版本锁定（脚本托管）'
     local vers; vers=$(un_php_versions)
     if [[ -z $vers ]]; then
         un_keep 'PHP-FPM：未检测到安装，跳过'
@@ -1245,6 +1247,10 @@ un_execute() {
     if [[ $(state_get nginx-method 2>/dev/null || printf '') == repo ]] \
        && declare -F pin_release_pkg >/dev/null 2>&1; then
         pin_release_pkg nginx || log_warn 'Nginx 版本锁定释放失败，请手工检查 apt preferences / dnf versionlock'
+    fi
+    if [[ $(state_get version-php-policy 2>/dev/null || printf '') == pin ]] \
+       && declare -F pin_release_pkg >/dev/null 2>&1; then
+        pin_release_pkg php || log_warn 'PHP 版本锁定释放失败，请手工检查 apt preferences / dnf versionlock'
     fi
 
     # 先把镜像加速改写的系统源还原：--purge-all 随后会把 *.webstack-orig 一起删掉，

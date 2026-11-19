@@ -192,6 +192,10 @@ _up_collect_plan() {
         local b pkgs unit
         while IFS= read -r b; do
             [[ -n $b ]] || continue
+            if [[ $(state_get version-php-policy 2>/dev/null || printf '') == pin ]]; then
+                UP_ROWS+=("PHP ${b}    ${cur:-?}（已锁定，跳过）")
+                continue
+            fi
             cur=$(command -v "php${b}" >/dev/null 2>&1 && "php${b}" -v 2>/dev/null | head -n1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)
             if [[ -z $cur ]] && command -v php >/dev/null 2>&1; then
                 local v; v=$(php -v 2>/dev/null | head -n1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1) || v=''
@@ -243,6 +247,10 @@ _up_collect_plan() {
         _up_has_state "runtime-${id}-*" || continue
         cur2=$(runtime_detect "$id" 2>/dev/null || printf '')
         [[ -n $cur2 ]] || continue
+        if [[ $(state_get "runtime-${id}-policy" 2>/dev/null || printf '') == pin ]]; then
+            UP_ROWS+=("$id      ${cur2}（已锁定，跳过）")
+            continue
+        fi
         case $id in
             node)
                 major=${cur2%%.*}

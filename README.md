@@ -8,8 +8,8 @@
 
 | 模块 | 能力 |
 |---|---|
-| Web | Nginx 源码编译（1.30.7 stable / 1.31.9 mainline，SHA256 校验）或 `--nginx-method repo` 使用 nginx.org 官方仓库二进制并按补丁版本锁定；PHP-FPM 8.2–8.5；MariaDB / MySQL 分支安装；vhost、独立 PHP-FPM pool、伪静态 |
-| 运行时 | Node.js 22/24/26、Adoptium JDK 17/21/25、Maven 3.9.x / 3.10.0；预编译包安装到 `/usr/local/<id>/<ver>`，维护 `current` 与 `/usr/local/bin` 命令软链 |
+| Web | Nginx 源码编译（1.30.7 stable / 1.31.9 mainline，SHA256 校验）或 `--nginx-method repo` 使用 nginx.org 官方仓库二进制并按补丁版本锁定；PHP-FPM 8.2–8.5（可选核心包精确锁定）；MariaDB / MySQL 分支安装；vhost、独立 PHP-FPM pool、伪静态 |
+| 运行时 | Node.js 22/24/26、Adoptium JDK 17/21/25、Maven 3.9.x / 3.10.0；支持完整版本 + pin 策略；预编译包安装到 `/usr/local/<id>/<ver>`，维护 `current` 与 `/usr/local/bin` 命令软链 |
 | 站点 / HTTPS | acme.sh webroot / standalone / DNS-01、泛域名、自动续期、失败告警；HTTP→HTTPS、HSTS、纯静态与 PHP 站点 |
 | 数据与缓存 | Redis（发行版或源码 8/7）、Memcached、PostgreSQL；数据库全库备份与跨大版本 `db-upgrade` |
 | 运维 | `backup` / `restore`、`health` + JSON、托管 JDK 安全基线告警、sysctl / swap / 安全更新基线、`upgrade` 同分支补丁、`self-update` 代码更新 |
@@ -24,7 +24,7 @@
 
 ## 版本基线
 
-以 `config/versions.conf` / `config/runtimes.conf` 为准。PHP / MariaDB / MySQL 版本只取 `major.minor`，Nginx 必须写完整补丁号。Nginx 默认 `NGINX_METHOD=source`；设为 `repo` 时使用 nginx.org 官方仓库，`NGINX_VERSION_POLICY=pin` 会写 apt preferences / dnf versionlock，`upgrade` 不会移动已锁定版本。
+以 `config/versions.conf` / `config/runtimes.conf` 为准。PHP / MariaDB / MySQL 分支安装默认取 `major.minor`；PHP、Node.js、JDK、Maven 可设 `*_VERSION_POLICY=pin` 并要求完整版本号。Nginx 默认 `NGINX_METHOD=source`；设为 `repo` 时使用 nginx.org 官方仓库，`NGINX_VERSION_POLICY=pin` 会写 apt preferences / dnf versionlock，`upgrade` 不会移动已锁定版本。
 
 | 组件 | 默认 | 可选 |
 |---|---|---|
@@ -275,6 +275,7 @@ tests/
 | **Low** | `health` 的 JDK 安全基线只检查本脚本托管的 `/usr/local/jdk/*` 目录与 `current`，不扫描系统其它 Java 进程、应用自带 JRE 或容器内运行时；基线数据随方案版本更新，不自动联网拉取 CVE。 |
 | **Low** | `--force` 会覆盖无托管标记的用户配置（仍先备份）；Ubuntu 的 ondrej PPA 无可靠国内镜像，启用 `cn` 时改用 sury；`config show` 只展示内置的已知键，其它变量用 `config get KEY`。 |
 | **Low** | Nginx `repo` 模式需要完整补丁号；官方仓库只保留当前可见的包版本。仓库裁剪目标版本时会失败并列出可用版本，可改版本、切回 `source` 或显式开启 `NGINX_SOURCE_FALLBACK=yes`。首次接管发行版主配置会备份为 `nginx.conf.webstack-pkg-orig`。 |
+| **Low** | JDK `pin` 依赖 Adoptium 当前可解析的构建；历史精确补丁若已不在 latest/feature API 中会失败并提示改用主版本，不能伪造下载地址。PHP `pin` 只锁定 cli/fpm/common/mysql 等核心包，PECL / 扩展版本仍独立。 |
 
 ## 文档
 

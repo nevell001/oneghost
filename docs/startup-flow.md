@@ -1199,3 +1199,15 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 验证：新增 `tests/test-nginx-repo-offline.sh`（51 项：版本语义、apt / dnf 候选解析、精确安装、pin 写入/拒绝非托管/释放、Nginx source/repo 分发、stable/mainline 仓库文件和接线）。`test-config-cmd-offline.sh` 的 JSON 项数更新为 116。全量自检 85 个文件 / 49 个脚本 / 3341 项断言；唯一失败为既有 `test-supply-chain-offline.sh`（aarch64 容器环境）。
 - 已实测（Debian 13 arm64 容器）：nginx.org 公钥指纹校验通过；apt 解析并安装 `nginx 1.30.7-1~trixie`；`nginx -V` 含 SSL / HTTP2 / realip / stream / slice / secure_link 等模块（官方包未带 `--with-pcre-jit`，脚本未将其列为必需）；`/etc/apt/preferences.d/webstack-nginx.pref` 将候选固定为指定版本（Pin-Priority 1001），用生成的主配置执行 `nginx -t` 通过，发行版主配置备份文件存在。
 - 未验证：RHEL RPM 实装与 versionlock 全链路、x86_64 包、真实站点 / HTTPS 流量。上线前先在目标发行版用 `--dry-run` 检查，再实装并核对 `nginx -V`。
+
+
+### 2026-11-19 增补：PHP 核心包与运行时精确版本（P3）
+
+- 配置：新增 `PHP_VERSION_POLICY`（默认 `branch`）、`NODE_VERSION_POLICY` / `JDK_VERSION_POLICY` / `MAVEN_VERSION_POLICY`（默认 `branch`）；`config show|check` 增加策略项与校验，JSON 项数为 120。
+- PHP：`PHP_VERSION_POLICY=pin` 要求完整补丁号（如 `8.4.14`）。核心包 `cli/fpm/common/mysql` 逐包解析到同一上游补丁并精确安装，随后写多包 apt preferences / dnf versionlock；PECL/扩展包不跟随 PHP 补丁锁定。`branch` 模式保留原有行为；完整版本在 branch 下只做本次精确安装、不写持久锁。
+- 运行时：Node.js / Maven 完整版本直接按版本目录安装；JDK 完整版本使用 Adoptium 当前可解析的构建，下载仍走 feature 主版本的 API，安装目录与状态记录完整版本。历史 JDK 构建若 Adoptium API 已不再暴露会失败并提示改用主版本，不伪造 URL。
+- 升级：PHP 或运行时状态记录 `version-<component>-policy=pin` / `runtime-<id>-policy=pin` 时，`upgrade` 显示“已锁定，跳过”；修改配置并重跑 install 才会换版本。PHP 从 pin 改回 branch 会释放旧锁定。
+- 接线：`webstack.sh` 的 PHP 计划保留完整版本、vhost 仍使用 `major.minor`；PHP 安装接受完整版本并按分支使用包名；runtime 安装记录策略状态；README 与帮助同步。
+- 回归：新增 `tests/test-php-pin-offline.sh`（6 项：核心包精确安装、多包锁定、状态与策略）；`test-runtime-offline.sh` 增至 212 项；`test-config-cmd-offline.sh` 142 项通过。全量自检 86 个文件 / 50 个脚本 / 3356 项断言；唯一失败为既有 `test-supply-chain-offline.sh`（aarch64 容器环境）。
+- 已实测：sury 仓库 `php8.4-cli/fpm/common/mysql` 均可解析到 `8.4.28-2+0~deb.sury.org.1+debian13`，多包 `.pref` 写入后 `apt-cache policy` 优先级为 1001；Node.js `v24.11.0` 与 Maven `3.9.16` 的完整版本下载 URL 可达；Adoptium 当前 latest 接口返回 `21.0.13+9`（不是历史 `.1` 构建）。
+- 未验证：真实 PHP 8.4.x 核心包完整安装、Node/JDK/Maven 完整版本安装、JDK 历史构建；Adoptium feature/latest API 不暴露的历史构建会按设计失败，RHEL versionlock 全链路仍需目标机验证。
