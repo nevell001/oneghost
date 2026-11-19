@@ -30,7 +30,7 @@ fi
 # 一级动作与常用选项（与 webstack.sh 的参数解析保持一致）
 _WEBSTACK_ACTIONS="install vhost site app https renew uninstall db-passwd db-upgrade status health backup check mirror preflight config version-check upgrade self-update refresh menu --help --list-versions"
 _WEBSTACK_GLOBAL_OPTS="--config --force --dry-run -y --no-progress --debug --trace --set --mirror --no-mirror --mirror-provider --mirror-os-repos --mirror-check --mirror-restore -V --version --list-versions --latest"
-_WEBSTACK_INSTALL_OPTS="--with --nginx-version --php-version --db --db-version --php-cache --php-ext --domain --root --allow-outside-webroot --rewrite --no-php --php-pool --email --issue-mode --dns-plugin --wildcard --no-www --hsts --https --all --node-version --jdk-version --maven-version --composer-version --postgresql-version --preset --set"
+_WEBSTACK_INSTALL_OPTS="--with --nginx-version --nginx-method --php-version --db --db-version --php-cache --php-ext --domain --root --allow-outside-webroot --rewrite --no-php --php-pool --email --issue-mode --dns-plugin --wildcard --no-www --hsts --https --all --node-version --jdk-version --maven-version --composer-version --postgresql-version --preset --set"
 _WEBSTACK_UNINSTALL_OPTS="--with --domain --purge-sites --purge-data --keep-packages --purge-acme --purge-backup --purge-all"
 _WEBSTACK_DBPASSWD_OPTS="--force-reset --allow-weak-db-password"
 _WEBSTACK_DBUPGRADE_OPTS="--db --db-version"
@@ -52,7 +52,7 @@ _WEBSTACK_SITE_REMOVE_OPTS="--domain --purge-dir --dry-run"
 _webstack_takes_arg() {
     case $1 in
         --config | --mirror | --mirror-provider | --mirror-os-repos | \
-            --with | --components | --nginx-version | --php-version | \
+            --with | --components | --nginx-version | --nginx-method | --php-version | \
             --db | --db-version | --db-root-password | --php-cache | --php-ext | \
             --domain | --root | --rewrite | --php-pool | --email | --issue-mode | --dns-plugin | \
             --preset | --set | --node-version | --jdk-version | --maven-version | \
@@ -236,6 +236,10 @@ _webstack_complete() {
             ;;
         --nginx-version)
             COMPREPLY=($(compgen -W "${NGINX_VERSION_CHOICES:-}" -- "$cur"))
+            return 0
+            ;;
+        --nginx-method)
+            COMPREPLY=($(compgen -W 'source repo' -- "$cur"))
             return 0
             ;;
         --php-version)

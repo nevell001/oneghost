@@ -206,8 +206,10 @@ un_keep_restore_failed_orig() {
 # 计划：每个 scope 把「要删 / 要留」登记进数组
 # ---------------------------------------------------------------------------
 un_plan_nginx() {
-    local scope=nginx unit="$UN_UNIT_DIR/nginx.service" f
+    local scope=nginx unit="$UN_UNIT_DIR/nginx.service" f method='' pkg=''
     UN_NGINX_GOING=1
+    method=$(state_get nginx-method 2>/dev/null || printf '')
+    pkg=$(state_get nginx-pkg 2>/dev/null || printf '')
 
     if [[ -f $unit ]]; then
         if is_managed "$unit"; then
@@ -235,21 +237,49 @@ un_plan_nginx() {
         un_add dir "$scope" "$NGINX_PREFIX" "源码编译安装目录（$(un_size "$NGINX_PREFIX")，删除前打包）"
     fi
     for f in $(un_state_keys 'nginx-'); do
-        [[ $f =~ ^nginx-[0-9]+(\.[0-9]+)*$ ]] || continue
+        case $f in
+            nginx-[0-9]*) ;;
+            nginx-method|nginx-pkg|nginx-pkg-version|nginx-pkg-conf-orig|nginx-repo-*) ;;
+            *) continue ;;
+        esac
         UN_STATES+=("$f")
     done
-    # --sbin-path 把二进制装在 $NGINX_BIN（默认 /usr/sbin/nginx），并不在 prefix 下；
-    # 只删 prefix 会留下二进制和状态记录，status 永远显示「Nginx 已安装」。
-    # 老版本安装没有 prefix/状态记录时，用「文件不被任何软件包拥有」兜底识别。
-    if [[ -e $NGINX_BIN || -L $NGINX_BIN ]]; then
-        if pkg_installed nginx || un_pkg_owns_file "$NGINX_BIN"; then
-            un_keep "$NGINX_BIN（由 nginx 软件包提供，保留）"
-        else
-            un_add file "$scope" "$NGINX_BIN" 'Nginx 二进制（源码编译产物）'
+    if [[ $method == repo ]]; then
+        if [[ -n $pkg ]]; then
+            if [[ ${UN_KEEP_PKGS:-0} -eq 0 ]]; then
+                un_add purge "$scope" "$pkg" 'Nginx 软件包（本脚本安装，含配置）'
+            else
+                un_keep "Nginx 软件包 $pkg（--keep-packages：只停服务、删托管配置）"
+            fi
         fi
-    fi
-    if pkg_installed nginx; then
-        un_keep '本机装有 nginx 软件包（不是本脚本装的），未自动卸载；需要时 dnf remove nginx / apt remove nginx'
+        f=$(state_get nginx-repo-keyring 2>/dev/null || printf '')
+        [[ -n $f && -f $f ]] && un_add file "$scope" "$f" 'Nginx 仓库公钥（本脚本导入）'
+        f=$(state_get nginx-repo-rpm-key 2>/dev/null || printf '')
+        [[ -n $f && -f $f ]] && un_add file "$scope" "$f" 'Nginx RPM 公钥（本脚本导入）'
+        f=$(state_get nginx-repo-list 2>/dev/null || printf '')
+        [[ -n $f && -f $f ]] && is_managed "$f" && un_add file "$scope" "$f" 'Nginx apt 源（脚本托管）'
+        f=$(state_get nginx-repo-yum 2>/dev/null || printf '')
+        [[ -n $f && -f $f ]] && is_managed "$f" && un_add file "$scope" "$f" 'Nginx yum 源（脚本托管）'
+        f=$(state_get version-nginx-pin-file 2>/dev/null || printf '')
+        [[ -n $f && -f $f ]] && is_managed "$f" && un_add file "$scope" "$f" 'Nginx 版本锁定（脚本托管）'
+        f=$(state_get nginx-pkg-conf-orig 2>/dev/null || printf '')
+        if [[ -n $f && -f $f ]]; then
+            un_keep "$f（仓库安装前的主配置备份，保留）"
+        fi
+    else
+        # --sbin-path 把二进制装在 $NGINX_BIN（默认 /usr/sbin/nginx），并不在 prefix 下；
+        # 只删 prefix 会留下二进制和状态记录，status 永远显示「Nginx 已安装」。
+        # 老版本安装没有 prefix/状态记录时，用「文件不被任何软件包拥有」兜底识别。
+        if [[ -e $NGINX_BIN || -L $NGINX_BIN ]]; then
+            if pkg_installed nginx || un_pkg_owns_file "$NGINX_BIN"; then
+                un_keep "$NGINX_BIN（由 nginx 软件包提供，保留）"
+            else
+                un_add file "$scope" "$NGINX_BIN" 'Nginx 二进制（源码编译产物）'
+            fi
+        fi
+        if pkg_installed nginx; then
+            un_keep '本机装有 nginx 软件包（不是本脚本装的），未自动卸载；需要时 dnf remove nginx / apt remove nginx'
+        fi
     fi
     if [[ -d $NGINX_LOG_DIR ]]; then
         un_keep "$NGINX_LOG_DIR（Nginx 访问/错误日志，保留；不需要可手工 rm -rf）"
@@ -1211,6 +1241,11 @@ un_execute() {
     ((${#UN_ACME[@]})) && total=$((total + 1))
     (( UN_PURGE_ALL )) && total=$((total + 1))
     progress_init "$total"
+
+    if [[ $(state_get nginx-method 2>/dev/null || printf '') == repo ]] \
+       && declare -F pin_release_pkg >/dev/null 2>&1; then
+        pin_release_pkg nginx || log_warn 'Nginx 版本锁定释放失败，请手工检查 apt preferences / dnf versionlock'
+    fi
 
     # 先把镜像加速改写的系统源还原：--purge-all 随后会把 *.webstack-orig 一起删掉，
     # 顺序反了就没有可还原的原件了

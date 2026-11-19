@@ -68,7 +68,7 @@
 | 9 | 端口 80 / 443 | `ss -ltn`（回落 `netstat -ltn`） | 被占用 → WARN（HTTP-01 需要 80 端口） | — |
 | 10 | 核心命令 | `awk sed grep df id uname date cat tr sort head install cp mkdir chmod` | 全部必须存在 | 缺任一 → **FAIL** |
 | 11 | 编译依赖（二进制） | `command -v curl wget make gcc openssl` | 允许缺失，确认清单后自动安装 | 缺失 → WARN |
-| 12 | 已有组件现状 | Nginx：`dpkg-query` / `rpm` + `-x ${NGINX_PREFIX}/sbin/nginx` + `nginx -v`；PHP：`/etc/php/*/fpm`、`php -r`；数据库：状态目录 `db-<type>-<ver>` → 服务端包 → 服务单元 → 服务端二进制 `mysqld/mariadbd --version` → 客户端；数据目录读 `my.cnf` 的 `datadir`（外部命令统一 `timeout` 包裹） | 发行版 nginx 包 + 无源码版 Nginx → **FAIL**；数据库单列展示类型 / 版本 / 服务单元 / 运行 / 自启，未运行 → WARN；只有客户端 → WARN；Apache / 宝塔面板 → WARN | — |
+| 12 | 已有组件现状 | Nginx：`dpkg-query` / `rpm` + `-x ${NGINX_PREFIX}/sbin/nginx` + `nginx -v`；PHP：`/etc/php/*/fpm`、`php -r`；数据库：状态目录 `db-<type>-<ver>` → 服务端包 → 服务单元 → 服务端二进制 `mysqld/mariadbd --version` → 客户端；数据目录读 `my.cnf` 的 `datadir`（外部命令统一 `timeout` 包裹） | 发行版 nginx 包 + 无源码版 Nginx → **FAIL**（`NGINX_METHOD=repo` 时改为 OK）；数据库单列展示类型 / 版本 / 服务单元 / 运行 / 自启，未运行 → WARN；只有客户端 → WARN；Apache / 宝塔面板 → WARN | — |
 | 13 | 系统时钟 | `timedatectl` 的 `synchronized` | `yes` → OK；`no` / 无 `timedatectl` → WARN | — |
 | 14 | 运行时现状（Node.js / JDK / Maven） | `runtime_detect`：读 `${RUNTIME_PREFIX}/<id>/current/.webstack-version`，再回落执行 `node --version` / `java -version` / `mvn -version`（统一超时） | 未安装 → OK（选择运行时才会下载）；已装 Maven 但没有 JDK / `java` → WARN | Maven 缺 JDK 时提示「--with maven 会自动补齐」 |
 | 15 | Redis 现状 | `redis_present` / `redis_version_installed` / `redis_unit`：包名或源码 current、`redis-server` / `valkey-server --version`、systemd 单元 | 未安装 → OK（`auto` 发行版仓库，RHEL 10 为 Valkey；`8`/`7` 源码编译，需 6379 空闲）；已装 → 显示版本与 unit 状态 | 只读探测，不改发行版配置 |
@@ -1187,3 +1187,15 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 接线：`webstack.sh` 模块加载 `jdk_security`、`health` 调用基线检查、`ws_init` 与 `config` 子命令加载 `security.conf`；`config show` 新增「JDK 安全基线」分组，`config check` 校验开关、级别与版本格式；README 与帮助同步。
 - 回归：新增 `tests/test-jdk-security-offline.sh`（45 项：基线数据、架构 / 指令集判定、版本读取与历史目录、warn / ok / crit / skip、JSON、告警键、接线）。`test-health-offline.sh` 97 项、`test-config-cmd-offline.sh` 142 项通过。全量自检 83 个文件 / 48 个脚本 / 3291 项断言；唯一失败为既有 `test-supply-chain-offline.sh`（aarch64 容器环境，已在改动前复现），本次相关项均通过。
 - 未覆盖：非本脚本托管的 Java 进程及其自带 JDK、容器内应用自带运行时；这些需要后续扫描进程 / app 配置，不在 P1 范围。
+
+
+### 2026-11-19 增补：仓库二进制与精确版本锁定（P2）
+
+- 配置：新增 `NGINX_METHOD=source|repo`（默认 `source`）、`NGINX_VERSION_POLICY=branch|pin`（默认 `pin`）、nginx.org 仓库地址 / 公钥指纹 / keyring / 源文件路径与 `NGINX_SOURCE_FALLBACK`。`--nginx-method` 同步到 CLI、向导展示、`config show/check` 与补全。
+- 版本语义：`pin` 要求完整补丁号；安装时解析包管理器中的完整包版本并写锁定。apt 写 `/etc/apt/preferences.d/webstack-nginx.pref`（托管标记、精确版本、优先级 1001），dnf 使用 versionlock（插件缺失时自动尝试安装，添加后回读确认）。`branch` 只安装当前解析版本，不写持久锁。
+- Nginx repo：按目标版本选择 stable / mainline 官方仓库；下载 `nginx_signing.key` 后按固定指纹 `8540A6F18833A80E9C1653A42FD21310B49F6B46` 校验，再导入 apt keyring 或 RPM。安装后用 `nginx -V` 检查 SSL / HTTP2 / realip 必要模块，可选模块缺失只告警。
+- 配置接管：首次 repo 安装会把发行版主配置备份为 `nginx.conf.webstack-pkg-orig`，再写脚本模板；非托管主配置不会被静默覆盖。`nginx.service` 描述区分 source / package。
+- 升级 / 卸载：repo + pin 的 Nginx 在 `upgrade` 中显示“已锁定，跳过”；修改配置并重跑 install 才会换版本。卸载 repo 范围会释放 pin、删除本脚本导入的仓库文件，并卸载状态记录的包；`--keep-packages` 时保留包。
+- 验证：新增 `tests/test-nginx-repo-offline.sh`（51 项：版本语义、apt / dnf 候选解析、精确安装、pin 写入/拒绝非托管/释放、Nginx source/repo 分发、stable/mainline 仓库文件和接线）。`test-config-cmd-offline.sh` 的 JSON 项数更新为 116。全量自检 85 个文件 / 49 个脚本 / 3341 项断言；唯一失败为既有 `test-supply-chain-offline.sh`（aarch64 容器环境）。
+- 已实测（Debian 13 arm64 容器）：nginx.org 公钥指纹校验通过；apt 解析并安装 `nginx 1.30.7-1~trixie`；`nginx -V` 含 SSL / HTTP2 / realip / stream / slice / secure_link 等模块（官方包未带 `--with-pcre-jit`，脚本未将其列为必需）；`/etc/apt/preferences.d/webstack-nginx.pref` 将候选固定为指定版本（Pin-Priority 1001），用生成的主配置执行 `nginx -t` 通过，发行版主配置备份文件存在。
+- 未验证：RHEL RPM 实装与 versionlock 全链路、x86_64 包、真实站点 / HTTPS 流量。上线前先在目标发行版用 `--dry-run` 检查，再实装并核对 `nginx -V`。

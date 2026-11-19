@@ -5,7 +5,7 @@ if [ -z "${BASH_VERSION:-}" ]; then
     printf '%s\n' '[FAIL] webstack Nginx 模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
     exit 1
 fi
-# Nginx 源码编译安装 / 主配置 / systemd 开机自启
+# Nginx 源码编译或 nginx.org 仓库二进制安装 / 主配置 / systemd 开机自启
 # 关键安全点：configure 把 conf-path 指向 $NGINX_PREFIX/conf，
 # 这样 make install 永远不会碰 /etc/nginx 里可能存在的用户配置。
 
@@ -231,9 +231,13 @@ nginx_compile() {
 # 这个文件没有托管标记，但它是出厂配置而不是用户改过的。若按「用户配置不覆盖」处理，
 # 主配置里就不会有 include conf.d/*.conf，站点全部静默不生效——比覆盖更危险。
 nginx_conf_is_stock() {
-    local conf=$1 dflt
+    local conf=$1 dflt orig
     [[ -f $conf ]] || return 1
     grep -qF "$MANAGED_MARKER" "$conf" 2>/dev/null && return 1
+    if [[ ${NGINX_METHOD:-source} == repo ]]; then
+        orig="${NGINX_CONF}.webstack-pkg-orig"
+        [[ -f $orig ]] && cmp -s "$conf" "$orig" && return 0
+    fi
     for dflt in "${conf}.default" "${NGINX_PREFIX}/conf/nginx.conf.default"; do
         [[ -f $dflt ]] && cmp -s "$conf" "$dflt" && return 0
     done
@@ -293,7 +297,8 @@ nginx_configure() {
         tmp=$(mktemp)
         render_tpl "$WS_TPL_DIR/nginx.service.tpl" "$tmp" \
             "NGINX_BIN=$NGINX_BIN" \
-            "NGINX_CONF=$NGINX_CONF"
+            "NGINX_CONF=$NGINX_CONF" \
+            "NGINX_METHOD_LABEL=$([[ $(nginx_method 2>/dev/null) == repo ]] && printf 'package' || printf 'source build')"
         safe_install "$tmp" /etc/systemd/system/nginx.service 0644
         rm -f "$tmp"
         run systemctl daemon-reload
@@ -362,7 +367,259 @@ nginx_diagnose_start_failure() {
     return 0
 }
 
+nginx_method() {
+    local m=${NGINX_METHOD:-source}
+    if declare -F opt >/dev/null 2>&1; then
+        m=$(opt nginx_method "$m")
+    fi
+    case $m in
+        source|repo) printf '%s' "$m" ;;
+        *) return 1 ;;
+    esac
+}
+
+nginx_pkg() {
+    case ${OS_FAMILY:-debian} in
+        rhel) printf '%s' "${NGINX_PKG_RHEL:-nginx}" ;;
+        *)    printf '%s' "${NGINX_PKG_DEBIAN:-nginx}" ;;
+    esac
+}
+
+nginx_repo_base() {
+    local ver=${1:-} key
+    local suffix
+    case ${OS_FAMILY:-debian} in
+        rhel) suffix=RHEL ;;
+        *)    suffix=DEBIAN ;;
+    esac
+    case ${ver%.*} in
+        "${NGINX_MAINLINE%.*}") key="NGINX_REPO_MAINLINE_$suffix" ;;
+        *)                      key="NGINX_REPO_STABLE_$suffix" ;;
+    esac
+    printf '%s' "${!key-}"
+}
+
+_nginx_download_key() {
+    local dest=$1
+    command -v curl >/dev/null 2>&1 || { log_error '缺少 curl，无法下载 Nginx 仓库公钥'; return 1; }
+    if ! _ws_run_capture curl -fsSL --retry 2 --retry-delay 1 \
+            --connect-timeout 10 --max-time 120 -o "$dest" "$NGINX_REPO_KEY_URL"; then
+        log_error "Nginx 仓库公钥下载失败：$NGINX_REPO_KEY_URL"
+        return 1
+    fi
+    if ! command -v gpg >/dev/null 2>&1; then
+        if declare -F pkg_install_one >/dev/null 2>&1; then
+            pkg_install_one gnupg || pkg_install_one gnupg2 || true
+        fi
+    fi
+    command -v gpg >/dev/null 2>&1 \
+        || { log_error '缺少 gnupg，无法校验 / 导入 Nginx 仓库公钥'; return 1; }
+    verify_key_fingerprint "$dest" "${NGINX_REPO_KEY_FINGERPRINT:-}" 'Nginx 仓库公钥' \
+        || { log_error 'Nginx 仓库公钥指纹校验失败，已中止导入'; return 1; }
+}
+
+# 配置 nginx.org 官方仓库（stable / mainline 按目标版本选择）。
+nginx_repo_setup() {
+    local ver=${1:-} base keytmp tmp src rc arch
+    base=$(nginx_repo_base "$ver")
+    [[ -n $base ]] || { log_error "无法解析 Nginx $ver 对应的仓库地址"; return 1; }
+    log_step "配置 Nginx 官方仓库（${OS_FAMILY}，$base）"
+
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        log_info "[dry-run] 将导入 nginx.org 公钥并写入仓库：$base"
+        return 0
+    fi
+
+    case ${OS_FAMILY:-debian} in
+        debian)
+            [[ -n ${OS_CODENAME:-} ]] || { log_error '无法识别 Debian/Ubuntu 版本代号（VERSION_CODENAME）'; return 1; }
+            if [[ ! -s ${NGINX_APT_KEYRING:-} ]]; then
+                keytmp=$(mktemp) || return 1
+                _nginx_download_key "$keytmp" || { rm -f "$keytmp"; return 1; }
+                gpg --dearmor --yes -o "$NGINX_APT_KEYRING" "$keytmp" >>"${WS_LOG:-/dev/null}" 2>&1 \
+                    || { rm -f "$keytmp"; log_error 'Nginx 仓库公钥 dearmor 失败'; return 1; }
+                rm -f "$keytmp"
+                state_set nginx-repo-keyring "$NGINX_APT_KEYRING"
+            else
+                log_info "沿用已有 Nginx 仓库公钥：$NGINX_APT_KEYRING"
+                verify_key_fingerprint "$NGINX_APT_KEYRING" "${NGINX_REPO_KEY_FINGERPRINT:-}" 'Nginx 仓库公钥' \
+                    || { log_error "已有 keyring 指纹不符：$NGINX_APT_KEYRING"; return 1; }
+            fi
+            src=${NGINX_APT_LIST:-/etc/apt/sources.list.d/webstack-nginx.list}
+            if [[ -f $src ]] && ! grep -qF "$MANAGED_MARKER" "$src" 2>/dev/null; then
+                log_warn "沿用已有 Nginx apt 源：$src（非脚本托管，不覆盖）"
+            elif [[ ! -f $src ]]; then
+                tmp=$(mktemp) || return 1
+                printf '# %s\ndeb [signed-by=%s] %s %s nginx\n' \
+                    "$MANAGED_MARKER" "$NGINX_APT_KEYRING" "$base" "$OS_CODENAME" >"$tmp"
+                safe_install "$tmp" "$src" 0644 || { rm -f "$tmp"; return 1; }
+                rm -f "$tmp"
+                state_set nginx-repo-list "$src"
+            fi
+            apt_update_once force || return 1
+            ;;
+        rhel)
+            arch=$(uname -m 2>/dev/null || printf x86_64)
+            if [[ ! -s ${NGINX_RPM_KEY_FILE:-} ]]; then
+                keytmp=$(mktemp) || return 1
+                _nginx_download_key "$keytmp" || { rm -f "$keytmp"; return 1; }
+                install -D -m 0644 "$keytmp" "$NGINX_RPM_KEY_FILE" || { rm -f "$keytmp"; return 1; }
+                rm -f "$keytmp"
+                rpm --import "$NGINX_RPM_KEY_FILE" >>"${WS_LOG:-/dev/null}" 2>&1 \
+                    || { log_error "导入 Nginx RPM 公钥失败：$NGINX_RPM_KEY_FILE"; return 1; }
+                state_set nginx-repo-rpm-key "$NGINX_RPM_KEY_FILE"
+            else
+                log_info "沿用已有 Nginx RPM 公钥：$NGINX_RPM_KEY_FILE"
+                verify_key_fingerprint "$NGINX_RPM_KEY_FILE" "${NGINX_REPO_KEY_FINGERPRINT:-}" 'Nginx RPM 公钥' \
+                    || { log_error "已有 RPM 公钥指纹不符：$NGINX_RPM_KEY_FILE"; return 1; }
+            fi
+            src=${NGINX_YUM_REPO:-/etc/yum.repos.d/webstack-nginx.repo}
+            if [[ -f $src ]] && ! grep -qF "$MANAGED_MARKER" "$src" 2>/dev/null; then
+                log_warn "沿用已有 Nginx yum 源：$src（非脚本托管，不覆盖）"
+            elif [[ ! -f $src ]]; then
+                tmp=$(mktemp) || return 1
+                printf '# %s\n[nginx-webstack]\nname=webstack nginx\nbaseurl=%s/%s/%s/\nenabled=1\ngpgcheck=1\ngpgkey=file://%s\nmodule_hotfixes=true\n' \
+                    "$MANAGED_MARKER" "$base" "${OS_MAJOR:-}" "$arch" "$NGINX_RPM_KEY_FILE" >"$tmp"
+                safe_install "$tmp" "$src" 0644 || { rm -f "$tmp"; return 1; }
+                rm -f "$tmp"
+                state_set nginx-repo-yum "$src"
+            fi
+            pkg_makecache_raw || log_warn 'Nginx 仓库索引刷新失败，安装时可能找不到包'
+            ;;
+        *)
+            log_error "不支持的发行版家族：${OS_FAMILY:-未知}"
+            return 1
+            ;;
+    esac
+    return 0
+}
+
+# 仓库包首次接管时备份发行版主配置；后续 nginx_conf_is_stock 用这份备份识别。
+_nginx_repo_prepare_conf() {
+    local orig
+    [[ -f ${NGINX_CONF:-} ]] || return 0
+    grep -qF "$MANAGED_MARKER" "$NGINX_CONF" 2>/dev/null && return 0
+    orig="${NGINX_CONF}.webstack-pkg-orig"
+    if [[ ! -f $orig ]]; then
+        cp -p -- "$NGINX_CONF" "$orig" || { log_error "备份 Nginx 主配置失败：$NGINX_CONF"; return 1; }
+        state_set nginx-pkg-conf-orig "$orig"
+        log_warn "仓库模式将接管 $NGINX_CONF（原文件已备份到 $orig）"
+    fi
+    return 0
+}
+
+_nginx_validate_and_start() {
+    local mark=$1
+    if ! nginx_test; then
+        log_error "nginx -t 校验未通过：$NGINX_CONF"
+        nginx_test_report
+        log_warn '回滚本次写入的 Nginx 配置（还原备份 / 删除本次新建）'
+        rollback_since "$mark"
+        die 'Nginx 主配置校验失败，本次未启动也未重启服务；修正「Nginx 主配置文件」路径或对应 include 后重跑'
+    fi
+    log_info 'nginx -t 校验通过'
+
+    if ! nginx_port_blockers; then
+        log_warn '回滚本次写入的 Nginx 配置，服务保持原状'
+        rollback_since "$mark"
+        die 'Nginx 需要的 80/443 端口被其他进程占用，未启动服务；释放端口后重跑即可'
+    fi
+
+    if ! service_start_soft nginx; then
+        nginx_diagnose_start_failure
+        log_warn '回滚本次写入的 Nginx 配置，服务保持原状'
+        rollback_since "$mark"
+        die 'Nginx 启动失败（本次配置已回滚），请按上面的诊断信息处理'
+    fi
+    log_info "Nginx 已启动并设为开机自启：$("$NGINX_BIN" -v 2>&1 | head -n1)"
+}
+
+_nginx_verify_package_modules() {
+    local v missing_critical='' missing_optional='' flag
+    [[ -x $NGINX_BIN ]] || { log_error "找不到 nginx 可执行文件：$NGINX_BIN"; return 1; }
+    v=$("$NGINX_BIN" -V 2>&1 || true)
+    for flag in --with-http_ssl_module --with-http_v2_module --with-http_realip_module; do
+        case $v in *"$flag"*) ;; *) missing_critical+=" $flag" ;; esac
+    done
+    for flag in --with-http_gzip_static_module --with-http_stub_status_module \
+                --with-http_sub_module --with-http_slice_module --with-http_secure_link_module \
+                --with-stream; do
+        case $v in *"$flag"*) ;; *) missing_optional+=" $flag" ;; esac
+    done
+    if [[ -n $missing_critical ]]; then
+        log_error "Nginx 仓库包缺少必要模块：$missing_critical"
+        log_error "请改用 NGINX_METHOD=source，或在目标发行版选择包含这些模块的包"
+        return 1
+    fi
+    [[ -n $missing_optional ]] && log_warn "Nginx 仓库包未包含可选模块：$missing_optional（相关配置可能不可用）"
+    return 0
+}
+
+nginx_install_repo() {
+    local ver=${1:-} pkg full cur mark
+    pkg=$(nginx_pkg)
+    progress_step "组件：Nginx $ver（官方仓库二进制）"
+    if ! pin_is_full_version "$ver"; then
+        die "仓库模式需要完整补丁版本号（如 1.30.7），当前：${ver:-空}"
+    fi
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        log_info "[dry-run] 将从 nginx.org 仓库安装 $pkg=$ver（${OS_FAMILY:-debian}）"
+        log_info '[dry-run] 将写入托管主配置 / systemd 单元 / 日志轮转，并跳过 nginx -t 与服务启动'
+        return 0
+    fi
+    cur=$(pin_installed_pkg_version "$pkg" 2>/dev/null || true)
+    full=''
+    if [[ $(state_get nginx-method 2>/dev/null || printf '') == repo && -n $cur ]] \
+       && [[ $(pin_pkg_upstream "$cur") == "$ver" ]]; then
+        full=$cur
+        log_info "$pkg 已安装 $cur → 跳过仓库配置与包安装"
+    else
+        nginx_repo_setup "$ver" || return 1
+        full=$(pin_resolve_pkg "$pkg" "$ver" 2>/dev/null || true)
+    fi
+    if [[ -z $full ]]; then
+        if is_true "${NGINX_SOURCE_FALLBACK:-no}"; then
+            log_warn "仓库没有 $pkg $ver，按 NGINX_SOURCE_FALLBACK=yes 回落源码编译"
+            nginx_install_source "$ver"
+            return $?
+        fi
+        die "Nginx 官方仓库没有 $pkg $ver 的二进制包；可用版本：$(pin_available_text "$pkg")。可改 --nginx-version、改用 NGINX_METHOD=source，或显式设 NGINX_SOURCE_FALLBACK=yes"
+    fi
+
+    if [[ $cur == "$full" ]]; then
+        log_info "$pkg 已安装精确版本 $full → 跳过包安装"
+    else
+        log_info "安装 $pkg：${cur:-未安装} → $full"
+        pin_install_pkg "$pkg" "$full" || die "Nginx 软件包精确版本安装失败：$pkg=$full"
+    fi
+    if [[ $(pin_policy nginx) == pin ]]; then
+        pin_apply_pkg nginx "$pkg" "$full" || die 'Nginx 版本锁定失败（未写入 apt preferences / dnf versionlock）'
+    fi
+
+    state_set nginx-method repo
+    state_set nginx-pkg "$pkg"
+    state_set nginx-pkg-version "$full"
+    state_set "nginx-${ver}" "$ver"
+    _nginx_verify_package_modules || die 'Nginx 仓库包的模块不满足本脚本配置要求'
+    nginx_create_user
+    _nginx_repo_prepare_conf || return 1
+    mark=${#WS_CHANGED_DST[@]}
+    nginx_configure
+    _nginx_validate_and_start "$mark"
+}
+
 nginx_install() {
+    local ver=${1:-} method
+    method=$(nginx_method 2>/dev/null || printf invalid)
+    NGINX_METHOD=$method
+    case $method in
+        repo)   nginx_install_repo "$ver" ;;
+        source) nginx_install_source "$ver" ;;
+        *)      die "NGINX_METHOD 只支持 source / repo，当前：${method}" ;;
+    esac
+}
+
+nginx_install_source() {
     local ver=$1 cur key mark
     progress_step "组件：Nginx $ver（源码编译）"
     # dry-run 只描述动作：源码包并不存在，继续往下会触发「源码包损坏」的误报，
@@ -393,30 +650,5 @@ nginx_install() {
         return 0
     fi
 
-    # 顺序很关键：先 nginx -t，再起服务。
-    # 反过来（先 restart）会让配置错误退化成 systemd 的
-    # 「Job for nginx.service failed because the control process exited with error code」，
-    # 真正的原因（哪一行 include 不到文件）被 systemd 吞掉，用户无从下手。
-    if ! nginx_test; then
-        log_error "nginx -t 校验未通过：$NGINX_CONF"
-        nginx_test_report
-        log_warn '回滚本次写入的 Nginx 配置（还原备份 / 删除本次新建）'
-        rollback_since "$mark"
-        die 'Nginx 主配置校验失败，本次未启动也未重启服务；修正「Nginx 主配置文件」路径或对应 include 后重跑'
-    fi
-    log_info 'nginx -t 校验通过'
-
-    if ! nginx_port_blockers; then
-        log_warn '回滚本次写入的 Nginx 配置，服务保持原状'
-        rollback_since "$mark"
-        die 'Nginx 需要的 80/443 端口被其他进程占用，未启动服务；释放端口后重跑即可'
-    fi
-
-    if ! service_start_soft nginx; then
-        nginx_diagnose_start_failure
-        log_warn '回滚本次写入的 Nginx 配置，服务保持原状'
-        rollback_since "$mark"
-        die 'Nginx 启动失败（本次配置已回滚），请按上面的诊断信息处理'
-    fi
-    log_info "Nginx 已启动并设为开机自启：$("$NGINX_BIN" -v 2>&1 | head -n1)"
+    _nginx_validate_and_start "$mark"
 }

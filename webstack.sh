@@ -188,6 +188,7 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
                               java = nginx,jdk,maven,mariadb
                               full = nginx,php,mariadb,node,jdk,maven,redis
   --nginx-version VER         Nginx 版本，默认取 versions.conf
+  --nginx-method MODE         source（默认，源码编译）| repo（nginx.org 官方仓库二进制）
   --php-version VER           PHP 版本，如 8.5 / 8.4 / 8.3 / 8.2（补丁号自动忽略）
   --node-version VER          Node.js LTS 主版本，如 26 / 24 / 22（不含 EOL 的 20）
   --jdk-version VER           JDK LTS 主版本，如 25 / 21 / 17（Adoptium Temurin）
@@ -369,8 +370,9 @@ HTTPS 选项:
   提示  --node-version / --jdk-version / --maven-version 只在对应组件入选时生效
 
 示例:
-  # 只装 Nginx（源码编译），不碰 PHP 和数据库
+  # 只装 Nginx（源码编译或 nginx.org 仓库二进制），不碰 PHP 和数据库
   sudo bash webstack.sh install --with nginx --nginx-version 1.30.7
+  sudo bash webstack.sh install --with nginx --nginx-method repo --nginx-version 1.30.7
 
   # 已有 Nginx，只补 PHP 8.5 + 缓存/扩展
   sudo bash webstack.sh install --with php --php-version 8.5 \
@@ -508,7 +510,7 @@ _ws_site_readonly() {
 _opt_takes_value() {
     case $1 in
         --config|--set|--preset|--mirror|--mirror-provider|--mirror-os-repos|\
-        --with|--components|--nginx-version|--php-version|--node-version|--jdk-version|\
+        --with|--components|--nginx-version|--nginx-method|--php-version|--node-version|--jdk-version|\
         --maven-version|--composer-version|--redis-version|--postgresql-version|--db|--db-version|--db-root-password|--php-cache|--php-ext|\
         --domain|--root|--rewrite|--php-pool|--email|--issue-mode|--dns-plugin|--to|--from|--only) return 0 ;;
     esac
@@ -570,6 +572,7 @@ while (($#)); do
                           set -- ;;
         --with|--components) OPT[components]=${2:-}; shift 2 ;;
         --nginx-version)  OPT[nginx_version]=${2:-}; shift 2 ;;
+        --nginx-method)   OPT[nginx_method]=${2:-}; shift 2 ;;
         --php-version)    OPT[php_version]=$(version_branch "${2:-}"); shift 2 ;;
         --node-version)   OPT[node_version]=${2:-}; shift 2 ;;
         --jdk-version)    OPT[jdk_version]=${2:-}; shift 2 ;;
@@ -658,7 +661,7 @@ fi
 list_versions() {
     printf '版本清单（配置：%s，基线核对日 2026-11-11）\n' "$CONFIG_FILE"
     printf '%-10s %-12s %s\n' '组件' '默认' '可选版本'
-    printf '%-10s %-12s %s\n' 'Nginx'   "${NGINX_VERSION_DEFAULT:-}"   "${NGINX_VERSION_CHOICES:-}"
+    printf '%-10s %-12s %s\n' 'Nginx'   "${NGINX_VERSION_DEFAULT:-}"   "${NGINX_VERSION_CHOICES:-}（${NGINX_METHOD:-source}）"
     printf '%-10s %-12s %s\n' 'PHP'     "${PHP_VERSION_DEFAULT:-}"     "${PHP_VERSION_CHOICES:-}"
     printf '%-10s %-12s %s\n' 'MariaDB' "${MARIADB_VERSION_DEFAULT:-}"  "${MARIADB_VERSION_CHOICES:-}"
     printf '%-10s %-12s %s\n' 'MySQL'   "${MYSQL_VERSION_DEFAULT:-}"   "${MYSQL_VERSION_CHOICES:-}"
@@ -946,7 +949,7 @@ fi
 WS_DB_PASSWORD_CONF=${DB_ROOT_PASSWORD:-}
 
 # 加载功能模块（顶层仅定义函数，无副作用）
-for m in components runtime jdk_security composer redis memcached postgresql fail2ban notify nginx php db backup health sysbaseline app vhost https uninstall upgrade version_check migrations selfupdate; do
+for m in components runtime version_pin jdk_security composer redis memcached postgresql fail2ban notify nginx php db backup health sysbaseline app vhost https uninstall upgrade version_check migrations selfupdate; do
     [[ -f "$WS_LIB_DIR/$m.sh" ]] || die "缺少模块：$WS_LIB_DIR/$m.sh"
     # shellcheck disable=SC1091
     . "$WS_LIB_DIR/$m.sh" || die "加载模块失败：$m.sh"
@@ -1164,7 +1167,11 @@ show_plan() {
         db_label='不安装'
     fi
     plan_php_branch=$(version_branch "$(opt php_version "$PHP_VERSION_DEFAULT")")
-    nginx_label="$(opt nginx_version "$NGINX_VERSION_DEFAULT")（源码编译 → $NGINX_PREFIX）"
+    if [[ $(opt nginx_method "${NGINX_METHOD:-source}") == repo ]]; then
+        nginx_label="$(opt nginx_version "$NGINX_VERSION_DEFAULT")（仓库二进制 $(nginx_pkg)，精确锁定）"
+    else
+        nginx_label="$(opt nginx_version "$NGINX_VERSION_DEFAULT")（源码编译 → $NGINX_PREFIX）"
+    fi
     php_label="$plan_php_branch  缓存=$(opt php_cache "$PHP_CACHE_DEFAULT")  扩展=$(opt php_ext "$PHP_EXT_DEFAULT")"
     if ! list_contains "$comps" nginx && ! flag all; then
         if [[ -x $NGINX_BIN ]] || command -v nginx >/dev/null 2>&1; then
@@ -1523,6 +1530,15 @@ ws_expand_component_deps() {
 
 plan_validate_versions() {
     validate_choice 'Nginx 版本'   "$WS_PLAN_NGVER" "$NGINX_VERSION_CHOICES"
+    local nmethod npolicy
+    nmethod=$(opt nginx_method "${NGINX_METHOD:-source}")
+    validate_choice 'Nginx 安装方式' "$nmethod" 'source repo'
+    if [[ $nmethod == repo ]]; then
+        pin_is_full_version "$WS_PLAN_NGVER" \
+            || die "Nginx repo 模式需要完整补丁版本号（如 1.30.7），当前：$WS_PLAN_NGVER"
+        npolicy=${NGINX_VERSION_POLICY:-pin}
+        validate_choice 'Nginx 版本策略' "$npolicy" 'branch pin'
+    fi
     validate_choice 'PHP 版本'     "$WS_PLAN_PHPVER" "$PHP_VERSION_CHOICES"
     validate_choice '数据库类型'   "$WS_PLAN_DBTYPE" "$DB_CHOICES"
     if [[ $WS_PLAN_DBTYPE == mysql ]]; then

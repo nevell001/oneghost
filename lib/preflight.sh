@@ -761,8 +761,12 @@ preflight_check() {
     #     数据库单列，写明类型、版本、服务单元、运行状态与开机自启 ——
     #     「本机已经有实例」必须在装包之前就知道，而不是装完才靠接管逻辑兜底。
     if [[ $WS_ENV_NGINX_PKG == yes && $WS_ENV_NGINX_SRC == no ]]; then
-        pf_fail '已有软件' '检测到发行版仓库安装的 nginx 包，且未发现本脚本编译的 Nginx' \
-            '源码版会与仓库版争抢 /etc/nginx 与 80 端口：请先卸载仓库版，或本次只装 php / 数据库；脚本不会自动删除已有软件。'
+        if [[ $(opt nginx_method "${NGINX_METHOD:-source}") == repo ]]; then
+            pf_ok 'Nginx 现状' "官方仓库版${WS_ENV_NGINX_VER:+ ${WS_ENV_NGINX_VER}}（${NGINX_BIN:-/usr/sbin/nginx}；NGINX_METHOD=repo 将安装精确版本）"
+        else
+            pf_fail '已有软件' '检测到发行版仓库安装的 nginx 包，且未发现本脚本编译的 Nginx' \
+                '源码版会与仓库版争抢 /etc/nginx 与 80 端口：请先卸载仓库版，或改用 NGINX_METHOD=repo，或本次只装 php / 数据库；脚本不会自动删除已有软件。'
+        fi
     elif [[ $WS_ENV_NGINX_SRC == yes ]]; then
         pf_ok 'Nginx 现状' "本脚本源码版${WS_ENV_NGINX_VER:+ ${WS_ENV_NGINX_VER}}（${NGINX_BIN:-/usr/sbin/nginx}）"
     elif [[ $WS_ENV_NGINX_PKG == yes ]]; then

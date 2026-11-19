@@ -163,14 +163,26 @@ _up_collect_plan() {
     if _up_wanted nginx && _up_has_state 'nginx-*'; then
         cur=$(nginx_version_installed 2>/dev/null || printf '')
         if [[ -n $cur ]]; then
-            tgt=$(version_check_latest nginx "${cur%.*}" 2>/dev/null || printf '')
-            if [[ -n $tgt ]] && _up_vgt "$tgt" "$cur"; then
-                UP_ACTIONS+=("nginx|$cur|$tgt|源码编译同分支补丁 ${cur} → ${tgt}")
-                UP_ROWS+=("Nginx      $cur → $tgt（源码重编译）")
-            elif [[ -n $tgt ]]; then
-                UP_ROWS+=("Nginx      $cur 已是 ${cur%.*}.x 最新（$tgt）")
+            local nmethod npin
+            nmethod=$(state_get nginx-method 2>/dev/null || printf 'source')
+            npin=$(state_get version-nginx-policy 2>/dev/null || printf '')
+            if [[ $nmethod == repo && $npin == pin ]]; then
+                UP_ROWS+=("Nginx      $cur（已锁定精确版本，跳过；改配置后重跑 install）")
             else
-                UP_ROWS+=("Nginx      $cur（上游查询失败，跳过）")
+                tgt=$(version_check_latest nginx "${cur%.*}" 2>/dev/null || printf '')
+                if [[ -n $tgt ]] && _up_vgt "$tgt" "$cur"; then
+                    if [[ $nmethod == repo ]]; then
+                        UP_ACTIONS+=("nginx|$cur|$tgt|仓库包同分支补丁 ${cur} → ${tgt}")
+                        UP_ROWS+=("Nginx      $cur → $tgt（仓库包）")
+                    else
+                        UP_ACTIONS+=("nginx|$cur|$tgt|源码编译同分支补丁 ${cur} → ${tgt}")
+                        UP_ROWS+=("Nginx      $cur → $tgt（源码重编译）")
+                    fi
+                elif [[ -n $tgt ]]; then
+                    UP_ROWS+=("Nginx      $cur 已是 ${cur%.*}.x 最新（$tgt）")
+                else
+                    UP_ROWS+=("Nginx      $cur（上游查询失败，跳过）")
+                fi
             fi
         fi
     fi
@@ -360,6 +372,9 @@ upgrade_apply() {
         rc=0
         case $id in
             nginx)
+                local _ngmethod
+                _ngmethod=$(state_get nginx-method 2>/dev/null || printf '')
+                [[ -n $_ngmethod ]] && NGINX_METHOD=$_ngmethod
                 nginx_install "$f3" || rc=$? ;;
             php)
                 branch=$f2; target=$f3

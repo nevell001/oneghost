@@ -701,8 +701,13 @@ draw_component_catalog() {
     [[ $db == mysql   ]] && s1=locked
 
     if list_contains "${MENU_COMPS[*]-}" nginx; then
-        menu_item 1 'Nginx（Web 服务）' active \
-            "源码编译到 $NGINX_PREFIX；版本 $(opt nginx_version "$NGINX_VERSION_DEFAULT")"
+        if [[ $(opt nginx_method "${NGINX_METHOD:-source}") == repo ]]; then
+            menu_item 1 'Nginx（Web 服务）' active \
+                "官方仓库二进制（$(nginx_pkg)）；版本 $(opt nginx_version "$NGINX_VERSION_DEFAULT")"
+        else
+            menu_item 1 'Nginx（Web 服务）' active \
+                "源码编译到 $NGINX_PREFIX；版本 $(opt nginx_version "$NGINX_VERSION_DEFAULT")"
+        fi
     else
         menu_item 1 'Nginx（Web 服务）' normal "未选；可选版本 $NGINX_VERSION_CHOICES"
     fi
@@ -803,6 +808,11 @@ draw_component_catalog() {
 
 configure_nginx() {
     menu_sub 'Nginx（Web 服务）'
+    if [[ $(opt nginx_method "${NGINX_METHOD:-source}") == repo ]]; then
+        menu_note '当前安装方式：nginx.org 官方仓库二进制（NGINX_METHOD=repo）；版本需完整补丁号。'
+    else
+        menu_note '当前安装方式：源码编译（NGINX_METHOD=source）；自定义模块可继续用源码模式。'
+    fi
     menu_item 1 '安装 / 修改版本' normal "可选版本 $NGINX_VERSION_CHOICES"
     menu_item 2 '不安装（从清单移除）' normal '沿用本机已有实例；若后面建站会自动补齐'
     menu_item 3 '返回组件清单' normal

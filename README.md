@@ -8,7 +8,7 @@
 
 | 模块 | 能力 |
 |---|---|
-| Web | Nginx 源码编译（1.30.7 stable / 1.31.9 mainline，SHA256 校验）；PHP-FPM 8.2–8.5；MariaDB / MySQL 分支安装；vhost、独立 PHP-FPM pool、伪静态 |
+| Web | Nginx 源码编译（1.30.7 stable / 1.31.9 mainline，SHA256 校验）或 `--nginx-method repo` 使用 nginx.org 官方仓库二进制并按补丁版本锁定；PHP-FPM 8.2–8.5；MariaDB / MySQL 分支安装；vhost、独立 PHP-FPM pool、伪静态 |
 | 运行时 | Node.js 22/24/26、Adoptium JDK 17/21/25、Maven 3.9.x / 3.10.0；预编译包安装到 `/usr/local/<id>/<ver>`，维护 `current` 与 `/usr/local/bin` 命令软链 |
 | 站点 / HTTPS | acme.sh webroot / standalone / DNS-01、泛域名、自动续期、失败告警；HTTP→HTTPS、HSTS、纯静态与 PHP 站点 |
 | 数据与缓存 | Redis（发行版或源码 8/7）、Memcached、PostgreSQL；数据库全库备份与跨大版本 `db-upgrade` |
@@ -24,7 +24,7 @@
 
 ## 版本基线
 
-以 `config/versions.conf` / `config/runtimes.conf` 为准。PHP / MariaDB / MySQL 版本只取 `major.minor`，Nginx 必须写完整补丁号。
+以 `config/versions.conf` / `config/runtimes.conf` 为准。PHP / MariaDB / MySQL 版本只取 `major.minor`，Nginx 必须写完整补丁号。Nginx 默认 `NGINX_METHOD=source`；设为 `repo` 时使用 nginx.org 官方仓库，`NGINX_VERSION_POLICY=pin` 会写 apt preferences / dnf versionlock，`upgrade` 不会移动已锁定版本。
 
 | 组件 | 默认 | 可选 |
 |---|---|---|
@@ -48,6 +48,7 @@
 | 组件 | 官方上游 | 配置键 | 校验 / 说明 |
 |---|---|---|---|
 | Nginx 源码 | [nginx.org/download](https://nginx.org/download/) | `NGINX_DOWNLOAD_BASE` / `NGINX_DOWNLOAD_CHECKSUM_REQUIRED` | 固定版本 tarball + SHA256；缺哈希拒绝编译 |
+| Nginx 二进制（repo 模式） | [nginx.org/packages](https://nginx.org/packages/) | `NGINX_METHOD` / `NGINX_REPO_*` / `NGINX_VERSION_POLICY` | 官方仓库包；公钥指纹 `8540A6…B49F6B46` 校验后导入；精确版本写 apt / dnf 锁定 |
 | PHP（Debian / Ubuntu） | [packages.sury.org/php](https://packages.sury.org/php/)、[ondrej PPA](https://launchpad.net/~ondrej/+archive/ubuntu/php) | `PHP_REPO_DEBIAN` / `PHP_REPO_UBUNTU` / `SURY_KEY_FINGERPRINT` | Debian 用 sury；Ubuntu 默认 ondrej，启用国内镜像时改用 sury；sury 公钥导入前校验指纹 |
 | PHP（RHEL 系） | [rpms.remirepo.net](https://rpms.remirepo.net/) | `PHP_REPO_RHEL` | remi 仓库包 |
 | MariaDB | [mariadb_repo_setup](https://downloads.mariadb.com/MariaDB/mariadb_repo_setup)、[apt](https://apt.mariadb.org/mariadb/repo/)、[yum](http://yum.mariadb.org/) | `MIRROR_MARIADB_*` / `MARIADB_SETUP_SHA256` / `MARIADB_KEY_FINGERPRINT` | setup 脚本固定 SHA256；国内网络可直写镜像源并导入官方公钥；公钥导入前校验指纹 |
@@ -95,6 +96,9 @@ sudo bash webstack.sh --mirror cn install --all \
 # 5) 只装运行时组合
 sudo bash webstack.sh install --preset java --jdk-version 21
 sudo bash webstack.sh install --with node --node-version 24
+
+# 6) Nginx 改用官方仓库二进制并锁定到完整补丁版本
+sudo bash webstack.sh install --with nginx --nginx-method repo --nginx-version 1.30.7
 ```
 
 ## 常用命令
@@ -241,7 +245,7 @@ config/
 docs/
   roadmap.md startup-flow.md audit-2026-11-11.md
 lib/
-  common.sh progress.sh components.sh runtime.sh composer.sh app.sh
+  common.sh progress.sh components.sh runtime.sh version_pin.sh composer.sh app.sh
   redis.sh memcached.sh postgresql.sh fail2ban.sh version_check.sh upgrade.sh
   selfupdate.sh migrations.sh config_cmd.sh preflight.sh wizard.sh mirror.sh
   nginx.sh php.sh db.sh backup.sh health.sh jdk_security.sh sysbaseline.sh vhost.sh https.sh
@@ -270,6 +274,7 @@ tests/
 | **Low** | 运行时升级只替换目标版本目录与 `current` 软链，旧版本目录不自动清理；`/etc/profile.d` 环境脚本只对加载它的登录 shell 生效，zsh 等环境需手动 `source` 才能获得 `JAVA_HOME` / `MAVEN_HOME`（命令由 `/usr/local/bin` 软链兜底）。 |
 | **Low** | `health` 的 JDK 安全基线只检查本脚本托管的 `/usr/local/jdk/*` 目录与 `current`，不扫描系统其它 Java 进程、应用自带 JRE 或容器内运行时；基线数据随方案版本更新，不自动联网拉取 CVE。 |
 | **Low** | `--force` 会覆盖无托管标记的用户配置（仍先备份）；Ubuntu 的 ondrej PPA 无可靠国内镜像，启用 `cn` 时改用 sury；`config show` 只展示内置的已知键，其它变量用 `config get KEY`。 |
+| **Low** | Nginx `repo` 模式需要完整补丁号；官方仓库只保留当前可见的包版本。仓库裁剪目标版本时会失败并列出可用版本，可改版本、切回 `source` 或显式开启 `NGINX_SOURCE_FALLBACK=yes`。首次接管发行版主配置会备份为 `nginx.conf.webstack-pkg-orig`。 |
 
 ## 文档
 

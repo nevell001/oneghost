@@ -458,6 +458,7 @@ _cc_group_lines() {
         '网络与镜像' 'MIRROR_PROFILE MIRROR_PROVIDER MIRROR_OS_REPOS MIRROR_AUTO_LATENCY' \
         '仓库公钥' 'SURY_KEY_FINGERPRINT MARIADB_KEY_FINGERPRINT MYSQL_KEY_FINGERPRINT ALLOW_UNVERIFIED_REPO_KEYS' \
         '版本' 'NGINX_VERSION_DEFAULT PHP_VERSION_DEFAULT DB_DEFAULT MARIADB_VERSION_DEFAULT MYSQL_VERSION_DEFAULT NODE_VERSION_DEFAULT JDK_VERSION_DEFAULT MAVEN_VERSION_DEFAULT REDIS_VERSION_DEFAULT' \
+        'Nginx' 'NGINX_METHOD NGINX_VERSION_POLICY NGINX_PKG_DEBIAN NGINX_PKG_RHEL NGINX_REPO_STABLE_DEBIAN NGINX_REPO_MAINLINE_DEBIAN NGINX_REPO_STABLE_RHEL NGINX_REPO_MAINLINE_RHEL NGINX_REPO_KEY_URL NGINX_REPO_KEY_FINGERPRINT NGINX_APT_KEYRING NGINX_APT_LIST NGINX_RPM_KEY_FILE NGINX_YUM_REPO NGINX_SOURCE_FALLBACK' \
         '目录' 'NGINX_PREFIX NGINX_CONF WEB_ROOT_BASE LOG_DIR BACKUP_ROOT STATE_DIR SRC_CACHE_DIR SSL_DIR ACME_HOME RUNTIME_PREFIX RUNTIME_PROFILE_DIR COMPOSER_BIN' \
         '运行身份与参数' 'RUN_USER RUN_GROUP CLIENT_MAX_BODY_SIZE PHP_MEMORY_LIMIT PHP_UPLOAD_MAX_FILESIZE DB_BIND_ADDRESS DB_BACKUP_BEFORE_UPGRADE RENEW_CHECK_TIME REDIS_BIND_ADDRESS REDIS_PORT FIREWALL_AUTO_OPEN SELINUX_AUTO_ADAPT' \
         'HTTPS' 'ACME_CA ACME_ISSUE_MODE ACME_EMAIL ACME_WILDCARD' \
@@ -765,7 +766,7 @@ _cc_check_file() {
     local -a enum_keys=(MIRROR_PROFILE DB_DEFAULT ACME_CA ACME_ISSUE_MODE
         ACME_WILDCARD ACME_INCLUDE_WWW NGINX_HSTS NOTIFY_CHANNELS
         HEALTH_SCHEDULE HEALTH_CHECK_PORTS SYSCTL_TUNE AUTO_SECURITY_UPDATES FAIL2BAN_ENABLE
-        JDK_SECURITY_CHECK)
+        JDK_SECURITY_CHECK NGINX_METHOD NGINX_VERSION_POLICY NGINX_SOURCE_FALLBACK)
     local ek ev allowed desc token badtoken
     for ek in "${enum_keys[@]}"; do
         [[ -n ${vals[$ek]+x} ]] || continue
@@ -777,9 +778,11 @@ _cc_check_file() {
             MIRROR_PROFILE) allowed='off cn auto'; desc='off|cn|auto' ;;
             DB_DEFAULT) allowed='mariadb mysql none'; desc='mariadb|mysql|none' ;;
             ACME_CA) allowed='letsencrypt zerossl buypass'; desc='letsencrypt|zerossl|buypass' ;;
+            NGINX_METHOD) allowed='source repo'; desc='source|repo' ;;
+            NGINX_VERSION_POLICY) allowed='branch pin'; desc='branch|pin' ;;
             ACME_ISSUE_MODE) allowed='webroot standalone dns'; desc='webroot|standalone|dns' ;;
             ACME_WILDCARD | ACME_INCLUDE_WWW | NGINX_HSTS | \
-            HEALTH_SCHEDULE | HEALTH_CHECK_PORTS | JDK_SECURITY_CHECK | \
+            HEALTH_SCHEDULE | HEALTH_CHECK_PORTS | JDK_SECURITY_CHECK | NGINX_SOURCE_FALLBACK | \
             SYSCTL_TUNE | AUTO_SECURITY_UPDATES | FAIL2BAN_ENABLE) allowed='yes no'; desc='yes|no' ;;
             JDK_SECURITY_ALERT_LEVEL) allowed='warn crit'; desc='warn|crit' ;;
             NOTIFY_CHANNELS)
@@ -837,6 +840,24 @@ _cc_check_file() {
             *[!A-Za-z0-9_[:space:]]*) _cc_check_item FAIL "JDK_SECURITY_CPU_FLAGS=$jv" '只允许指令集名称与空白' ;;
             *) _cc_check_item OK 'JDK_SECURITY_CPU_FLAGS' '指令集清单' ;;
         esac
+    fi
+
+    # Nginx 仓库模式：目标版本必须是完整补丁号，公钥指纹固定。
+    if [[ ${vals[NGINX_METHOD]:-} == repo ]]; then
+        local ngv=${vals[NGINX_VERSION_DEFAULT]:-}
+        if [[ $ngv =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            _cc_check_item OK "NGINX_METHOD=repo / NGINX_VERSION_DEFAULT=$ngv" '仓库模式使用完整补丁版本'
+        else
+            _cc_check_item FAIL "NGINX_METHOD=repo / NGINX_VERSION_DEFAULT=$ngv" '仓库模式需要完整补丁版本（如 1.30.7）'
+        fi
+        if [[ -n ${vals[NGINX_REPO_KEY_FINGERPRINT]+x} ]]; then
+            local ngf=${vals[NGINX_REPO_KEY_FINGERPRINT]}
+            if [[ $ngf =~ ^[0-9A-Fa-f]{40}$ ]]; then
+                _cc_check_item OK 'NGINX_REPO_KEY_FINGERPRINT' '40 位公钥指纹'
+            else
+                _cc_check_item FAIL "NGINX_REPO_KEY_FINGERPRINT=$ngf" '应为 40 位十六进制指纹'
+            fi
+        fi
     fi
 
     # 4b) swap 大小：空或「数字 + 可选 K/M/G/T」

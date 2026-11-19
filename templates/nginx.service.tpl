@@ -1,6 +1,6 @@
 # Managed by webstack.sh — DO NOT EDIT
 [Unit]
-Description=webstack Nginx (source build)
+Description=webstack Nginx ({{NGINX_METHOD_LABEL}})
 Documentation=https://nginx.org/en/docs/
 After=network-online.target remote-fs.target nss-lookup.target
 Wants=network-online.target
