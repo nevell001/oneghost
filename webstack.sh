@@ -2242,3 +2242,7 @@ if (( ${WS_MENU_LOOP:-0} == 1 )); then
     fi
     exec bash "$SCRIPT_DIR/webstack.sh"
 fi
+
+# 非菜单模式必须把动作退出码交给调用方：上面的 if 在条件不成立时返回 0，
+# 会把 do_uninstall / status / health 的失败码吞掉，CI 就分不清成功与失败。
+exit "$_ws_menu_rc"

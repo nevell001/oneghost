@@ -219,6 +219,26 @@ grep -q '\[dry-run\]' "$ERRF" && ok 'dry-run 下所有破坏性动作被跳过' 
 [[ -d $WEB_ROOT_BASE/example.com ]] && ok 'dry-run 未删除站点目录' || bad '站点目录被删了'
 [[ ! -d $BACKUP_ROOT/uninstall-var_data ]] && ok 'dry-run 不产生备份包' || bad '意外产生备份包'
 
+printf '\n== 3b) 有失败步骤时 do_uninstall 返回非 0 ==\n'
+DRY_RUN=0
+out=$( (
+    un_init_from_cli() { UN_SCOPES=(nginx); UN_FAILED=(); }
+    un_validate()      { :; }
+    un_plan_build()    { UN_ITEMS=('file|scope|/tmp/ws-forced-failure|测试失败'); }
+    un_phase()         { :; }
+    un_note()          { :; }
+    un_render_plan()   { :; }
+    un_ask_confirm()   { :; }
+    un_execute()       { UN_FAILED=('/tmp/ws-forced-failure'); }
+    un_summary()       { :; }
+    do_uninstall
+) 2>&1 )
+rc=$?
+[[ $rc == 1 ]] && ok '失败清单非空时返回 1' || bad "失败清单非空时返回 $rc"
+grep -qF 'exit "$_ws_menu_rc"' "$ROOT/webstack.sh" \
+    && ok '主入口把动作退出码交给调用方' \
+    || bad '主入口仍会吞掉动作退出码'
+
 printf '\n== 4) 静态护栏 ==\n'
 
 grep -q '^ensure_os$' "$ROOT/webstack.sh" \

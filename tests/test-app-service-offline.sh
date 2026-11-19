@@ -209,7 +209,7 @@ has '提示用户不存在' "$(cat "$OUT")" '运行用户不存在'
 
 # 应用目录在 /home 或 /root 下时必须关闭 ProtectHome，否则服务看不到自己的目录
 HOMEBASE=''
-for d in /home /root; do [[ -d $d && -w $d ]] && { HOMEBASE=$d; break; }; done
+for d in "${HOME:-}" /home /root; do [[ -n $d && -d $d && -w $d ]] && { HOMEBASE=$d; break; }; done
 if [[ -n $HOMEBASE ]]; then
     HDIR=$HOMEBASE/ws-app-home-test-$$
     mkdir -p "$HDIR"

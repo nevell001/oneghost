@@ -209,7 +209,7 @@ sudo bash webstack.sh uninstall --purge-all --dry-run
 
 - 只删首行含 `Managed by webstack.sh` 的配置；没有托管标记的文件当成用户资产，清单里点名保留。
 - 路径护栏拒绝 `/`、`/usr/local`、`/etc/nginx`、`/var/lib` 等目录、含 `..`、相对路径和含空白的目标。
-- 删配置与编译目录前先打包到 `$BACKUP_ROOT/uninstall-*.tar.gz`；含数据删除时即使加了 `-y` 也要再输入 `yes`。
+- 删配置与编译目录前先打包到 `$BACKUP_ROOT/run-<时间戳>/uninstall-*.tar.gz`；含数据删除时即使加了 `-y` 也要再输入 `yes`。
 - 默认保留站点目录、数据库数据与 acme.sh 本体；证书属于站点 / `https` 托管范围，随对应范围删除；`--purge-all` 才会连 acme.sh 一起清空，并先还原被镜像加速改写的系统源。
 
 ## 自检与排错

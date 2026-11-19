@@ -233,6 +233,11 @@ OPT[db]=mysql
 out=$(draw_component_catalog 2>&1)
 [[ $out == *'已选版本 8.4'* ]] && ok 'MySQL 预设后显示默认版本 8.4' || bad "MySQL 版本显示为空：$(grep 'MySQL LTS' <<<"$out")"
 
+echo '== 8b) 非 TTY 输入保留首尾空白（密码不被静默截断） =='
+out=$(printf '  spaced secret  \n' | ASSUME_YES=0 ask_secret '密码: ' 2>/dev/null)
+[[ $out == '  spaced secret  ' ]] && ok '管道输入的原样保留首尾空白' \
+    || bad "管道输入被改写：'$out'"
+
 echo '== 9) root 密码连续失败：自动改用随机密码而不是作废整个向导 =='
 reset_menu
 OPT[db_pw_mode]=manual

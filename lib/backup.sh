@@ -54,6 +54,8 @@ _backup_config_targets() {
 
 _backup_init_manifest() {
     mkdir -p -- "$WS_BACKUP_DIR" || return 1
+    # 同一 run 目录可能已经有配置备份写过的清单：保留已有条目，不要用 > 覆盖。
+    [[ -f $WS_BACKUP_DIR/MANIFEST.txt ]] && return 0
     {
         printf '# webstack 备份清单  %s\n' "$(date -Iseconds)"
         printf '# 原始路径\t->\t备份路径\n'

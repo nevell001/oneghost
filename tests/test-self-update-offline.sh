@@ -218,6 +218,7 @@ NGINX_CONFIGURE_CALLED=0
 nginx_configure() { NGINX_CONFIGURE_CALLED=$((NGINX_CONFIGURE_CALLED + 1)); }
 nginx_test_and_reload() { return 0; }
 ws_refresh_php_versions() { :; }
+ws_logrotate_install() { :; }
 syssec_firewall_open_web() { return 0; }
 syssec_selinux_apply() { return 0; }
 detect_os() { :; }

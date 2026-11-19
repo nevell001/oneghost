@@ -272,7 +272,7 @@ nginx_configure() {
         if [[ $DRY_RUN -eq 1 ]]; then
             log_info "[dry-run] 将写入配置：$NGINX_CONF"
         else
-            bak=$(backup_path "$NGINX_CONF")     # backup_path 自己会打印备份路径，这里不再重复记
+            bak=$(backup_path "$NGINX_CONF") || die "备份失败，拒绝覆盖：$NGINX_CONF"
             install -D -m 0644 -- "$tmp" "$NGINX_CONF" || die "写入失败：$NGINX_CONF"
             mark_changed "$NGINX_CONF" "$bak"
         fi

@@ -280,6 +280,18 @@ has "$(cat "$WS_LOG")" '拒绝' '越界拒绝原因写明'
 [[ -f $NGINX_VHOST_DIR/outside.example.com.conf ]] && ok '拒绝后 vhost 保留' || bad '拒绝前已删 vhost'
 [[ -d $TMP/outside/site ]] && ok '越界目录未删除' || bad '删除了越界目录'
 
+echo '== 8b) 域名文件名大小写：新建转小写，旧文件沿用 =='
+out=$(vhost_file_domain 'NewSite.Example.COM')
+[[ $out == 'newsite.example.com' ]] && ok '新域名转小写文件名' || bad "新域名文件名未转小写：$out"
+out=$(vhost_file_domain '*.Wild.Example.COM')
+[[ $out == 'wildcard.wild.example.com' ]] && ok '通配符转小写并替换 *' || bad "通配符文件名错误：$out"
+printf 'server { listen 80; }\n' >"$NGINX_VHOST_DIR/Legacy.Example.COM.conf"
+out=$(vhost_file_domain 'legacy.example.com')
+[[ $out == 'Legacy.Example.COM' ]] && ok '已有混合大小写配置会被沿用' || bad "旧配置未沿用：$out"
+out=$(vhost_file_domain 'LEGACY.EXAMPLE.COM')
+[[ $out == 'Legacy.Example.COM' ]] && ok '全大写查询同样命中旧配置' || bad "全大写查询未命中旧配置：$out"
+rm -f "$NGINX_VHOST_DIR/Legacy.Example.COM.conf"
+
 echo '== 9) CLI 集成（只读，无需 root） =='
 out=$(bash "$ROOT/webstack.sh" site --help 2>&1)
 rc=$?

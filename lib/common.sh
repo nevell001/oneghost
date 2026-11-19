@@ -1201,14 +1201,18 @@ ws_prepare_runtime_dirs() {
         mkdir -p "$WS_ROOT/.run/log" 2>/dev/null
         touch "$WS_LOG" 2>/dev/null || WS_LOG=/dev/null
     }
-    WS_BACKUP_DIR="$BACKUP_ROOT/run-$WS_TIMESTAMP"
-    mkdir -p "$WS_BACKUP_DIR" 2>/dev/null || log_warn '备份目录不可写，回滚能力受限'
+    # run 目录必须排他创建：同秒启动的两个进程共用 run-<时间戳> 会互相覆盖
+    # MANIFEST 与备份副本。mktemp 带随机后缀，仍保持 run-* 命名供保留策略识别。
+    if ! WS_BACKUP_DIR=$(mktemp -d "$BACKUP_ROOT/run-$WS_TIMESTAMP-XXXXXX" 2>/dev/null); then
+        WS_BACKUP_DIR="$BACKUP_ROOT/run-$WS_TIMESTAMP-$$"
+        mkdir "$WS_BACKUP_DIR" 2>/dev/null || log_warn '备份目录不可写，回滚能力受限'
+    fi
     umask "$old_umask"
     # 目录 / 日志可能早已存在（旧版本建的 755 / 644）：显式收紧，幂等执行。
     chmod 750 "$LOG_DIR" "$STATE_DIR" 2>/dev/null || true
     chmod 700 "$BACKUP_ROOT" "$WS_BACKUP_DIR" 2>/dev/null || true
     if [[ $WS_LOG != /dev/null ]]; then chmod 640 "$WS_LOG" 2>/dev/null || true; fi
-    if [[ -d $WS_BACKUP_DIR ]]; then
+    if [[ -d $WS_BACKUP_DIR && ! -f $WS_BACKUP_DIR/MANIFEST.txt ]]; then
         printf '# webstack 备份清单  %s\n' "$(date -Iseconds)" > "$WS_BACKUP_DIR/MANIFEST.txt"
         printf '# 原始路径\t备份路径\n' >> "$WS_BACKUP_DIR/MANIFEST.txt"
     fi

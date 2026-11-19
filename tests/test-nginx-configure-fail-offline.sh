@@ -156,5 +156,27 @@ CC=cc PATH="$TMP/nocc" dep_cc_probe 'int main(void){return 0;}'; rc=$?
 PATH=$OLD_PATH
 hash -r
 
+echo '== 5) 出厂主配置备份失败时必须拒绝覆盖 =='
+STOCK=$TMP/stock
+mkdir -p "$STOCK/etc" "$STOCK/prefix/conf" "$STOCK/etc/conf.d" "$STOCK/etc/snippets" \
+         "$STOCK/log" "$STOCK/www"
+NGINX_CONF=$STOCK/etc/nginx.conf
+printf 'worker_processes 1;\n' > "$NGINX_CONF"
+cp "$NGINX_CONF" "$NGINX_CONF.default"
+: > "$STOCK/etc/mime.types"
+NGINX_PREFIX=$STOCK/prefix
+NGINX_VHOST_DIR=$STOCK/etc/conf.d
+NGINX_SNIPPET_DIR=$STOCK/etc/snippets
+NGINX_LOG_DIR=$STOCK/log
+ACME_WEBROOT=$STOCK/www/_acme
+nginx_stage_support_files() { :; }
+backup_path() { return 1; }
+out=$( (nginx_configure) 2>&1 ); rc=$?
+(( rc != 0 )) && ok '备份失败时中止' || bad '备份失败仍继续覆盖'
+has '点名备份失败' '备份失败，拒绝覆盖' "$out"
+cmp -s "$NGINX_CONF" "$NGINX_CONF.default" \
+    && ok '原主配置未被覆盖' || bad '原主配置被覆盖了'
+unset -f nginx_stage_support_files backup_path 2>/dev/null || true
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

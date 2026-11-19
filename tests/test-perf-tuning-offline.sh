@@ -97,6 +97,26 @@ db_configure mysql >/dev/null 2>&1
 has "$(cat "$DB_SAFE")" 'innodb_redo_log_capacity = 256M' 'MySQL 用 redo capacity'
 hasnt "$(cat "$DB_SAFE")" 'innodb_log_file_size' 'MySQL 不写 log_file_size'
 
+echo '== 2b) 数据库配置校验只执行一次 =='
+DBBIN=$TMP/dbbin
+mkdir -p "$DBBIN"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\n' "$TMP/mariadbd.log" >"$DBBIN/mariadbd"
+chmod +x "$DBBIN/mariadbd"
+: >"$TMP/mariadbd.log"
+PATH="$DBBIN:$PATH" db_configure mariadb >/dev/null 2>&1
+eq "$(wc -l <"$TMP/mariadbd.log")" '1' 'validate-config 只调用一次'
+has "$(cat "$TMP/mariadbd.log")" '--validate-config' '校验命令带 --validate-config'
+
+echo '== 2c) 写凭据不改调用方 umask =='
+EXPECTED_MASK=$(umask 027; umask)
+ACTUAL_MASK=$( (
+    umask 027
+    DB_CRED_FILE=$TMP/cred-mask db_write_credentials mariadb secret ok >/dev/null 2>&1
+    umask
+) )
+eq "$ACTUAL_MASK" "$EXPECTED_MASK" 'db_write_credentials 调用后恢复原 umask'
+eq "$(stat -c %a "$TMP/cred-mask" 2>/dev/null)" '600' '凭据文件仍是 600'
+
 echo '== 3) Nginx 编译并发 =='
 # shellcheck disable=SC1091
 . "$ROOT/lib/nginx.sh"

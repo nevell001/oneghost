@@ -1382,7 +1382,7 @@ db_configure() {
     rm -f "$tmp"
     local bin
     bin=$(command -v mariadbd || command -v mysqld || printf '')
-    if [[ -n $bin ]] && "$bin" --validate-config >/dev/null 2>&1; then
+    if [[ -n $bin ]]; then
         if ! "$bin" --validate-config >>"$WS_LOG" 2>&1; then
             log_error "数据库配置校验失败，回滚本次写入的 99-webstack.cnf"
             rollback_since "$_mark"
@@ -1903,8 +1903,9 @@ db_apply_root_password() {
 }
 
 db_write_credentials() {
-    local type=$1 pass=$2 status=$3 note=${4-} cred prev
+    local type=$1 pass=$2 status=$3 note=${4-} cred prev prev_umask
     cred=$(db_cred_file)
+    prev_umask=$(umask)
     prev=''
     [[ -f $cred ]] && prev=$(db_cred_password "$cred" 2>/dev/null || printf '')
     # 只在内容将变化时备份，避免每次重跑都堆一份无意义副本
@@ -1925,7 +1926,7 @@ db_write_credentials() {
         fi
     } > "$cred"
     chmod 600 "$cred" 2>/dev/null || log_warn "无法把 $cred 设为 600，请手工 chmod 600"
-    umask 022
+    umask "$prev_umask"
 }
 
 # 把密码「当面」告诉用户一次：终端直接打印，不写日志文件（日志权限更宽）

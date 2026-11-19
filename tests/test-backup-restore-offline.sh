@@ -329,5 +329,24 @@ out=$(do_restore 2>&1); rc=$?
 eq '释放锁后恢复可执行' "$rc" '0'
 has '释放锁后完成导入' 'CREATE DATABASE demo;' "$(cat "$IMPORT_CAPTURE")"
 
+echo '== 11) 同秒 / 并发启动：备份目录排他，MANIFEST 不被覆盖 =='
+LOG_DIR=$TMP/run-dirs/log
+STATE_DIR=$TMP/run-dirs/state
+SRC_CACHE_DIR=$TMP/run-dirs/src
+BACKUP_ROOT=$TMP/run-dirs/backup
+WS_TIMESTAMP=20261119-120000
+ws_prepare_runtime_dirs >/dev/null 2>&1
+dir1=$WS_BACKUP_DIR
+printf 'entry-from-run-1\n' >>"$dir1/MANIFEST.txt"
+ws_prepare_runtime_dirs >/dev/null 2>&1
+dir2=$WS_BACKUP_DIR
+[[ -n $dir1 && -n $dir2 && $dir1 != "$dir2" ]] \
+    && ok '同秒两次启动得到不同 run 目录' || bad "run 目录冲突：$dir1 / $dir2"
+[[ -d $dir1 && -d $dir2 ]] && ok '两个 run 目录都保留' || bad '有一个 run 目录丢失'
+grep -qF 'entry-from-run-1' "$dir1/MANIFEST.txt" \
+    && ok '先启动的 MANIFEST 未被覆盖' || bad '先启动的 MANIFEST 被覆盖'
+[[ $(find "$BACKUP_ROOT" -maxdepth 1 -type d -name "run-$WS_TIMESTAMP-*" | wc -l) -eq 2 ]] \
+    && ok '两个目录都符合 run-* 保留策略命名' || bad 'run 目录命名不符合保留策略'
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

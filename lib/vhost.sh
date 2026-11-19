@@ -9,7 +9,25 @@ fi
 # 所有写入都登记，nginx -t 或 php-fpm -t 失败时按范围回滚。
 
 vhost_conf_path() { printf '%s/%s.conf' "$NGINX_VHOST_DIR" "$1"; }
-vhost_file_domain() { printf '%s' "${1//\*/wildcard}"; }
+# 新站点统一用小写文件名；已有站点可能来自旧版本（保留原始大小写），
+# 找到同名文件就沿用，避免 site set / uninstall 按小写找不到旧配置。
+vhost_file_domain() {
+    local d=${1:-} fd legacy base
+    d=${d,,}
+    fd=${d//\*/wildcard}
+    if [[ -n ${NGINX_VHOST_DIR:-} && ! -f "$(vhost_conf_path "$fd")" ]]; then
+        for legacy in "$NGINX_VHOST_DIR"/*.conf; do
+            [[ -f $legacy ]] || continue
+            base=${legacy##*/}
+            base=${base%.conf}
+            if [[ ${base,,} == "$fd" ]]; then
+                printf '%s' "$base"
+                return 0
+            fi
+        done
+    fi
+    printf '%s' "$fd"
+}
 
 vhost_validate_domain() {
     local d=$1

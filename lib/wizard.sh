@@ -125,7 +125,8 @@ ask_secret() {
         done
         printf '\n' >&2
     else
-        read -r ans || true
+        # 非 TTY（管道 / CI）也要保留首尾空白，否则密码会被静默截断
+        IFS= read -r ans || true
     fi
     case ${ans,,} in
         q|quit|exit|cancel) ws_cancel ;;
