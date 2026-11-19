@@ -545,10 +545,17 @@ printf '# Managed by webstack.sh — 临时\n[mysqld]\nskip-grant-tables\n' \
 DB_ROOT_PASSWORD='RootPass-sg01' DB_CRED_FILE=$CRED db_secure_new mysql >/dev/null 2>&1
 RC=$?
 (( RC == 0 )) && ok '改密成功' || bad "应成功（实际 $RC）"
-[[ -f $DB_CONFIG_DIR/zz-webstack-root-reset.cnf ]] && bad '残留免密配置仍在' \
-    || ok '改密前已清掉残留'
-eq '密码已写入数据库' "$(cat "$FAKE_DB/pass" 2>/dev/null)" 'RootPass-sg01'
-has '日志记录了残留清理' '正在清理'
+if (( EUID == 0 )); then
+    [[ -f $DB_CONFIG_DIR/zz-webstack-root-reset.cnf ]] && bad '残留免密配置仍在' \
+        || ok '改密前已清掉残留'
+    eq '密码已写入数据库' "$(cat "$FAKE_DB/pass" 2>/dev/null)" 'RootPass-sg01'
+    has '日志记录了残留清理' '正在清理'
+else
+    # 非 root 不能删 /etc 下的系统配置：此时只应告警，绝不假装已清理。
+    [[ -f $DB_CONFIG_DIR/zz-webstack-root-reset.cnf ]] && ok '非 root：不擅自删除系统配置' \
+        || bad '非 root 却删了系统配置'
+    has '非 root：告警仍在不校验密码地运行' '不校验密码'
+fi
 rm -f "$DB_UNIT_DIRS/mysqld.service"
 
 echo '== 22) 入口接线：模块加载后扫描残留，EXIT trap 兜底删除 =='
