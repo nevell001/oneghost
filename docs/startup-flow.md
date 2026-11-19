@@ -155,10 +155,11 @@
 | 15 | `NGINX_MAKE_JOBS` | 编译并发数（空 = CPU 核数，按可用内存封顶） | 空 | scalar |
 | 16 | `PHP_MEMORY_LIMIT` | PHP 内存上限 | `256M` | scalar |
 | 17 | `PHP_UPLOAD_MAX_FILESIZE` | PHP 上传上限 | `64M` | scalar |
-| 18 | `CLIENT_MAX_BODY_SIZE` | Nginx 请求体上限 | `64m` | scalar |
-| 19 | `DB_BIND_ADDRESS` | 数据库监听地址 | `127.0.0.1` | scalar |
-| 20 | `DB_INNODB_BUFFER_POOL` | InnoDB 缓冲池 | `auto` | scalar |
-| 21 | `RENEW_CHECK_TIME` | 每日续期检查时刻 | `*-*-* 03:17:00` | scalar |
+| 18 | `PHP_DATE_TIMEZONE` | PHP 时区（空 = 沿用系统时区） | 空 | scalar |
+| 19 | `CLIENT_MAX_BODY_SIZE` | Nginx 请求体上限 | `64m` | scalar |
+| 20 | `DB_BIND_ADDRESS` | 数据库监听地址 | `127.0.0.1` | scalar |
+| 21 | `DB_INNODB_BUFFER_POOL` | InnoDB 缓冲池 | `auto` | scalar |
+| 22 | `RENEW_CHECK_TIME` | 每日续期检查时刻 | `*-*-* 03:17:00` | scalar |
 
 `path/file` 校验：绝对路径、不以 `/` 结尾、不含空白、不得是 `/etc`、`/usr`、`/usr/local`、`/var`、`/root` 等系统根目录。
 `file` 类（只有「Nginx 主配置文件」）额外三条硬规则：**不能是已存在的目录**、**必须以 `.conf` 结尾**、**已存在时必须是普通文件**；`path` 类反之，指向一个已存在的文件会被拒绝。

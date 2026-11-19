@@ -178,6 +178,32 @@ un_plan_renew_schedule
 has_item webstack-renew && ok '证书全删后移除续期定时器' || bad '证书全删后未移除续期定时器'
 rm -f "$STATE_DIR/state/cert-a.com" "$STATE_DIR/state/cert-b.com"
 
+echo '== 6b) --with site 删掉证书时也复核续期定时器 =='
+# 只关心 un_plan_build 的调度条件：站点计划登记证书记录后，必须再问一次续期表。
+# 用真实 un_plan_site / un_plan_https 产生 UN_CERT_FDS，避免桩把真实路径盖住。
+opt() { printf '%s' "${OPT_DOMAIN:-}"; }
+orig_renew=$(declare -f un_plan_renew_schedule)
+un_plan_renew_schedule() { RENEW_PLANNED=1; }
+write_managed "$NGINX_VHOST_DIR/a.com.conf"
+printf 'a.com\n' > "$STATE_DIR/state/cert-a.com"
+RENEW_PLANNED=0
+UN_SCOPES=(site); OPT_DOMAIN=a.com
+un_plan_build
+[[ $RENEW_PLANNED == 1 ]] && ok '--with site 删除证书后复核续期定时器' \
+    || bad '--with site 删除证书后未复核续期定时器'
+printf 'b.com\n' > "$STATE_DIR/state/cert-b.com"
+RENEW_PLANNED=0; UN_SCOPES=(https); OPT_DOMAIN=''
+un_plan_build
+[[ $RENEW_PLANNED == 1 ]] && ok '--with https 仍会复核续期定时器' \
+    || bad '--with https 未复核续期定时器'
+rm -f "$STATE_DIR/state/cert-a.com" "$STATE_DIR/state/cert-b.com"
+RENEW_PLANNED=0; UN_SCOPES=(nginx); OPT_DOMAIN=''
+un_plan_build
+[[ $RENEW_PLANNED == 0 ]] && ok '不删证书的范围不空转续期检查' \
+    || bad '无关范围仍触发续期检查'
+eval "$orig_renew"
+unset -f opt
+
 echo '== 7) 清单不重复：同一路径被多个 scope 命中只出现一次 =='
 # 把主配置放进安装前缀里，模拟 NGINX_CONF 落在 prefix/conf/nginx.conf
 mkdir -p "$NGINX_PREFIX/conf"

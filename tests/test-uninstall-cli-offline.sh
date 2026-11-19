@@ -239,6 +239,84 @@ grep -qF 'exit "$_ws_menu_rc"' "$ROOT/webstack.sh" \
     && ok '主入口把动作退出码交给调用方' \
     || bad '主入口仍会吞掉动作退出码'
 
+printf '\n== 3c) 执行层：打包权限 / 真删 / 确认矩阵 ==\n'
+EXEC=$TMP/unexec
+mkdir -p "$EXEC/archive-app" "$EXEC/backup"
+printf 'secret\n' >"$EXEC/archive-app/key.pem"
+WS_BACKUP_DIR=$EXEC/backup
+DRY_RUN=0
+tar_out=$(un_archive "$EXEC/archive-app"); rc=$?
+[[ $rc == 0 && -f $tar_out ]] && ok 'un_archive 生成归档' || bad "un_archive 未生成归档（rc=$rc）"
+[[ $(stat -c %a "$tar_out" 2>/dev/null) == 600 ]] && ok '归档权限为 600' \
+    || bad "归档权限不是 600：$(stat -c %a "$tar_out" 2>/dev/null)"
+tar tzf "$tar_out" 2>/dev/null | grep -q 'archive-app/key.pem' \
+    && ok '归档包含目录内容' || bad '归档未包含目录内容'
+
+mkdir -p "$EXEC/site"
+printf 'index\n' >"$EXEC/site/index.html"
+UN_FAILED=()
+un_rm_dir "$EXEC/site" '测试站点' >/dev/null 2>&1
+[[ ! -e $EXEC/site ]] && ok 'un_rm_dir 真正删除目录' || bad 'un_rm_dir 未删除目录'
+ls "$EXEC/backup"/uninstall-*site* >/dev/null 2>&1 && ok '删除目录前已归档' || bad '删除目录前未归档'
+UN_FAILED=()
+un_rm_dir /tmp '测试：公共目录' >/dev/null 2>&1
+[[ ${UN_FAILED[*]-} == *'/tmp'* ]] && ok 'un_rm_dir 拒绝公共目录并记失败' \
+    || bad 'un_rm_dir 未拦截公共目录'
+
+out=$( (
+    un_confirm_text() { printf '确认? '; }
+    ws_cancel() { printf 'CANCELED'; }
+    DRY_RUN=1; ASSUME_YES=0; UN_PURGE_SITES=0; UN_PURGE_DATA=1; UN_PURGE_BACKUP=0; FORCE=0
+    un_ask_confirm; printf '|rc=%s' "$?"
+) 2>/dev/null)
+[[ $out == *'|rc=0'* && $out != *CANCELED* ]] && ok 'dry-run 不询问直接返回 0' \
+    || bad "dry-run 仍进入确认：$out"
+out=$( (
+    un_confirm_text() { printf '确认? '; }
+    ws_cancel() { printf 'CANCELED'; }
+    DRY_RUN=0; ASSUME_YES=0; UN_PURGE_SITES=0; UN_PURGE_DATA=1; UN_PURGE_BACKUP=0; FORCE=0
+    printf 'no\n' | un_ask_confirm; printf '|rc=%s' "$?"
+) 2>/dev/null)
+[[ $out == *CANCELED* ]] && ok '输入 no 时取消卸载' || bad "输入 no 未取消：$out"
+out=$( (
+    un_confirm_text() { printf '确认? '; }
+    ws_cancel() { printf 'CANCELED'; }
+    DRY_RUN=0; ASSUME_YES=0; UN_PURGE_SITES=0; UN_PURGE_DATA=1; UN_PURGE_BACKUP=0; FORCE=0
+    printf 'yes\n' | un_ask_confirm; printf '|rc=%s' "$?"
+) 2>/dev/null)
+[[ $out == *'|rc=0'* && $out != *CANCELED* ]] && ok '输入 yes 继续卸载' \
+    || bad "输入 yes 未继续：$out"
+out=$( (
+    un_confirm_text() { printf '确认? '; }
+    ws_cancel() { printf 'CANCELED'; }
+    DRY_RUN=0; ASSUME_YES=1; UN_PURGE_SITES=0; UN_PURGE_DATA=1; UN_PURGE_BACKUP=0; FORCE=1
+    un_ask_confirm </dev/null; printf '|rc=%s' "$?"
+) 2>/dev/null)
+[[ $out == *'|rc=0'* && $out != *CANCELED* ]] && ok '--force -y 跳过数据删除确认' \
+    || bad "--force -y 仍进入确认：$out"
+
+printf '\n== 3d) 源恢复失败的原件不跟着 --purge-all 删除 ==\n'
+ORIG_FAIL=$TMP/etc/apt/sources.list.webstack-orig
+ORIG_OK=$TMP/etc/apt/sources.list.d/vendor.webstack-orig
+UN_ITEMS=(
+    "file|mirror|$ORIG_FAIL|系统源原件"
+    "file|mirror|$ORIG_OK|系统源原件"
+    "file|nginx|$NGINX_CONF|托管配置"
+)
+UN_FAILED=()
+MIRROR_RESTORE_FAILED=("$ORIG_FAIL")
+un_keep_restore_failed_orig
+printf '%s\n' "${UN_ITEMS[@]}" | grep -qxF "file|mirror|$ORIG_FAIL|系统源原件" \
+    && bad '恢复失败的原件仍留在删除清单' \
+    || ok '恢复失败的原件被移出删除清单'
+printf '%s\n' "${UN_ITEMS[@]}" | grep -qxF "file|mirror|$ORIG_OK|系统源原件" \
+    && ok '恢复成功的原件仍按计划删除' || bad '恢复成功的原件被误删出清单'
+printf '%s\n' "${UN_ITEMS[@]}" | grep -qxF "file|nginx|$NGINX_CONF|托管配置" \
+    && ok '其他删除项不受影响' || bad '其他删除项被误删'
+[[ ${UN_FAILED[*]-} == *"$ORIG_FAIL"* ]] && ok '失败原件登记为未完成项' \
+    || bad '失败原件没有登记到 UN_FAILED'
+unset MIRROR_RESTORE_FAILED
+
 printf '\n== 4) 静态护栏 ==\n'
 
 grep -q '^ensure_os$' "$ROOT/webstack.sh" \

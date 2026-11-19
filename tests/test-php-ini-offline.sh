@@ -29,12 +29,14 @@ eq()  { if [[ ${1:-} == "$2" ]]; then ok "$3"; else bad "$3（实际：${1:-空}
 
 # php_configure 会 mkdir /var/log/php-fpm；测试只允许写 TMP，避免碰真实目录。
 run_configure() {
-    local family=$1
+    local family=$1 tz=${2-}
     (
         DRY_RUN=0
         RUN_USER=www
         RUN_GROUP=www
         OS_FAMILY=$family
+        PHP_DATE_TIMEZONE=$tz
+        WS_BACKUP_DIR=$TMP/backup
         php_conf_dir() { printf '%s' "$TMP/etc/$family/conf.d"; }
         php_pool_dir() { printf '%s' "$TMP/etc/$family/pool.d"; }
         mkdir() {
@@ -67,6 +69,20 @@ if [[ -f $CUSTOM ]]; then
     eq "$(stat -c %a "$CUSTOM" 2>/dev/null)" 644 '文件权限为 0644'
 fi
 [[ -f $CDIR/99-webstack.ini ]] && ok '脚本自带的 99-webstack.ini 仍照常生成' || bad '99-webstack.ini 缺失'
+
+echo '== 1b) 时区：默认不强制，显式配置才写入 =='
+INI=$CDIR/99-webstack.ini
+grep -qE '^date\.timezone[[:space:]]*=' "$INI" 2>/dev/null \
+    && bad '未配置时仍强制写入 date.timezone' \
+    || ok '未配置时不写生效的 date.timezone'
+run_configure debian 'Asia/Shanghai'; rc=$?
+eq "$rc" 0 '显式时区下 php_configure 返回 0'
+grep -qxF 'date.timezone = Asia/Shanghai' "$INI" \
+    && ok '显式配置渲染到 99-webstack.ini' || bad '显式时区未生效'
+run_configure debian ''
+grep -qE '^date\.timezone[[:space:]]*=' "$INI" 2>/dev/null \
+    && bad '清空配置后仍残留 date.timezone' \
+    || ok '清空时区配置后恢复为注释'
 
 echo '== 2) 文件名必须排在 99-webstack.ini 之后 =='
 # PHP 用字节序（strcmp）扫描目录，这里也固定 C locale，避免测试受宿主 locale 影响

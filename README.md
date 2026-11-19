@@ -160,7 +160,7 @@ bash webstack.sh config show --sources
 | PHP ini | 不改编发行版 `php.ini`；只写 `10-webstack-opcache.ini` 与 `99-webstack.ini`。自定义写同目录的 `zz-webstack-custom.ini`，已存在永不覆盖 |
 | 站点伪静态 | 预设规则在 `rewrite-<域名>.conf`（托管，勿改）；用户规则在 `rewrite-<域名>-custom.conf`（只生成一次，永不覆盖） |
 | 站点级限制 | `open_basedir`、`error_log`、慢日志走对应 PHP-FPM pool，不写全局 ini |
-| 凭据 | 数据库密码落 `/root/.webstack_db_credentials`（600）；webhook 地址属于凭据，不要提交到公开仓库 |
+| 凭据 | 数据库密码落 `/root/.webstack_db_credentials`（600）；webhook 地址属于凭据，不要提交到公开仓库；填了真实地址后执行 `chmod 600 config/notify.conf`（`config check` 会对宽松权限告警），发送时 URL 走 600 临时 curl 配置，不出现在 `ps` 命令行 |
 
 ## 备份、恢复与健康检查
 

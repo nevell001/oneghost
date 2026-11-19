@@ -5,7 +5,7 @@ upload_max_filesize = {{PHP_UPLOAD_MAX_FILESIZE}}
 post_max_size = {{PHP_POST_MAX_SIZE}}
 max_execution_time = 60
 max_input_vars = 3000
-date.timezone = Asia/Shanghai
+{{PHP_DATE_TIMEZONE_LINE}}
 expose_php = Off
 cgi.fix_pathinfo = 0
 display_errors = Off

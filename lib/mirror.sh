@@ -343,7 +343,8 @@ mirror_restore_from() {
 
 # 全局恢复：扫描所有 .webstack-orig，供 mirror --restore 与「切换回 off」使用
 mirror_restore_all() {
-    local orig f found=0
+    local orig f found=0 failed=0
+    MIRROR_RESTORE_FAILED=()
     for orig in /etc/apt/sources.list.webstack-orig \
                 /etc/apt/sources.list.d/*.webstack-orig \
                 /etc/yum.repos.d/*.webstack-orig; do
@@ -354,6 +355,8 @@ mirror_restore_all() {
             found=$((found + 1))
         else
             log_warn "恢复失败，请手工处理：$f"
+            MIRROR_RESTORE_FAILED+=("$orig")
+            failed=1
         fi
     done
     if (( found == 0 )); then
@@ -367,6 +370,9 @@ mirror_restore_all() {
         dnf|yum) "${PKG_MGR:-}" makecache -y >>"${WS_LOG:-/dev/null}" 2>&1 || \
                  log_warn "恢复后 ${PKG_MGR:-} makecache 失败，请手工处理" ;;
     esac
+    # 调用方（--purge-all）必须知道哪些原件没还原成功：这些 *.webstack-orig
+    # 一旦跟着删除，原系统源就永久丢失了。
+    (( failed )) && return 1
     return 0
 }
 

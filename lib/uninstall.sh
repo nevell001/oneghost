@@ -188,6 +188,20 @@ un_mirror_orig_files() {
     done
 }
 
+# 恢复失败的原件绝不能跟着 --purge-all 删除，否则系统源永久指向镜像。
+un_keep_restore_failed_orig() {
+    local it kind scope path desc kept=()
+    for it in "${UN_ITEMS[@]-}"; do
+        IFS='|' read -r kind scope path desc <<< "$it"
+        if [[ $kind == file ]] && list_contains "${MIRROR_RESTORE_FAILED[*]-}" "$path"; then
+            UN_FAILED+=("保留 $path（源恢复失败，删除会永久丢失原件）")
+            continue
+        fi
+        kept+=("$it")
+    done
+    UN_ITEMS=("${kept[@]-}")
+}
+
 # ---------------------------------------------------------------------------
 # 计划：每个 scope 把「要删 / 要留」登记进数组
 # ---------------------------------------------------------------------------
@@ -633,7 +647,11 @@ un_plan_build() {
         for fd in $(un_cert_fds); do un_plan_https "$fd"; done
     fi
 
-    list_contains "${UN_SCOPES[*]-}" https && un_plan_renew_schedule
+    # 删除证书的范围都要复核续期定时器：不只 --with https，
+    # `--with site --domain x` 也可能删掉最后一张证书，留下空转的 timer。
+    if list_contains "${UN_SCOPES[*]-}" https || ((${#UN_CERT_FDS[@]})); then
+        un_plan_renew_schedule
+    fi
     if list_contains "${UN_SCOPES[*]-}" webstack; then
         un_plan_storage
         un_plan_baseline
@@ -1184,8 +1202,9 @@ un_execute() {
         progress_step '恢复被镜像加速改写的系统软件源'
         if [[ $DRY_RUN -eq 1 ]]; then
             log_info '[dry-run] 将还原 *.webstack-orig 并刷新包索引'
-        else
-            mirror_restore_all || log_warn '系统软件源恢复失败，请手工按 *.webstack-orig 还原'
+        elif ! mirror_restore_all; then
+            log_warn '部分系统软件源恢复失败：对应的 *.webstack-orig 本次保留，不删除'
+            un_keep_restore_failed_orig
         fi
     fi
 

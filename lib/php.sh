@@ -361,10 +361,18 @@ php_configure() {
     [[ -d /var/log/php-fpm ]] && chown -R "$RUN_USER:$RUN_GROUP" /var/log/php-fpm 2>/dev/null || true
 
     tmp=$(mktemp)
+    local tz=${PHP_DATE_TIMEZONE:-} tz_line
+    # 默认不写时区，沿用系统 php.ini / 系统时区；显式配置时才固定。
+    if [[ -n $tz ]]; then
+        tz_line="date.timezone = $tz"
+    else
+        tz_line='; date.timezone 未固定：沿用系统 php.ini / 系统时区'
+    fi
     render_tpl "$WS_TPL_DIR/php-overrides.ini.tpl" "$tmp" \
         "PHP_MEMORY_LIMIT=${PHP_MEMORY_LIMIT:-256M}" \
         "PHP_UPLOAD_MAX_FILESIZE=${PHP_UPLOAD_MAX_FILESIZE:-64M}" \
-        "PHP_POST_MAX_SIZE=${PHP_POST_MAX_SIZE:-${PHP_UPLOAD_MAX_FILESIZE:-64M}}"
+        "PHP_POST_MAX_SIZE=${PHP_POST_MAX_SIZE:-${PHP_UPLOAD_MAX_FILESIZE:-64M}}" \
+        "PHP_DATE_TIMEZONE_LINE=$tz_line"
     safe_install "$tmp" "$cdir/99-webstack.ini" 0644
     rm -f "$tmp"
 
