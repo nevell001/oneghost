@@ -242,6 +242,8 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
 站点选项:
   --domain NAME       域名（vhost / https 必填）
   --root PATH         站点根目录，默认 ${WEB_ROOT_BASE}/${domain}
+                      必须位于 WEB_ROOT_BASE 下；使用其他目录需同时加 --allow-outside-webroot
+  --allow-outside-webroot 显式允许 --root 指向 WEB_ROOT_BASE 之外（默认拒绝）
   --rewrite RULE      PHP 站点伪静态：wordpress（默认）/ thinkphp / laravel / none
                       none 表示不做前端控制器回退，只返回真实存在的文件
   --no-php            创建纯静态站点，不生成 PHP-FPM pool / fastcgi 配置
@@ -469,6 +471,7 @@ WANT_HELP=0
 WANT_LIST=0
 WANT_LATEST=0
 WANT_VERSION=0
+WS_ALLOW_OUTSIDE_WEBROOT=${WS_ALLOW_OUTSIDE_WEBROOT:-0}
 
 opt()  { printf '%s' "${OPT[$1]-${2-}}"; }
 flag() { [[ -n ${OPT[$1]-} ]]; }
@@ -520,6 +523,7 @@ while (($#)); do
         --config)         CONFIG_FILE=${2:-}; shift 2 ;;
         --force)          FORCE=1; shift ;;
         --dry-run)        DRY_RUN=1; shift ;;
+        --allow-outside-webroot) WS_ALLOW_OUTSIDE_WEBROOT=1; shift ;;
         -y|--yes)         ASSUME_YES=1; shift ;;
         --debug)          LOG_LEVEL=DEBUG; shift ;;
         --trace)          WS_TRACE=1; shift ;;

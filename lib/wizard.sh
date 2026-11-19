@@ -1266,7 +1266,7 @@ configure_site() {
     menu_item 2 '创建纯静态站点' normal '不生成 PHP-FPM pool'
     menu_item 3 '不创建站点' normal '同时取消 HTTPS（证书必须挂在站点上）'
     menu_item 4 '返回组件清单' normal
-    local ans root d site_root def=3 rw rw_def
+    local ans root d site_root def=3 rw rw_def allow_outside=${WS_ALLOW_OUTSIDE_WEBROOT:-0}
     if flag need_vhost; then flag no_php && def=2 || def=1; fi
     ans=$(menu_pick '请选择 1 / 2 / 3 / 4' "$def" '1 2 3 4')
     case $ans in
@@ -1298,9 +1298,13 @@ configure_site() {
                 # 采用派生默认值时不写死：之后改域名，根目录会跟着变
                 unset 'OPT[web_root]'
             elif [[ -n $root ]]; then
-                if cfg_validate path "$root" \
+                if [[ $root != "${WEB_ROOT_BASE%/}"/* ]] && (( allow_outside == 0 )); then
+                    confirm "站点根目录不在 ${WEB_ROOT_BASE} 下（$root），仍要使用？" \
+                        && allow_outside=1 || root=''
+                fi
+                if [[ -n $root ]] && cfg_validate path "$root" \
                    && { ! declare -F ws_guard_site_root >/dev/null 2>&1 \
-                        || ws_guard_site_root "$root" "${WEB_ROOT_BASE:-}"; }; then
+                        || ws_guard_site_root "$root" "${WEB_ROOT_BASE:-}" "$allow_outside"; }; then
                     OPT[web_root]=$root
                 else
                     unset 'OPT[web_root]'

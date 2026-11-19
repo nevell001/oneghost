@@ -949,8 +949,10 @@ state_has() { [[ -f "$STATE_DIR/state/$(state_key "$1")" ]]; }
 
 # 站点根目录护栏：--root / --domain 在动系统之前先拦「明显危险」的路径。
 # 站点目录会被 mkdir -p + chown -R，指到 /etc 或 / 这类位置后果不可逆。
+# 第三参数 / WS_ALLOW_OUTSIDE_WEBROOT=1 必须由 --allow-outside-webroot 显式开启，
+# 才允许站点目录落在 WEB_ROOT_BASE 之外。
 ws_guard_site_root() {
-    local p=${1:-} base=${2:-} segs
+    local p=${1:-} base=${2:-} allow_outside=${3:-${WS_ALLOW_OUTSIDE_WEBROOT:-0}} segs
     [[ -n $p ]] || return 0
     case $p in
         /*) : ;;
@@ -966,13 +968,24 @@ ws_guard_site_root() {
         /etc/*|/usr/*|/bin/*|/sbin/*|/boot/*|/dev/*|/proc/*|/sys/*|/lib/*|/lib64/*|/var/lib/*|/var/log/*|/var/cache/*|/var/backups/*)
             log_error "拒绝在系统目录下创建站点：$p（请用 /data/wwwroot、/var/www 这类专用目录）"; return 1 ;;
     esac
+    p=${p%/}
+    base=${base%/}
     if [[ -n $base && $p == "$base" ]]; then
         log_error "站点根目录不能等于站点根目录基址（$base）：请用 $base/<域名>"; return 1
     fi
-    if [[ -n $base && ${p#"$base"/} == "$p" && $p != "$base"/* ]]; then
-        # 不在基址下也允许（用户显式 --root），但要求层级足够深，避免 /data 这类宽目录被递归 chown
+    if [[ -n $base && $p != "$base"/* ]]; then
+        if [[ $allow_outside == 1 ]]; then
+            log_warn "站点根目录在 WEB_ROOT_BASE（$base）之外，已由 --allow-outside-webroot 显式放行：$p"
+        else
+            log_error "站点根目录不在 WEB_ROOT_BASE（$base）下：$p"
+            log_error '如确需使用外部目录，请显式加 --allow-outside-webroot'
+            return 1
+        fi
+    fi
+    # 基址之外（或未配置基址时）要求层级足够深，避免 /data 这类宽目录被递归 chown。
+    if [[ -z $base || $p != "$base"/* ]]; then
         segs=$(printf '%s' "${p#/}" | awk -F/ '{print NF}')
-        if [[ ${segs:-0} =~ ^[0-9]+$ ]] && (( segs < 2 )); then
+        if [[ ${segs:-0} =~ ^[0-9]+$ ]] && (( segs < 3 )); then
             log_error "站点根目录层级过浅（$p）：拒绝递归 chown / 写入，请指定更具体的目录"; return 1
         fi
     fi

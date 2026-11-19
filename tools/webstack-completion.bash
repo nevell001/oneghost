@@ -30,7 +30,7 @@ fi
 # 一级动作与常用选项（与 webstack.sh 的参数解析保持一致）
 _WEBSTACK_ACTIONS="install vhost site app https renew uninstall db-passwd db-upgrade status health backup check mirror preflight config version-check upgrade self-update refresh menu --help --list-versions"
 _WEBSTACK_GLOBAL_OPTS="--config --force --dry-run -y --no-progress --debug --trace --set --mirror --no-mirror --mirror-provider --mirror-os-repos --mirror-check --mirror-restore -V --version --list-versions --latest"
-_WEBSTACK_INSTALL_OPTS="--with --nginx-version --php-version --db --db-version --php-cache --php-ext --domain --root --rewrite --no-php --php-pool --email --issue-mode --dns-plugin --wildcard --no-www --hsts --https --all --node-version --jdk-version --maven-version --composer-version --preset --set"
+_WEBSTACK_INSTALL_OPTS="--with --nginx-version --php-version --db --db-version --php-cache --php-ext --domain --root --allow-outside-webroot --rewrite --no-php --php-pool --email --issue-mode --dns-plugin --wildcard --no-www --hsts --https --all --node-version --jdk-version --maven-version --composer-version --preset --set"
 _WEBSTACK_UNINSTALL_OPTS="--with --domain --purge-sites --purge-data --keep-packages --purge-acme --purge-backup --purge-all"
 _WEBSTACK_DBPASSWD_OPTS="--force-reset --allow-weak-db-password"
 _WEBSTACK_DBUPGRADE_OPTS="--db --db-version"
@@ -45,7 +45,7 @@ _WEBSTACK_APP_SUBS="add list remove"
 _WEBSTACK_APP_ADD_OPTS="--type --name --port --jar --node --dir --java --node-bin --dry-run --force"
 _WEBSTACK_APP_REMOVE_OPTS="--name --dry-run"
 _WEBSTACK_SITE_SUBS="list show set remove"
-_WEBSTACK_SITE_SET_OPTS="--domain --php-version --static --rewrite --root --php-pool --dry-run"
+_WEBSTACK_SITE_SET_OPTS="--domain --php-version --static --rewrite --root --allow-outside-webroot --php-pool --dry-run"
 _WEBSTACK_SITE_REMOVE_OPTS="--domain --purge-dir --dry-run"
 
 # 该选项后面是否跟一个参数（用于扫描命令行时跳过选项值）。

@@ -112,7 +112,7 @@ eq 'sync-acme --tarball 空值快速失败' "$rc" '1'
 echo '== 2) 站点根目录护栏单元 =='
 # shellcheck disable=SC1091
 . "$ROOT/lib/common.sh"
-guard_rc() { ws_guard_site_root "$1" "${2:-/data/wwwroot}" >/dev/null 2>&1; printf '%s' "$?"; }
+guard_rc() { ws_guard_site_root "$1" "${2:-/data/wwwroot}" "${3:-0}" >/dev/null 2>&1; printf '%s' "$?"; }
 eq '拒绝 /'                    "$(guard_rc /)" '1'
 eq '拒绝 /etc'                 "$(guard_rc /etc)" '1'
 eq '拒绝 /etc/nginx 子目录'    "$(guard_rc /etc/nginx/site)" '1'
@@ -122,8 +122,44 @@ eq '拒绝相对路径'              "$(guard_rc data/wwwroot/a)" '1'
 eq '拒绝含 .. 的路径'          "$(guard_rc /data/wwwroot/../etc)" '1'
 eq '拒绝含空白的路径'          "$(guard_rc '/data/www root/a')" '1'
 eq '拒绝等于根基址'            "$(guard_rc /data/wwwroot /data/wwwroot)" '1'
+eq '拒绝等于根基址（尾斜杠）'  "$(guard_rc /data/wwwroot/ /data/wwwroot)" '1'
 eq '接受正常站点目录'          "$(guard_rc /data/wwwroot/example.com)" '0'
-eq '接受自定义专用目录'        "$(guard_rc /srv/web/example.com)" '0'
+eq '默认拒绝基址外目录'        "$(guard_rc /srv/web/example.com)" '1'
+eq '显式放行基址外目录'        "$(guard_rc /srv/web/example.com /data/wwwroot 1)" '0'
+eq '放行但层级过浅仍拒绝'      "$(guard_rc /srv/other /data/wwwroot 1)" '1'
+grep -qF -- '--allow-outside-webroot' "$ROOT/webstack.sh" \
+    && ok '主入口帮助列出 --allow-outside-webroot' \
+    || bad '主入口未暴露 --allow-outside-webroot'
+grep -qF -- '--allow-outside-webroot' "$ROOT/lib/vhost.sh" \
+    && ok 'site set 支持 --allow-outside-webroot' \
+    || bad 'site set 缺少 --allow-outside-webroot'
+grep -qF -- '--allow-outside-webroot' "$ROOT/tools/webstack-completion.bash" \
+    && ok '补全包含 --allow-outside-webroot' \
+    || bad '补全缺少 --allow-outside-webroot'
+
+echo '== 2b) 已有站点目录不改顶层属主/权限 =='
+RUN_USER=www; RUN_GROUP=www
+ACME_WEBROOT=$TMP/acme; mkdir -p "$ACME_WEBROOT"
+EXIST_ROOT=$TMP/existing-site; mkdir -p "$EXIST_ROOT"
+printf 'user-owned\n' >"$EXIST_ROOT/index.html"
+CHOWN_LOG=$TMP/chown.log; CHMOD_LOG=$TMP/chmod.log
+: >"$CHOWN_LOG"; : >"$CHMOD_LOG"
+(
+    chown() { printf '%s\n' "$*" >>"$CHOWN_LOG"; }
+    chmod() { printf '%s\n' "$*" >>"$CHMOD_LOG"; }
+    vhost_ensure_root example.com "$EXIST_ROOT" >/dev/null 2>&1
+)
+grep -qF "$EXIST_ROOT" "$CHOWN_LOG" && bad '已有站点目录被 chown' || ok '已有站点目录未被 chown'
+grep -qF "$EXIST_ROOT" "$CHMOD_LOG" && bad '已有站点目录被 chmod' || ok '已有站点目录未被 chmod'
+NEW_ROOT=$TMP/new-site
+: >"$CHOWN_LOG"; : >"$CHMOD_LOG"
+(
+    chown() { printf '%s\n' "$*" >>"$CHOWN_LOG"; }
+    chmod() { printf '%s\n' "$*" >>"$CHMOD_LOG"; }
+    vhost_ensure_root example.com "$NEW_ROOT" >/dev/null 2>&1
+)
+grep -qF "$NEW_ROOT" "$CHOWN_LOG" && ok '新建站点目录会 chown' || bad '新建站点目录未 chown'
+grep -qF "$NEW_ROOT" "$CHMOD_LOG" && ok '新建站点目录会 chmod' || bad '新建站点目录未 chmod'
 
 echo '== 3) dry-run：危险 --root 在清单前拒绝，且零目录写入 =='
 LOG_T=$TMP/dry/log; BAK_T=$TMP/dry/backup; ST_T=$TMP/dry/state; SRC_T=$TMP/dry/src

@@ -76,16 +76,18 @@ mkdir -p "$FAKE_BIN" "$FAKE_DB"
 cat >"$FAKE_BIN/mysql" <<'EOS'
 #!/usr/bin/env bash
 state=${FAKE_DB_DIR:?}
-pass_arg=''; has_pass=0; sql=''
+pass_arg=''; has_pass=0; sql=''; orig="$*"
 while (($#)); do
     case $1 in
-        -p*) has_pass=1; pass_arg=${1#-p}; shift ;;
+        -p*) has_pass=1; pass_arg=${1#-p}; printf '%s\n' "$1" >>"$state/argv-password"; shift ;;
+        --password=*) has_pass=1; pass_arg=${1#--password=}; printf '%s\n' "$1" >>"$state/argv-password"; shift ;;
         -e)  sql=${2:-}; shift 2 || shift ;;
         *)   shift ;;
     esac
 done
 # 客户端也接受 MYSQL_PWD（脚本用环境变量传密码，避免密码出现在 ps 的命令行里）
 [[ -n ${MYSQL_PWD:-} ]] && { has_pass=1; pass_arg=$MYSQL_PWD; }
+printf '%s\n' "$orig" >>"$state/argv" 2>/dev/null || true
 [[ -z $sql && ! -t 0 ]] && sql=$(cat)
 cur=$(cat "$state/pass" 2>/dev/null || printf '')
 tmp=$(cat "$state/temppass" 2>/dev/null || printf '')
@@ -153,7 +155,8 @@ export DB_CLIENT_DIRS=$FAKE_BIN
 
 reset_db() {
     rm -f "$FAKE_DB/pass" "$FAKE_DB/socket" "$FAKE_DB/temppass" \
-          "$FAKE_DB/skipgrant" "$FAKE_DB/deny" "$FAKE_DB/attempts" "$FAKE_DB/policy"
+          "$FAKE_DB/skipgrant" "$FAKE_DB/deny" "$FAKE_DB/attempts" "$FAKE_DB/policy" \
+          "$FAKE_DB/argv" "$FAKE_DB/argv-password"
     : >"$LOG"; : >"$WS_LOG"
 }
 set_policy() { printf '%s %s %s %s %s\n' "$@" >"$FAKE_DB/policy"; }
@@ -227,6 +230,13 @@ eq '凭据文件记录的就是实际生效的密码' "$(db_cred_password "$CRED
 grep -q 'DB_ROOT_PASSWORD_NOTE=' "$CRED" && ok '凭据里记下「原密码不合规、已替换」' || bad '凭据缺少 NOTE'
 has '日志点明策略与原因' '不满足实例密码策略'
 hasnt '不再复用那句笼统的失败文案' '未能自动设置'
+if [[ -s $FAKE_DB/argv-password ]]; then
+    bad "密码出现在客户端 argv：$(tr '\n' ' ' <"$FAKE_DB/argv-password")"
+else
+    ok '密码没有进入客户端 argv（MYSQL_PWD）'
+fi
+grep -qF "$newp" "$FAKE_DB/argv" && bad '密码明文出现在客户端 argv' \
+    || ok '客户端 argv 不含密码明文'
 
 printf '\n== 6) 端到端：合规密码不被替换 ==\n'
 reset_db; set_policy MEDIUM 8 1 1 1
@@ -253,7 +263,7 @@ printf 'TmpPw-9876' >"$FAKE_DB/temppass"
 rm -f "$CRED"
 # 让脚本的密码门槛失效（模拟 --allow-weak-db-password），并且对齐逻辑被跳过：
 # 直接调底层改写，验证「1819 → 定向提示」这条兜底分支
-printf "ALTER USER 'root'@'localhost' IDENTIFIED BY '12345678';\n" | "$FAKE_BIN/mysql" -uroot -p"TmpPw-9876" 2>"$TMP/err1819.txt"
+printf "ALTER USER 'root'@'localhost' IDENTIFIED BY '12345678';\n" | MYSQL_PWD='TmpPw-9876' "$FAKE_BIN/mysql" -uroot 2>"$TMP/err1819.txt"
 grep -q 'ERROR 1819' "$TMP/err1819.txt" && ok '桩客户端确实按策略拒绝（复现线上报错）' \
     || bad '桩环境没有复现 1819'
 DB_ALTER_TAIL=$(cat "$TMP/err1819.txt")

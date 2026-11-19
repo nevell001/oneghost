@@ -119,17 +119,18 @@ cat >"$FAKE_BIN/mysql" <<'EOS'
 # 桩客户端：只认「密码等于 state/pass」这一种登录方式
 dir=${FAKE_DB_DIR:?}
 state=$dir
-pass_arg=''; has_pass=0; sql=''
+pass_arg=''; has_pass=0; sql=''; orig="$*"
 while (($#)); do
     case $1 in
-        -p*) has_pass=1; pass_arg=${1#-p}; shift ;;
+        -p*) has_pass=1; pass_arg=${1#-p}; printf '%s\n' "$1" >>"$state/argv-password"; shift ;;
+        --password=*) has_pass=1; pass_arg=${1#--password=}; printf '%s\n' "$1" >>"$state/argv-password"; shift ;;
         -e)  sql=${2:-}; shift 2 || shift ;;
         *)   shift ;;
     esac
 done
 # 客户端也接受 MYSQL_PWD（脚本用环境变量传密码，避免密码出现在 ps 的命令行里）
 [[ -n ${MYSQL_PWD:-} ]] && { has_pass=1; pass_arg=$MYSQL_PWD; }
-printf '%s\n' "$*" >>"${FAKE_DB_DIR:-/tmp}/argv" 2>/dev/null || true
+printf '%s\n' "$orig" >>"${FAKE_DB_DIR:-/tmp}/argv" 2>/dev/null || true
 [[ -z $sql && ! -t 0 ]] && sql=$(cat)
 cur=$(cat "$state/pass" 2>/dev/null || printf '')
 authed=0
@@ -163,11 +164,18 @@ echo '  -- 已可用密码：保持不动 --'
 CRED2=$TMP/cred2
 printf 'DB_ROOT_PASSWORD=old-pass\n' >"$CRED2"
 printf 'old-pass' >"$FAKE_DB/pass"
-: >"$LOG"; : >"$FAKE_DB/calls"
+: >"$LOG"; : >"$FAKE_DB/calls"; : >"$FAKE_DB/argv"; : >"$FAKE_DB/argv-password"
 DB_ROOT_PASSWORD='' DB_CRED_FILE=$CRED2 db_secure_new mysql >/dev/null 2>&1
 has   '提示密码已生效' '保持不变'
 eq    '密码未被轮换' "$(db_cred_password "$CRED2")" 'old-pass'
 [[ -s $FAKE_DB/calls ]] && bad '不该再执行 ALTER USER' || ok '没有重复执行 ALTER USER'
+if [[ -s $FAKE_DB/argv-password ]]; then
+    bad "密码出现在客户端 argv：$(tr '\n' ' ' <"$FAKE_DB/argv-password")"
+else
+    ok '密码没有进入客户端 argv（MYSQL_PWD）'
+fi
+grep -qF 'old-pass' "$FAKE_DB/argv" && bad '密码明文出现在客户端 argv' \
+    || ok '客户端 argv 不含密码明文'
 
 echo '  -- 旧密码失效：重新设置（socket 免密路径） --'
 rm -f "$FAKE_DB/pass"; : >"$FAKE_DB/socket"

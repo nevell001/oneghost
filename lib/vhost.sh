@@ -91,25 +91,28 @@ vhost_ensure_root() {
         mkdir -p "$root" || die "无法创建站点目录：$root"
         fresh=1
     fi
-    local index="$root/index.html"
-    if [[ ! -e $index ]]; then
-        cat > "$index" <<'EOF'
+    if (( fresh )); then
+        local index="$root/index.html"
+        if [[ ! -e $index ]]; then
+            cat > "$index" <<'EOF'
 <!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>webstack</title></head>
 <body><h1>It works.</h1><p>该站点由 webstack 创建。请替换 index.html / 部署你的应用。</p></body></html>
 EOF
-        log_info "已生成默认首页（未覆盖任何已有文件）：$index"
-    fi
-    # 已有目录只调整顶层属主，不递归改动用户文件内容
-    if (( fresh )); then
+            log_info "已生成默认首页（未覆盖任何已有文件）：$index"
+        fi
         chown -R "$RUN_USER:$RUN_GROUP" "$root"
-    else
-        chown "$RUN_USER:$RUN_GROUP" "$root" 2>/dev/null || true
+        chmod 755 "$root"
     fi
-    chmod 755 "$root"
+    # 用户已有目录只接管 Nginx 配置，不递归也不改顶层属主/权限；
+    # 否则 --root 指向共享目录时会悄悄改变别人的文件归属。
     mkdir -p "$ACME_WEBROOT/.well-known/acme-challenge"
     chown -R "$RUN_USER:$RUN_GROUP" "$ACME_WEBROOT" 2>/dev/null || true
-    log_info "站点目录：$root（属主 $RUN_USER:$RUN_GROUP）"
+    if (( fresh )); then
+        log_info "站点目录：$root（属主 $RUN_USER:$RUN_GROUP）"
+    else
+        log_info "站点目录已存在，保留原有属主与权限：$root"
+    fi
 }
 
 # PHP 内存上限换算成 MB（256M / 1G / 512K）；非法值回落 256M
@@ -683,6 +686,7 @@ site_usage() {
   bash webstack.sh site show --domain NAME
   sudo bash webstack.sh site set --domain NAME [--php-version VER] [--static]
        [--rewrite wordpress|thinkphp|laravel|none] [--root PATH] [--php-pool yes|no]
+       [--allow-outside-webroot]
   sudo bash webstack.sh site remove --domain NAME [--purge-dir] [--dry-run] [-y]
 
 说明:
@@ -736,6 +740,7 @@ site_cmd_main() {
                     --root) new_root=${2:-}; shift 2 ;;
                     --php-pool) new_pool=${2:-}; shift 2 ;;
                     --static|--no-php) new_static=1; shift ;;
+                    --allow-outside-webroot) WS_ALLOW_OUTSIDE_WEBROOT=1; shift ;;
                     --dry-run) DRY_RUN=1; shift ;;
                     -h|--help) site_usage; return 0 ;;
                     *) printf '[FAIL] site set 未知参数：%s\n' "$1" >&2; return 2 ;;

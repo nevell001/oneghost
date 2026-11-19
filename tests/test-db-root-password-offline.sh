@@ -77,7 +77,8 @@ state=${FAKE_DB_DIR:?}
 pass_arg=''; has_pass=0; sql=''; orig="$*"
 while (($#)); do
     case $1 in
-        -p*) has_pass=1; pass_arg=${1#-p}; shift ;;
+        -p*) has_pass=1; pass_arg=${1#-p}; printf '%s\n' "$1" >>"$state/argv-password"; shift ;;
+        --password=*) has_pass=1; pass_arg=${1#--password=}; printf '%s\n' "$1" >>"$state/argv-password"; shift ;;
         -e)  sql=${2:-}; shift 2 || shift ;;
         *)   shift ;;
     esac
@@ -121,7 +122,8 @@ export FAKE_DB_DIR=$FAKE_DB
 export DB_CLIENT_DIRS=$FAKE_BIN
 
 reset_db() {
-    rm -f "$FAKE_DB/pass" "$FAKE_DB/socket" "$FAKE_DB/temppass" "$FAKE_DB/skipgrant" "$FAKE_DB/deny" "$FAKE_DB/calls"
+    rm -f "$FAKE_DB/pass" "$FAKE_DB/socket" "$FAKE_DB/temppass" "$FAKE_DB/skipgrant" "$FAKE_DB/deny" "$FAKE_DB/calls" \
+          "$FAKE_DB/argv" "$FAKE_DB/argv-password"
     : >"$LOG"
     : >"$WS_LOG"
 }
@@ -230,6 +232,13 @@ grep -qF 'RootPass-aaa1' "$WS_LOG" && bad '密码被写进了日志文件' || ok
 
 grep -q -- '--protocol=tcp' "$FAKE_DB/argv" && ok '密码回读走 TCP（不依赖 socket 免密）' \
     || bad '密码回读没有走 TCP，可能被 unix_socket 假成功'
+if [[ -s $FAKE_DB/argv-password ]]; then
+    bad "密码出现在客户端 argv：$(tr '\n' ' ' <"$FAKE_DB/argv-password")"
+else
+    ok '密码没有进入客户端 argv（MYSQL_PWD）'
+fi
+grep -qF 'RootPass-aaa1' "$FAKE_DB/argv" && bad '密码明文出现在客户端 argv' \
+    || ok '客户端 argv 不含密码明文'
 
 echo '== 8) 策略 2：socket 不可用，但错误日志里有首次临时密码 =='
 reset_db
