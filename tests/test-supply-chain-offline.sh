@@ -28,11 +28,11 @@ eq()  { if [[ $2 == "$3" ]]; then ok "$1"; else bad "$1（期望 '$3'，实际 '
 rx()  { if [[ $2 =~ $3 ]]; then ok "$1"; else bad "$1（实际 '$2' 不匹配 $3）"; fi; }
 
 echo '== 1) Nginx 源码包哈希 =='
-rx '1.30.6 哈希是 64 位十六进制' "$NGINX_SHA256_1_30_6" '^[0-9a-f]{64}$'
-rx '1.31.8 哈希是 64 位十六进制' "$NGINX_SHA256_1_31_8" '^[0-9a-f]{64}$'
-eq '1.30.6 按版本解析' "$(nginx_sha256_for 1.30.6)" "$NGINX_SHA256_1_30_6"
-eq '1.31.8 按版本解析' "$(nginx_sha256_for 1.31.8)" "$NGINX_SHA256_1_31_8"
-eq '清单内版本互不相同' "$([[ $NGINX_SHA256_1_30_6 != "$NGINX_SHA256_1_31_8" ]] && printf yes)" 'yes'
+rx '1.30.7 哈希是 64 位十六进制' "$NGINX_SHA256_1_30_7" '^[0-9a-f]{64}$'
+rx '1.31.9 哈希是 64 位十六进制' "$NGINX_SHA256_1_31_9" '^[0-9a-f]{64}$'
+eq '1.30.7 按版本解析' "$(nginx_sha256_for 1.30.7)" "$NGINX_SHA256_1_30_7"
+eq '1.31.9 按版本解析' "$(nginx_sha256_for 1.31.9)" "$NGINX_SHA256_1_31_9"
+eq '清单内版本互不相同' "$([[ $NGINX_SHA256_1_30_7 != "$NGINX_SHA256_1_31_9" ]] && printf yes)" 'yes'
 eq '未知版本无兜底时解析失败' "$(nginx_sha256_for 9.9.9 >/dev/null 2>&1; printf '%s' "$?")" '1'
 NGINX_SHA256=deadbeef
 eq '未知版本回落 NGINX_SHA256' "$(nginx_sha256_for 9.9.9)" 'deadbeef'

@@ -24,7 +24,7 @@ has() { case ${1:-} in *"$2"*) ok "$3" ;; *) bad "$3（未出现：$2）" ;; esa
 
 VC_DIR=$TMP/vc; mkdir -p "$VC_DIR" "$TMP/fixtures"
 cat >"$TMP/fixtures/nginx.json" <<'J'
-[{"cycle":"1.31","eol":false,"latest":"1.31.8"},{"cycle":"1.30","eol":"2026-04-14","latest":"1.30.6"},{"cycle":"1.28","eol":"2026-04-14","latest":"1.28.3"}]
+[{"cycle":"1.31","eol":false,"latest":"1.31.9"},{"cycle":"1.30","eol":"2026-04-14","latest":"1.30.7"},{"cycle":"1.28","eol":"2026-04-14","latest":"1.28.3"}]
 J
 cat >"$TMP/fixtures/php.json" <<'J'
 [{"cycle":"8.5","eol":"2029-12-31","latest":"8.5.12"},{"cycle":"8.4","eol":"2028-12-31","latest":"8.4.27"},{"cycle":"8.2","eol":"2026-12-31","latest":"8.2.35"}]
@@ -52,7 +52,7 @@ J
 _vc_fetch() { cp "$TMP/fixtures/$1.json" "$VC_DIR/$1.json" 2>/dev/null; return 0; }
 
 echo '== 1) JSON 解析 / 最新版本 / EOL / LTS =='
-eq "$(version_check_latest nginx 1.30)" '1.30.6' '读取 nginx 1.30 最新版'
+eq "$(version_check_latest nginx 1.30)" '1.30.7' '读取 nginx 1.30 最新版'
 eq "$(version_check_eol php 8.2)" '2026-12-31' '读取 PHP 8.2 EOL'
 eq "$(version_check_lts mariadb 12.3)" 'LTS' '识别 MariaDB 12.3 为 LTS'
 eq "$(version_check_lts mariadb 12.2)" '' '非 LTS 分支不误标'
@@ -66,7 +66,7 @@ db_server_present() { return 1; }
 NGINX_BIN=''
 out=$(version_check_report 2>&1)
 has "$out" 'Nginx stable' '报告含 Nginx'
-has "$out" '1.30.6' '报告含 Nginx stable 版本'
+has "$out" '1.30.7' '报告含 Nginx stable 版本'
 has "$out" '26.13.0' '报告显示 Node.js 上游最新版'
 has "$out" 'EOL 2026-12-31' '报告给出 PHP 8.2 EOL 日期'
 has "$out" '补丁升级怎么处理' '报告包含升级指引'

@@ -8,7 +8,7 @@
 
 | 模块 | 能力 |
 |---|---|
-| Web | Nginx 源码编译（1.30.6 stable / 1.31.8 mainline，SHA256 校验）；PHP-FPM 8.2–8.5；MariaDB / MySQL 分支安装；vhost、独立 PHP-FPM pool、伪静态 |
+| Web | Nginx 源码编译（1.30.7 stable / 1.31.9 mainline，SHA256 校验）；PHP-FPM 8.2–8.5；MariaDB / MySQL 分支安装；vhost、独立 PHP-FPM pool、伪静态 |
 | 运行时 | Node.js 22/24/26、Adoptium JDK 17/21/25、Maven 3.9.x / 3.10.0；预编译包安装到 `/usr/local/<id>/<ver>`，维护 `current` 与 `/usr/local/bin` 命令软链 |
 | 站点 / HTTPS | acme.sh webroot / standalone / DNS-01、泛域名、自动续期、失败告警；HTTP→HTTPS、HSTS、纯静态与 PHP 站点 |
 | 数据与缓存 | Redis（发行版或源码 8/7）、Memcached、PostgreSQL；数据库全库备份与跨大版本 `db-upgrade` |
@@ -28,7 +28,7 @@
 
 | 组件 | 默认 | 可选 |
 |---|---|---|
-| Nginx | **1.30.6** | 1.30.6 / 1.31.8（mainline） |
+| Nginx | **1.30.7** | 1.30.7 / 1.31.9（mainline） |
 | PHP | **8.4** | 8.4 / 8.5 / 8.3 / 8.2 |
 | MariaDB | **12.3** | 12.3 / 11.8 / 11.4 / 10.11 |
 | MySQL | **8.4** | 8.4 / 9.7 |
@@ -41,7 +41,7 @@
 | PostgreSQL | 发行版稳定版 | 发行版包 |
 | fail2ban | **不启用** | 发行版包（`FAIL2BAN_ENABLE=no`） |
 
-最后核对：2026-11-11。推荐组合：**Nginx 1.30.6 + PHP 8.4 + MariaDB 12.3**。`version-check` 可联网核对上游最新版与 EOL。
+最后核对：2026-11-19。推荐组合：**Nginx 1.30.7 + PHP 8.4 + MariaDB 12.3**。1.30.7 / 1.31.9 为 2026-11-18 安全修复版，修复 HTTP/2 流控、TLS 1.3 请求体死循环等漏洞；`version-check` 可联网核对上游最新版与 EOL。
 
 ## 上游源与供应链
 

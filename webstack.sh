@@ -6,7 +6,7 @@
 #   sudo bash webstack.sh                          # 交互式向导（推荐第一次用）
 #   sudo bash webstack.sh install --all --domain example.com --email a@b.com --https
 #   sudo bash webstack.sh install --with nginx,php,mariadb \
-#          --nginx-version 1.30.6 --php-version 8.4 --db-version 12.3 \
+#          --nginx-version 1.30.7 --php-version 8.4 --db-version 12.3 \
 #          --php-cache opcache,apcu,redis --php-ext curl,gd,zip,intl
 #   sudo bash webstack.sh vhost --domain example.com --php-version 8.4 --rewrite thinkphp
 #   sudo bash webstack.sh https --domain example.com --email a@b.com
@@ -363,7 +363,7 @@ HTTPS 选项:
 
 示例:
   # 只装 Nginx（源码编译），不碰 PHP 和数据库
-  sudo bash webstack.sh install --with nginx --nginx-version 1.30.6
+  sudo bash webstack.sh install --with nginx --nginx-version 1.30.7
 
   # 已有 Nginx，只补 PHP 8.5 + 缓存/扩展
   sudo bash webstack.sh install --with php --php-version 8.5 \
@@ -668,7 +668,7 @@ list_versions() {
     8.2 仅安全修复且 2026-12-31 EOL；8.1 已 EOL。PHP 无官方 LTS 命名。
   * MariaDB LTS：12.3（EOL 2029-06）/ 11.8（2028-06）/ 11.4（2029-05）/ 10.11（2028-02）；10.6 已于 2026-07 EOL。
   * MySQL LTS：8.4（EOL 2032-04）、9.7（EOL 2034-04）；8.0 已于 2026-04 EOL。
-  * Nginx 1.30.6 stable（2026-10-14）、1.31.8 mainline（2026-10-21）；1.28 已于 2026-04-14 EOL。
+  * Nginx 1.30.7 stable（2026-11-18 安全修复）、1.31.9 mainline（2026-11-18）；1.28 已于 2026-04-14 EOL。
   * Node.js 26 / 24 / 22 为 LTS（20 已于 2026-04 EOL；奇数版本是 Current，不列入选择）；JDK 25 / 21 / 17 为 LTS；
     Maven 3.10.0（2026-09 新稳定线）/ 3.9.16（兼容性最好）；Maven 无 LTS 概念。
   * Composer 2.11.2 stable（需 PHP >= 7.2.5）：固定版本 + SHA256，脚本不自动 self-update。
@@ -985,7 +985,7 @@ require_root_for_install() { require_root_or_exit; }
 # ---------------------------------------------------------------------------
 validate_choice() {
     # 版本清单按空格分隔；显式固定 IFS，防止调用方的 local IFS=',' 沿动态作用域
-    # 传进来，把 "1.30.6 1.31.8" 当成一个词而误报「不在允许清单内」。
+    # 传进来，把 "1.30.7 1.31.9" 当成一个词而误报「不在允许清单内」。
     local IFS=$' \t\n'
     local label=$1 value=$2 list=$3
     [[ -z $value ]] && return 0
