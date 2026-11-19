@@ -12,7 +12,7 @@
 | 运行时 | Node.js 22/24/26、Adoptium JDK 17/21/25、Maven 3.9.x / 3.10.0；预编译包安装到 `/usr/local/<id>/<ver>`，维护 `current` 与 `/usr/local/bin` 命令软链 |
 | 站点 / HTTPS | acme.sh webroot / standalone / DNS-01、泛域名、自动续期、失败告警；HTTP→HTTPS、HSTS、纯静态与 PHP 站点 |
 | 数据与缓存 | Redis（发行版或源码 8/7）、Memcached、PostgreSQL；数据库全库备份与跨大版本 `db-upgrade` |
-| 运维 | `backup` / `restore`、`health` + JSON、sysctl / swap / 安全更新基线、`upgrade` 同分支补丁、`self-update` 代码更新 |
+| 运维 | `backup` / `restore`、`health` + JSON、托管 JDK 安全基线告警、sysctl / swap / 安全更新基线、`upgrade` 同分支补丁、`self-update` 代码更新 |
 | 防护 | fail2ban（默认只写配置不启用，开启前检查 SSH 密码登录）；firewalld / ufw 放行、SELinux 适配 |
 | 交互 | 快速部署 / 自定义安装两个入口；阶段 0 体检 → 阶段 3 清单确认；确认前零变更；`--dry-run` 严格零写入 |
 
@@ -169,9 +169,11 @@ bash webstack.sh config show --sources
 |---|---|
 | `backup` | 配置 + MariaDB / MySQL 全库 + PostgreSQL `pg_dumpall` + 可选站点；生成 `.backup-meta`、`MANIFEST`、`SHA256SUMS`，按天数与份数保留 |
 | `restore` | 支持 `--list`、`--from`、`--latest-backup`；`--only` 可选 `all`、`db`、`config`、`sites`。恢复前先做安全备份；配置恢复跑 `nginx -t`，失败自动回滚 |
-| `health` | 检查服务、80/443、根分区、内存、证书剩余天数、最近完整备份、待重启标记；文本或 `--json`；退出码 0 正常 / 1 告警 / 2 严重；同一问题 12 小时告警节流 |
+| `health` | 检查服务、80/443、根分区、内存、证书剩余天数、最近完整备份、待重启标记、托管 JDK 安全基线；文本或 `--json`；退出码 0 正常 / 1 告警 / 2 严重；同一问题 12 小时告警节流 |
 | 定时任务 | `BACKUP_SCHEDULE=yes` 维护每日备份 timer；`HEALTH_SCHEDULE=yes` 维护每日健康检查 timer |
 | 系统基线 | `SYSCTL_TUNE`、`SWAP_SIZE`、`AUTO_SECURITY_UPDATES` 写托管配置；卸载只清理托管内容 |
+
+JDK 安全基线：`health` 扫描 `/usr/local/jdk/*`（含 `current` 与历史残留目录），对照 `config/security.conf` 中每个大版本的最低修复版本。低于基线时，x86-64 且具备 AVX-512 VBMI 指令集的机器记告警；ARM64 或缺少对应指令集时降为提示。告警只读、不自动升级，也不改用户 JVM 参数；`JDK_SECURITY_ALERT_LEVEL=crit` 可把受影响场景提升为严重。
 
 ## HTTPS 与续期
 
@@ -235,14 +237,14 @@ VERSION                     方案版本号
 README.md                   项目说明
 LICENSE                     MIT 许可证
 config/
-  versions.conf runtimes.conf mirrors.conf notify.conf
+  versions.conf runtimes.conf mirrors.conf notify.conf security.conf
 docs/
   roadmap.md startup-flow.md audit-2026-11-11.md
 lib/
   common.sh progress.sh components.sh runtime.sh composer.sh app.sh
   redis.sh memcached.sh postgresql.sh fail2ban.sh version_check.sh upgrade.sh
   selfupdate.sh migrations.sh config_cmd.sh preflight.sh wizard.sh mirror.sh
-  nginx.sh php.sh db.sh backup.sh health.sh sysbaseline.sh vhost.sh https.sh
+  nginx.sh php.sh db.sh backup.sh health.sh jdk_security.sh sysbaseline.sh vhost.sh https.sh
   syssec.sh uninstall.sh notify.sh
 templates/
   21 个配置模板：Nginx 主配置、vhost、SSL、ACME、FPM pool、PHP ini、伪静态、systemd unit、日志轮转、数据库调优、登录环境脚本
@@ -266,6 +268,7 @@ tests/
 | **Low** | Redis `auto` 走发行版仓库；RHEL 10 起发行版用 Valkey 替代 Redis（协议兼容），脚本自动选择可用包。源码版使用独立服务 `redis-webstack` 与 `/var/lib/redis-webstack`，不自动迁移发行版数据。 |
 | **Low** | Memcached 无认证，托管 drop-in 强制只监听回环地址并关闭 UDP；PostgreSQL 只通过 `ALTER SYSTEM` 追加 `listen_addresses` / `port`，不改 `postgresql.conf` / `pg_hba.conf`，需要远程访问时请自行配置并放行防火墙。 |
 | **Low** | 运行时升级只替换目标版本目录与 `current` 软链，旧版本目录不自动清理；`/etc/profile.d` 环境脚本只对加载它的登录 shell 生效，zsh 等环境需手动 `source` 才能获得 `JAVA_HOME` / `MAVEN_HOME`（命令由 `/usr/local/bin` 软链兜底）。 |
+| **Low** | `health` 的 JDK 安全基线只检查本脚本托管的 `/usr/local/jdk/*` 目录与 `current`，不扫描系统其它 Java 进程、应用自带 JRE 或容器内运行时；基线数据随方案版本更新，不自动联网拉取 CVE。 |
 | **Low** | `--force` 会覆盖无托管标记的用户配置（仍先备份）；Ubuntu 的 ondrej PPA 无可靠国内镜像，启用 `cn` 时改用 sury；`config show` 只展示内置的已知键，其它变量用 `config get KEY`。 |
 
 ## 文档

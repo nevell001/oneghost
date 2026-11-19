@@ -1176,3 +1176,14 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 服务：RHEL 显式版本使用 `postgresql-<ver>` unit 与 `/var/lib/pgsql/<ver>/data`，首次执行版本化 `postgresql-<ver>-setup initdb`；Debian 用 `pg_createcluster <ver> main --start`。查询版本、数据目录、启动 / 重启与 SQL 工具都优先走 `/usr/pgsql-<ver>/bin` 或 `/usr/lib/postgresql/<ver>/bin`，只操作目标大版本的集群。
 - 状态与安全：安装后记录 `postgresql-major`，配置仍为 `auto` 时 status / 重跑 / 卸载也按该大版本识别实例；已装实例与请求大版本不一致时拒绝安装，提示先 `pg_dumpall` 备份并停用旧实例；卸载只清理状态记录且带托管标记的 PGDG 源文件 / 公钥。
 - 验证：`tests/test-postgresql-offline.sh` 覆盖版本归一化与非法值拒绝、Debian / RHEL 版本化包与 unit、PGDG 源与指纹失败中止、非托管文件拒绝覆盖、跨大版本冲突、dry-run 零写入、卸载清理（209 项通过）。已在 Debian 13 一次性容器联网实装 PostgreSQL 16.16：发行版仓库无 `postgresql-16` 时自动写入 PGDG apt 源与 keyring、指纹校验通过、集群 `16/main` online、`ALTER SYSTEM` 后实际监听 `127.0.0.1:5432`。尚未在 RHEL 实机联网验证 PGDG RPM 安装；上线前请在目标发行版先 `--dry-run`，再实装验证仓库可达性与公钥指纹。
+
+### 2026-11-19 增补：JDK 安全基线告警（P1）
+
+- 背景：OpenJDK 2026-11-17 公告 CVE-2026-114938（Java4Shell），影响 OpenJDK 17.0.6 及以上的 x86-64 AVX-512 VBMI 路径；ARM64 不受影响。修复构建为 17.0.21.1 / 21.0.13.1 / 25.0.5.1（27.0.1.1 一并登记）。
+- 数据：新增 `config/security.conf`，按分支维护 `JDK_SECURITY_MIN_<branch>`、`JDK_SECURITY_ADVISORY_<branch>`、受影响架构与 CPU 指令集；文件由方案版本统一更新，不复制到 `--config` 副本。用户开关在 `versions.conf` 的「健康检查」段：`JDK_SECURITY_CHECK`（默认 yes）、`JDK_SECURITY_ALERT_LEVEL`（warn | crit）。
+- 检查：`health` 扫描 `RUNTIME_PREFIX/jdk/*`，包含历史残留目录与 `current`；版本优先读 `.webstack-version`，缺失时执行 `bin/java -version`。同一分支的多个目录合并为一项，取最低版本与基线比较。
+- 判定：低于基线且当前为受影响架构 / CPU 时为 `warn`；`JDK_SECURITY_ALERT_LEVEL=crit` 时升级为 `crit`。ARM64 或缺少 AVX-512 指令集时为 `ok`，detail 说明“当前硬件不受该 CVE 影响，仍建议升级”；无法读取 cpuinfo 时按受影响处理并注明。未安装 JDK 或关闭检查时只记 `skip`。
+- 告警：复用 `health_notify` 与 12 小时节流，key 为 `security-jdk-<branch>`；detail 带 CVE、当前最低版本、基线与托管目录。只读，不自动升级、不修改 JVM 参数；升级仍需管理员执行 `upgrade --with jdk` 并重启 Java 服务。
+- 接线：`webstack.sh` 模块加载 `jdk_security`、`health` 调用基线检查、`ws_init` 与 `config` 子命令加载 `security.conf`；`config show` 新增「JDK 安全基线」分组，`config check` 校验开关、级别与版本格式；README 与帮助同步。
+- 回归：新增 `tests/test-jdk-security-offline.sh`（45 项：基线数据、架构 / 指令集判定、版本读取与历史目录、warn / ok / crit / skip、JSON、告警键、接线）。`test-health-offline.sh` 97 项、`test-config-cmd-offline.sh` 142 项通过。全量自检 83 个文件 / 48 个脚本 / 3291 项断言；唯一失败为既有 `test-supply-chain-offline.sh`（aarch64 容器环境，已在改动前复现），本次相关项均通过。
+- 未覆盖：非本脚本托管的 Java 进程及其自带 JDK、容器内应用自带运行时；这些需要后续扫描进程 / app 配置，不在 P1 范围。

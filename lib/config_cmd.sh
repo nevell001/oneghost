@@ -127,7 +127,7 @@ _cc_log() {
 _cc_config_candidates() {
     local dir main mdir f seen=' '
     dir=$(_cc_config_dir)
-    for f in "$dir/versions.conf" "$dir/mirrors.conf" "$dir/notify.conf" "$dir/runtimes.conf" "$dir/local.conf"; do
+    for f in "$dir/versions.conf" "$dir/mirrors.conf" "$dir/notify.conf" "$dir/runtimes.conf" "$dir/security.conf" "$dir/local.conf"; do
         [[ -f $f ]] || continue
         case $seen in *" $f "*) continue ;; esac
         seen+="$f "
@@ -463,6 +463,7 @@ _cc_group_lines() {
         'HTTPS' 'ACME_CA ACME_ISSUE_MODE ACME_EMAIL ACME_WILDCARD' \
         '通知' 'NOTIFY_CHANNELS NOTIFY_WEBHOOK_TYPE NOTIFY_MAIL_TO' \
         '健康检查' 'HEALTH_SCHEDULE HEALTH_TIME HEALTH_CHECK_PORTS HEALTH_DISK_WARN HEALTH_DISK_CRIT HEALTH_MEM_WARN HEALTH_MEM_CRIT HEALTH_CERT_WARN_DAYS HEALTH_CERT_CRIT_DAYS HEALTH_BACKUP_WARN_HOURS HEALTH_BACKUP_CRIT_HOURS' \
+        'JDK 安全基线' 'JDK_SECURITY_CHECK JDK_SECURITY_ALERT_LEVEL JDK_SECURITY_MIN_17 JDK_SECURITY_MIN_21 JDK_SECURITY_MIN_25 JDK_SECURITY_MIN_27 JDK_SECURITY_ADVISORY_17 JDK_SECURITY_ADVISORY_21 JDK_SECURITY_ADVISORY_25 JDK_SECURITY_ADVISORY_27 JDK_SECURITY_AFFECTED_ARCH JDK_SECURITY_CPU_FLAGS' \
         '系统基线' 'SYSCTL_TUNE SWAP_SIZE AUTO_SECURITY_UPDATES' \
         'Composer' 'COMPOSER_VERSION COMPOSER_SHA256 COMPOSER_DOWNLOAD_BASE' \
         'Memcached' 'MEMCACHED_PKG MEMCACHED_UNIT MEMCACHED_DROPIN MEMCACHED_BIND_ADDRESS MEMCACHED_PORT MEMCACHED_MEMORY_MB MEMCACHED_MAX_CONNECTIONS' \
@@ -763,7 +764,8 @@ _cc_check_file() {
     # 4) 枚举值
     local -a enum_keys=(MIRROR_PROFILE DB_DEFAULT ACME_CA ACME_ISSUE_MODE
         ACME_WILDCARD ACME_INCLUDE_WWW NGINX_HSTS NOTIFY_CHANNELS
-        HEALTH_SCHEDULE HEALTH_CHECK_PORTS SYSCTL_TUNE AUTO_SECURITY_UPDATES FAIL2BAN_ENABLE)
+        HEALTH_SCHEDULE HEALTH_CHECK_PORTS SYSCTL_TUNE AUTO_SECURITY_UPDATES FAIL2BAN_ENABLE
+        JDK_SECURITY_CHECK)
     local ek ev allowed desc token badtoken
     for ek in "${enum_keys[@]}"; do
         [[ -n ${vals[$ek]+x} ]] || continue
@@ -777,8 +779,9 @@ _cc_check_file() {
             ACME_CA) allowed='letsencrypt zerossl buypass'; desc='letsencrypt|zerossl|buypass' ;;
             ACME_ISSUE_MODE) allowed='webroot standalone dns'; desc='webroot|standalone|dns' ;;
             ACME_WILDCARD | ACME_INCLUDE_WWW | NGINX_HSTS | \
-            HEALTH_SCHEDULE | HEALTH_CHECK_PORTS | \
+            HEALTH_SCHEDULE | HEALTH_CHECK_PORTS | JDK_SECURITY_CHECK | \
             SYSCTL_TUNE | AUTO_SECURITY_UPDATES | FAIL2BAN_ENABLE) allowed='yes no'; desc='yes|no' ;;
+            JDK_SECURITY_ALERT_LEVEL) allowed='warn crit'; desc='warn|crit' ;;
             NOTIFY_CHANNELS)
                 badtoken=''
                 local rest=$ev
@@ -806,6 +809,35 @@ _cc_check_file() {
             *) _cc_check_item FAIL "枚举 $ek=$ev" "非法值，允许 $desc" ;;
         esac
     done
+
+    # JDK 安全基线：最低版本必须是完整补丁号，架构 / CPU 标志只做基本格式校验。
+    local jb jk jv
+    for jb in 17 21 25 27; do
+        jk="JDK_SECURITY_MIN_$jb"
+        [[ -n ${vals[$jk]+x} ]] || continue
+        jv=${vals[$jk]}
+        if [[ $jv =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+            _cc_check_item OK "$jk=$jv" '完整版本号'
+        else
+            _cc_check_item FAIL "$jk=$jv" '格式无效，应为完整版本号（如 21.0.13.1）'
+        fi
+    done
+    if [[ -n ${vals[JDK_SECURITY_AFFECTED_ARCH]+x} ]]; then
+        jv=${vals[JDK_SECURITY_AFFECTED_ARCH]}
+        case $jv in
+            '') _cc_check_item OK 'JDK_SECURITY_AFFECTED_ARCH=空' '按默认 x86_64 处理' ;;
+            *[!A-Za-z0-9_.-]*) _cc_check_item FAIL "JDK_SECURITY_AFFECTED_ARCH=$jv" '只允许字母、数字、下划线、点和短横线' ;;
+            *) _cc_check_item OK "JDK_SECURITY_AFFECTED_ARCH=$jv" '架构标识' ;;
+        esac
+    fi
+    if [[ -n ${vals[JDK_SECURITY_CPU_FLAGS]+x} ]]; then
+        jv=${vals[JDK_SECURITY_CPU_FLAGS]}
+        case $jv in
+            '') _cc_check_item OK 'JDK_SECURITY_CPU_FLAGS=空' '空值按受影响处理' ;;
+            *[!A-Za-z0-9_[:space:]]*) _cc_check_item FAIL "JDK_SECURITY_CPU_FLAGS=$jv" '只允许指令集名称与空白' ;;
+            *) _cc_check_item OK 'JDK_SECURITY_CPU_FLAGS' '指令集清单' ;;
+        esac
+    fi
 
     # 4b) swap 大小：空或「数字 + 可选 K/M/G/T」
     if [[ -n ${vals[SWAP_SIZE]+x} ]]; then
@@ -1145,6 +1177,7 @@ _cc_cmd_init() {
         printf '\n已初始化 %d 个配置文件到：%s\n' "${#copied[@]}" "$dest"
         printf '下一步：\n  sudo bash webstack.sh --config %s/versions.conf install --with nginx,php,mariadb\n' "$dest"
         printf '   （修改 %s 下的副本后，用上面的 --config 指定即可；仓库文件不会被改动。）\n' "$dest"
+        printf '   安全基线 config/security.conf 由方案版本维护，不复制到副本；health 始终读取仓库版本。\n'
     fi
     if ((rc != 0)); then
         printf '\n提示：目标目录里已有同名文件，确认要覆盖时重跑：bash webstack.sh config init %s --force\n' "$dest"
@@ -1186,9 +1219,11 @@ _cc_cmd_path() {
 
     printf '配置解析顺序（只读，不创建任何目录）：\n'
     printf '  仓库默认目录：%s\n' "$dir"
-    for f in versions.conf mirrors.conf notify.conf runtimes.conf local.conf; do
+    for f in versions.conf mirrors.conf notify.conf runtimes.conf security.conf local.conf; do
         if [[ -f "$dir/$f" ]]; then
             printf '    [ OK ] %s\n' "$dir/$f"
+        elif [[ $f == 'security.conf' ]]; then
+            printf '    [WARN] %s（不存在：JDK 安全基线告警将跳过）\n' "$dir/$f"
         elif [[ $f == 'runtimes.conf' ]]; then
             printf '    [WARN] %s（不存在，可选；Node.js/JDK/Maven 用内置默认值）\n' "$dir/$f"
         elif [[ $f == 'local.conf' ]]; then

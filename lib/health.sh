@@ -606,6 +606,9 @@ do_health() {
     local mode=${1:-text} lvl
     health_reset
     health_check_services
+    if declare -F health_check_jdk_security >/dev/null 2>&1; then
+        health_check_jdk_security
+    fi
     health_check_ports
     health_check_disk
     health_check_memory

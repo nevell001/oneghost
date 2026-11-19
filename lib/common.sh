@@ -1367,6 +1367,13 @@ ws_init() {
         _ws_config_guard "$lcfg" '本地覆盖配置'
         . "$lcfg"; WS_LOADED_CONFIGS+=("$lcfg")
     fi
+    # 安全基线由方案版本统一维护，始终从仓库配置目录加载；不复制到自定义
+    # --config 目录，避免副本里的版本停在复制当天。
+    local scfg="$WS_CONFIG_DIR/security.conf"
+    if [[ -f $scfg ]]; then
+        _ws_config_guard "$scfg" '安全基线配置'
+        . "$scfg"; WS_LOADED_CONFIGS+=("$scfg")
+    fi
     # --set 覆盖在配置加载之后、任何路径计算之前应用，保证 LOG_DIR 之类的覆盖真实生效。
     ws_apply_cli_sets
 

@@ -104,6 +104,7 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   status          查看组件版本、服务状态、站点与证书到期日（只读）；
                   --json 输出机器可读结果（退出码 0 正常 / 1 内部错误）
   health          只读健康检查：服务 / 80·443 / 磁盘 / 内存 / 证书 / 最近备份 / 待重启；
+                  含托管 JDK 的安全基线告警；
                   --json 输出机器可读结果；退出码 0 正常 / 1 告警 / 2 严重
   version-check   只读版本体检：配置基线 / 本机已装 / 上游最新 / EOL（无需 root）
   upgrade         同分支补丁升级：Nginx/PHP/DB/Node/JDK/Maven/Redis（先打印计划）
@@ -797,6 +798,8 @@ if [[ $ACTION == config ]]; then
     [[ -n $_cfg_pick ]] && _cfg_files+=("$_cfg_pick")
     # local.conf 是可选覆盖层：不需要与 versions.conf 同时存在
     [[ -f "$_cfg_dir/local.conf" ]] && _cfg_files+=("$_cfg_dir/local.conf")
+    # 安全基线始终来自仓库配置目录，与 ws_init 保持一致
+    [[ -f "$WS_CONFIG_DIR/security.conf" ]] && _cfg_files+=("$WS_CONFIG_DIR/security.conf")
     for _cf in "${_cfg_files[@]}"; do
         if [[ ! -f $_cf ]]; then
             printf '[FAIL] 配置文件不存在：%s\n' "$_cf" >&2
@@ -943,7 +946,7 @@ fi
 WS_DB_PASSWORD_CONF=${DB_ROOT_PASSWORD:-}
 
 # 加载功能模块（顶层仅定义函数，无副作用）
-for m in components runtime composer redis memcached postgresql fail2ban notify nginx php db backup health sysbaseline app vhost https uninstall upgrade version_check migrations selfupdate; do
+for m in components runtime jdk_security composer redis memcached postgresql fail2ban notify nginx php db backup health sysbaseline app vhost https uninstall upgrade version_check migrations selfupdate; do
     [[ -f "$WS_LIB_DIR/$m.sh" ]] || die "缺少模块：$WS_LIB_DIR/$m.sh"
     # shellcheck disable=SC1091
     . "$WS_LIB_DIR/$m.sh" || die "加载模块失败：$m.sh"
