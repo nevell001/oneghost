@@ -714,7 +714,7 @@ site_cmd_main() {
             while (($#)); do
                 case $1 in
                     --domain)
-                        (($# >= 2)) || { printf '[FAIL] site show 参数 --domain 缺少值\n' >&2; return 2; }
+                        (($# >= 2)) && [[ -n ${2:-} ]] || { printf '[FAIL] site show 参数 --domain 缺少值\n' >&2; return 2; }
                         domain=${2:-}; shift 2 ;;
                     -h|--help) site_usage; return 0 ;;
                     *) printf '[FAIL] site show 未知参数：%s\n' "$1" >&2; return 2 ;;
@@ -727,7 +727,7 @@ site_cmd_main() {
             while (($#)); do
                 case $1 in
                     --domain|--php-version|--rewrite|--root|--php-pool)
-                        (($# >= 2)) || { printf '[FAIL] site set 参数 %s 缺少值\n' "$1" >&2; return 2; } ;;
+                        (($# >= 2)) && [[ -n ${2:-} ]] || { printf '[FAIL] site set 参数 %s 缺少值\n' "$1" >&2; return 2; } ;;
                 esac
                 case $1 in
                     --domain) domain=${2:-}; shift 2 ;;
@@ -753,7 +753,7 @@ site_cmd_main() {
             while (($#)); do
                 case $1 in
                     --domain)
-                        (($# >= 2)) || { printf '[FAIL] site remove 参数 --domain 缺少值\n' >&2; return 2; }
+                        (($# >= 2)) && [[ -n ${2:-} ]] || { printf '[FAIL] site remove 参数 --domain 缺少值\n' >&2; return 2; }
                         domain=${2:-}; shift 2 ;;
                     --purge-dir) purge=1; shift ;;
                     --dry-run) DRY_RUN=1; shift ;;

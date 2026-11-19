@@ -4,6 +4,7 @@
 # ---------------------------------------------------------------------------
 # 锁死 2026-11-11 审计里几条「会真出事」的护栏：
 #   1) 需要取值的选项漏写参数时必须立刻报错，而不是 shift 2 原地打转（while 死循环）；
+#      主入口、site/app 子命令、renew-all / sync-acme 工具都在覆盖范围内；
 #   2) --root 指向系统目录 / 浅层目录 / 相对路径时，清单展示之前就拒绝（dry-run 同样拒绝）；
 #   3) --dry-run 真的零系统写入（不建日志 / 备份 / 状态 / 源码缓存目录）；
 #   4) 卸载的 --domain 不接受 ../ 路径逃逸；文件删除也过路径护栏；
@@ -30,15 +31,83 @@ run_cli() {
     timeout 10 bash "$ROOT/webstack.sh" "$@" >"$TMP/out" 2>&1
     printf '%s' "$?"
 }
-for opt in --domain --config --with --nginx-version --php-version --node-version \
-           --jdk-version --maven-version --db --db-version --php-cache --php-ext \
-           --root --email --issue-mode --dns-plugin --set --preset --mirror; do
+for opt in --domain --config --with --components --nginx-version --php-version \
+           --node-version --jdk-version --maven-version --composer-version --redis-version \
+           --db --db-version --db-root-password --php-cache --php-ext \
+           --root --rewrite --php-pool --email --issue-mode --dns-plugin \
+           --set --preset --mirror --mirror-provider --mirror-os-repos \
+           --to --from --only; do
     rc=$(run_cli "$opt")
     if [[ $rc == 2 ]]; then ok "缺值快速失败：$opt（rc=2）"
     elif [[ $rc == 124 ]]; then bad "缺值死循环：$opt（timeout 10s）"
     else bad "缺值未按预期失败：$opt（rc=$rc）"; fi
     grep -qF '缺少参数值' "$TMP/out" && ok "缺值提示明确：$opt" || bad "缺值提示缺失：$opt"
 done
+
+echo '== 1b) 显式空值同样立即失败 =='
+for opt in --domain --config --set --with --root --mirror; do
+    rc=$(run_cli "$opt" '')
+    if [[ $rc == 2 ]]; then ok "空值快速失败：$opt（rc=2）"
+    elif [[ $rc == 124 ]]; then bad "空值死循环：$opt（timeout 10s）"
+    else bad "空值未按预期失败：$opt（rc=$rc）"; fi
+done
+
+echo '== 1c) 子命令 / 工具漏值快速失败 =='
+# site / app 子命令在非 root 的完整入口里会先被权限检查挡住，直接调解析函数锁定护栏
+# shellcheck disable=SC1091
+. "$ROOT/lib/vhost.sh"
+# shellcheck disable=SC1091
+. "$ROOT/lib/app.sh"
+progress_init() { :; }
+progress_finish() { :; }
+check_site_missing() {
+    local label=$1 out rc; shift
+    out=$(site_cmd_main "$@" 2>&1); rc=$?
+    if [[ $rc == 2 ]]; then ok "子命令快速失败：$label"
+    elif [[ $rc == 124 ]]; then bad "子命令死循环：$label"
+    else bad "子命令未按预期失败：$label（rc=$rc）"; fi
+    grep -qF '缺少值' <<<"$out" && ok "子命令缺值提示：$label" \
+        || bad "子命令缺值提示缺失：$label（$out）"
+}
+check_site_missing 'show --domain' show --domain
+check_site_missing 'set --domain' set --domain
+check_site_missing 'set --root' set --domain example.com --root
+check_site_missing 'set --php-version' set --domain example.com --php-version
+check_site_missing 'remove --domain' remove --domain
+check_site_missing 'set --domain 空值' set --domain ''
+
+check_app_missing() {
+    local label=$1 out rc; shift
+    out=$(app_cmd_main "$@" 2>&1); rc=$?
+    if [[ $rc == 2 ]]; then ok "app 快速失败：$label"
+    elif [[ $rc == 124 ]]; then bad "app 死循环：$label"
+    else bad "app 未按预期失败：$label（rc=$rc）"; fi
+    grep -qF '缺少值' <<<"$out" && ok "app 缺值提示：$label" \
+        || bad "app 缺值提示缺失：$label（$out）"
+}
+check_app_missing 'add --port' add --port
+check_app_missing 'add 中间 --port' add --type jar --name demo --port
+check_app_missing 'add --type' add --type
+check_app_missing 'remove --name' remove --name
+check_app_missing 'add --type 空值' add --type ''
+
+rc=$(run_cli config --config)
+eq 'config --config 缺值返回 2' "$rc" '2'
+grep -qF -- '--config 缺少值' "$TMP/out" && ok 'config 缺值提示明确' || bad 'config 缺值提示缺失'
+rc=$(run_cli config get PHP_MEMORY_LIMIT --config=)
+eq 'config --config= 空值返回 2' "$rc" '2'
+
+timeout 10 bash "$ROOT/tools/renew-all.sh" --config >"$TMP/out" 2>&1; rc=$?
+eq 'renew-all --config 缺值返回 2' "$rc" '2'
+grep -qF '缺少参数值' "$TMP/out" && ok 'renew-all 缺值提示明确' || bad 'renew-all 缺值提示缺失'
+timeout 10 bash "$ROOT/tools/renew-all.sh" --domain '' >"$TMP/out" 2>&1; rc=$?
+eq 'renew-all --domain 空值返回 2' "$rc" '2'
+
+timeout 10 bash "$ROOT/tools/sync-acme.sh" --tag >"$TMP/out" 2>&1; rc=$?
+eq 'sync-acme --tag 缺值快速失败' "$rc" '1'
+grep -qF '需要参数' "$TMP/out" && ok 'sync-acme 缺值提示明确' || bad 'sync-acme 缺值提示缺失'
+timeout 10 bash "$ROOT/tools/sync-acme.sh" --tarball '' >"$TMP/out" 2>&1; rc=$?
+eq 'sync-acme --tarball 空值快速失败' "$rc" '1'
 
 echo '== 2) 站点根目录护栏单元 =='
 # shellcheck disable=SC1091

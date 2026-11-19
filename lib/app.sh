@@ -552,7 +552,7 @@ app_cmd_main() {
             while (($#)); do
                 case $1 in
                     --type|--name|--port|--dir|--jar|--node|--java|--node-bin|--user)
-                        (($# >= 2)) || { _app_error "app add 参数 $1 缺少值"; return 2; } ;;
+                        (($# >= 2)) && [[ -n ${2:-} ]] || { _app_error "app add 参数 $1 缺少值"; return 2; } ;;
                 esac
                 case $1 in
                     --type) type=${2:-}; shift 2 ;;
@@ -600,7 +600,7 @@ app_cmd_main() {
             while (($#)); do
                 case $1 in
                     --name)
-                        (($# >= 2)) || { _app_error 'app remove 参数 --name 缺少值'; return 2; } ;;
+                        (($# >= 2)) && [[ -n ${2:-} ]] || { _app_error 'app remove 参数 --name 缺少值'; return 2; } ;;
                 esac
                 case $1 in
                     --name) name=${2:-}; shift 2 ;;

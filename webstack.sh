@@ -508,7 +508,7 @@ _opt_takes_value() {
 }
 
 while (($#)); do
-    if _opt_takes_value "$1" && (($# < 2)); then
+    if _opt_takes_value "$1" && { (($# < 2)) || [[ -z ${2:-} ]]; }; then
         printf '[FAIL] 选项 %s 缺少参数值（完整用法见 --help）\n' "$1" >&2
         exit 2
     fi

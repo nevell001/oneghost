@@ -1265,10 +1265,21 @@ config_cmd_main() {
             --shell) shell=1; shift ;;
             --sources) sources=1; shift ;;
             --config)
-                _CC_CFG_OVERRIDE=${2:-}
-                shift 2 || shift
+                (($# >= 2)) && [[ -n ${2:-} ]] || {
+                    printf '[FAIL] config 参数 --config 缺少值\n' >&2
+                    return 2
+                }
+                _CC_CFG_OVERRIDE=$2
+                shift 2
                 ;;
-            --config=*) _CC_CFG_OVERRIDE=${1#*=}; shift ;;
+            --config=*)
+                _CC_CFG_OVERRIDE=${1#*=}
+                [[ -n $_CC_CFG_OVERRIDE ]] || {
+                    printf '[FAIL] config 参数 --config= 缺少值\n' >&2
+                    return 2
+                }
+                shift
+                ;;
             --force) force=1; shift ;;
             -h | --help) subcmd='help'; shift ;;
             --)

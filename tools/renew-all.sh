@@ -36,7 +36,7 @@ QUIET=0
 # 需要取值的选项：漏写参数时立刻退出，避免 shift 2 在只剩一个参数时原地打转
 _rotakes_value() { case $1 in --config|--domain) return 0 ;; esac; return 1; }
 while (($#)); do
-    if _rotakes_value "$1" && (($# < 2)); then
+    if _rotakes_value "$1" && { (($# < 2)) || [[ -z ${2:-} ]]; }; then
         printf '[FAIL] 选项 %s 缺少参数值\n' "$1" >&2
         exit 2
     fi

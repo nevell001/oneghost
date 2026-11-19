@@ -287,10 +287,10 @@ while (($#)); do
     case $1 in
         --latest)  MODE=latest ;;
         --tag)
-            [[ $# -ge 2 ]] || die '--tag 需要参数（示例：--tag v3.1.6）'
+            (($# >= 2)) && [[ -n ${2:-} ]] || die '--tag 需要参数（示例：--tag v3.1.6）'
             TAG=$(normalize_tag "$2"); shift ;;
         --tarball)
-            [[ $# -ge 2 ]] || die '--tarball 需要参数（本地源码包路径）'
+            (($# >= 2)) && [[ -n ${2:-} ]] || die '--tarball 需要参数（本地源码包路径）'
             LOCAL_TARBALL=$2; shift ;;
         --check)   MODE=check ;;
         --outdated) MODE=outdated ;;
