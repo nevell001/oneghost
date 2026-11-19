@@ -370,6 +370,7 @@ redis_validate_source_net() {
 # 源码编译安装：独占端口；不碰发行版 redis 的包 / 配置 / 数据
 _redis_source_install() {
     local ver=${1:-} rev='' bin='' service='' port='' host='' build='' src='' jobs='' conf='' unit='' data=''
+    local archive='' rc=0
     redis_validate_source_net || return 1
     ver=$(redis_resolve_version "$ver")
     rev=${ver%.*}.${ver##*.}
@@ -441,11 +442,22 @@ _redis_source_install() {
         log_error "无法创建 Redis 编译目录：$build"
         return 1
     fi
-    if ! _redis_source_download "$ver" "${SRC_CACHE_DIR:-/var/cache/webstack/src}/redis-${ver}.tar.gz"; then
+    archive="${SRC_CACHE_DIR:-/var/cache/webstack/src}/redis-${ver}.tar.gz"
+    if ! _redis_source_download "$ver" "$archive"; then
+        return 1
+    fi
+    ws_tar_validate "$archive"; rc=$?
+    if (( rc != 0 )); then
+        rm -f -- "$archive" 2>/dev/null || true
+        if (( rc == 1 )); then
+            log_error "Redis 源码包包含绝对路径或 .. 成员，拒绝解包（已删除缓存）：$archive"
+        else
+            log_error "Redis 源码包损坏（tar 无法读取），已删除缓存：$archive"
+        fi
         return 1
     fi
     log_info "解压 Redis 源码"
-    tar -xzf "${SRC_CACHE_DIR:-/var/cache/webstack/src}/redis-${ver}.tar.gz" -C "$build" --no-same-owner --no-same-permissions || {
+    tar -xzf "$archive" -C "$build" --no-same-owner --no-same-permissions || {
         log_error "Redis 源码解压失败"; return 1; }
     src=$(_redis_extracted_src "$build")
     [[ -n $src ]] || { log_error "Redis 源码目录结构异常：$build"; return 1; }

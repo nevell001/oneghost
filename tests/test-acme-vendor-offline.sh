@@ -125,6 +125,30 @@ has '提示用 sync-acme.sh 更新固定哈希' "$(cat "$LOG")" 'tools/sync-acme
 [[ -f $SRC_CACHE_DIR/acme.sh-${WRONG:0:12}.tar.gz ]] && bad '校验失败后坏缓存仍残留' || ok '校验失败后已删除坏缓存'
 [[ -x $ACME_HOME/acme.sh ]] && bad '哈希不符时不应安装 acme.sh' || ok '哈希不符时没有安装 acme.sh'
 
+echo '== 4b) 空哈希：联网前直接拒绝 =='
+rm -rf "$ACME_HOME"; mkdir -p "$ACME_HOME"
+ACME_TARBALL_SHA256=''
+ACME_SINGLE_SHA256=$WRONG
+: >"$LOG"
+( https_install_acme '' >/dev/null 2>&1 ); rc=$?
+eq '空 tarball 哈希退出码为 1' "$rc" '1'
+has '说明 tarball 哈希未配置' "$(cat "$LOG")" 'ACME_TARBALL_SHA256 未配置'
+[[ -x $ACME_HOME/acme.sh ]] && bad '空哈希时不应安装 acme.sh' || ok '空哈希时没有安装 acme.sh'
+
+echo '== 4c) 含 ../ 的归档：校验通过也拒绝解包 =='
+rm -rf "$SRC_CACHE_DIR" "$ACME_HOME"; mkdir -p "$SRC_CACHE_DIR" "$ACME_HOME"
+tar czf "$TMP/evil.tar.gz" -C "$TMP/fake" --transform='s,^,../,' acme.sh-9.9.9 2>/dev/null
+EVIL_HASH=$(sha256_of "$TMP/evil.tar.gz")
+cp -f "$TMP/evil.tar.gz" "$SRC_CACHE_DIR/acme.sh-${EVIL_HASH:0:12}.tar.gz"
+ACME_TARBALL_SHA256=$EVIL_HASH
+ACME_SINGLE_SHA256=$WRONG
+: >"$LOG"
+( https_install_acme '' >/dev/null 2>&1 ); rc=$?
+eq '不安全归档退出码为 1' "$rc" '1'
+has '明确提示拒绝绝对路径或 .. 成员' "$(cat "$LOG")" '绝对路径或 .. 成员'
+[[ -f $SRC_CACHE_DIR/acme.sh-${EVIL_HASH:0:12}.tar.gz ]] && bad '不安全归档缓存仍残留' || ok '不安全归档缓存已删除'
+[[ -x $ACME_HOME/acme.sh ]] && bad '不安全归档不应安装 acme.sh' || ok '不安全归档没有安装 acme.sh'
+
 echo '== 5) 哈希一致 → 正常解包安装 =='
 rm -rf "$SRC_CACHE_DIR"; mkdir -p "$SRC_CACHE_DIR" "$ACME_HOME"
 cat > "$TMP/fake/acme.sh-9.9.9/acme.sh" <<'FAKE'

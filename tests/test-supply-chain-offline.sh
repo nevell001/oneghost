@@ -2,15 +2,20 @@
 # ===========================================================================
 # 离线回归：下载供应链校验（根权限执行的内容必须有固定哈希）
 # ---------------------------------------------------------------------------
-# 锁死三件事：
+# 锁死四件事：
 #   1) 清单内 Nginx 版本都能解析到 64 位 SHA256，未知版本可回落 NGINX_SHA256；
 #   2) Nginx 未配置哈希时默认拒绝编译；
-#   3) MariaDB repo_setup 固定哈希、JDK 校验默认开启。
+#   3) MariaDB repo_setup / acme.sh 固定哈希，缺失或格式非法直接拒绝；
+#   4) tar 归档成员路径安全，含绝对路径 / .. 的归档不会进入解包流程。
 # 用法：bash tests/test-supply-chain-offline.sh
 # ===========================================================================
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-supply.XXXXXX")
+trap 'rm -rf -- "$TMP"' EXIT
+# shellcheck disable=SC1091
+. "$ROOT/lib/common.sh"
 # shellcheck disable=SC1091
 . "$ROOT/config/versions.conf"
 # shellcheck disable=SC1091
@@ -19,6 +24,15 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 . "$ROOT/config/runtimes.conf"
 # shellcheck disable=SC1091
 . "$ROOT/lib/nginx.sh"
+# shellcheck disable=SC1091
+. "$ROOT/lib/db.sh"
+# shellcheck disable=SC1091
+. "$ROOT/lib/https.sh"
+# shellcheck disable=SC1091
+. "$ROOT/lib/mirror.sh"
+
+WS_LOG=$TMP/ws.log; : >"$WS_LOG"
+SRC_CACHE_DIR=$TMP/src; mkdir -p "$SRC_CACHE_DIR"
 
 PASS=0
 FAIL=0
@@ -26,6 +40,7 @@ ok()  { PASS=$((PASS + 1)); printf '  \033[32mPASS\033[0m %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf '  \033[31mFAIL\033[0m %s\n' "$1"; }
 eq()  { if [[ $2 == "$3" ]]; then ok "$1"; else bad "$1（期望 '$3'，实际 '$2'）"; fi; }
 rx()  { if [[ $2 =~ $3 ]]; then ok "$1"; else bad "$1（实际 '$2' 不匹配 $3）"; fi; }
+has() { case ${1:-} in *"$2"*) ok "$3" ;; *) bad "$3（未出现：$2）" ;; esac; }
 
 echo '== 1) Nginx 源码包哈希 =='
 rx '1.30.7 哈希是 64 位十六进制' "$NGINX_SHA256_1_30_7" '^[0-9a-f]{64}$'
@@ -43,9 +58,75 @@ eq 'Nginx 校验缺失即拒绝' "$NGINX_DOWNLOAD_CHECKSUM_REQUIRED" 'yes'
 
 echo '== 3) 其他 root 级下载 =='
 rx 'MariaDB repo_setup 固定哈希' "$MARIADB_SETUP_SHA256" '^[0-9a-f]{64}$'
+rx 'acme tarball 固定哈希' "$ACME_TARBALL_SHA256" '^[0-9a-f]{64}$'
+rx 'acme 单文件固定哈希' "$ACME_SINGLE_SHA256" '^[0-9a-f]{64}$'
 eq 'JDK 校验默认开启' "$JDK_VERIFY_CHECKSUM" 'yes'
 eq 'Node 校验保持开启' "$NODE_VERIFY_CHECKSUM" 'yes'
 eq 'Maven 校验保持开启' "$MAVEN_VERIFY_CHECKSUM" 'yes'
+
+echo '== 4) 空哈希 / 非法哈希必须失败 =='
+printf 'payload\n' > "$TMP/payload"
+out=$( ( _https_verify_sha256 "$TMP/payload" '' '测试包' ) 2>&1 ); rc=$?
+eq '空哈希退出码为 1' "$rc" '1'
+has "$out" '未配置 SHA256' 'acme 空哈希有明确提示'
+out=$( ( _https_verify_sha256 "$TMP/payload" 'deadbeef' '测试包' ) 2>&1 ); rc=$?
+eq '非法哈希退出码为 1' "$rc" '1'
+has "$out" '格式非法' 'acme 非法哈希有明确提示'
+
+out=$( ( db_verify_mariadb_setup "$TMP/payload" '' ) 2>&1 ); rc=$?
+eq 'MariaDB 空哈希退出码为 1' "$rc" '1'
+has "$out" 'MARIADB_SETUP_SHA256 未配置' 'MariaDB 空哈希有明确提示'
+out=$( ( db_verify_mariadb_setup "$TMP/payload" 'deadbeef' ) 2>&1 ); rc=$?
+eq 'MariaDB 非法哈希退出码为 1' "$rc" '1'
+has "$out" '格式非法' 'MariaDB 非法哈希有明确提示'
+out=$( ( db_verify_mariadb_setup "$TMP/payload" '0000000000000000000000000000000000000000000000000000000000000000' ) 2>&1 ); rc=$?
+eq 'MariaDB 哈希不匹配退出码为 1' "$rc" '1'
+has "$out" '校验不通过' 'MariaDB 哈希不匹配有明确提示'
+printf 'payload\n' > "$TMP/payload"
+good=$(sha256sum -- "$TMP/payload" | awk '{print $1}')
+( db_verify_mariadb_setup "$TMP/payload" "$good" ) >/dev/null 2>&1
+eq 'MariaDB 哈希一致时通过' "$?" '0'
+
+echo '== 5) tar 成员路径校验 =='
+printf 'ok\n' > "$TMP/safe.txt"
+tar czf "$TMP/safe.tar.gz" -C "$TMP" safe.txt
+ws_tar_validate "$TMP/safe.tar.gz"; eq '普通归档通过' "$?" '0'
+tar czf "$TMP/parent.tar.gz" -C "$TMP" --transform='s,^,../,' safe.txt 2>/dev/null
+ws_tar_validate "$TMP/parent.tar.gz"; eq '拒绝 .. 成员' "$?" '1'
+tar czf "$TMP/abs.tar.gz" -C "$TMP" --transform='s,^,/,' safe.txt 2>/dev/null
+ws_tar_validate "$TMP/abs.tar.gz"; eq '拒绝绝对路径成员' "$?" '1'
+printf 'not a tar\n' > "$TMP/broken.tar.gz"
+ws_tar_validate "$TMP/broken.tar.gz"; eq '损坏归档返回 2' "$?" '2'
+
+echo '== 6) Nginx 遇到不安全归档不编译 =='
+mkdir -p "$TMP/nginx-src/nginx-9.9.9"
+printf '#!/bin/sh\nexit 0\n' > "$TMP/nginx-src/nginx-9.9.9/configure"
+tar czf "$SRC_CACHE_DIR/nginx-9.9.9.tar.gz" -C "$TMP/nginx-src" \
+    --transform='s,^,../,' nginx-9.9.9 2>/dev/null
+NGINX_SHA256_9_9_9=$(sha256sum -- "$SRC_CACHE_DIR/nginx-9.9.9.tar.gz" | awk '{print $1}')
+out=$(nginx_compile 9.9.9 2>&1); rc=$?
+eq 'Nginx 不安全归档退出码为 1' "$rc" '1'
+has "$out" '绝对路径或 .. 成员' 'Nginx 明确拒绝不安全成员'
+[[ ! -e $SRC_CACHE_DIR/nginx-9.9.9 ]] && ok '未解包不安全归档' || bad '不安全归档仍被解包'
+[[ ! -f $SRC_CACHE_DIR/nginx-9.9.9.tar.gz ]] && ok '已删除不安全缓存' || bad '不安全缓存仍残留'
+
+echo '== 7) mirror_download 拒绝不安全 / 损坏的 tarball =='
+progress_supported() { return 1; }
+_ws_http_size() { printf '0'; }
+_ws_run_capture() { "$@"; }
+mirror_candidates() { printf 'file://%s\n' "$MIRROR_TEST_CAND"; }
+MIRROR_DOWNLOAD_RETRY=0
+MIRROR_DOWNLOAD_TIMEOUT=10
+MIRROR_TEST_CAND=$TMP/safe.tar.gz
+mirror_download test "$TMP/download-safe.tar.gz" '安全归档' >/dev/null 2>&1
+eq '安全 tarball 接受' "$?" '0'
+MIRROR_TEST_CAND=$TMP/parent.tar.gz
+mirror_download test "$TMP/download-bad.tar.gz" '不安全归档' >/dev/null 2>&1
+eq '不安全 tarball 拒绝' "$?" '1'
+[[ ! -f $TMP/download-bad.tar.gz ]] && ok '不安全候选未落盘' || bad '不安全候选仍落盘'
+MIRROR_TEST_CAND=$TMP/broken.tar.gz
+mirror_download test "$TMP/download-broken.tar.gz" '损坏归档' >/dev/null 2>&1
+eq '损坏 tarball 拒绝' "$?" '1'
 
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

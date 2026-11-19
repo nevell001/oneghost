@@ -236,7 +236,7 @@ mirror_pick() {
 # 逐个候选下载，全失败返回 1（由调用方决定 die 还是继续）；成功时 MIRROR_USED_URL 记录来源
 mirror_download() {
     local key=$1 dest=$2 label=$3; shift 3
-    local u
+    local u rc
     mkdir -p "$(dirname "$dest")" 2>/dev/null || return 1
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
         log_info "[dry-run] 将下载 $label → $dest"
@@ -256,12 +256,18 @@ mirror_download() {
                 --connect-timeout 10 --max-time "${MIRROR_DOWNLOAD_TIMEOUT}" \
                 -o "${dest}.part" "$u" \
            && [[ -s "${dest}.part" ]]; then
-            # 防「200 但是错误页/HTML」：tarball 先验证完整性再接受该候选
-            if [[ $dest == *.tar.gz || $dest == *.tgz ]] \
-               && ! tar tzf "${dest}.part" >/dev/null 2>&1; then
-                log_warn "候选返回的不是有效 tarball，跳过：$u"
-                rm -f "${dest}.part"
-                continue
+            # 防「200 但是错误页/HTML」：tarball 先验证完整性和成员路径再接受该候选
+            if [[ $dest == *.tar.gz || $dest == *.tgz ]]; then
+                ws_tar_validate "${dest}.part"; rc=$?
+                if (( rc != 0 )); then
+                    if (( rc == 1 )); then
+                        log_warn "候选 tarball 含绝对路径或 .. 成员，跳过：$u"
+                    else
+                        log_warn "候选返回的不是有效 tarball，跳过：$u"
+                    fi
+                    rm -f "${dest}.part"
+                    continue
+                fi
             fi
             mv -f "${dest}.part" "$dest" || return 1
             MIRROR_USED_URL=$u

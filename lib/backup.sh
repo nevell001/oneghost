@@ -557,8 +557,18 @@ _restore_db_apply() {
 _restore_sites_apply() {
     local file=$1 rc=0
     mkdir -p -- "$WEB_ROOT_BASE" || return 1
+    ws_tar_validate "$file"; rc=$?
+    if (( rc == 1 )); then
+        log_error "站点归档包含绝对路径或 .. 成员，拒绝解包：$file"
+        return 1
+    fi
+    if (( rc == 2 )); then
+        log_error "站点归档解压失败（tar 校验失败）：$file"
+        return 1
+    fi
     log_info "解压站点归档：$file → $WEB_ROOT_BASE"
-    tar -xzf "$file" -C "$WEB_ROOT_BASE" >>"${WS_LOG:-/dev/null}" 2>&1 || rc=$?
+    tar -xzf "$file" -C "$WEB_ROOT_BASE" --no-same-owner --no-same-permissions \
+        >>"${WS_LOG:-/dev/null}" 2>&1 || rc=$?
     (( rc == 0 )) || { log_error "站点归档解压失败（tar 退出码 $rc）：$file"; return 1; }
     return 0
 }

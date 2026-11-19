@@ -1109,6 +1109,21 @@ nginx_test_and_reload() {
 # 杂项
 # ---------------------------------------------------------------------------
 is_true() { case ${1:-} in 1|yes|YES|y|Y|true|TRUE|on|ON) return 0 ;; *) return 1 ;; esac; }
+# 解包前校验 gzip tar 的成员路径：0=安全，1=含绝对路径或 .. 组件，2=无法读取/损坏。
+# 不依赖 GNU tar 解包时的告警（可被环境变量关闭），所有下载归档都必须先过这一关。
+ws_tar_validate() {
+    local archive=${1:-} list name
+    [[ -n $archive && -f $archive && -r $archive ]] || return 2
+    list=$(tar --list --gzip --file="$archive" 2>/dev/null) || return 2
+    while IFS= read -r name; do
+        while [[ $name == ./* ]]; do name=${name#./}; done
+        [[ -z $name ]] && continue
+        case $name in
+            /*|..|../*|*/..|*/../*) return 1 ;;
+        esac
+    done <<< "$list"
+    return 0
+}
 # 注意：调用方常用 `local IFS=','` 来解析逗号清单，而 bash 的 local 是动态作用域，
 # IFS 会一路传进被调用函数，导致这里「按空格分词」失效（组件名被连成一个词）。
 # 因此显式固定 IFS 并兼容逗号输入，让调用方不必关心自己的 IFS 状态。

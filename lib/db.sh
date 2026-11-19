@@ -798,6 +798,23 @@ db_mariadb_repo_setup_os_supported() {
     return 1
 }
 
+# mariadb_repo_setup 随后以 root 执行：哈希缺失/格式错误/不匹配都必须拒绝。
+db_verify_mariadb_setup() {
+    local file=$1 expected=${2:-}
+    expected=${expected,,}
+    if [[ -z $expected ]]; then
+        die 'MARIADB_SETUP_SHA256 未配置：拒绝以 root 执行未校验的 mariadb_repo_setup（请在 config/mirrors.conf 固定官方 sha256 后重跑）'
+    fi
+    if [[ ! $expected =~ ^[0-9a-f]{64}$ ]]; then
+        die "MARIADB_SETUP_SHA256 格式非法（需 64 位十六进制）：$expected"
+    fi
+    if ! printf '%s  %s\n' "$expected" "$file" | sha256sum -c - >>"$WS_LOG" 2>&1; then
+        rm -f -- "$file" 2>/dev/null || true
+        die 'mariadb_repo_setup SHA256 校验不通过（MARIADB_SETUP_SHA256），坏缓存已删除'
+    fi
+    log_info 'mariadb_repo_setup SHA256 校验通过'
+}
+
 db_repo_setup() {
     local type=$1 ver=$2 tmp repo_file setup_script key_tmp keyring
     local mysql_base mysql_yum mirror_apt mirror_yum mark f apt_dir yum_dir
@@ -856,14 +873,8 @@ db_repo_setup() {
                 mirror_download mariadb_setup "$setup_script" 'mariadb_repo_setup' \
                     || die 'mariadb_repo_setup 下载失败（可手工配置官方源后重试，或加 --mirror cn）'
             fi
-            # 这个脚本随后以 root 执行：配置了哈希就必须校验；没配置时明确告警（可追溯性）
-            if [[ -n ${MARIADB_SETUP_SHA256:-} ]]; then
-                printf '%s  %s\n' "$MARIADB_SETUP_SHA256" "$setup_script" | sha256sum -c - >>"$WS_LOG" 2>&1 \
-                    || die "mariadb_repo_setup SHA256 校验不通过（MARIADB_SETUP_SHA256）"
-                log_info 'mariadb_repo_setup SHA256 校验通过'
-            else
-                log_warn 'MARIADB_SETUP_SHA256 未配置：将以 root 执行未校验的 mariadb_repo_setup（生产建议固定哈希）'
-            fi
+            # 这个脚本随后以 root 执行：哈希缺失或不匹配都会直接中止
+            db_verify_mariadb_setup "$setup_script" "${MARIADB_SETUP_SHA256:-}"
             log_info "执行: bash $setup_script --mariadb-server-version=mariadb-${ver} --skip-maxscale --skip-tools"
             WS_CMD_LABEL="配置 MariaDB ${ver} 仓库"
             WS_LIVE_KIND=tail

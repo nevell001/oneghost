@@ -1023,9 +1023,14 @@ runtime_install() {
         _rt_die "${label} ${install_ver} 安装包校验失败（已删除坏包），请重试或检查下载源"
         return 1
     fi
-    if ! tar -tzf "$cache" >/dev/null 2>&1; then
+    ws_tar_validate "$cache"; rc=$?
+    if (( rc != 0 )); then
         rm -f -- "$cache" 2>/dev/null || true
-        _rt_die "安装包损坏（tar 无法读取），已删除缓存：$cache"
+        if (( rc == 1 )); then
+            _rt_die "安装包包含绝对路径或 .. 成员，拒绝解包（已删除缓存）：$cache"
+        else
+            _rt_die "安装包损坏（tar 无法读取），已删除缓存：$cache"
+        fi
         return 1
     fi
 

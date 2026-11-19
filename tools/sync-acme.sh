@@ -72,9 +72,17 @@ sha256_of() {
 
 # 校验归档结构并输出顶层目录名（acme.sh-<ver>）
 tarball_top() {
-    local file=$1 list top
+    local file=$1 list top name
+    list=$(tar tzf "$file" 2>/dev/null) || return 1
+    while IFS= read -r name; do
+        while [[ $name == ./* ]]; do name=${name#./}; done
+        [[ -z $name ]] && continue
+        case $name in
+            /*|..|../*|*/..|*/../*) return 1 ;;
+        esac
+    done <<< "$list"
     # 一次列出并匹配，避免 grep -q 提前关闭管道触发 pipefail（SIGPIPE）
-    list=$(tar tzf "$file" 2>/dev/null | grep -E '^[^/]+/acme\.sh$') || return 1
+    list=$(printf '%s\n' "$list" | grep -E '^[^/]+/acme\.sh$') || return 1
     top=${list%%/*}
     [[ -n $top && $list == "$top/acme.sh" ]] || return 1
     printf '%s' "$top"
@@ -343,7 +351,7 @@ new_tarball="$work/acme.sh-${TAG}.tar.gz"
 info "准备归档：$tarball"
 fetch_tarball "$TAG" "$new_tarball" "$LOCAL_TARBALL"
 top=$(tarball_top "$new_tarball") || die '归档结构异常'
-tar xzf "$new_tarball" -C "$work" || die '解压归档失败'
+tar xzf "$new_tarball" -C "$work" --no-same-owner --no-same-permissions || die '解压归档失败'
 new_single="$work/${top}/acme.sh"
 new_license="$work/${top}/LICENSE.md"
 [[ -f $new_single ]] || die '归档里没有 acme.sh'

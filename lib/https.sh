@@ -18,8 +18,10 @@ _https_verify_sha256() {
     local file=$1 expected=${2:-} label=$3 actual
     expected=${expected,,}
     if [[ -z $expected ]]; then
-        log_warn "${label} 未配置 SHA256：跳过内容校验（生产建议固定哈希）"
-        return 0
+        die "${label} 未配置 SHA256：拒绝使用无法校验的内容（请在 config/mirrors.conf 固定哈希，或用 tools/sync-acme.sh 同步）"
+    fi
+    if [[ ! $expected =~ ^[0-9a-f]{64}$ ]]; then
+        die "${label} SHA256 配置格式非法（需 64 位十六进制）：$expected"
     fi
     actual=$(sha256sum -- "$file" 2>/dev/null | awk '{print $1}')
     if [[ $actual == "$expected" ]]; then
@@ -42,16 +44,23 @@ _https_verify_sha256() {
 # 用法：_https_try_urls <目标文件> <描述> <是否 tarball(1/0)> <url...>
 _https_try_urls() {
     local dest=$1 desc=$2 is_tar=$3; shift 3
-    local u
+    local u rc
     for u in "$@"; do
         [[ -n $u ]] || continue
         log_warn "主下载源不可用，尝试备用源：$u"
         if curl -fsSL --retry 2 --retry-delay 1 --connect-timeout 10 \
                 --max-time "${MIRROR_DOWNLOAD_TIMEOUT:-300}" -o "${dest}.part" "$u" 2>>"${WS_LOG:-/dev/null}"; then
-            if [[ $is_tar == 1 ]] && ! tar tzf "${dest}.part" >/dev/null 2>&1; then
-                log_warn "备用源返回的不是有效 tarball，跳过：$u"
-                rm -f "${dest}.part"
-                continue
+            if [[ $is_tar == 1 ]]; then
+                ws_tar_validate "${dest}.part"; rc=$?
+                if (( rc != 0 )); then
+                    if (( rc == 1 )); then
+                        log_warn "备用源 tarball 含绝对路径或 .. 成员，跳过：$u"
+                    else
+                        log_warn "备用源返回的不是有效 tarball，跳过：$u"
+                    fi
+                    rm -f "${dest}.part"
+                    continue
+                fi
             fi
             mv -f "${dest}.part" "$dest" || continue
             MIRROR_USED_URL=$u
@@ -64,20 +73,20 @@ _https_try_urls() {
 }
 
 https_install_acme() {
-    local email=${1:-} tarball src="" d fallback_dir single
+    local email=${1:-} tarball src="" d fallback_dir single rc
     local tarball_expect=${ACME_TARBALL_SHA256:-} single_expect=${ACME_SINGLE_SHA256:-}
     if [[ -x $ACME_HOME/acme.sh ]]; then
         log_info "acme.sh 已安装：$ACME_HOME（跳过）"
         return 0
     fi
     log_step '安装 acme.sh（下载到本地后执行，不使用 curl|sh 管道）'
-    # 缓存按预期哈希命名：版本升级后不会误用旧包，也不会出现「旧缓存 + 新哈希」死循环
+    # acme.sh 安装脚本以 root 执行：哈希缺失/格式错误时在联网前就拒绝。
     tarball_expect=${tarball_expect,,}
-    if [[ -n $tarball_expect ]]; then
-        tarball="$SRC_CACHE_DIR/acme.sh-${tarball_expect:0:12}.tar.gz"
-    else
-        tarball="$SRC_CACHE_DIR/acme.sh.tar.gz"
+    if [[ ! $tarball_expect =~ ^[0-9a-f]{64}$ ]]; then
+        die 'ACME_TARBALL_SHA256 未配置或格式非法：拒绝安装无法校验的 acme.sh（请在 config/mirrors.conf 固定哈希，或运行 tools/sync-acme.sh）'
     fi
+    # 缓存按预期哈希命名：版本升级后不会误用旧包，也不会出现「旧缓存 + 新哈希」死循环
+    tarball="$SRC_CACHE_DIR/acme.sh-${tarball_expect:0:12}.tar.gz"
     if [[ ! -f $tarball ]]; then
         # 先走镜像/官方候选；仍失败则无条件尝试固定副本（与 --mirror 档位无关）
         if ! mirror_download acme "$tarball" 'acme.sh 源码包'; then
@@ -86,11 +95,10 @@ https_install_acme() {
                 # 单文件兜底（webroot / standalone 可用；DNS-01 需要完整 tarball 的 dnsapi）
                 log_warn 'tarball 全部不可用，尝试单文件版（不含 dnsapi 插件；DNS-01 泛域名需完整 tarball）'
                 single_expect=${single_expect,,}
-                if [[ -n $single_expect ]]; then
-                    fallback_dir="$SRC_CACHE_DIR/acme.sh-single-${single_expect:0:12}"
-                else
-                    fallback_dir="$SRC_CACHE_DIR/acme.sh-single"
+                if [[ ! $single_expect =~ ^[0-9a-f]{64}$ ]]; then
+                    die 'ACME_SINGLE_SHA256 未配置或格式非法：拒绝安装无法校验的 acme.sh 单文件（请在 config/mirrors.conf 固定哈希，或运行 tools/sync-acme.sh）'
                 fi
+                fallback_dir="$SRC_CACHE_DIR/acme.sh-single-${single_expect:0:12}"
                 mkdir -p "$fallback_dir/dnsapi" "$fallback_dir/deploy" "$fallback_dir/notify" 2>/dev/null
                 single="$fallback_dir/acme.sh"
                 # 固定副本优先，官方同 tag 单文件兜底
@@ -110,9 +118,16 @@ https_install_acme() {
         for d in "$SRC_CACHE_DIR"/acme.sh*; do
             [[ -d $d ]] && rm -rf -- "$d"
         done
-        tar tzf "$tarball" >/dev/null 2>&1 || { rm -f "$tarball"; die 'acme.sh 源码包损坏，已删除缓存以便下次重新下载'; }
         _https_verify_sha256 "$tarball" "$tarball_expect" 'acme.sh 源码包'
-        run tar -xzf "$tarball" -C "$SRC_CACHE_DIR"
+        ws_tar_validate "$tarball"; rc=$?
+        if (( rc != 0 )); then
+            rm -f "$tarball"
+            if (( rc == 1 )); then
+                die 'acme.sh 源码包包含绝对路径或 .. 成员，拒绝解包（已删除缓存；请运行 tools/sync-acme.sh 重新固定可信版本）'
+            fi
+            die 'acme.sh 源码包损坏，已删除缓存以便下次重新下载'
+        fi
+        run tar -xzf "$tarball" -C "$SRC_CACHE_DIR" --no-same-owner --no-same-permissions
         # 归档顶层目录名随来源变化（acme.sh-3.1.6 / acme.sh-master 等），按「内含 acme.sh 文件」判定
         for d in "$SRC_CACHE_DIR"/acme.sh*; do
             [[ -d $d && -f "$d/acme.sh" ]] || continue

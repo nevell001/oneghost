@@ -120,7 +120,7 @@ nginx_make_jobs() {
 }
 
 nginx_compile() {
-    local ver=$1 tarball src jobs etc sha
+    local ver=$1 tarball src jobs etc sha rc
     tarball="$SRC_CACHE_DIR/nginx-${ver}.tar.gz"
     src="$SRC_CACHE_DIR/nginx-${ver}"
 
@@ -132,9 +132,13 @@ nginx_compile() {
             || die "Nginx 源码下载失败（可加 --mirror cn 走国内镜像，或手工把 tarball 放到 $tarball）"
     fi
 
-    # 完整性校验：至少能完整解出目录列表；配置 SHA256 时再做哈希校验
-    if ! tar tzf "$tarball" >/dev/null 2>&1; then
+    # 完整性校验：先确认归档可读且成员路径安全，再按配置做 SHA256 校验
+    ws_tar_validate "$tarball"; rc=$?
+    if (( rc != 0 )); then
         rm -f "$tarball"
+        if (( rc == 1 )); then
+            die "源码包包含绝对路径或 .. 成员，拒绝解包（已删除缓存）：$tarball"
+        fi
         die "源码包损坏，已删除缓存以便下次重新下载：$tarball"
     fi
     sha=$(nginx_sha256_for "$ver" 2>/dev/null || printf '')
@@ -149,7 +153,7 @@ nginx_compile() {
     fi
 
     rm -rf "$src"
-    run tar -xzf "$tarball" -C "$SRC_CACHE_DIR"
+    run tar -xzf "$tarball" -C "$SRC_CACHE_DIR" --no-same-owner --no-same-permissions
     [[ -f "$src/configure" ]] || die "解压后找不到 configure：$src"
 
     nginx_create_user
