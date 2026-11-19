@@ -571,6 +571,41 @@ NODE_VERIFY_CHECKSUM=yes
 JDK_VERIFY_CHECKSUM=no
 
 # ===========================================================================
+# 11) JDK 补丁解析 / 缓存命名 / 已装补丁跳过
+# ===========================================================================
+echo '== 11) JDK 补丁解析与缓存命名 =='
+_rt_fetch_text() {
+    printf '{"release_name":"jdk-25.0.5.1+2","semver":"25.0.5+100000002.0.LTS"}\n' >"${2:-}"
+    return 0
+}
+eq "$(_rt_jdk_latest_version 25)" '25.0.5.1' 'JDK 补丁解析优先 release_name（保留第四段）'
+unset -f _rt_fetch_text
+
+# 上游补丁变化时不能复用旧的 jdk-21.tar.gz；缓存、标记、状态键都带完整补丁。
+JDK_VERIFY_CHECKSUM=no
+CURL_SUMS_MODE=good
+FIXTURE_TARBALL="$TMP/jdk21patch.tgz"
+make_tarball 'jdk-21.0.13' "$FIXTURE_TARBALL" java javac
+# 模拟线上问题：缓存里残留了按主版本命名的旧包；不能拿它当新补丁使用。
+printf 'stale jdk cache\n' >"$SRC_CACHE_DIR/runtimes/jdk-21.tar.gz"
+_rt_jdk_latest_version() { printf '21.0.13'; }
+: > "$CURL_HITS"
+out=$(runtime_install jdk 21 2>&1); rc=$?
+eq "$rc" '0' 'JDK 主版本 + 上游补丁假安装返回 0'
+has "$out" '上游最新补丁 21.0.13' '输出解析出的 JDK 补丁'
+yes_path 'JDK 缓存使用完整补丁命名' "$SRC_CACHE_DIR/runtimes/jdk-21.0.13.tar.gz"
+eq "$(cat "$RUNTIME_PREFIX/jdk/21/.webstack-version" 2>/dev/null)" '21.0.13' \
+    'JDK 版本标记写入完整补丁'
+eq "$(runtime_detect jdk)" '21.0.13' 'runtime_detect 读到 JDK 完整补丁'
+yes_path 'JDK 状态键带完整补丁' "$STATE_DIR/state/runtime-jdk-21.0.13"
+: > "$CURL_HITS"
+out=$(runtime_install jdk 21 2>&1); rc=$?
+eq "$rc" '0' '同一 JDK 补丁重复安装返回 0'
+has "$out" '已是最新补丁' '同一 JDK 补丁重复安装明确跳过'
+if [[ ! -s $CURL_HITS ]]; then ok '同一 JDK 补丁未重新下载'; else bad '同一 JDK 补丁触发了下载'; fi
+unset -f _rt_jdk_latest_version
+
+# ===========================================================================
 # 清理与汇总
 # ===========================================================================
 rm -rf "$TMP" 2>/dev/null || true

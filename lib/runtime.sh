@@ -372,13 +372,15 @@ _rt_jdk_latest_version() {
     tmp=$(mktemp "${TMPDIR:-/tmp}/webstack-jdk-latest.XXXXXX" 2>/dev/null) || return 1
     url="${JDK_ASSETS_BASE%/}/latest/${ver}/hotspot?architecture=${arch}&image_type=jdk&os=linux"
     if _rt_fetch_text "$url" "$tmp"; then
-        rec=$(grep -oE '"semver":"[^"]+"' "$tmp" 2>/dev/null | head -n1 || true)
+        # release_name 才是安装包对应的补丁版本（如 jdk-25.0.5.1+2）；
+        # semver 可能只写到 25.0.5，不能用来判断上游是否换了包。
+        rec=$(grep -oE '"release_name"[[:space:]]*:[[:space:]]*"[^"]+"' "$tmp" 2>/dev/null | head -n1 || true)
         if [[ -n $rec ]]; then
-            out=$(printf '%s' "$rec" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)
+            out=$(printf '%s' "$rec" | grep -oE 'jdk-[0-9]+(\.[0-9]+)+' | sed 's/^jdk-//' | head -n1 || true)
         fi
         if [[ -z $out ]]; then
-            rec=$(grep -oE '"release_name":"[^"]+"' "$tmp" 2>/dev/null | head -n1 || true)
-            out=$(printf '%s' "$rec" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)
+            rec=$(grep -oE '"semver"[[:space:]]*:[[:space:]]*"[^"]+"' "$tmp" 2>/dev/null | head -n1 || true)
+            out=$(printf '%s' "$rec" | grep -oE '[0-9]+(\.[0-9]+)+' | head -n1 || true)
         fi
     fi
     rm -f -- "$tmp" 2>/dev/null || true
@@ -991,7 +993,13 @@ runtime_install() {
         fi
     fi
 
-    cache="${SRC_CACHE_DIR}/${RUNTIME_CACHE_SUBDIR}/${id}-${ver}.tar.gz"
+    # JDK 的安装目录仍按 LTS 主版本（/usr/local/jdk/25），但缓存、版本标记与
+    # 状态键用解析出的完整补丁：上游补丁更新后不会误用旧的 jdk-25.tar.gz。
+    local install_ver=$ver
+    if [[ $id == jdk && -n $latest_patch ]]; then
+        install_ver=$latest_patch
+    fi
+    cache="${SRC_CACHE_DIR}/${RUNTIME_CACHE_SUBDIR}/${id}-${install_ver}.tar.gz"
     if ! mkdir -p -- "$(dirname "$cache")" 2>/dev/null; then
         _rt_die "无法创建运行时缓存目录：$(dirname "$cache")"
         return 1
@@ -1004,15 +1012,15 @@ runtime_install() {
     if [[ -s $cache ]]; then
         log_info "使用已缓存的安装包：$cache"
     else
-        if ! rt_download "$id" "$ver" "$cache" "${label} ${ver}"; then
+        if ! rt_download "$id" "$ver" "$cache" "${label} ${install_ver}"; then
             declare -F ws_show_cmd_tail >/dev/null 2>&1 && ws_show_cmd_tail
-            _rt_die "${label} ${ver} 下载失败：请检查网络 / 镜像，或手工把安装包放到 $cache"
+            _rt_die "${label} ${install_ver} 下载失败：请检查网络 / 镜像，或手工把安装包放到 $cache"
             return 1
         fi
     fi
     if ! rt_verify "$id" "$ver" "$cache"; then
         rm -f -- "$cache" 2>/dev/null || true
-        _rt_die "${label} ${ver} 安装包校验失败（已删除坏包），请重试或检查下载源"
+        _rt_die "${label} ${install_ver} 安装包校验失败（已删除坏包），请重试或检查下载源"
         return 1
     fi
     if ! tar -tzf "$cache" >/dev/null 2>&1; then
@@ -1053,7 +1061,7 @@ runtime_install() {
         _rt_die "无法设置安装目录权限：$tmpdir"
         return 1
     fi
-    if ! printf '%s\n' "$ver" > "$tmpdir/.webstack-version" 2>/dev/null; then
+    if ! printf '%s\n' "$install_ver" > "$tmpdir/.webstack-version" 2>/dev/null; then
         rm -rf -- "$tmpdir" 2>/dev/null || true
         _rt_die "无法写入版本标记：$tmpdir/.webstack-version"
         return 1
@@ -1094,13 +1102,13 @@ runtime_install() {
     fi
 
     if declare -F state_set >/dev/null 2>&1; then
-        state_set "runtime-${id}-${ver}" "$ver"
+        state_set "runtime-${id}-${install_ver}" "$install_ver"
         state_set "runtime-${id}-profile" "$profile"
     fi
     if [[ -f $profile ]] && ! grep -qF "${MANAGED_MARKER:-Managed by webstack.sh}" "$profile" 2>/dev/null; then
-        log_warn "${label} ${ver} 已安装：$home（但环境脚本未接管，PATH / JAVA_HOME 需手工配置）"
+        log_warn "${label} ${install_ver} 已安装：$home（但环境脚本未接管，PATH / JAVA_HOME 需手工配置）"
     else
-        log_info "${label} ${ver} 安装完成：$home"
+        log_info "${label} ${install_ver} 安装完成：$home"
     fi
     return 0
 }
