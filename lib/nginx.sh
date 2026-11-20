@@ -2,7 +2,7 @@
 
 # 被非 bash 解释器 source 时尽早给出明确报错（主入口另有自动 re-exec 守卫）。
 if [ -z "${BASH_VERSION:-}" ]; then
-    printf '%s\n' '[FAIL] webstack Nginx 模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
+    printf '%s\n' '[FAIL] OneGhost Nginx 模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
     exit 1
 fi
 # Nginx 源码编译或 nginx.org 仓库二进制安装 / 主配置 / systemd 开机自启
@@ -478,7 +478,7 @@ nginx_repo_setup() {
                 log_warn "沿用已有 Nginx yum 源：$src（非脚本托管，不覆盖）"
             elif [[ ! -f $src ]]; then
                 tmp=$(mktemp) || return 1
-                printf '# %s\n[nginx-webstack]\nname=webstack nginx\nbaseurl=%s/%s/%s/\nenabled=1\ngpgcheck=1\ngpgkey=file://%s\nmodule_hotfixes=true\n' \
+                printf '# %s\n[nginx-webstack]\nname=OneGhost nginx\nbaseurl=%s/%s/%s/\nenabled=1\ngpgcheck=1\ngpgkey=file://%s\nmodule_hotfixes=true\n' \
                     "$MANAGED_MARKER" "$base" "${OS_MAJOR:-}" "$arch" "$NGINX_RPM_KEY_FILE" >"$tmp"
                 safe_install "$tmp" "$src" 0644 || { rm -f "$tmp"; return 1; }
                 rm -f "$tmp"

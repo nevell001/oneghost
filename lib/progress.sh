@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # ===========================================================================
-# webstack 进度引擎：阶段级进度条 + 长命令心跳（从 common.sh 抽出并增强）
+# OneGhost 进度引擎：阶段级进度条 + 长命令心跳（从 common.sh 抽出并增强）
 # ---------------------------------------------------------------------------
 # 公共 API 与全局变量和旧实现 100% 兼容，调用方（nginx / php / db / https /
-# uninstall / webstack）无需改动：
+# uninstall / OneGhost）无需改动：
 #   progress_supported  progress_init  progress_step  progress_finish
 #   _ws_run_capture  _ws_ticker_start  _ws_ticker_stop
 #   _ws_live_reset   _ws_live_render   _ws_bar
@@ -37,14 +37,14 @@
 
 # 被非 bash 解释器 source 时尽早给出明确报错（与 common.sh 的守卫一致）
 if [ -z "${BASH_VERSION:-}" ]; then
-    printf '%s\n' '[FAIL] webstack 进度引擎只能在 bash 下加载，请改用 bash 执行主入口。' >&2
+    printf '%s\n' '[FAIL] OneGhost 进度引擎只能在 bash 下加载，请改用 bash 执行主入口。' >&2
     exit 1
 fi
 
 # bash 4.2+：本文件依赖数组与 printf -v 等特性；更低版本给出明确报错而不是行为错乱
 if (( ${BASH_VERSINFO[0]:-0} < 4 )) || \
    { (( ${BASH_VERSINFO[0]:-0} == 4 )) && (( ${BASH_VERSINFO[1]:-0} < 2 )); }; then
-    printf '[FAIL] webstack 需要 bash 4.2+（当前 %s），请升级 bash 或用容器运行。\n' \
+    printf '[FAIL] OneGhost 需要 bash 4.2+（当前 %s），请升级 bash 或用容器运行。\n' \
         "${BASH_VERSION}" >&2
     exit 1
 fi

@@ -57,7 +57,7 @@ _backup_init_manifest() {
     # 同一 run 目录可能已经有配置备份写过的清单：保留已有条目，不要用 > 覆盖。
     [[ -f $WS_BACKUP_DIR/MANIFEST.txt ]] && return 0
     {
-        printf '# webstack 备份清单  %s\n' "$(date -Iseconds)"
+        printf '# OneGhost 备份清单  %s\n' "$(date -Iseconds)"
         printf '# 原始路径\t->\t备份路径\n'
     } >"$WS_BACKUP_DIR/MANIFEST.txt" || return 1
 }
@@ -298,7 +298,7 @@ backup_install_schedule() {
         cat >"$tmp" <<EOF
 # Managed by webstack.sh — DO NOT EDIT
 [Unit]
-Description=webstack scheduled backup
+Description=OneGhost scheduled backup
 After=network-online.target
 
 [Service]
@@ -313,7 +313,7 @@ EOF
         cat >"$tmp" <<EOF
 # Managed by webstack.sh — DO NOT EDIT
 [Unit]
-Description=Schedule webstack backup
+Description=Schedule OneGhost backup
 
 [Timer]
 OnCalendar=$(_backup_oncalendar)
@@ -402,7 +402,7 @@ _do_backup_locked() {
     log_step "开始${kind}备份（配置、数据库、站点按配置）"
     if ! backup_create; then
         if declare -F notify_send >/dev/null 2>&1 && [[ $kind == scheduled ]]; then
-            notify_send FAILURE 'webstack 自动备份失败' \
+            notify_send FAILURE 'OneGhost 自动备份失败' \
                 "备份目录：${WS_BACKUP_DIR:-未生成}
 请查看日志：${WS_LOG:-未初始化}" 'backup-fail' || true
         fi

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 被非 bash 解释器 source 时尽早给出明确报错（主入口另有自动 re-exec 守卫）。
 if [ -z "${BASH_VERSION:-}" ]; then
-    printf '%s\n' '[FAIL] webstack 迁移模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
+    printf '%s\n' '[FAIL] OneGhost 迁移模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
     exit 1
 fi
 # 托管配置 schema 版本迁移。

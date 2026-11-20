@@ -11,7 +11,7 @@
 # ===========================================================================
 
 if [ -z "${BASH_VERSION:-}" ]; then
-    printf '%s\n' '[FAIL] webstack 版本检查模块只能在 bash 下加载。' >&2
+    printf '%s\n' '[FAIL] OneGhost 版本检查模块只能在 bash 下加载。' >&2
     exit 1
 fi
 
@@ -136,7 +136,7 @@ _vc_branch_line() {
 version_check_report() {
     local nginx_installed='' php_installed='' db_desc='' redis_installed=''
     local stable='' mainline=''
-    printf '\n===== webstack 版本检查（只读，不修改配置 / 不安装任何东西） =====\n'
+    printf '\n===== OneGhost 版本检查（只读，不修改配置 / 不安装任何东西） =====\n'
     printf '  配置基线：%s\n' "${CONFIG_FILE:-config/versions.conf}"
     printf '  上游数据：endoflife.date（聚合官方发布 / EOL；网络不可达时只显示本机信息）\n\n'
     _vc_fetch nginx >/dev/null 2>&1 || true

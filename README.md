@@ -1,4 +1,6 @@
-# webstack
+# OneGhost
+
+> 品牌名：**OneGhost**。为兼容现有安装，入口仍为 `webstack.sh`，systemd 单元、运行目录、托管标记与配置键仍沿用 `webstack` 命名。
 
 类 oneinstack 的 Web 运行环境部署脚本。面向全新或半全新的 Linux 服务器，用「配置文件 + 模板」描述目标状态：Nginx + PHP-FPM + MySQL/MariaDB/PostgreSQL、Node.js / JDK / Maven、Redis / Memcached、Composer、站点与 HTTPS、备份 / 健康检查，以及可选的 fail2ban。
 

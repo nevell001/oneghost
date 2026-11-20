@@ -417,7 +417,7 @@ write_sha_file "${tarball}.sha256" "$tarball_sha" "acme.sh-${TAG}.tar.gz" || die
 write_sha_file "${single}.sha256" "$single_sha" 'acme.sh' || die '写入单文件 .sha256 失败'
 
 cat > "${VENDOR}/acme.sh.version" <<EOF
-# webstack vendor 元数据（由 tools/sync-acme.sh 生成/更新，请勿手工编辑）
+# OneGhost vendor 元数据（由 tools/sync-acme.sh 生成/更新，请勿手工编辑）
 # 固定版本 + 哈希的目的：安装 acme.sh 时不再无条件跟随 master，
 # 下载内容与项目内固定副本逐字节一致，哈希不符直接中止。
 ACME_VENDOR_NAME="acme.sh"

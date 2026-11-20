@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ===========================================================================
-# webstack 一键自检（上生产前在目标机或容器里跑这一条就够）
+# OneGhost 一键自检（上生产前在目标机或容器里跑这一条就够）
 # ---------------------------------------------------------------------------
 # 用法：
 #   bash tools/selfcheck.sh                 # 全量：bash -n + 依次跑 tests/*.sh
@@ -46,7 +46,7 @@ SLOW_PATTERNS=(test-db-unit test-db-root-password test-preflight-db)
 
 usage() {
     cat <<'EOF'
-webstack 一键自检：bash -n 全量语法检查 + 依次运行 tests/*.sh + 汇总
+OneGhost 一键自检：bash -n 全量语法检查 + 依次运行 tests/*.sh + 汇总
 
 用法: bash tools/selfcheck.sh [选项]
 
@@ -131,7 +131,7 @@ run_test() {
 # --list：只列计划
 # ---------------------------------------------------------------------------
 if (( LIST )); then
-    printf '===== webstack 自检计划（只列不执行）=====\n'
+    printf '===== OneGhost 自检计划（只列不执行）=====\n'
     printf '  仓库目录 : %s\n' "$ROOT"
     printf '  解释器   : %s\n' "$BASH_VER"
     printf '  平台     : %s / %s\n' "$UNAME_S" "$UNAME_M"
@@ -213,7 +213,7 @@ parse_counts() {
 # ---------------------------------------------------------------------------
 # 1) 语法检查
 # ---------------------------------------------------------------------------
-printf '===== webstack 一键自检 =====\n'
+printf '===== OneGhost 一键自检 =====\n'
 printf '  仓库目录 : %s\n' "$ROOT"
 printf '  解释器   : %s\n' "$BASH_VER"
 printf '  平台     : %s / %s\n' "$UNAME_S" "$UNAME_M"

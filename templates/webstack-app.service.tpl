@@ -1,7 +1,7 @@
 # Managed by webstack.sh — DO NOT EDIT
 # webstack-app-type={{APP_TYPE}}
 [Unit]
-Description=webstack app {{APP_NAME}} ({{APP_TYPE}})
+Description=OneGhost app {{APP_NAME}} ({{APP_TYPE}})
 After=network-online.target
 Wants=network-online.target
 

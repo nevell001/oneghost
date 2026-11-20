@@ -2,7 +2,7 @@
 
 # 被非 bash 解释器 source 时尽早给出明确报错（主入口另有自动 re-exec 守卫）。
 if [ -z "${BASH_VERSION:-}" ]; then
-    printf '%s\n' '[FAIL] webstack PHP 模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
+    printf '%s\n' '[FAIL] OneGhost PHP 模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
     exit 1
 fi
 : "${SURY_KEY_FINGERPRINT:=15058500A0235D97F5D10063B188E2B695BD4743}"

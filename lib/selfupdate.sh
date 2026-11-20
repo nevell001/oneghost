@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # 被非 bash 解释器 source 时尽早给出明确报错（主入口另有自动 re-exec 守卫）。
 if [ -z "${BASH_VERSION:-}" ]; then
-    printf '%s\n' '[FAIL] webstack 自更新模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
+    printf '%s\n' '[FAIL] OneGhost 自更新模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
     exit 1
 fi
 # 方案自更新（self-update）与托管配置重建（refresh）。
 #
 # 边界：
-#   * self-update 只更新 webstack 代码 / 模板 / 文档，不改组件版本、不安装组件；
+#   * self-update 只更新 OneGhost 代码 / 模板 / 文档，不改组件版本、不安装组件；
 #   * 代码更新成功后由新入口启动子进程执行 refresh，重建脚本托管的系统级配置；
 #   * refresh 不重写站点 vhost、不碰用户手写文件、不改软件源；
 #   * 工作区有受跟踪改动时拒绝更新；配置覆盖层 config/local.conf 不随代码更新。
@@ -170,7 +170,7 @@ ws_su_print_dirty() {
 
 ws_self_update_check() {
     local dirty cur_schema remote_schema local_conf
-    printf '\n===== webstack 方案升级检查（只读，不改系统）=====\n'
+    printf '\n===== OneGhost 方案升级检查（只读，不改系统）=====\n'
     printf '  当前版本   %s\n' "$(ws_code_version)"
     printf '  代码目录   %s\n' "$WS_ROOT"
     if (( EUID == 0 )); then

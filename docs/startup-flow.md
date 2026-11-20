@@ -11,7 +11,7 @@
 ```
 [入口] 参数解析 → --help / --list-versions（无需 root，直接退出）
    │
-   ├─ 主菜单  1 安装/修改组件 / 2 卸载全部组件 / 3 升级已安装组件 / 4 数据库跨大版本升级 / 5 更新 webstack 方案 / 0 退出
+   ├─ 主菜单  1 安装/修改组件 / 2 卸载全部组件 / 3 升级已安装组件 / 4 数据库跨大版本升级 / 5 更新 OneGhost 方案 / 0 退出
    │           ├─ 2 卸载：跳过安装向导体检，直接进入卸载清单确认（数据默认保留）
    │           ├─ 3 升级：只做同分支补丁，进入阶段 0 体检后打印计划
    │           ├─ 4 数据库升级：选择目标版本 → 登录 / 版本预检 → 全库备份 → 停服升包（交互输入 yes）
@@ -1027,7 +1027,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 真实环境踩坑：命令行升级不经过安装向导的 `detect_os`，最初只有 `ensure_os` 填了 `PKG_MGR`，切 yum 源时 `OS_ID/OS_MAJOR` 为空、EL 版本判定成 `?`；现计划阶段主动补 `detect_os`。MariaDB 12.3 的 RPM `%prein` 会直接拒绝从 11.x 原地升级（提示需 dump/restore 或先移除旧包），现按官方路径先 `rpm -e --nodeps` 移除旧服务端栈再安装目标包，数据目录不在 RPM 删除范围。
 - 安全边界：交互模式必须输入 `yes`（`-y` 不够，自动化需同时 `--force`）；数据字典升级不可逆，失败不自动降级，只给备份路径与恢复命令；`--dry-run` 零写入且不调用 dump；MariaDB 跳版只跳过检查，不改变风险。
 - 顺带修复：`upgrade.sh` 调用的 `db_server_pkg()` 之前未定义（数据库补丁升级计划会失败），现补在 `lib/db.sh`；安装 / 升级前停库提示改为通用措辞，不再只提 apt。另修复非交互 `install` 首次执行时在状态目录创建前写 `schema_version` 失败的问题（`--dry-run` 同样会失败），现在缺失目录会自动创建，dry-run 仍保持零写入。
-- 主菜单：新增 `4 数据库跨大版本升级`（等价 `db-upgrade`），原 `4 更新 webstack 方案` 顺延为 `5`；Tab 补全与帮助文本同步。
+- 主菜单：新增 `4 数据库跨大版本升级`（等价 `db-upgrade`），原 `4 更新 OneGhost 方案` 顺延为 `5`；Tab 补全与帮助文本同步。
 - 回归：新增 `tests/test-db-upgrade-offline.sh`（73 项）；`test-menu-flow-offline.sh` 增至 50 项（四条路由）、`test-self-update-offline.sh` 增至 44 项（缺目录迁移 / dry-run 零写入）。Debian 13 + bash 5.2.37 全量自检 **57 个文件 / 31 个脚本 / 1754 项断言全部通过**。
 - E2E 实测：一次性 Rocky Linux 10.2 aarch64 systemd 容器中先装 MariaDB 11.8.9，写入测试表后执行 `db-upgrade --db-version 12.3`：自动备份（gzip 校验 + 备份内含测试数据）→ 停服 → 切 12.3 仓库 → 移除 11.8 的 MariaDB 包 → 安装 12.3.3 → `mariadb-upgrade` → 状态迁移为 `db-mariadb-12.3`；升级后测试表数据、root 登录、`systemctl restart mariadb` 后读写均正常。**未验证**：MySQL 8.4→9.7 真实升级、Debian apt 跨大版本原地升级、大数据量与长停机窗口。
 

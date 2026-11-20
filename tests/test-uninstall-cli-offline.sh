@@ -4,7 +4,7 @@
 # 线上事故（2026-11-10，CentOS/Anolis 8.10，手工装在一台干净机器上）：
 #   $ sudo bash webstack.sh uninstall --with all --purge-sites --purge-data
 #   [ OK ] 日志：/var/log/webstack/webstack-20261110.log   备份：/var/backups/webstack/run-...
-#   [ >> ] webstack 启动（PID 100154，代码版本 760ed6b，配置 .../config/versions.conf）
+#   [ >> ] OneGhost 启动（PID 100154，代码版本 760ed6b，配置 .../config/versions.conf）
 #   /home/nevell/oneghost/lib/common.sh: line 371: PKG_MGR: unbound variable
 #
 # 根因：PKG_MGR / OS_* 只在 detect_os() 里赋值，而 install / vhost / https 这些动作

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ===========================================================================
-# webstack 公共库：系统检测 / 日志 / 依赖 / 备份 / 幂等写入 / 服务管理
+# OneGhost 公共库：系统检测 / 日志 / 依赖 / 备份 / 幂等写入 / 服务管理
 # ---------------------------------------------------------------------------
 # 设计要点：
 #  1) 不使用 set -e。长流程里太多"预期返回非 0"的探测命令，set -e 会让脚本
@@ -13,7 +13,7 @@
 
 # 被非 bash 解释器 source 时尽早给出明确报错（主入口另有自动 re-exec 守卫）。
 if [ -z "${BASH_VERSION:-}" ]; then
-    printf '%s\n' '[FAIL] webstack 公共库只能在 bash 下加载，请改用 bash 执行主入口。' >&2
+    printf '%s\n' '[FAIL] OneGhost 公共库只能在 bash 下加载，请改用 bash 执行主入口。' >&2
     exit 1
 fi
 
@@ -196,7 +196,7 @@ text_has_i() {
 # ---------------------------------------------------------------------------
 # 实现已抽到 lib/progress.sh 并做了增强（终端宽度自适应 / CJK 显示宽度 /
 # 颜色与字形降级 / 透明模式 WS_TRACE / 真实进度心跳）。公共 API 与全局变量
-# 保持不变，调用方（nginx / php / db / https / uninstall / webstack）无需改动。
+# 保持不变，调用方（nginx / php / db / https / uninstall / OneGhost）无需改动。
 if [[ ! -f "$WS_LIB_DIR/progress.sh" ]]; then
     die "缺少模块：$WS_LIB_DIR/progress.sh（检查文件完整性、行尾是否为 LF、以及是否用 bash 执行）"
 fi
@@ -1222,7 +1222,7 @@ ws_prepare_runtime_dirs() {
     chmod 700 "$BACKUP_ROOT" "$WS_BACKUP_DIR" 2>/dev/null || true
     if [[ $WS_LOG != /dev/null ]]; then chmod 640 "$WS_LOG" 2>/dev/null || true; fi
     if [[ -d $WS_BACKUP_DIR && ! -f $WS_BACKUP_DIR/MANIFEST.txt ]]; then
-        printf '# webstack 备份清单  %s\n' "$(date -Iseconds)" > "$WS_BACKUP_DIR/MANIFEST.txt"
+        printf '# OneGhost 备份清单  %s\n' "$(date -Iseconds)" > "$WS_BACKUP_DIR/MANIFEST.txt"
         printf '# 原始路径\t备份路径\n' >> "$WS_BACKUP_DIR/MANIFEST.txt"
     fi
     log_info "日志：$WS_LOG   备份：$WS_BACKUP_DIR"
@@ -1419,7 +1419,7 @@ ws_init() {
         . "$WS_LIB_DIR/mirror.sh" || die "加载模块失败：mirror.sh（检查文件完整性、行尾是否为 LF、以及是否用 bash 执行）"
     fi
     WS_STARTED=1                 # 此后 die 才提示"可重复执行同一命令"
-    log_step "webstack 启动（PID $$，代码版本 $(ws_code_version)，配置 ${WS_LOADED_CONFIGS[*]}）"
+    log_step "OneGhost 启动（PID $$，代码版本 $(ws_code_version)，配置 ${WS_LOADED_CONFIGS[*]}）"
     if ((${#WS_SET_KEYS[@]})); then
         log_info "--set 生效项：${WS_SET_KEYS[*]}（仅本次运行，不写回配置文件）"
     fi

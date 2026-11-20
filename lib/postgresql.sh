@@ -732,9 +732,9 @@ _postgresql_yum_repo_setup() {
     src=$(mktemp 2>/dev/null) || { _postgresql_die '无法创建临时文件'; return 1; }
     {
         printf '%s\n' "$marker"
-        printf '[pgdg-common]\nname=PostgreSQL common RPMs (webstack)\nbaseurl=%s/common/redhat/rhel-%s-%s\nenabled=1\ngpgcheck=1\ngpgkey=file://%s\n' \
+        printf '[pgdg-common]\nname=PostgreSQL common RPMs (OneGhost)\nbaseurl=%s/common/redhat/rhel-%s-%s\nenabled=1\ngpgcheck=1\ngpgkey=file://%s\n' \
             "$base" "$osmajor" "$arch" "$PGDG_RPM_KEY_FILE"
-        printf '[pgdg%s]\nname=PostgreSQL %s RPMs (webstack)\nbaseurl=%s/%s/redhat/rhel-%s-%s\nenabled=1\ngpgcheck=1\ngpgkey=file://%s\n' \
+        printf '[pgdg%s]\nname=PostgreSQL %s RPMs (OneGhost)\nbaseurl=%s/%s/redhat/rhel-%s-%s\nenabled=1\ngpgcheck=1\ngpgkey=file://%s\n' \
             "$req" "$req" "$base" "$req" "$osmajor" "$arch" "$PGDG_RPM_KEY_FILE"
     } >"$src"
     if [[ -f $PGDG_YUM_REPO ]] && cmp -s "$src" "$PGDG_YUM_REPO"; then

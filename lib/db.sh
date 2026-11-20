@@ -2,7 +2,7 @@
 
 # 被非 bash 解释器 source 时尽早给出明确报错（主入口另有自动 re-exec 守卫）。
 if [ -z "${BASH_VERSION:-}" ]; then
-    printf '%s\n' '[FAIL] webstack 数据库模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
+    printf '%s\n' '[FAIL] OneGhost 数据库模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
     exit 1
 fi
 : "${MARIADB_KEY_FINGERPRINT:=177F4010FE56CA3336300305F1656F24C74CD1D8}"
@@ -1912,7 +1912,7 @@ db_write_credentials() {
     if [[ -f $cred && $prev != "$pass" ]]; then backup_path "$cred" >/dev/null 2>&1 || true; fi
     umask 077
     {
-        printf '# webstack 生成的数据库凭据（权限 600，请妥善保管）\n'
+        printf '# OneGhost 生成的数据库凭据（权限 600，请妥善保管）\n'
         printf '# 生成时间：%s  实例：%s %s\n' "$(date -Iseconds)" "$type" "${DB_INSTALLED_VERSION:-}"
         printf '# 连接：mysql -uroot -p"$(sed -n "s/^DB_ROOT_PASSWORD=//p" %s)" -h127.0.0.1\n' "$cred"
         printf 'DB_ROOT_USER=root\n'
@@ -2067,10 +2067,10 @@ db_reset_emergency_cleanup() {
             "$cnf" "$cnf" "${unit:-mysql/mariadb}" >&2
         return 1
     fi
-    printf '\n[webstack] 中断退出：已删除 skip-grant-tables 临时配置 %s\n' "$cnf" >&2
+    printf '\n[OneGhost] 中断退出：已删除 skip-grant-tables 临时配置 %s\n' "$cnf" >&2
     if [[ -n $unit ]] && has_systemd; then
         systemctl restart "$unit" >/dev/null 2>&1 \
-            || printf '[webstack] 重启 %s 失败，请手工重启以恢复密码校验\n' "$unit" >&2
+            || printf '[OneGhost] 重启 %s 失败，请手工重启以恢复密码校验\n' "$unit" >&2
     fi
     DB_RESET_CNF=''
     DB_RESET_UNIT=''

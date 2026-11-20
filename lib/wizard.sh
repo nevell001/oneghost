@@ -16,7 +16,7 @@
 # ===========================================================================
 
 if [ -z "${BASH_VERSION:-}" ]; then
-    printf '%s\n' '[FAIL] webstack 向导模块只能在 bash 下加载。' >&2
+    printf '%s\n' '[FAIL] OneGhost 向导模块只能在 bash 下加载。' >&2
     exit 1
 fi
 
@@ -1583,19 +1583,19 @@ quick_deploy() {
 # 卸载 / 升级是独立的执行路径，不能被安装向导体检里的「端口 / 磁盘 / 组件现状」
 # 检查挡住；选安装时保持 ACTION=menu，后面的体检与部署向导原样执行。
 menu_choose_action() {
-    printf '\n===== webstack 主菜单 =====\n' >&2
+    printf '\n===== OneGhost 主菜单 =====\n' >&2
     menu_item 1 '安装 / 修改组件' normal '进入部署向导（阶段 0 体检 → 快速部署 / 自定义安装 → 清单复核）'
     menu_item 2 '卸载全部组件' normal '移除本脚本托管的组件与站点配置；数据库数据与站点目录默认保留'
     menu_item 3 '升级已安装组件' normal '只升级已安装且由本脚本托管的组件（同分支补丁）'
     menu_item 4 '数据库跨大版本升级' normal '显式选择目标分支：先全库备份，再停服、切换仓库、升级并校验（不可逆）'
-    menu_item 5 '更新 webstack 方案' normal '先只读检查代码更新；确认后更新并重建托管系统配置（不装组件）'
+    menu_item 5 '更新 OneGhost 方案' normal '先只读检查代码更新；确认后更新并重建托管系统配置（不装组件）'
     menu_item 0 '退出' normal '不执行任何动作，直接退出'
     menu_note '安装成功后退出；其它动作完成后回到此菜单；输入 0 或 q 可退出。'
     local choice
     choice=$(menu_pick '请选择要执行的动作' 1 '0 1 2 3 4 5')
     case $choice in
         0)
-            log_info '已退出 webstack'
+            log_info '已退出 OneGhost'
             exit 0 ;;
         2)
             ACTION=uninstall
@@ -1611,7 +1611,7 @@ menu_choose_action() {
         5)
             ACTION=self-update
             OPT[self_update_apply]=1
-            log_info '已选择更新 webstack 方案：先打印检查结果，确认后才更新' ;;
+            log_info '已选择更新 OneGhost 方案：先打印检查结果，确认后才更新' ;;
         *)
             ACTION=menu ;;
     esac
@@ -1624,7 +1624,7 @@ interactive_menu() {
     MENU_AUTO=()
     MENU_LAST_KEY=''
     MENU_SNAP_VALID=0
-    printf '\n===== webstack 交互式安装向导 =====\n' >&2
+    printf '\n===== OneGhost 交互式安装向导 =====\n' >&2
     menu_note '流程：阶段 0 环境体检（已完成）→ 阶段 3 清单复核；确认之前零变更。'
     menu_note '任意提示处输入 q 或按 Ctrl-C 均可取消。'
     menu_note '卸载全部组件 / 升级已安装组件可在启动时的主菜单里选择。'

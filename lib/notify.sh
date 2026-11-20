@@ -2,7 +2,7 @@
 
 # 被非 bash 解释器 source 时尽早给出明确报错（主入口另有自动 re-exec 守卫）。
 if [ -z "${BASH_VERSION:-}" ]; then
-    printf '%s\n' '[FAIL] webstack 告警模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
+    printf '%s\n' '[FAIL] OneGhost 告警模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
     exit 1
 fi
 # 通知模块：续期失败 / 安装异常时推送。任何通知失败都只告警，绝不中断主流程。
@@ -50,7 +50,7 @@ notify_webhook() {
     command -v curl >/dev/null 2>&1 || { log_warn "缺少 curl，无法发送 webhook"; return 0; }
 
     local text="$1" payload
-    text="[webstack@$(hostname)] $text"
+    text="[oneghost@$(hostname)] $text"
     case ${NOTIFY_WEBHOOK_TYPE:-generic} in
         wecom)
             payload=$(printf '{"msgtype":"text","text":{"content":"%s"}}' "$(notify_json_escape "$text")") ;;
@@ -92,7 +92,7 @@ notify_mail() {
     # 发件地址留空时在发送期计算，避免把 $(hostname) 写进 config/*.conf
     # （配置文件只允许变量赋值；带命令替换的配置会被 config check 判失败）
     local from_addr=${NOTIFY_MAIL_FROM:-}
-    [[ -n $from_addr ]] || from_addr="webstack@$(hostname -f 2>/dev/null || hostname 2>/dev/null || printf localhost)"
+    [[ -n $from_addr ]] || from_addr="oneghost@$(hostname -f 2>/dev/null || hostname 2>/dev/null || printf localhost)"
     if [[ $bin == auto ]]; then
         for c in mail sendmail msmtp; do
             if command -v "$c" >/dev/null 2>&1; then bin=$c; break; fi
@@ -143,7 +143,7 @@ notify_send() {
         ch=$(printf '%s' "$ch" | tr -d '[:space:]')
         case $ch in
             webhook) notify_webhook "$(printf '%s\n%s' "$subject" "$body")" ;;
-            mail)    notify_mail "[webstack][$level] $subject" "$body" ;;
+            mail)    notify_mail "[OneGhost][$level] $subject" "$body" ;;
             none|'') : ;;
             *)       log_warn "未知通知通道: $ch" ;;
         esac

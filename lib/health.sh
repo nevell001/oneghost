@@ -509,7 +509,7 @@ _health_json_escape() {
 
 health_print_text() {
     local i prefix lvl level_text
-    printf '\n===== webstack 健康检查 =====\n'
+    printf '\n===== OneGhost 健康检查 =====\n'
     if ((${#HEALTH_KEYS[@]})); then
         for i in "${!HEALTH_KEYS[@]}"; do
             case ${HEALTH_STATUS[$i]} in
@@ -674,7 +674,7 @@ health_install_schedule() {
     cat >"$tmp" <<EOF
 # Managed by webstack.sh — DO NOT EDIT
 [Unit]
-Description=webstack health check
+Description=OneGhost health check
 After=network-online.target
 
 [Service]
@@ -688,7 +688,7 @@ EOF
     cat >"$tmp" <<EOF
 # Managed by webstack.sh — DO NOT EDIT
 [Unit]
-Description=Schedule webstack health check
+Description=Schedule OneGhost health check
 
 [Timer]
 OnCalendar=$(_health_oncalendar)

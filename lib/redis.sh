@@ -13,7 +13,7 @@
 # ===========================================================================
 
 if [ -z "${BASH_VERSION:-}" ]; then
-    printf '%s\n' '[FAIL] webstack Redis 模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
+    printf '%s\n' '[FAIL] OneGhost Redis 模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
     exit 1
 fi
 
@@ -522,7 +522,7 @@ CONF
     cat > "$tmp" <<UNIT
 # ${MANAGED_MARKER:-Managed by webstack.sh} — DO NOT EDIT
 [Unit]
-Description=Redis ${ver} (webstack source build)
+Description=Redis ${ver} (OneGhost source build)
 After=network-online.target
 Wants=network-online.target
 

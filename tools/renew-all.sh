@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ===========================================================================
-# webstack 证书续期（由 systemd timer / cron 每日调用，也可手工运行）
+# OneGhost 证书续期（由 systemd timer / cron 每日调用，也可手工运行）
 #   sudo bash tools/renew-all.sh                      续期全部
 #   sudo bash tools/renew-all.sh --domain example.com 只续期一个
 #   sudo bash tools/renew-all.sh --force             强制续签（注意 CA 限流）

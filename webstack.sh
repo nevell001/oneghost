@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ===========================================================================
-# webstack —— 类 oneinstack 的 LNMP 环境部署脚本（可单装 / 可组合 / 可重复执行）
+# OneGhost —— 类 oneinstack 的 LNMP 环境部署脚本（可单装 / 可组合 / 可重复执行）
 # ---------------------------------------------------------------------------
 # 快速开始：
 #   sudo bash webstack.sh                          # 交互式向导（推荐第一次用）
@@ -72,7 +72,7 @@ trap '_ws_on_exit' EXIT
 
 usage() {
     cat <<'EOF'
-webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.js / JDK / Maven + 站点 + HTTPS）
+OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.js / JDK / Maven + 站点 + HTTPS）
 
 用法: sudo bash webstack.sh [全局选项] <动作> [动作选项]
 注意: 必须用 bash 执行，不要用 sh；误用 sh 时脚本会自动切换到 bash。
@@ -86,7 +86,7 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
 动作:
   (无参数|menu)   主菜单：1 安装/修改组件（阶段 0 体检后进入部署向导）、
                   2 卸载全部组件（数据默认保留）、3 升级已安装组件、
-                  4 数据库跨大版本升级、5 更新 webstack 方案、0 退出；
+                  4 数据库跨大版本升级、5 更新 OneGhost 方案、0 退出；
                   安装成功后退出；其它动作完成后自动回到主菜单
   preflight       只读环境体检：打印阶段 0 报告，不创建目录、不改任何配置（无需 root）
   install         安装组件（默认动作），可单装或组合安装
@@ -108,7 +108,7 @@ webstack —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
                   --json 输出机器可读结果；退出码 0 正常 / 1 告警 / 2 严重
   version-check   只读版本体检：配置基线 / 本机已装 / 上游最新 / EOL（无需 root）
   upgrade         同分支补丁升级：Nginx/PHP/DB/Node/JDK/Maven/Redis（先打印计划）
-  self-update     更新 webstack 方案本身：默认只读检查；--apply 执行、-y 免确认
+  self-update     更新 OneGhost 方案本身：默认只读检查；--apply 执行、-y 免确认
                   （更新代码/模板后自动 refresh；不装组件、不改站点 vhost）
   refresh         只重建脚本托管的系统级配置（Nginx/PHP/systemd/证书续期），不装组件
   backup          备份配置、数据库与（可选）站点，按保留策略清理旧备份；不做任何变更
@@ -391,7 +391,7 @@ HTTPS 选项:
   # 透明模式：实时看长命令输出（同时仍写日志）；免 TTY 环境建议配合 --no-progress
   sudo bash webstack.sh --trace install --with nginx
 
-  # 更新 webstack 方案本身：先只读检查，再执行（自动备份配置 + 代码快照）
+  # 更新 OneGhost 方案本身：先只读检查，再执行（自动备份配置 + 代码快照）
   sudo bash webstack.sh self-update
   sudo bash webstack.sh self-update -y
 
@@ -621,7 +621,7 @@ done
 # --version：不需要 root、不读配置，直接给出可复制的版本指纹（服务器上最常见的问题
 # 是「其实在跑旧代码」，这里和启动横幅使用同一套 git 指纹）。
 if (( WANT_VERSION )); then
-    printf 'webstack  %s\n' "$(ws_code_version)"
+    printf 'OneGhost  %s\n' "$(ws_code_version)"
     printf '代码目录  %s\n' "$WS_ROOT"
     printf '默认配置  %s\n' "$WS_CONFIG_DIR/versions.conf"
     printf '运行时配置 %s\n' "$WS_CONFIG_DIR/runtimes.conf"
@@ -1968,7 +1968,7 @@ do_status() {
         do_status_json
         return 0
     fi
-    printf '\n===== webstack 运行状态 =====\n'
+    printf '\n===== OneGhost 运行状态 =====\n'
     printf '%-12s %s\n' '系统' "$(. /etc/os-release 2>/dev/null; printf '%s %s' "${ID:-?}" "${VERSION_ID:-?}")"
     printf '%-12s %s\n' '配置' "${WS_LOADED_CONFIGS[*]:-${CONFIG_FILE:-未知}}"
     if [[ -x $NGINX_BIN ]]; then

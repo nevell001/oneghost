@@ -139,7 +139,7 @@ UTEXT=$(cat "$UNIT" 2>/dev/null || true)
 ETEXT=$(cat "$ENVFILE" 2>/dev/null || true)
 has 'unit 带托管标记' "$UTEXT" "$MANAGED_MARKER"
 has 'unit 标记类型 jar' "$UTEXT" '# webstack-app-type=jar'
-has 'Description 含应用名' "$UTEXT" 'Description=webstack app demo (jar)'
+has 'Description 含应用名' "$UTEXT" 'Description=OneGhost app demo (jar)'
 has 'WorkingDirectory 正确' "$UTEXT" "WorkingDirectory=$APP_DIR"
 has 'EnvironmentFile 正确' "$UTEXT" "EnvironmentFile=$ENVFILE"
 has 'ExecStart 使用 java -jar' "$UTEXT" "ExecStart=$JAVA -jar $JAR"
@@ -397,7 +397,7 @@ eq '无状态但带标记的 unit 可移除' "$?" 0
 reset_env
 printf '# Managed by webstack.sh — DO NOT EDIT\n[Unit]\nDescription=renew\n' >"$APP_UNIT_DIR/webstack-renew.service"
 app_remove renew >"$OUT" 2>&1
-eq '拒绝删除其它 webstack 托管 unit' "$?" 1
+eq '拒绝删除其它 OneGhost 托管 unit' "$?" 1
 [[ -f $APP_UNIT_DIR/webstack-renew.service ]] && ok '证书续期 unit 保留' || bad '证书续期 unit 被删除'
 has '非 app unit 提示' "$(cat "$OUT")" '缺少 app 类型标记'
 

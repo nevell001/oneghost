@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bash completion for webstack.sh（一键 Linux Web 栈部署脚本）
+# bash completion for webstack.sh（OneGhost 一键 Linux Web 栈部署脚本）
 # ---------------------------------------------------------------------------
 # 用法（二选一）：
 #   1) 临时启用：
@@ -23,7 +23,7 @@
 
 # 解释器守卫（POSIX 语法，位于所有 bash 特性之前）：被 sh 误加载时明确报错。
 if [ -z "${BASH_VERSION:-}" ]; then
-    printf '%s\n' '[FAIL] webstack 补全脚本只能在 bash 下 source。' >&2
+    printf '%s\n' '[FAIL] OneGhost 补全脚本只能在 bash 下 source。' >&2
     return 1 2>/dev/null || exit 1
 fi
 

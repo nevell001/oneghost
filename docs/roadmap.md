@@ -1,4 +1,4 @@
-# webstack 迭代路线图
+# OneGhost 迭代路线图
 
 > 更新：2026-11-18　当前版本基线：1.0.0（全量自检 73 个文件 / 39 个脚本 / 2581 项断言）
 >
@@ -145,7 +145,7 @@ journalctl -u webstack-demo -f
 sudo bash webstack.sh app remove --name demo --dry-run
 ```
 
-- 离线：新增 `tests/test-app-service-offline.sh`（154 项：JAR / Node unit 渲染、环境文件与权限、端口冲突（进程 / 已配置应用）与自有服务更新、名称/端口/路径校验、无 systemd、启动失败回滚、dry-run 零写入、list 只列 app、移除边界与状态清理、其它 webstack 托管 unit 保护、CLI 与补全接线）。全量 **67 个文件 / 36 个脚本 / 2238 项断言全部通过**。
+- 离线：新增 `tests/test-app-service-offline.sh`（154 项：JAR / Node unit 渲染、环境文件与权限、端口冲突（进程 / 已配置应用）与自有服务更新、名称/端口/路径校验、无 systemd、启动失败回滚、dry-run 零写入、list 只列 app、移除边界与状态清理、其它 OneGhost 托管 unit 保护、CLI 与补全接线）。全量 **67 个文件 / 36 个脚本 / 2238 项断言全部通过**。
 - 未验证：真实 systemd 主机上的 `systemctl status` / 日志落盘 / 端口占用探测；离线测试用可控桩覆盖同一路径。
 
 ## 迭代 6：fail2ban（已完成）

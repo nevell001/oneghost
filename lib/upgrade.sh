@@ -14,7 +14,7 @@
 # ===========================================================================
 
 if [ -z "${BASH_VERSION:-}" ]; then
-    printf '%s\n' '[FAIL] webstack 升级模块只能在 bash 下加载。' >&2
+    printf '%s\n' '[FAIL] OneGhost 升级模块只能在 bash 下加载。' >&2
     exit 1
 fi
 

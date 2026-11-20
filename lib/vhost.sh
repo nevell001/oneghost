@@ -2,7 +2,7 @@
 
 # 被非 bash 解释器 source 时尽早给出明确报错（主入口另有自动 re-exec 守卫）。
 if [ -z "${BASH_VERSION:-}" ]; then
-    printf '%s\n' '[FAIL] webstack 站点模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
+    printf '%s\n' '[FAIL] OneGhost 站点模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
     exit 1
 fi
 # 站点 / 虚拟主机配置：目录、Nginx server 块、独立 PHP-FPM pool
@@ -114,8 +114,8 @@ vhost_ensure_root() {
         if [[ ! -e $index ]]; then
             cat > "$index" <<'EOF'
 <!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="utf-8"><title>webstack</title></head>
-<body><h1>It works.</h1><p>该站点由 webstack 创建。请替换 index.html / 部署你的应用。</p></body></html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>OneGhost</title></head>
+<body><h1>It works.</h1><p>该站点由 OneGhost 创建。请替换 index.html / 部署你的应用。</p></body></html>
 EOF
             log_info "已生成默认首页（未覆盖任何已有文件）：$index"
         fi

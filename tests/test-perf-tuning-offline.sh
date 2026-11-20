@@ -176,13 +176,13 @@ has "$out" '"components"' '包含组件段'
 has "$out" '"services"' '包含服务段'
 has "$out" '"database"' '包含数据库段'
 has "$out" '"mirror"' '包含镜像段'
-hasnt "$out" '===== webstack 运行状态 =====' 'JSON 模式不输出文本表头'
+hasnt "$out" '===== OneGhost 运行状态 =====' 'JSON 模式不输出文本表头'
 eq "$(printf '%s' "$out" | head -c1)" '{' '以 { 开头'
 eq "$(printf '%s' "$out" | tail -c1)" '}' '以 } 结尾'
 eq "$(printf '%s' "$out" | wc -l | tr -d ' ')" '0' '单行输出（无裸换行）'
 eq "$(printf '%s' "$out" | tr -cd '{' | wc -c | tr -d ' ')" \
    "$(printf '%s' "$out" | tr -cd '}' | wc -c | tr -d ' ')" '花括号数量平衡'
-has "$(bash "$ROOT/webstack.sh" status 2>/dev/null)" '===== webstack 运行状态 =====' '文本模式保持原样'
+has "$(bash "$ROOT/webstack.sh" status 2>/dev/null)" '===== OneGhost 运行状态 =====' '文本模式保持原样'
 
 echo
 printf 'perf-tuning: %d passed, %d failed\n' "$PASS" "$FAIL"

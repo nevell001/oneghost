@@ -2,7 +2,7 @@
 
 # 被非 bash 解释器 source 时尽早给出明确报错（主入口另有自动 re-exec 守卫）。
 if [ -z "${BASH_VERSION:-}" ]; then
-    printf '%s\n' '[FAIL] webstack HTTPS 模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
+    printf '%s\n' '[FAIL] OneGhost HTTPS 模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
     exit 1
 fi
 # HTTPS：acme.sh 申请 / 部署证书 / SSL 虚拟主机 / 自动续期 / 续期失败提醒
@@ -472,7 +472,7 @@ https_record_cert() {
     local meta="$STATE_DIR/certs/$fd"
     if [[ -f $meta ]]; then backup_path "$meta" >/dev/null; fi
     cat > "$meta" <<EOF
-# webstack 证书元数据（renew-all.sh 读取）
+# OneGhost 证书元数据（renew-all.sh 读取）
 domain=$domain
 primary=$primary
 file_domain=$fd
@@ -505,7 +505,7 @@ https_install_renew_schedule() {
         cat > "$tmp" <<EOF
 # Managed by webstack.sh — DO NOT EDIT
 [Unit]
-Description=Daily webstack certificate renewal
+Description=Daily OneGhost certificate renewal
 
 [Timer]
 OnCalendar=${RENEW_CHECK_TIME:-*-*-* 03:17:00}

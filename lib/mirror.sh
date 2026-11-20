@@ -2,11 +2,11 @@
 
 # 被非 bash 解释器 source 时尽早给出明确报错（主入口另有自动 re-exec 守卫）。
 if [ -z "${BASH_VERSION:-}" ]; then
-    printf '%s\n' '[FAIL] webstack 镜像加速模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
+    printf '%s\n' '[FAIL] OneGhost 镜像加速模块只能在 bash 下加载，请改用 bash 执行主入口。' >&2
     exit 1
 fi
 # ===========================================================================
-# webstack 国内镜像加速层（可选）
+# OneGhost 国内镜像加速层（可选）
 # ---------------------------------------------------------------------------
 # 设计要点：
 #  1) 默认关闭。不显式 --mirror cn/auto，就完全不改机器、不做额外网络探测。
@@ -364,7 +364,7 @@ mirror_restore_all() {
         fi
     done
     if (( found == 0 )); then
-        log_info '未发现被 webstack 改写过的源文件，无需恢复'
+        log_info '未发现被 OneGhost 改写过的源文件，无需恢复'
         return 0
     fi
     # 恢复后强制刷新索引
