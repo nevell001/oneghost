@@ -291,7 +291,14 @@ grep -qF '4 数据库跨大版本升级' "$ROOT/webstack.sh" \
 echo '== 11) 阶段 2 菜单分组与序号 =='
 out=$( (
     runtime_ids() { printf 'node\njdk\nmaven\n'; }
-    component_label() { case $1 in node) printf 'Node.js' ;; jdk) printf 'JDK' ;; maven) printf 'Maven' ;; esac; }
+    # Bash 4.4 在 $( ( ... ) ) 内解析单行 case 会误报 ;;，保持多行。
+    component_label() {
+        case $1 in
+            node) printf 'Node.js' ;;
+            jdk) printf 'JDK' ;;
+            maven) printf 'Maven' ;;
+        esac
+    }
     runtime_arg_name() { printf '%s_version\n' "$1"; }
     component_default_version() { printf '24'; }
     component_choices() { printf '26 24 22'; }

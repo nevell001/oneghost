@@ -60,6 +60,14 @@ log_step()  { :; }
 log_debug() { :; }
 progress_step() { :; }
 
+echo '== 0) 工具脚本权限位 =='
+if command -v git >/dev/null 2>&1 && git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    renew_mode=$(git -C "$ROOT" ls-files -s tools/renew-all.sh | awk '{print $1}')
+    eq "$renew_mode" 100755 'renew-all.sh 以可执行位跟踪（refresh 后工作区保持干净）'
+else
+    ok '非 Git 检出，跳过 renew-all.sh 权限位检查'
+fi
+
 echo '== 1) VERSION 与 local.conf 覆盖层 =='
 eq "$(ws_version_value)" '1.0.0' 'VERSION 读取成功'
 case $(ws_code_version) in
