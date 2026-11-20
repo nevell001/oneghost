@@ -609,6 +609,9 @@ do_health() {
     if declare -F health_check_jdk_security >/dev/null 2>&1; then
         health_check_jdk_security
     fi
+    if declare -F health_check_php_security >/dev/null 2>&1; then
+        health_check_php_security
+    fi
     health_check_ports
     health_check_disk
     health_check_memory

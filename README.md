@@ -14,7 +14,7 @@
 | 运行时 | Node.js 22/24/26、Adoptium JDK 17/21/25、Maven 3.9.x / 3.10.0；支持完整版本 + pin 策略；预编译包安装到 `/usr/local/<id>/<ver>`，维护 `current` 与 `/usr/local/bin` 命令软链 |
 | 站点 / HTTPS | acme.sh webroot / standalone / DNS-01、泛域名、自动续期、失败告警；HTTP→HTTPS、HSTS、纯静态与 PHP 站点 |
 | 数据与缓存 | Redis（发行版或源码 8/7）、Memcached、PostgreSQL；数据库全库备份与跨大版本 `db-upgrade` |
-| 运维 | `backup` / `restore`、`health` + JSON、托管 JDK 安全基线告警、sysctl / swap / 安全更新基线、`upgrade` 同分支补丁、`self-update` 代码更新 |
+| 运维 | `backup` / `restore`、`health` + JSON、托管 PHP / JDK 安全基线告警、sysctl / swap / 安全更新基线、`upgrade` 同分支补丁、`self-update` 代码更新 |
 | 防护 | fail2ban（默认只写配置不启用，开启前检查 SSH 密码登录）；firewalld / ufw 放行、SELinux 适配 |
 | 交互 | 快速部署 / 自定义安装两个入口；阶段 0 体检 → 阶段 3 清单确认；确认前零变更；`--dry-run` 严格零写入 |
 
@@ -175,9 +175,11 @@ bash webstack.sh config show --sources
 |---|---|
 | `backup` | 配置 + MariaDB / MySQL 全库 + PostgreSQL `pg_dumpall` + 可选站点；生成 `.backup-meta`、`MANIFEST`、`SHA256SUMS`，按天数与份数保留 |
 | `restore` | 支持 `--list`、`--from`、`--latest-backup`；`--only` 可选 `all`、`db`、`config`、`sites`。恢复前先做安全备份；配置恢复跑 `nginx -t`，失败自动回滚 |
-| `health` | 检查服务、80/443、根分区、内存、证书剩余天数、最近完整备份、待重启标记、托管 JDK 安全基线；文本或 `--json`；退出码 0 正常 / 1 告警 / 2 严重；同一问题 12 小时告警节流 |
+| `health` | 检查服务、80/443、根分区、内存、证书剩余天数、最近完整备份、待重启标记、托管 PHP / JDK 安全基线；文本或 `--json`；退出码 0 正常 / 1 告警 / 2 严重；同一问题 12 小时告警节流 |
 | 定时任务 | `BACKUP_SCHEDULE=yes` 维护每日备份 timer；`HEALTH_SCHEDULE=yes` 维护每日健康检查 timer |
 | 系统基线 | `SYSCTL_TUNE`、`SWAP_SIZE`、`AUTO_SECURITY_UPDATES` 写托管配置；卸载只清理托管内容 |
+
+PHP 安全基线：`health` 按已安装的 PHP-FPM / CLI 分支，对照 `config/security.conf` 的最低修复版本（当前为 8.2.36 / 8.3.37 / 8.4.28 / 8.5.13）；低于基线告警，升级后需重启对应 PHP-FPM。
 
 JDK 安全基线：`health` 扫描 `/usr/local/jdk/*`（含 `current` 与历史残留目录），对照 `config/security.conf` 中每个大版本的最低修复版本。低于基线时，x86-64 且具备 AVX-512 VBMI 指令集的机器记告警；ARM64 或缺少对应指令集时降为提示。告警只读、不自动升级，也不改用户 JVM 参数；`JDK_SECURITY_ALERT_LEVEL=crit` 可把受影响场景提升为严重。
 
@@ -277,6 +279,7 @@ tests/
 | **Low** | `health` 的 JDK 安全基线只检查本脚本托管的 `/usr/local/jdk/*` 目录与 `current`，不扫描系统其它 Java 进程、应用自带 JRE 或容器内运行时；基线数据随方案版本更新，不自动联网拉取 CVE。 |
 | **Low** | `--force` 会覆盖无托管标记的用户配置（仍先备份）；Ubuntu 的 ondrej PPA 无可靠国内镜像，启用 `cn` 时改用 sury；`config show` 只展示内置的已知键，其它变量用 `config get KEY`。 |
 | **Low** | Nginx `repo` 模式需要完整补丁号；官方仓库只保留当前可见的包版本。仓库裁剪目标版本时会失败并列出可用版本，可改版本、切回 `source` 或显式开启 `NGINX_SOURCE_FALLBACK=yes`。首次接管发行版主配置会备份为 `nginx.conf.webstack-pkg-orig`。 |
+| **Low** | `health` 的 PHP 安全基线只检查本机已安装的 PHP-FPM / CLI 分支，不检查容器内独立 PHP 或应用自带运行时；基线数据随方案版本更新。 |
 | **Low** | JDK `pin` 依赖 Adoptium 当前可解析的构建；历史精确补丁若已不在 latest/feature API 中会失败并提示改用主版本，不能伪造下载地址。PHP `pin` 只锁定 cli/fpm/common/mysql 等核心包，PECL / 扩展版本仍独立。 |
 
 ## 文档

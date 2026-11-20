@@ -1203,7 +1203,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 
 ### 2026-11-19 增补：PHP 核心包与运行时精确版本（P3）
 
-- 配置：新增 `PHP_VERSION_POLICY`（默认 `branch`）、`NODE_VERSION_POLICY` / `JDK_VERSION_POLICY` / `MAVEN_VERSION_POLICY`（默认 `branch`）；`config show|check` 增加策略项与校验，JSON 项数为 120。
+- 配置：新增 `PHP_VERSION_POLICY`（默认 `branch`）、`NODE_VERSION_POLICY` / `JDK_VERSION_POLICY` / `MAVEN_VERSION_POLICY`（默认 `branch`）；`config show|check` 增加策略项与校验，JSON 项数为 127。
 - PHP：`PHP_VERSION_POLICY=pin` 要求完整补丁号（如 `8.4.14`）。核心包 `cli/fpm/common/mysql` 逐包解析到同一上游补丁并精确安装，随后写多包 apt preferences / dnf versionlock；PECL/扩展包不跟随 PHP 补丁锁定。`branch` 模式保留原有行为；完整版本在 branch 下只做本次精确安装、不写持久锁。
 - 运行时：Node.js / Maven 完整版本直接按版本目录安装；JDK 完整版本使用 Adoptium 当前可解析的构建，下载仍走 feature 主版本的 API，安装目录与状态记录完整版本。历史 JDK 构建若 Adoptium API 已不再暴露会失败并提示改用主版本，不伪造 URL。
 - 升级：PHP 或运行时状态记录 `version-<component>-policy=pin` / `runtime-<id>-policy=pin` 时，`upgrade` 显示“已锁定，跳过”；修改配置并重跑 install 才会换版本。PHP 从 pin 改回 branch 会释放旧锁定。
@@ -1211,3 +1211,14 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 回归：新增 `tests/test-php-pin-offline.sh`（6 项：核心包精确安装、多包锁定、状态与策略）；`test-runtime-offline.sh` 增至 212 项；`test-config-cmd-offline.sh` 142 项通过。全量自检 86 个文件 / 50 个脚本 / 3356 项断言；唯一失败为既有 `test-supply-chain-offline.sh`（aarch64 容器环境）。
 - 已实测：sury 仓库 `php8.4-cli/fpm/common/mysql` 均可解析到 `8.4.28-2+0~deb.sury.org.1+debian13`，多包 `.pref` 写入后 `apt-cache policy` 优先级为 1001；Node.js `v24.11.0` 与 Maven `3.9.16` 的完整版本下载 URL 可达；Adoptium 当前 latest 接口返回 `21.0.13+9`（不是历史 `.1` 构建）。
 - 未验证：真实 PHP 8.4.x 核心包完整安装、Node/JDK/Maven 完整版本安装、JDK 历史构建；Adoptium feature/latest API 不暴露的历史构建会按设计失败，RHEL versionlock 全链路仍需目标机验证。
+
+
+### 2026-11-20 增补：PHP 安全基线告警
+
+- 背景：2026-10-21 PHP2Shell（CVE-2026-109618/109619）与 2026-11-19 PHP-FPM 请求走私等安全版（CVE-2026-129289/115560）均影响 PHP 8.2–8.5；最低修复版本为 8.2.36 / 8.3.37 / 8.4.28 / 8.5.13。
+- 数据：`config/security.conf` 增加 `PHP_SECURITY_MIN_82..85` 与 `PHP_SECURITY_ADVISORY`；`versions.conf` 增加 `PHP_SECURITY_CHECK`（默认 yes）和 `PHP_SECURITY_ALERT_LEVEL`（warn | crit）。
+- 检查：`health` 扫描 `/etc/php/<branch>/fpm` 及 `php` CLI，优先 `php<branch> -v` / `php-fpm<branch> -v`；同一分支只报一项。低于基线默认 warn，`PHP_SECURITY_ALERT_LEVEL=crit` 时升级为 crit；版本无法识别或没有基线数据分别给出 warn / skip。
+- 告警：复用 `health_notify` 与 12 小时节流，key 为 `security-php-<branch>`；detail 指明当前版本、最低修复版本和升级命令。只读，不自动升级；PHP 升级后需重启对应 FPM。
+- 接线：`webstack.sh` 加载 `php_security`、`health` 调用检查、`config show|check` 增加 PHP 安全基线分组与校验；README 同步。
+- 回归：新增 `tests/test-php-security-offline.sh`（27 项：基线、分支边界、未知版本、严格模式、JSON、告警键、接线）；`test-jdk-security-offline.sh` 45 项、`test-config-cmd-offline.sh` 142 项通过。全量自检 88 个文件 / 51 个脚本 / 3385 项断言；唯一失败为既有 `test-supply-chain-offline.sh`（aarch64 容器环境）。
+- 未覆盖：容器内独立 PHP / 应用自带运行时；不自动修改 `session.*`、`memory_limit` 等缓解参数。

@@ -465,6 +465,7 @@ _cc_group_lines() {
         '通知' 'NOTIFY_CHANNELS NOTIFY_WEBHOOK_TYPE NOTIFY_MAIL_TO' \
         '健康检查' 'HEALTH_SCHEDULE HEALTH_TIME HEALTH_CHECK_PORTS HEALTH_DISK_WARN HEALTH_DISK_CRIT HEALTH_MEM_WARN HEALTH_MEM_CRIT HEALTH_CERT_WARN_DAYS HEALTH_CERT_CRIT_DAYS HEALTH_BACKUP_WARN_HOURS HEALTH_BACKUP_CRIT_HOURS' \
         'JDK 安全基线' 'JDK_SECURITY_CHECK JDK_SECURITY_ALERT_LEVEL JDK_SECURITY_MIN_17 JDK_SECURITY_MIN_21 JDK_SECURITY_MIN_25 JDK_SECURITY_MIN_27 JDK_SECURITY_ADVISORY_17 JDK_SECURITY_ADVISORY_21 JDK_SECURITY_ADVISORY_25 JDK_SECURITY_ADVISORY_27 JDK_SECURITY_AFFECTED_ARCH JDK_SECURITY_CPU_FLAGS' \
+        'PHP 安全基线' 'PHP_SECURITY_CHECK PHP_SECURITY_ALERT_LEVEL PHP_SECURITY_MIN_82 PHP_SECURITY_MIN_83 PHP_SECURITY_MIN_84 PHP_SECURITY_MIN_85 PHP_SECURITY_ADVISORY' \
         '系统基线' 'SYSCTL_TUNE SWAP_SIZE AUTO_SECURITY_UPDATES' \
         'Composer' 'COMPOSER_VERSION COMPOSER_SHA256 COMPOSER_DOWNLOAD_BASE' \
         'Memcached' 'MEMCACHED_PKG MEMCACHED_UNIT MEMCACHED_DROPIN MEMCACHED_BIND_ADDRESS MEMCACHED_PORT MEMCACHED_MEMORY_MB MEMCACHED_MAX_CONNECTIONS' \
@@ -766,7 +767,7 @@ _cc_check_file() {
     local -a enum_keys=(MIRROR_PROFILE DB_DEFAULT ACME_CA ACME_ISSUE_MODE
         ACME_WILDCARD ACME_INCLUDE_WWW NGINX_HSTS NOTIFY_CHANNELS
         HEALTH_SCHEDULE HEALTH_CHECK_PORTS SYSCTL_TUNE AUTO_SECURITY_UPDATES FAIL2BAN_ENABLE
-        JDK_SECURITY_CHECK NGINX_METHOD NGINX_VERSION_POLICY NGINX_SOURCE_FALLBACK
+        JDK_SECURITY_CHECK PHP_SECURITY_CHECK NGINX_METHOD NGINX_VERSION_POLICY NGINX_SOURCE_FALLBACK
         PHP_VERSION_POLICY NODE_VERSION_POLICY JDK_VERSION_POLICY MAVEN_VERSION_POLICY)
     local ek ev allowed desc token badtoken
     for ek in "${enum_keys[@]}"; do
@@ -781,10 +782,11 @@ _cc_check_file() {
             ACME_CA) allowed='letsencrypt zerossl buypass'; desc='letsencrypt|zerossl|buypass' ;;
             NGINX_METHOD) allowed='source repo'; desc='source|repo' ;;
             NGINX_VERSION_POLICY) allowed='branch pin'; desc='branch|pin' ;;
+            PHP_SECURITY_ALERT_LEVEL) allowed='warn crit'; desc='warn|crit' ;;
             PHP_VERSION_POLICY | NODE_VERSION_POLICY | JDK_VERSION_POLICY | MAVEN_VERSION_POLICY) allowed='branch pin'; desc='branch|pin' ;;
             ACME_ISSUE_MODE) allowed='webroot standalone dns'; desc='webroot|standalone|dns' ;;
             ACME_WILDCARD | ACME_INCLUDE_WWW | NGINX_HSTS | \
-            HEALTH_SCHEDULE | HEALTH_CHECK_PORTS | JDK_SECURITY_CHECK | NGINX_SOURCE_FALLBACK | \
+            HEALTH_SCHEDULE | HEALTH_CHECK_PORTS | JDK_SECURITY_CHECK | PHP_SECURITY_CHECK | NGINX_SOURCE_FALLBACK | \
             SYSCTL_TUNE | AUTO_SECURITY_UPDATES | FAIL2BAN_ENABLE) allowed='yes no'; desc='yes|no' ;;
             JDK_SECURITY_ALERT_LEVEL) allowed='warn crit'; desc='warn|crit' ;;
             NOTIFY_CHANNELS)
@@ -843,6 +845,18 @@ _cc_check_file() {
             *) _cc_check_item OK 'JDK_SECURITY_CPU_FLAGS' '指令集清单' ;;
         esac
     fi
+
+    local php_branch phk phv
+    for php_branch in 82 83 84 85; do
+        phk="PHP_SECURITY_MIN_$php_branch"
+        [[ -n ${vals[$phk]+x} ]] || continue
+        phv=${vals[$phk]}
+        if [[ $phv =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+            _cc_check_item OK "$phk=$phv" '完整版本号'
+        else
+            _cc_check_item FAIL "$phk=$phv" '格式无效，应为完整版本号（如 8.4.28）'
+        fi
+    done
 
     # Nginx 仓库模式：目标版本必须是完整补丁号，公钥指纹固定。
     if [[ ${vals[NGINX_METHOD]:-} == repo ]]; then

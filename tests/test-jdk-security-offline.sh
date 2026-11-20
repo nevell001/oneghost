@@ -185,7 +185,7 @@ SW=$(cat "$ROOT/webstack.sh")
 CM=$(cat "$ROOT/lib/common.sh")
 HE=$(cat "$ROOT/lib/health.sh")
 CC=$(cat "$ROOT/lib/config_cmd.sh")
-has '模块循环加载 jdk_security' "$SW" 'version_pin jdk_security composer'
+has '模块循环加载 jdk_security' "$SW" 'jdk_security php_security composer'
 has 'health 调用基线检查' "$HE" 'health_check_jdk_security'
 has 'ws_init 加载安全基线' "$CM" '安全基线配置'
 has 'config 分组包含 JDK 基线' "$CC" 'JDK_SECURITY_MIN_21'
