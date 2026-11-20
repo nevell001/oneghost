@@ -1468,7 +1468,7 @@ menu_apply_preset() {
 # 备份 / 恢复 / 状态等）仍回到主菜单。失败也回菜单，方便修复后重试。
 menu_should_exit_after_action() {
     local action=${1:-} rc=${2:-1}
-    [[ $action == menu && $rc == 0 ]]
+    [[ $rc == 0 && ( $action == menu || $action == install ) ]]
 }
 
 # 阶段 2 的默认动作：什么都没选时回车应得到「推荐预设」，否则才是「完成」。
@@ -1590,7 +1590,7 @@ menu_choose_action() {
     menu_item 4 '数据库跨大版本升级' normal '显式选择目标分支：先全库备份，再停服、切换仓库、升级并校验（不可逆）'
     menu_item 5 '更新 webstack 方案' normal '先只读检查代码更新；确认后更新并重建托管系统配置（不装组件）'
     menu_item 0 '退出' normal '不执行任何动作，直接退出'
-    menu_note '动作完成后会回到此菜单；输入 0 或 q 可退出。'
+    menu_note '安装成功后退出；其它动作完成后回到此菜单；输入 0 或 q 可退出。'
     local choice
     choice=$(menu_pick '请选择要执行的动作' 1 '0 1 2 3 4 5')
     case $choice in

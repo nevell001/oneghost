@@ -327,8 +327,10 @@ grep -qF '${FAIL2BAN_IGNOREIP:-127.0.0.1/8 ::1}' "$ROOT/lib/wizard.sh" \
     && ok 'fail2ban ignoreip 默认值展开正确' || bad 'fail2ban ignoreip 默认值仍写错'
 
 echo '== 12) 安装成功退出 / 其它动作回到菜单 =='
-menu_should_exit_after_action menu 0 && ok '安装成功 → 退出主菜单' || bad '安装成功仍回到菜单'
+menu_should_exit_after_action menu 0 && ok '安装成功（阶段 2 前）→ 退出主菜单' || bad '安装成功仍回到菜单'
+menu_should_exit_after_action install 0 && ok '安装成功（向导已切到 install）→ 退出主菜单' || bad '交互式安装成功仍回到菜单'
 menu_should_exit_after_action menu 1 && bad '安装失败不应退出菜单' || ok '安装失败 → 保留菜单'
+menu_should_exit_after_action install 1 && bad '交互式安装失败不应退出菜单' || ok '交互式安装失败 → 保留菜单'
 for act in upgrade uninstall db-upgrade self-update backup restore health; do
     menu_should_exit_after_action "$act" 0 && bad "$act 不应自动退出" || ok "$act 成功 → 保留菜单"
 done
