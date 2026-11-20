@@ -9,7 +9,9 @@
 #   4) fail2ban nginx jail 显式 logpath + 文件后端；
 #   5) --php-pool no 时明确提示丢失 open_basedir；
 #   6) 卸载路径守卫增加系统目录前缀拦截 + 托管白名单；
-#   7) 日志 / 状态 / 备份目录与日志文件权限收紧。
+#   7) 日志 / 状态 / 备份目录与日志文件权限收紧；
+#   8) install 互斥锁、HTTPS 站点 session.cookie_secure、FPM 日志不重复捕获；
+#   9) overcommit 仅按需写入、PHP-FPM 池饱和检查。
 #
 # 全程不联网、不写系统目录；gpg 用函数桩替代。
 # 用法：bash tests/test-security-hardening-offline.sh
@@ -188,6 +190,152 @@ eq "$(grep -c '^700 ' <<<"$out")" '2' '备份根与 run 目录各一条 700'
 has "$out" '640 ' '日志文件 640'
 eq "$(grep -c '^755 ' <<<"$out")" '0' '不再创建 755 目录'
 eq "$(grep -c '^644 ' <<<"$out")" '0' '不再创建 644 日志'
+
+echo '== 8) install 互斥锁 =='
+# 直接测 flock 语义：同一进程内两次打开不会被自己拦住，用子进程模拟真正的并发
+ws_acquire_lock hardening_lock FD1 && ok '首次获取锁成功' || bad '首次获取锁失败'
+lock_file=/run/lock/webstack-hardening_lock.lock
+[[ -f $lock_file ]] && ok '锁文件已创建' || bad '锁文件未创建'
+eq "$(cat "$lock_file" 2>/dev/null | wc -l | tr -d ' ')" '1' '锁文件只保留一行 PID'
+sub_rc=0
+bash -c ". '$ROOT/lib/common.sh'; log_info(){ :; }; log_warn(){ :; }; log_error(){ :; }
+        ws_acquire_lock hardening_lock FD9" >/dev/null 2>&1 || sub_rc=$?
+eq "$sub_rc" '1' '并发进程被拒绝（退出码 1）'
+# 提示里应能定位到占锁进程
+out=$(bash -c ". '$ROOT/lib/common.sh'
+        log_info(){ :; }; log_warn(){ :; }
+        log_error(){ printf '%s\n' \"\$*\"; }
+        ws_acquire_lock hardening_lock FD9" 2>&1)
+case $out in *"PID $$"*) ok '提示里带占锁进程 PID' ;; *) bad "提示里缺少 PID（${out:-空}）" ;; esac
+case $out in *"锁文件"*) ok '提示里给出锁文件路径' ;; *) bad '提示里缺少锁文件路径' ;; esac
+ws_release_lock "$FD1"
+ws_acquire_lock hardening_lock FD2 && ok '释放后可再次获取' || bad '释放后无法获取'
+ws_release_lock "$FD2"
+
+echo '== 9) HTTPS 站点识别 =='
+# shellcheck disable=SC1091
+. "$ROOT/lib/vhost.sh"
+NGINX_VHOST_DIR=$TMP/nginx/conf.d
+mkdir -p "$NGINX_VHOST_DIR"
+mkvhost() {
+    local fd=$1 body=$2
+    printf 'server {\n%s\n}\n' "$body" >"$NGINX_VHOST_DIR/$fd.conf"
+}
+check_https() { if vhost_site_https_enabled "$1"; then printf 'yes'; else printf 'no'; fi; }
+
+mkvhost t-443   '    listen 80;
+    listen 443 ssl;'
+eq "$(check_https t-443)" 'yes' '识别 listen 443 ssl'
+mkvhost t-ipv6  '    listen [::]:443 ssl;'
+eq "$(check_https t-ipv6)" 'yes' '识别 IPv6 的 [::]:443'
+mkvhost t-bare  '    listen 443;'
+eq "$(check_https t-bare)" 'yes' '识别不带参数的 443'
+mkvhost t-addr  '    listen 127.0.0.1:443 ssl;'
+eq "$(check_https t-addr)" 'yes' '识别指定地址的 443'
+mkvhost t-8080  '    listen 8080 ssl;'
+eq "$(check_https t-8080)" 'no' '8080 不算 HTTPS'
+mkvhost t-8443  '    listen 8443 ssl;'
+eq "$(check_https t-8443)" 'no' '8443 不算 443'
+mkvhost t-4430  '    listen 4430 ssl;'
+eq "$(check_https t-4430)" 'no' '4430 不算 443'
+eq "$(check_https t-missing)" 'no' '不存在的站点不算 HTTPS'
+
+echo '== 10) 独立 FPM pool 注入 session.cookie_secure =='
+render_pool() {
+    local out=$1 secure_line=$2
+    render_tpl "$WS_TPL_DIR/php-fpm-pool.conf.tpl" "$out" \
+        "POOL_NAME=example.com" \
+        "RUN_USER=www" "RUN_GROUP=www" \
+        "PHP_SOCKET=/run/php/example.sock" \
+        "WEB_ROOT=/data/wwwroot/example.com" \
+        "PM_MAX_CHILDREN=4" \
+        "SESSION_SECURE_LINE=$secure_line"
+}
+render_pool "$TMP/pool-https.conf" 'php_admin_flag[session.cookie_secure] = on'
+grep -qF 'php_admin_flag[session.cookie_secure] = on' "$TMP/pool-https.conf" \
+    && ok 'HTTPS 站点写入 session.cookie_secure' || bad 'HTTPS 站点缺少 session.cookie_secure'
+render_pool "$TMP/pool-http.conf" ''
+grep -q 'session.cookie_secure' "$TMP/pool-http.conf" \
+    && bad '纯 HTTP 站点不应写入 session.cookie_secure（会导致登录态失效）' \
+    || ok '纯 HTTP 站点不写 session.cookie_secure'
+grep -q '{{' "$TMP/pool-http.conf" \
+    && bad 'pool 模板残留未替换占位符' || ok 'pool 模板占位符全部替换'
+
+echo '== 11) FPM 日志不重复捕获 =='
+pool_tpl=$(cat "$WS_TPL_DIR/php-fpm-pool.conf.tpl")
+# 只看生效的配置行（去掉 ; 注释）：注释里说明「为什么关掉它」是允许的
+pool_active=$(grep -v '^[[:space:]]*;' "$WS_TPL_DIR/php-fpm-pool.conf.tpl")
+case $pool_active in
+    *catch_workers_output*) bad '仍启用 catch_workers_output（与独立 error_log 重复，日志分裂）' ;;
+    *) ok '未启用 catch_workers_output' ;;
+esac
+case $pool_tpl in
+    *'php_admin_value[error_log]'*) ok '保留每站点独立 error_log' ;;
+    *) bad '缺少每站点独立 error_log' ;;
+esac
+
+echo '== 12) overcommit 只在需要 Redis 时写入 =='
+# shellcheck disable=SC1091
+. "$ROOT/lib/sysbaseline.sh"
+declare -A OPT=()
+redis_present() { return 1; }
+wants_overcommit() { _sysbase_wants_overcommit && printf 'yes' || printf 'no'; }
+SYSCTL_OVERCOMMIT_FOR_REDIS=auto
+WS_PLAN_COMPS="nginx php mariadb"
+eq "$(wants_overcommit)" 'no' '无 Redis 时不写 overcommit'
+WS_PLAN_COMPS="nginx php redis"
+eq "$(wants_overcommit)" 'yes' '计划含 Redis 时写入'
+WS_PLAN_COMPS="nginx php"
+redis_present() { return 0; }
+eq "$(wants_overcommit)" 'yes' '本机已装 Redis 时写入'
+SYSCTL_OVERCOMMIT_FOR_REDIS=yes; redis_present() { return 1; }
+eq "$(wants_overcommit)" 'yes' '显式 yes 时无条件写入'
+SYSCTL_OVERCOMMIT_FOR_REDIS=no; redis_present() { return 0; }
+eq "$(wants_overcommit)" 'no' '显式 no 时永不写入'
+SYSCTL_OVERCOMMIT_FOR_REDIS=auto; WS_PLAN_COMPS=""
+grep -q 'net.core.somaxconn = 65535' < <(_sysbase_sysctl_content) \
+    && ok '其它基线项不受影响' || bad '其它基线项丢失'
+
+echo '== 13) PHP-FPM 池饱和检查 =='
+# shellcheck disable=SC1091
+. "$ROOT/lib/health.sh"
+POOL_DIR=$TMP/pool.d
+mkdir -p "$POOL_DIR"
+printf '[example.com]\npm.max_children = 10\n' >"$POOL_DIR/example.conf"
+_health_fpm_pool_dirs() { printf '%s\n' "$POOL_DIR"; }
+eq "$(_health_fpm_pools | tr '\t' ' ')" 'example.com 10' '解析 pool 名与 pm.max_children'
+HEALTH_FPM_CNT=0
+_health_fpm_workers() { printf '%s' "$HEALTH_FPM_CNT"; }
+HEALTH_FPM_POOL_WARN_PCT=90
+for case_kv in "3:ok" "9:warn" "10:crit"; do
+    HEALTH_FPM_CNT=${case_kv%%:*}
+    health_reset
+    health_check_fpm_pools
+    eq "${HEALTH_STATUS[0]:-}" "${case_kv##*:}" "worker ${case_kv%%:*}/10 → ${case_kv##*:}"
+done
+HEALTH_FPM_CNT=10
+health_reset
+health_check_fpm_pools
+case ${HEALTH_DETAILS[0]:-} in
+    *502*|*504*) ok '用满时说明表现（502/504）' ;;
+    *) bad '用满时缺少影响说明' ;;
+esac
+health_reset
+_health_fpm_workers() { return 1; }
+health_check_fpm_pools
+eq "${HEALTH_STATUS[0]:-}" 'skip' '读不到进程数时记 skip'
+
+echo '== 14) 接线：HTTPS 流程会刷新 pool =='
+if grep -q 'vhost_refresh_site_pool' "$ROOT/lib/https.sh"; then
+    ok 'https.sh 调用 vhost_refresh_site_pool'
+else
+    bad 'https.sh 未在启用 HTTPS 后刷新 pool'
+fi
+if grep -q 'ws_acquire_lock install' "$ROOT/webstack.sh"; then
+    ok 'do_install 获取安装锁'
+else
+    bad 'do_install 未获取安装锁'
+fi
 
 echo
 printf 'security-hardening: %d passed, %d failed\n' "$PASS" "$FAIL"

@@ -133,7 +133,20 @@ eq 'sysctl 应用返回 0' "$?" 0
 [[ -f $SYSBASE_SYSCTL_FILE ]] && ok '已生成托管 sysctl 文件' || bad '未生成托管 sysctl 文件'
 SYSCTL_TEXT=$(cat "$SYSBASE_SYSCTL_FILE" 2>/dev/null || true)
 has '文件带托管标记' "$SYSCTL_TEXT" "$MANAGED_MARKER"
-has 'overcommit_memory=1' "$SYSCTL_TEXT" 'vm.overcommit_memory = 1'
+# overcommit 只在需要 Redis 时写入（SYSCTL_OVERCOMMIT_FOR_REDIS=auto）：
+# 本用例没有 Redis，默认不出现；显式 yes 时必须出现。
+if grep -q 'vm.overcommit_memory = 1' <<<"$SYSCTL_TEXT"; then
+    bad '未装 Redis 时不应写入 vm.overcommit_memory'
+else
+    ok '未装 Redis 时不写 vm.overcommit_memory'
+fi
+SYSCTL_OVERCOMMIT_FOR_REDIS=yes sysbase_apply_sysctl >"$OUT" 2>&1
+if grep -q 'vm.overcommit_memory = 1' "$SYSBASE_SYSCTL_FILE" 2>/dev/null; then
+    ok '显式 yes 时写入 overcommit'
+else
+    bad '显式 yes 时未写入 overcommit'
+fi
+SYSCTL_OVERCOMMIT_FOR_REDIS=auto sysbase_apply_sysctl >"$OUT" 2>&1
 has 'somaxconn 已设置' "$SYSCTL_TEXT" 'net.core.somaxconn = 65535'
 has 'fs.file-max 已设置' "$SYSCTL_TEXT" 'fs.file-max = 1048576'
 has 'swappiness 已设置' "$SYSCTL_TEXT" 'vm.swappiness = 10'
