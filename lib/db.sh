@@ -1388,6 +1388,19 @@ db_log_setting_for() {
     printf ''
 }
 
+# 用服务端自己的参数表判断「这一行配置的 key 是否受支持」。
+# 为什么不靠 --validate-config：实测 MariaDB 12.3 对 innodb_redo_log_capacity
+# 这种未知参数照样返回 0，只有真正启动时才报 unknown variable 并 Aborting。
+# $1=服务端二进制 $2=help 文本缓存文件 $3=key；help 只取一次，供整段渲染复用。
+db_key_supported() {
+    local help_file=$1 key=$2 alt
+    [[ -n $key && -s $help_file ]] || return 1
+    # 参数表与配置文件对同一个项的写法不同：help 里是连字符（max-connections），
+    # 配置文件里是下划线（max_connections）。两种都查，否则合法项会被整段误删。
+    alt=${key//_/-}
+    grep -qE -- "^[[:space:]]*(${key}|${alt})[[:space:]]" "$help_file" 2>/dev/null
+}
+
 db_configure() {
     local type=$1 dir tmp pool maxconn toc tmpsize logsize logkey target setting
     local bin=''
@@ -1423,16 +1436,85 @@ db_configure() {
         "DB_TMP_TABLE_SIZE=$tmpsize" \
         "DB_SLOW_QUERY=$slow" \
         "DB_SLOW_LOG_FILE=$slow_log"
+    # 旧文件的备份（可能不存在）：校验失败时据此提示对比位置
+    local prev_bak=''
+    if [[ -e $target && -n ${WS_BACKUP_DIR:-} ]]; then
+        prev_bak="$WS_BACKUP_DIR/$(printf '%s' "${target#/}" | sed 's|/|__|g')"
+    fi
+    # 逐项核对服务端是否认识模板里的每个参数（只针对 mysqld 段）。
+    # 不认识的行直接剔除并告警：宁可少调一项，也不能留下一份启动即挂的配置。
+    if [[ -n $bin ]]; then
+        local help_file='' line k
+        local -a bad=()
+        local help_lines=0
+        help_file=$(mktemp)
+        if ! "$bin" --verbose --help >"$help_file" 2>/dev/null || [[ ! -s $help_file ]]; then
+            rm -f -- "$help_file"; help_file=''
+        else
+            help_lines=$(wc -l <"$help_file" 2>/dev/null | tr -d ' ')
+            # 护栏：真实服务端的参数表有上千行。输出过短说明这次 help 没取到
+            # 完整参数表（被截断 / 被包装脚本改写），此时不能拿它当依据剔除配置，
+            # 否则会把正确参数误删（离线测试桩就是这种形状）。
+            if ! [[ ${help_lines:-0} =~ ^[0-9]+$ ]] || (( help_lines < 200 )); then
+                rm -f -- "$help_file"; help_file=''
+            fi
+        fi
+        if [[ -n $help_file ]]; then
+            local filtered in_mysqld=0
+            filtered=$(mktemp)
+            while IFS= read -r line; do
+                case $line in
+                    '[mysqld]') in_mysqld=1; printf '%s\n' "$line" >>"$filtered"; continue ;;
+                    '['*)       in_mysqld=0; printf '%s\n' "$line" >>"$filtered"; continue ;;
+                esac
+                if (( in_mysqld )) && [[ $line == *'='* ]]; then
+                    k=${line%%=*}; k=${k//[[:space:]]/}
+                    if [[ -n $k ]] && ! db_key_supported "$help_file" "$k"; then
+                        bad+=("$k")
+                        continue
+                    fi
+                fi
+                printf '%s\n' "$line" >>"$filtered"
+            done <"$tmp"
+            if ((${#bad[@]})); then
+                log_warn "当前 $type 服务端不认这些参数，已从调优片段中移除：${bad[*]}"
+                mv -f "$filtered" "$tmp"
+            else
+                rm -f "$filtered"
+            fi
+            rm -f -- "$help_file"
+        fi
+    fi
+
+    local probe=''
+    probe=$(mktemp) && cp -f -- "$tmp" "$probe" 2>/dev/null || probe=''
     safe_install "$tmp" "$target" 0644
     rm -f "$tmp"
     if [[ -n $bin ]]; then
-        if ! "$bin" --validate-config >>"$WS_LOG" 2>&1; then
-            log_error "数据库配置校验失败，回滚本次写入的 99-webstack.cnf（如已是旧版留下的文件，则保留原样）"
+        # WS_LOG 可能为空（只读 / 测试调用）：空路径会让重定向直接报错
+        if ! "$bin" --user=root --defaults-file="$probe" --validate-config \
+                >>"${WS_LOG:-/dev/null}" 2>&1; then
+            log_error "数据库配置校验失败：本次生成的 99-webstack.cnf 不可用"
+            # 回滚只撤销「本次」新增的记录。旧实现用 rollback_since "$_mark"
+            # 把本次刚写的文件还原成备份，于是旧版本留下的坏配置又被放回原处，
+            # 服务继续起不来（线上真实事故：新代码修好了却自己换回坏文件）。
             rollback_since "$_mark"
+            # 还原回来的旧文件同样不可用（否则上一轮就不会失败）：删掉它，
+            # 让 MariaDB 用发行版默认配置启动，而不是留一份起不来的文件。
+            if [[ -f $target ]] && grep -qF "$MANAGED_MARKER" "$target" 2>/dev/null; then
+                rm -f -- "$target" \
+                    && log_warn "已移除脚本托管的 $target（旧配置同样不可用，改用发行版默认值）"
+            fi
+            if [[ -n $prev_bak && -f $prev_bak ]]; then
+                log_warn "旧版本备份仍在：$prev_bak"
+            fi
+            log_warn "校验输出见 ${WS_LOG:-日志}；修好后重跑即可（其余组件会跳过）"
+            if [[ -n $probe ]]; then rm -f -- "$probe"; fi
             return 1
         fi
         log_debug '数据库配置校验通过'
     fi
+    if [[ -n $probe ]]; then rm -f -- "$probe"; fi
     log_info "数据库调优片段：$target（buffer pool=${pool}，max_connections=${maxconn}，table_open_cache=${toc}，redo/log=${setting:-服务端默认}）"
     return 0
 }
