@@ -1268,6 +1268,61 @@ ws_apply_cli_sets() {
 }
 
 # ---------------------------------------------------------------------------
+# 进程互斥锁
+# ---------------------------------------------------------------------------
+# install 会连续改写 /etc/nginx、FPM pool、systemd 单元与状态目录；两个进程同时跑
+# 会互相覆盖对方的半成品配置（线上站点直接 502）。这里用 flock 做整段互斥：
+# 拿不到锁就立刻失败并告诉用户谁占着锁，绝不排队干等。
+# 锁文件放在 /run/lock（tmpfs，重启自动清空）；不可用时退到 TMPDIR。
+# 非 root 或没有 flock 时只告警不阻断——只读动作也可能走到这里。
+ws_acquire_lock() {
+    local name=${1:-install} fd_var=${2:-} file pid started secs
+    if ! command -v flock >/dev/null 2>&1; then
+        log_warn "未找到 flock，跳过 ${name} 并发锁"
+        return 0
+    fi
+    file="/run/lock/webstack-${name}.lock"
+    mkdir -p "$(dirname "$file")" 2>/dev/null || file="${TMPDIR:-/tmp}/webstack-${name}.lock"
+    [[ -n $fd_var ]] || { log_warn "内部错误：未指定锁 fd 变量名（${name}）"; return 0; }
+    # 用动态 fd：调用方拿到的变量在调用前后不变，不会跟 self-update 的 fd 9 撞车
+    local fd
+    # 用 >> 追加打开：`>` 会先截断文件，没拿到锁的进程就会把占锁者写的 PID 清掉
+    if ! exec {fd}>>"$file"; then
+        log_warn "无法创建锁文件 $file，跳过 ${name} 并发锁"
+        return 0
+    fi
+    if ! flock -n "$fd"; then
+        # 先关掉自己的锁 fd 再单独读文件：flock -n 失败时命令替换可能继承该 fd，
+        # 读到的会是「锁 fd 指向的偏移」而不是文件开头。
+        exec {fd}>&-
+        pid=$(head -n 1 "$file" 2>/dev/null | tr -dc '0-9')
+        secs=''
+        if [[ -n $pid && -d /proc/$pid ]]; then
+            # 先取值再算：$(...) 里带 || 放进 (( )) 会被 bash 当成逻辑或解析
+            started=$(stat -c %Y "/proc/$pid" 2>/dev/null) || started=''
+            [[ $started =~ ^[0-9]+$ ]] && secs=$(( $(date +%s) - started ))
+        fi
+        local who="PID ${pid:-未知}"
+        [[ -n $secs ]] && who="$who, 已运行 ${secs}s"
+        log_error "另一个 ${name} 正在执行（${who}），本次不做任何变更"
+        log_error "  等待对方结束后重跑；确认是僵死进程时：sudo kill ${pid:-PID}"
+        log_error "  锁文件：$file"
+        return 1
+    fi
+    # 拿到锁之后再写 PID：追加模式下文件会越来越长，这里整份重建（只留一行）
+    printf '%s\n' "$$" >"$file" 2>/dev/null || true
+    printf -v "$fd_var" '%s' "$fd"
+    return 0
+}
+
+ws_release_lock() {
+    local fd=${1:-}
+    [[ -n $fd ]] || return 0
+    exec {fd}>&- 2>/dev/null || true
+    return 0
+}
+
+# ---------------------------------------------------------------------------
 # 配置文件安全检查
 # ---------------------------------------------------------------------------
 # 配置文件在 root 下 source，等同于以 root 执行其中的任意 shell 代码。

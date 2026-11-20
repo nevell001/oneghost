@@ -1667,6 +1667,11 @@ do_install() {
         fi
     done
 
+    # 确认之后、第一次写系统之前拿安装锁：两个 install 同时跑会互相覆盖
+    # /etc/nginx、FPM pool 与状态目录，最后的赢家可能写到一半的配置。
+    ws_acquire_lock install WS_INSTALL_LOCK_FD \
+        || die '另一个安装进程正在运行，本次未做任何变更（稍后重跑即可）'
+
     # 交互向导的运行时目录此刻才创建：阶段 1 允许改 LOG_DIR / BACKUP_ROOT，
     # 且确认清单之前必须保持零变更。
     if [[ ${WS_DEFER_DIRS:-0} -eq 1 ]]; then ws_prepare_runtime_dirs; fi

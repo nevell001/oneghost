@@ -464,6 +464,13 @@ https_render_vhost() {
         rollback_since "$mark"
         die "$domain 的 SSL 配置校验失败，本次写入已回滚（站点 HTTP 访问不受影响）"
     fi
+
+    # HTTPS 已生效：独立 pool 需要补 session.cookie_secure，否则会话 cookie 仍会
+    # 跟着明文 HTTP 请求一起发出去。失败不影响证书本身，只告警。
+    if declare -F vhost_refresh_site_pool >/dev/null 2>&1; then
+        vhost_refresh_site_pool "$domain" || \
+            log_warn "站点 $domain 的 PHP-FPM pool 未能刷新，session.cookie_secure 暂未生效"
+    fi
 }
 
 https_record_cert() {

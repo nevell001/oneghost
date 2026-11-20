@@ -196,6 +196,55 @@ vhost_php_rebalance_pools() {
     done
 }
 
+# 按站点当前状态重渲染独立 FPM pool（HTTPS 开关变化后必须重跑，否则
+# session.cookie_secure 与真实的监听方式不一致）。复用发行版默认 pool 的站点不动。
+vhost_refresh_site_pool() {
+    local domain=$1 root phpver use_pool='' pool
+    local fd
+    [[ -n $domain ]] || return 0
+    fd=$(vhost_file_domain "$domain")
+    # 站点根目录与 PHP 版本以状态里的记录为准（HTTPS 流程里没有这两个变量）
+    root=$(state_get "vhost-${fd}-root" 2>/dev/null || printf '')
+    phpver=$(state_get "vhost-${fd}-phpver" 2>/dev/null || printf '')
+    use_pool=$(state_get "vhost-${fd}-php-pool" 2>/dev/null || printf '')
+    [[ -n $root && -n $phpver && $use_pool == yes ]] || return 0
+    php_fpm_present "$phpver" || {
+        log_warn "PHP ${phpver} FPM 不可用：跳过 pool 刷新（$domain）"
+        return 0
+    }
+    vhost_php_setup "$domain" "$root" "$phpver" yes >/dev/null || {
+        log_warn "刷新 $domain 的 PHP-FPM pool 失败，请检查 PHP 配置后重跑 vhost"
+        return 1
+    }
+    log_info "已按当前 HTTPS 状态刷新 $domain 的 PHP-FPM pool（session.cookie_secure）"
+    return 0
+}
+
+# 站点当前是否已启用 HTTPS：看托管的 vhost 里有没有 443 监听。
+# 用于给「HTTPS 站点」的 FPM pool 注入 session.cookie_secure：
+# 会话 cookie 不带 Secure 时，会把明文 HTTP 通道上的 cookie 一起发出去。
+vhost_site_https_enabled() {
+    local fd=${1:-} conf line rest
+    [[ -n $fd ]] || return 1
+    conf=$(vhost_conf_path "$fd" 2>/dev/null) || return 1
+    [[ -f $conf ]] || return 1
+    # 纯 bash 解析：BSD grep 对「.*:443 在行尾」匹配不稳定（GNU 能过、FreeBSD/macOS 过不了），
+    # 中文 locale 下 [[:space:]] 也不可靠，所以不依赖 grep -E。
+    while IFS= read -r line; do
+        line=${line#"${line%%[![:space:]]*}"}
+        rest=${line#listen}
+        [[ $rest != "$line" ]] || continue          # 不是 listen 行
+        rest=${rest#"${rest%%[![:space:]]*}"}       # 去掉 listen 后的空白
+        # 端口部分正好是 443：`listen 443 ssl;`、`listen [::]:443 ssl;`、
+        # `listen 127.0.0.1:443 ssl;` 都要认，但不能命中 8443 / 4430。
+        case $rest in
+            443|443" "*|443";"*) return 0 ;;
+            *:443|*:443" "*|*:443";"*) return 0 ;;
+        esac
+    done <"$conf"
+    return 1
+}
+
 # 生成站点级 PHP-FPM 配置；返回使用的 socket 路径
 vhost_php_setup() {
     local domain=$1 root=$2 phpver=$3 use_pool=$4 fd etc socket
@@ -209,10 +258,14 @@ vhost_php_setup() {
 
     if [[ $use_pool == yes ]]; then
         socket=$(php_socket_path "$fd" "$phpver")
-        local tmp pool_file max_children pools
+        local tmp pool_file max_children pools secure_line=''
         pool_file="$(php_pool_dir "$phpver")/${fd}.conf"
         pools=$(( $(vhost_php_pool_count "$phpver") + 1 ))
         max_children=$(vhost_php_max_children "$pools")
+        # 站点已有 HTTPS 时强制 cookie 只走加密通道；纯 HTTP 站点不能设，否则登录态失灵
+        if vhost_site_https_enabled "$fd"; then
+            secure_line='php_admin_flag[session.cookie_secure] = on'
+        fi
         tmp=$(mktemp)
         render_tpl "$WS_TPL_DIR/php-fpm-pool.conf.tpl" "$tmp" \
             "POOL_NAME=$fd" \
@@ -220,7 +273,8 @@ vhost_php_setup() {
             "RUN_GROUP=$RUN_GROUP" \
             "PHP_SOCKET=$socket" \
             "WEB_ROOT=$root" \
-            "PM_MAX_CHILDREN=$max_children"
+            "PM_MAX_CHILDREN=$max_children" \
+            "SESSION_SECURE_LINE=$secure_line"
         safe_install "$tmp" "$pool_file" 0644
         rm -f "$tmp"
         log_info "独立 PHP-FPM pool：$pool_file（socket=$socket，pm.max_children=$max_children，共 $pools 个托管 pool）"

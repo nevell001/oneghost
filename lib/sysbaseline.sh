@@ -56,10 +56,34 @@ _sysbase_remove_managed_file() {
 # ---------------------------------------------------------------------------
 # sysctl
 # ---------------------------------------------------------------------------
+# Redis 启动时若检测到 vm.overcommit_memory=0 会打印告警并建议改成 1；这是 Redis
+# 专有的内核行为需求，对没有 Redis 的机器没必要：overcommit 检查关掉后，同机其它
+# 服务拿到内存不足时可能在写入时才被 OOM 杀掉，而不是在分配时失败。
+_sysbase_wants_overcommit() {
+    local want=${SYSCTL_OVERCOMMIT_FOR_REDIS:-auto}
+    case $want in
+        no|NO|false|0) return 1 ;;
+        auto) ;;
+        *) return 0 ;;          # yes / on / true / 1：一律开启
+    esac
+    # auto：只在本次要装 Redis、或本机已有 Redis 时开启
+    case " ${WS_PLAN_COMPS:-} " in *" redis "*) return 0 ;; esac
+    # OPT 关联数组由主入口声明；单测 / 只读调用里可能不存在，不能直接展开
+    if declare -p OPT >/dev/null 2>&1; then
+        case ${OPT[components]:-} in *redis*) return 0 ;; esac
+    fi
+    if declare -F redis_present >/dev/null 2>&1 && redis_present; then
+        return 0
+    fi
+    return 1
+}
+
 _sysbase_sysctl_content() {
     printf '# %s — DO NOT EDIT\n' "${MANAGED_MARKER:-Managed by webstack.sh}"
-    printf '# 系统基线：Redis / Nginx 高并发与文件句柄\n'
-    printf 'vm.overcommit_memory = 1\n'
+    printf '# 系统基线：Nginx 高并发与文件句柄（Redis 相关的 overcommit 按需追加）\n'
+    if _sysbase_wants_overcommit; then
+        printf 'vm.overcommit_memory = 1\n'
+    fi
     printf 'net.core.somaxconn = 65535\n'
     printf 'fs.file-max = 1048576\n'
     printf 'vm.swappiness = 10\n'

@@ -248,6 +248,78 @@ _health_port_listening() {
     return 1
 }
 
+# ---------------------------------------------------------------------------
+# PHP-FPM 池饱和
+# ---------------------------------------------------------------------------
+# 只查「unit 是否 active」发现不了池打满：进程都在运行，但 pm.max_children 已用尽，
+# 新请求全部排在 listen 队列里，用户看到的是 502/504 而不是服务宕机。
+# 这里按 pool 文件里的 pm.max_children 与「该 pool 的存活 worker 数」比较。
+# 统计口径：worker 进程的 cmdline 里带 `pool <名字>`（php-fpm master 会这样启动子进程）；
+# 读不到时只报 skip，不做任何推断。
+_health_fpm_pool_dirs() {
+    local d
+    for d in /etc/php/*/fpm/pool.d /etc/php-fpm.d; do
+        [[ -d $d ]] && printf '%s\n' "$d"
+    done
+}
+
+# 输出 name<TAB>max_children
+_health_fpm_pools() {
+    local d f name max name_cur
+    while IFS= read -r d; do
+        for f in "$d"/*.conf; do
+            [[ -f $f ]] || continue
+            # 托管 pool 才有 pm.max_children；用户 pool 也一并检查（同样会打满）
+            max=$(awk -F'[= ]+' 'tolower($1) == "pm.max_children" { print $2; exit }' "$f" 2>/dev/null)
+            [[ $max =~ ^[0-9]+$ ]] || continue
+            name=$(awk '/^\[[^]]+\]/ { gsub(/[][]/, ""); print; exit }' "$f" 2>/dev/null)
+            [[ -n $name ]] || name=$(basename "$f" .conf)
+            printf '%s\t%s\n' "$name" "$max"
+        done
+    done < <(_health_fpm_pool_dirs)
+}
+
+# 某个 pool 当前存活的 worker 数；ps 不可用或无匹配时返回非 0
+_health_fpm_workers() {
+    local pool=$1 n
+    command -v ps >/dev/null 2>&1 || return 1
+    n=$(ps -eo args= 2>/dev/null | grep -c -- "^php-fpm: pool ${pool}\$" || true)
+    [[ $n =~ ^[0-9]+$ ]] || return 1
+    printf '%s' "$n"
+}
+
+health_check_fpm_pools() {
+    local name max used pct warn_pct
+    warn_pct=$(_health_int "${HEALTH_FPM_POOL_WARN_PCT:-}" 90)
+    local rows
+    rows=$(_health_fpm_pools)
+    if [[ -z $rows ]]; then
+        health_add fpm-pools skip 'PHP-FPM 池容量' '未找到带 pm.max_children 的 pool 配置'
+        return 0
+    fi
+    while IFS=$'\t' read -r name max; do
+        [[ -n $name && -n $max ]] || continue
+        (( max > 0 )) || continue
+        if ! used=$(_health_fpm_workers "$name"); then
+            health_add "fpm-pool-$name" skip "PHP-FPM 池 $name" '无法读取 worker 进程数（缺少 ps）'
+            continue
+        fi
+        pct=$(( used * 100 / max ))
+        if (( pct >= warn_pct )); then
+            if (( used >= max )); then
+                health_add "fpm-pool-$name" crit "PHP-FPM 池 $name" \
+                    "已用满 ${used}/${max}（${pct}%）：新请求会排队，表现为 502/504；调大 pm.max_children 或排查慢请求"
+            else
+                health_add "fpm-pool-$name" warn "PHP-FPM 池 $name" \
+                    "接近上限 ${used}/${max}（${pct}%，阈值 ${warn_pct}%）"
+            fi
+        else
+            health_add "fpm-pool-$name" ok "PHP-FPM 池 $name" "worker ${used}/${max}（${pct}%）"
+        fi
+    done <<<"$rows"
+    return 0
+}
+
 health_check_ports() {
     if ! is_true "${HEALTH_CHECK_PORTS:-yes}"; then
         health_add port-80 skip 'HTTP 端口 80' '已关闭端口检查（HEALTH_CHECK_PORTS=no）'
@@ -612,6 +684,7 @@ do_health() {
     if declare -F health_check_php_security >/dev/null 2>&1; then
         health_check_php_security
     fi
+    health_check_fpm_pools
     health_check_ports
     health_check_disk
     health_check_memory
