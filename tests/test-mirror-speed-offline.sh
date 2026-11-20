@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+# ===========================================================================
+# tests/test-mirror-speed-offline.sh
+# ---------------------------------------------------------------------------
+# 离线回归：镜像择优按实测速度排序
+#   1) 只「能连上」但很慢的镜像，不能把更快的候选挤掉（线上 remi 事故）；
+#   2) 官方上游也参与比较，所有镜像都慢时选官方并报出实测速度；
+#   3) 慢源给出可操作的提示，快源不提示；
+#   4) --mirror-check 输出实测速度列；
+#   5) remi 源改写后做真实下载测速，明显偏慢时给出建议。
+#
+# 全程不联网：curl 用桩替代，只按 URL 返回预设耗时。
+# 用法：bash tests/test-mirror-speed-offline.sh
+# ===========================================================================
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-speed.XXXXXX")
+trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
+
+# 宿主机是 arm64、线上部署机是 x86_64：架构相关路径一律按 x86_64 断言
+uname() { printf 'x86_64\n'; }
+
+PASS=0
+FAIL=0
+ok()  { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1"; }
+eq()  { if [[ ${1:-} == "${2:-}" ]]; then ok "$3"; else bad "$3（期望：${2:-}，实际：${1:-}）"; fi; }
+has() { case ${1:-} in *"$2"*) ok "$3" ;; *) bad "$3（未出现：$2）" ;; esac; }
+hasnt(){ case ${1:-} in *"$2"*) bad "$3（不应出现：$2）" ;; *) ok "$3" ;; esac; }
+no_path() { if [[ -e $2 ]]; then bad "$1（存在：$2）"; else ok "$1"; fi; }
+
+# shellcheck disable=SC1091
+. "$ROOT/lib/common.sh"
+# shellcheck disable=SC1091
+. "$ROOT/lib/mirror.sh"
+
+WS_LOG=$TMP/ws.log
+: >"$WS_LOG"
+log_info()  { printf 'info:%s\n'  "$*" >>"$WS_LOG"; }
+log_warn()  { printf 'warn:%s\n'  "$*" >>"$WS_LOG"; }
+log_error() { printf 'error:%s\n' "$*" >>"$WS_LOG"; }
+log_debug() { :; }
+# state_get 读的是真实状态目录：测试里直接给空执行体
+state_get() { printf ''; }
+
+echo '== 1) mirror_speed_bps 换算 =='
+eq "$(mirror_speed_bps 0.5 524288)" '1048576' '512KB / 0.5s = 1MB/s'
+eq "$(mirror_speed_bps 0)" '0' '耗时为 0 不除零'
+eq "$(mirror_speed_bps '')" '0' '空耗时返回 0'
+
+echo '== 2) 择优按实测速度，而不是「谁先能连上」 =='
+# curl 桩：按 URL 里出现的域名返回预设 time_total，用于模拟「连得上但很慢」
+CURL_STUB=$TMP/stub
+mkdir -p "$CURL_STUB"
+cat >"$CURL_STUB/curl" <<'STUB'
+#!/bin/sh
+url=''
+for a in "$@"; do case $a in http://*|https://*) url=$a ;; esac; done
+case $url in
+    *slow.example*) printf '5.000000'; exit 0 ;;
+    *fast.example*) printf '0.200000'; exit 0 ;;
+    *down.example*) exit 28 ;;
+    *)              printf '0.300000'; exit 0 ;;
+esac
+STUB
+chmod +x "$CURL_STUB/curl"
+PATH="$CURL_STUB:$PATH"
+
+MIRROR_PROFILE=cn
+MIRROR_MEASURE_SPEED=yes
+MIRROR_WARN_SPEED=81920
+MIRROR_PROBE_ENABLED=no          # 探活交给测速结果体现，避免额外分支
+MIRROR_PROBE_CACHE=()
+MIRROR_CHOSEN=()
+mirror_register remi_base \
+    'https://slow.example/remi/ https://fast.example/remi/ https://down.example/remi/' \
+    'https://rpms.remirepo.net/' \
+    'enterprise/%MAJOR%/php84/%ARCH%/repodata/repomd.xml'
+got=$(mirror_pick remi_base 'MAJOR=9' 'ARCH=x86_64' 2>/dev/null)
+eq "$got" 'https://fast.example/remi/' '跳过慢镜像，选最快的那个'
+has "$(cat "$WS_LOG")" '镜像择优（remi_base）' '记录择优结果'
+has "$(cat "$WS_LOG")" 'KB/s' '记录实测速度'
+
+echo '== 3) 镜像全慢时官方也要参与比较 =='
+: >"$WS_LOG"
+MIRROR_PROBE_CACHE=()
+mirror_register remi_base \
+    'https://slow.example/remi/' 'https://rpms.remirepo.net/' \
+    'enterprise/%MAJOR%/php84/%ARCH%/repodata/repomd.xml'
+got=$(mirror_pick remi_base 'MAJOR=9' 'ARCH=x86_64' 2>/dev/null)
+# 桩里官方地址回 0.3s，比 slow.example 的 5s 快：必须选官方而不是「镜像优先、不看速度」
+eq "$got" 'https://rpms.remirepo.net/' '官方更快时选官方'
+has "$(cat "$WS_LOG")" 'pms.remirepo.net' '日志里能看出最终来源'
+
+echo '== 4) 慢源给出可操作提示，快源不提示 =='
+: >"$WS_LOG"
+MIRROR_CHOSEN=()
+mirror_probe_url() { return 0; }
+mirror_log_speed '镜像择优（remi_base）' 'https://slow.example/remi/' '80'
+has "$(cat "$WS_LOG")" '偏慢' '慢源提示偏慢'
+has "$(cat "$WS_LOG")" 'mirrors.conf' '提示可调整候选顺序'
+: >"$WS_LOG"
+mirror_log_speed '镜像择优（remi_base）' 'https://fast.example/remi/' '0.5'
+hasnt "$(cat "$WS_LOG")" '偏慢' '快源不提示偏慢'
+
+echo '== 5) --mirror-check 输出实测速度列 =='
+# 记录 curl 实际请求的 URL，确认 remi 的测速探针落在 php84 仓库上
+REQ_LOG=$TMP/curl-urls.log
+cat >"$CURL_STUB/curl" <<STUB
+#!/bin/sh
+url=''
+for a in "\$@"; do case \$a in http://*|https://*) url=\$a ;; esac; done
+printf '%s\n' "\$url" >>"$REQ_LOG"
+case \$url in
+    *safe/*) printf '5.000000'; exit 0 ;;
+    *)       printf '0.300000'; exit 0 ;;
+esac
+STUB
+chmod +x "$CURL_STUB/curl"
+MIRROR_PROBE_CACHE=()
+: >"$REQ_LOG"
+: >"$WS_LOG"
+MIRROR_URLS[remi_base]='https://fast.example/remi/ https://slow.example/remi/'
+MIRROR_OFFICIAL[remi_base]='https://rpms.remirepo.net/'
+MIRROR_PROBE[remi_base]='enterprise/%MAJOR%/php84/%ARCH%/repodata/repomd.xml'
+OS_FAMILY=rhel
+OS_MAJOR=9
+mirror_probe_url() { return 0; }
+out=$(mirror_check 2>&1)
+has "$out" 'KB/s' '列出实测速度'
+has "$out" 'fast.example' '列出镜像候选'
+has "$(cat "$REQ_LOG")" "enterprise/9/php84/x86_64/repodata/repomd.xml" '按约定路径测速（变量已替换）'
+has "$out" 'remi_base' '列出 remi 候选'
+
+echo '== 5b) 候选里重复的官方地址只列一次 =='
+# remi_base 的候选表把官方地址也写了进去，mirror_raw_candidates 还会再追加一次兜底：
+# 旧输出会把 https://rpms.remirepo.net/ 列两遍（线上 --mirror-check 实测就是这样）。
+: >"$REQ_LOG"
+MIRROR_PROBE_CACHE=()
+MIRROR_URLS[remi_base]='https://fast.example/remi/ https://rpms.remirepo.net/'
+MIRROR_OFFICIAL[remi_base]='https://rpms.remirepo.net/'
+MIRROR_PROBE[remi_base]='enterprise/%MAJOR%/php84/%ARCH%/repodata/repomd.xml'
+out=$(mirror_check 2>&1)
+eq "$(grep -c 'rpms.remirepo.net' <<<"$out")" '1' '官方地址只出现一次'
+eq "$(grep -c 'fast.example' <<<"$out")" '1' '镜像候选各出现一次'
+
+echo '== 6) remi 改写后做真实下载测速 =='
+# shellcheck disable=SC1091
+. "$ROOT/lib/php.sh"
+OS_MAJOR=9
+# remi 测速走真实的 curl：桩 curl 里 *slow.example* → 5s（约 100KB/s，不算慢），
+# *safe/* → 5s；这里改用另一个桩，只把 safe 仓库模拟成龟速，PHP 仓库正常。
+cat >"$CURL_STUB/curl" <<STUB
+#!/bin/sh
+url=''
+for a in "\$@"; do case \$a in http://*|https://*) url=\$a ;; esac; done
+case \$url in
+    *php84*|*/safe/*) printf '80.000000'; exit 0 ;;
+    *)                printf '0.200000'; exit 0 ;;
+esac
+STUB
+chmod +x "$CURL_STUB/curl"
+: >"$WS_LOG"
+php_remi_speed_check 'https://slow.example/remi/' '8.4'
+has "$(cat "$WS_LOG")" 'remi 源下载偏慢' '识别出 remi 源偏慢'
+has "$(cat "$WS_LOG")" 'dnf.conf' '给出 dnf 超时/限速建议'
+: >"$WS_LOG"
+cat >"$CURL_STUB/curl" <<STUB
+#!/bin/sh
+printf '0.200000'
+STUB
+chmod +x "$CURL_STUB/curl"
+: >"$WS_LOG"
+php_remi_speed_check 'https://fast.example/remi/' '8.4'
+hasnt "$(cat "$WS_LOG")" 'remi 源下载偏慢' '快源不告警'
+
+echo '== 7) 关掉测速仍能工作（回到首个可达） =='
+: >"$WS_LOG"
+MIRROR_MEASURE_SPEED=no
+MIRROR_PROBE_CACHE=()
+MIRROR_PROBE_ENABLED=no
+mirror_register remi_base 'https://slow.example/remi/' 'https://rpms.remirepo.net/' ''
+got=$(mirror_pick remi_base 2>/dev/null)
+eq "$got" 'https://slow.example/remi/' '不测速时沿用原行为'
+
+echo
+printf 'mirror-speed: %d passed, %d failed\n' "$PASS" "$FAIL"
+(( FAIL == 0 ))

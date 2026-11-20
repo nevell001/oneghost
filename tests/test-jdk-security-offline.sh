@@ -101,6 +101,36 @@ chmod +x "$RUNTIME_PREFIX/jdk/java-only/bin/java"
 eq '无标记文件时读取 java -version' \
     "$(jdk_security_version_from_home "$RUNTIME_PREFIX/jdk/java-only")" '21.0.13.1'
 
+echo '== 3b) Adoptium 构建号（+9）不能破坏分支识别与基线判定 =='
+# 旧实现用 ${v%%.*} 取「第一段」：21.0.13+9 会变成 21.0.13+9，基线键不存在，
+# 最新版 JDK 反而被整段跳过；21.0.13+9 也会被 sort -V 判成低于 21.0.13.1。
+eq '构建号版本取分支' "$(jdk_security_branch 21.0.13+9)" '21'
+eq '四段版本取分支' "$(jdk_security_branch 17.0.21.1)" '17'
+eq 'LTS 后缀版本取分支' "$(jdk_security_branch 21.0.13+9LTS)" '21'
+eq '无法识别时返回非 0' "$(jdk_security_branch notaversion 2>/dev/null; echo $?)" '1'
+eq '构建号先剥离再比较（21.0.13+9 → 21.0.13.0）' \
+   "$(jdk_security_version_ge '21.0.13+9' '21.0.13'; echo $?)" '0'
+eq '构建号不等于公告的 .1 修复号' \
+   "$(jdk_security_version_ge '21.0.13+9' '21.0.13.1'; echo $?)" '1'
+eq '公告 .1 版本自身达标' \
+   "$(jdk_security_version_ge '21.0.13.1' '21.0.13.1'; echo $?)" '0'
+eq '更高更新号达标' \
+   "$(jdk_security_version_ge '21.0.14+1' '21.0.13.1'; echo $?)" '0'
+eq '低段数不会误判达标' \
+   "$(jdk_security_version_ge '21.0.12+9' '21.0.13.1'; echo $?)" '1'
+clear_jdk
+setup_jdk '21.0.13+9' 21
+reset_health
+health_check_jdk_security
+eq '带构建号的版本进入 21 分支检查' "${HEALTH_KEYS[0]:-}" 'security-jdk-21'
+eq '带构建号的低版本仍为 warn' "${HEALTH_STATUS[0]:-}" 'warn'
+clear_jdk
+setup_jdk '17.0.21.1' 17
+reset_health
+health_check_jdk_security
+eq '四段修复版本进入 17 分支' "${HEALTH_KEYS[0]:-}" 'security-jdk-17'
+eq '四段修复版本达标 ok' "${HEALTH_STATUS[0]:-}" 'ok'
+
 echo '== 4) health：受影响硬件上的低版本 =='
 clear_jdk
 setup_jdk '21.0.13' 21

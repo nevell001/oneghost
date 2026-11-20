@@ -180,6 +180,9 @@ php_repo_setup() {
                 done
                 mirror_verify_repos "$mark" || \
                     log_warn 'remi 镜像刷新失败，已还原官方 remi 源（不影响后续安装）'
+                # 镜像改写成功不等于包能在这个镜像上下载：PHP 扩展与 remi-libzip 这类
+                # 依赖一旦落到龟速/半开连接的源上，安装会卡十几分钟而没有任何提示。
+                php_remi_speed_check "$remi_base" "$ver"
             fi
             if command -v dnf >/dev/null 2>&1; then
                 run_nofail dnf module reset php -y || log_warn 'dnf module reset php 失败（可忽略，继续尝试 enable）'
@@ -188,6 +191,44 @@ php_repo_setup() {
                 fi
             fi ;;
     esac
+}
+
+# 改写 remi 源后做一次真实下载测速：分别看模块旁的 php 包和 safe 侧的第三方依赖
+# （php-pecl-zip 依赖 remi-libzip，只在 remi-safe 里），都慢就说明这个镜像不适合用。
+# 只读、只打日志：不换源、不改配置，避免在用户机器上做多余的自动决策。
+php_remi_speed_check() {
+    local base=$1 ver=$2 arch el f t bps slow=0 checked=0
+    base=${base%/}
+    [[ -n $base ]] || return 0
+    command -v curl >/dev/null 2>&1 || return 0
+    # 复用 mirror_pick 已测过的结果会直接命中缓存，这里要的是「改源之后」的真实速度
+    MIRROR_PROBE_CACHE=()
+    arch=$(uname -m 2>/dev/null || printf 'x86_64')
+    el=${OS_MAJOR:-9}
+    for f in "${base}/enterprise/${el}/php${ver/./}/${arch}/repodata/repomd.xml" \
+             "${base}/enterprise/${el}/safe/${arch}/repodata/repomd.xml"; do
+        if ! t=$(mirror_time_limited "$f" 2>/dev/null); then
+            continue
+        fi
+        checked=$((checked + 1))
+        bps=$(mirror_speed_bps "$t")
+        if [[ $bps =~ ^[0-9]+$ ]] && (( bps > 0 && bps < MIRROR_WARN_SPEED )); then
+            slow=$((slow + 1))
+            log_warn "remi 源下载偏慢（约 $(awk -v s="$bps" 'BEGIN{printf "%.0f", s/1024}')KB/s）：$f"
+        fi
+    done
+    (( checked == 0 )) && return 0
+    if (( slow == checked )); then
+        php_remi_slow_hint
+    fi
+    return 0
+}
+
+# 慢源的可操作建议：安装卡在 PHP 扩展下载时，用户需要的是「改哪里」，而不是「更慢」。
+php_remi_slow_hint() {
+    log_warn 'PHP 扩展与 remi-libzip 等依赖都要从 remi 源下载，当前所有候选都很慢。'
+    log_warn '  建议：在 config/mirrors.conf 把 MIRROR_REMI_BASE_URLS 里更快的镜像排到最前，'
+    log_warn '        或在 /etc/dnf/dnf.conf 设置 timeout=60 / minrate=100k / retries=5 让 dnf 更快换源。'
 }
 
 # Debian 上 /usr/sbin/phpenmod 需要 /usr/lib/php/php-helper（由 php-common 提供）。

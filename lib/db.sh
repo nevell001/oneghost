@@ -1324,7 +1324,8 @@ db_size_mb() {
 
 # 按 buffer pool 分档输出：连接数 表缓存 临时表 redo/log 容量 日志参数名
 # MySQL 8.0.30+ 用 innodb_redo_log_capacity（8.4 已移除 innodb_log_file_size）；
-# MariaDB 仍只认 innodb_log_file_size。
+# MariaDB 只认 innodb_log_file_size（它没有 innodb_redo_log_capacity，写进去直接启动失败）。
+# 第五列为空表示不写日志参数：MariaDB 11.4+ 的 redo log 默认已是 1G，再写小值反而缩容。
 db_tuning_sizes() {
     local engine=${1:-mariadb} pool=${2:-128M}
     local pool_mb maxconn toc tmpsize logsize logkey
@@ -1346,21 +1347,65 @@ db_tuning_sizes() {
     (( logsize > 1024 )) && logsize=1024
     case $engine in
         mysql) logkey=innodb_redo_log_capacity ;;
-        *)     logkey=innodb_log_file_size ;;
+        # MariaDB 11.4+ 的 innodb_log_file_size 默认 1G，分档值只会更小，写了等于缩容
+        *)     logsize=''; logkey='' ;;
     esac
-    printf '%s %s %s %sM %s\n' "$maxconn" "$toc" "$tmpsize" "$logsize" "$logkey"
+    printf '%s %s %s %s %s\n' "$maxconn" "$toc" "$tmpsize" \
+        "${logsize:+${logsize}M}" "$logkey"
+}
+
+# 配置校验能通过但服务端不认的参数（版本相关）：先探一次，认不出就去掉。
+# 放在这里而不是假设某个版本区间，是因为 MariaDB 12 系列是否仍接受
+# innodb_log_file_size 各版本不同，仅靠版本号判断会再次炸出「不可启动」的配置。
+db_log_param_supported() {
+    local bin=$1 key=$2
+    [[ -n $bin && -n $key ]] || return 1
+    "$bin" --verbose --help 2>/dev/null | grep -q -- "$key"
+}
+
+# 用于版本探测的服务端二进制：优先 db_server_bin，其次 PATH。
+# 只在这里解析一次，保证「探测」与「校验」用的是同一个二进制。
+db_log_server_bin() {
+    local type=$1 b=''
+    b=$(db_server_bin "$type" 2>/dev/null) || b=''
+    if [[ -z $b ]]; then
+        b=$(command -v mariadbd 2>/dev/null || command -v mysqld 2>/dev/null || printf '')
+    fi
+    printf '%s' "$b"
+}
+
+# 探测结果落进一个变量（支持 / 不支持），不依赖 && 的退出码：
+# 探测失败被当成「不写」是安全的，「误写」会让服务起不来，代价不对称。
+db_log_setting_for() {
+    local type=$1 key=$2 size=$3 bin=''
+    [[ -n $key ]] || { printf ''; return 0; }
+    bin=$(db_log_server_bin "$type")
+    if [[ -n $bin ]] && db_log_param_supported "$bin" "$key"; then
+        printf '%s = %s' "$key" "$size"
+        return 0
+    fi
+    log_warn "当前服务端不认 ${key}：本次不写 redo/log 容量（沿用服务端默认值）"
+    printf ''
 }
 
 db_configure() {
-    local type=$1 dir tmp pool maxconn toc tmpsize logsize logkey
+    local type=$1 dir tmp pool maxconn toc tmpsize logsize logkey target setting
+    local bin=''
     dir=$(db_config_dir)
     mkdir -p "$dir"
+    target=$dir/99-webstack.cnf
     local _mark=${#WS_CHANGED_DST[@]}
     pool=$(db_buffer_pool)
     read -r maxconn toc tmpsize logsize logkey <<<"$(db_tuning_sizes "$type" "$pool")"
+    # 版本不认这个日志参数（例如 MySQL 8.4 的 innodb_log_file_size）：
+    # 宁可少调一项，也不能留下一个服务起不来的配置。
+    setting=$(db_log_setting_for "$type" "$logkey" "$logsize")
+    # 校验用的二进制与版本探测同一个；拿不到就不校验，
+    # 不能把「找不到二进制」当成「配置校验失败」。
+    bin=$(db_log_server_bin "$type")
     tmp=$(mktemp)
     local slow=0 slow_log=${DB_SLOW_LOG_FILE:-/var/log/webstack/db-slow.log}
-    is_true "${DB_SLOW_QUERY_LOG:-yes}" && slow=1
+    if is_true "${DB_SLOW_QUERY_LOG:-yes}"; then slow=1; fi
     # 慢日志显式落盘到固定路径，logrotate 才能覆盖；mysql 运行用户需要可写文件。
     if [[ -n $slow_log ]]; then
         mkdir -p "$(dirname "$slow_log")" 2>/dev/null || log_warn "无法创建慢日志目录：$(dirname "$slow_log")"
@@ -1372,25 +1417,24 @@ db_configure() {
     render_tpl "$WS_TPL_DIR/db-tuning.cnf.tpl" "$tmp" \
         "DB_BIND_ADDRESS=${DB_BIND_ADDRESS:-127.0.0.1}" \
         "DB_INNODB_BUFFER_POOL=$pool" \
-        "DB_INNODB_LOG_SETTING=$logkey = $logsize" \
+        "DB_INNODB_LOG_SETTING=$setting" \
         "DB_MAX_CONNECTIONS=$maxconn" \
         "DB_TABLE_OPEN_CACHE=$toc" \
         "DB_TMP_TABLE_SIZE=$tmpsize" \
         "DB_SLOW_QUERY=$slow" \
         "DB_SLOW_LOG_FILE=$slow_log"
-    safe_install "$tmp" "$dir/99-webstack.cnf" 0644
+    safe_install "$tmp" "$target" 0644
     rm -f "$tmp"
-    local bin
-    bin=$(command -v mariadbd || command -v mysqld || printf '')
     if [[ -n $bin ]]; then
         if ! "$bin" --validate-config >>"$WS_LOG" 2>&1; then
-            log_error "数据库配置校验失败，回滚本次写入的 99-webstack.cnf"
+            log_error "数据库配置校验失败，回滚本次写入的 99-webstack.cnf（如已是旧版留下的文件，则保留原样）"
             rollback_since "$_mark"
             return 1
         fi
         log_debug '数据库配置校验通过'
     fi
-    log_info "数据库调优片段：$dir/99-webstack.cnf（buffer pool=${pool}，max_connections=${maxconn}，table_open_cache=${toc}，redo/log=${logsize}）"
+    log_info "数据库调优片段：$target（buffer pool=${pool}，max_connections=${maxconn}，table_open_cache=${toc}，redo/log=${setting:-服务端默认}）"
+    return 0
 }
 
 # ---------------------------------------------------------------------------

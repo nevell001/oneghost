@@ -63,6 +63,39 @@ jdk_security_version_from_home() {
     printf '%s' "$v"
 }
 
+# 功能分支（= 基线键里的 17 / 21 / 25 / 27）。OpenJDK 9 之后只有第一个数字段
+# 有意义，后面全是更新号：21.0.13.1、21.0.13+9、21.0.13 都属于分支 21。
+# 不能用 ${v%%.*} 取「第一段」——Adoptium 的构建号是 21.0.13+9，取出来会变成
+# "21.0.13+9"，JDK_SECURITY_MIN_21.0.13+9 不存在，最新版 JDK 反而会被整段跳过。
+jdk_security_branch() {
+    local v=${1:-}
+    if [[ $v =~ ^([0-9]+) ]]; then
+        printf '%s' "${BASH_REMATCH[1]}"
+        return 0
+    fi
+    return 1
+}
+
+# 去掉构建号（+9 / +LTS+9）：21.0.13+9 → 21.0.13；17.0.21.1 → 17.0.21.1。
+jdk_security_norm_version() {
+    local v=${1:-}
+    v=${v%%+*}
+    [[ $v =~ ^[0-9]+(\.[0-9]+)*$ ]] || return 1
+    printf '%s' "$v"
+}
+
+# 补到四段用于 sort -V 比较：21.0.13 → 21.0.13.0.0。
+# sort -V 按「点分段逐个比」：21.0.13 在 21.0.13.1 之前，直接比会把
+# Adoptium 的 21.0.13+9 判成低于公告里的 21.0.13.1，装了安全版的机器被永久告警。
+_jdk_pad4() {
+    local v=${1:-} dots
+    dots=${v//[^.]/}
+    # 注意：比较的是「点数」（0~3）。只补三个点不够：sort -V 里 21.0.13.0 仍排在
+    # 公告的 21.0.13.1 之前，得补到第四段才能让「更新号 .1」与「构建号 +9」等价。
+    while (( ${#dots} < 3 )); do v+=".0"; dots=${v//[^.]/}; done
+    printf '%s' "$v"
+}
+
 # 输出 branch<TAB>version<TAB>path；包含历史残留目录和 current。
 jdk_security_managed_versions() {
     local base=${RUNTIME_PREFIX:-/usr/local}/jdk d name v real
@@ -73,7 +106,7 @@ jdk_security_managed_versions() {
         name=${d##*/}
         [[ $name == current ]] && continue
         if v=$(jdk_security_version_from_home "$d"); then
-            printf '%s\t%s\t%s\n' "${v%%.*}" "$v" "$d"
+            printf '%s\t%s\t%s\n' "$(jdk_security_branch "$v")" "$v" "$d"
             seen+="$d "
             found=1
         fi
@@ -84,7 +117,7 @@ jdk_security_managed_versions() {
             *" $real "*) ;;
             *)
                 if v=$(jdk_security_version_from_home "$base/current"); then
-                    printf '%s\t%s\t%s\n' "${v%%.*}" "$v" "$base/current"
+                    printf '%s\t%s\t%s\n' "$(jdk_security_branch "$v")" "$v" "$base/current"
                     found=1
                 fi
                 ;;
@@ -103,11 +136,19 @@ jdk_security_advisory() {
     printf '%s' "${!key-}"
 }
 
-# 0 = a >= b；用于 sort -V 比较。
+# 0 = a >= b。
+# 两侧先去构建号（+9 / +LTS）再补到四段，然后 sort -V 比较：
+#   sort -V 不理解 + 号（21.0.13+9 会排到 21.0.13.1 后面），且段数不同时
+#   21.0.13 会排到 21.0.13.1 前面；规整后 21.0.13+9 → 21.0.13.0.0。
+# 语义保持严格：公告写 21.0.13.1，就要求真的到 .1（21.0.13+9 是另一个构建，
+# 不视为等效）。基线只给主版本（如 "21"）时，该分支任何版本都满足。
 jdk_security_version_ge() {
-    local a=${1:-} b=${2:-}
+    local a=${1:-} b=${2:-} na nb
     [[ -n $a && -n $b ]] || return 1
-    [[ $(printf '%s\n%s\n' "$a" "$b" | sort -V | tail -n 1) == "$a" ]]
+    na=$(_jdk_pad4 "$(jdk_security_norm_version "$a" 2>/dev/null)") || return 1
+    nb=$(_jdk_pad4 "$(jdk_security_norm_version "$b" 2>/dev/null)") || return 1
+    [[ -n $na && -n $nb ]] || return 1
+    [[ $(printf '%s\n%s\n' "$na" "$nb" | sort -V | tail -n 1) == "$na" ]]
 }
 
 health_check_jdk_security() {

@@ -72,40 +72,92 @@ echo '== 2) 数据库调优分档 =='
 . "$ROOT/lib/db.sh"
 eq "$(db_size_mb 2G)" '2048' '2G → 2048MB'
 eq "$(db_size_mb bad)" '0' '非法容量 → 0'
-eq "$(db_tuning_sizes mariadb 512M)" '200 1000 32M 128M innodb_log_file_size' '512M 档（MariaDB）'
-eq "$(db_tuning_sizes mariadb 1G)" '300 2000 64M 256M innodb_log_file_size' '1G 档'
-eq "$(db_tuning_sizes mariadb 2G)" '500 4000 64M 512M innodb_log_file_size' '2G 档'
+eq "$(db_tuning_sizes mariadb 512M)" '200 1000 32M  ' '512M 档（MariaDB 不写 redo/log）'
+eq "$(db_tuning_sizes mariadb 1G)" '300 2000 64M  ' '1G 档'
+eq "$(db_tuning_sizes mariadb 2G)" '500 4000 64M  ' '2G 档'
 eq "$(db_tuning_sizes mysql 2G)" '500 4000 64M 512M innodb_redo_log_capacity' 'MySQL 用 redo capacity'
 
 DB_SAFE=$TMP/db.cnf
-safe_install() { cp -f -- "$1" "$DB_SAFE"; }
-db_config_dir() { printf '%s' "$TMP/dbconf"; }
+DB_CNF_DIR=$TMP/dbconf
+mkdir -p "$DB_CNF_DIR"
+safe_install() { cp -f -- "$1" "$2"; }
+db_config_dir() { printf '%s' "$DB_CNF_DIR"; }
+# 版本探测要走桩，不能看宿主机装了哪个数据库
+mkstub() {
+    local name=$1 help=$2 rc=$3
+    printf '%s\n' '#!/bin/sh' \
+        'for a in "$@"; do' \
+        '  case $a in' \
+        "    --verbose) printf '%s\\n' '$help'; exit 0 ;;" \
+        "    --validate-config) printf x >>'$VALIDATE_LOG'; exit $rc ;;" \
+        '  esac' \
+        'done' >"$STUBDB/$name"
+    chmod +x "$STUBDB/$name"
+}
+STUBDB=$TMP/stubdb
+VALIDATE_LOG=$TMP/validate.log
+: >"$VALIDATE_LOG"
+mkdir -p "$STUBDB"
+# db_server_bin 的约定是「mysql 类型可能回落到 mysqld」：桩里两者都给
+db_server_bin() {
+    case $1 in
+        mysql) printf '%s' "$STUBDB/mysqld" ;;
+        *)     printf '%s' "$STUBDB/$1" ;;
+    esac
+}
 DB_BIND_ADDRESS=127.0.0.1
 DB_SLOW_LOG_FILE=$TMP/log/db-slow.log
 DB_SLOW_QUERY_LOG=yes
 WS_CHANGED_DST=()
 WS_CHANGED_BAK=()
+ef="$DB_CNF_DIR/99-webstack.cnf"
+mkstub mariadbd 'innodb_log_file_size' 0
 DB_INNODB_BUFFER_POOL=2G
 db_configure mariadb >/dev/null 2>&1
-has "$(cat "$DB_SAFE")" 'table_open_cache = 4000' '模板写入表缓存'
-has "$(cat "$DB_SAFE")" 'max_connections = 500' '模板写入连接数'
-has "$(cat "$DB_SAFE")" 'tmp_table_size = 64M' '模板写入临时表'
-has "$(cat "$DB_SAFE")" 'innodb_log_file_size = 512M' 'MariaDB 用 log_file_size'
-hasnt "$(cat "$DB_SAFE")" 'innodb_redo_log_capacity' 'MariaDB 不写 redo capacity'
+has "$(cat "$ef")" 'table_open_cache = 4000' '模板写入表缓存'
+has "$(cat "$ef")" 'max_connections = 500' '模板写入连接数'
+has "$(cat "$ef")" 'tmp_table_size = 64M' '模板写入临时表'
+hasnt "$(cat "$ef")" 'innodb_redo_log_capacity' 'MariaDB 不写 redo capacity'
+hasnt "$(cat "$ef")" 'innodb_log_file_size' 'MariaDB 11.4+ 不写 log_file_size（默认 1G）'
+mkstub mysqld 'innodb_redo_log_capacity' 0
 DB_INNODB_BUFFER_POOL=1G
 db_configure mysql >/dev/null 2>&1
-has "$(cat "$DB_SAFE")" 'innodb_redo_log_capacity = 256M' 'MySQL 用 redo capacity'
-hasnt "$(cat "$DB_SAFE")" 'innodb_log_file_size' 'MySQL 不写 log_file_size'
+has "$(cat "$ef")" 'innodb_redo_log_capacity = 256M' 'MySQL 用 redo capacity'
+hasnt "$(cat "$ef")" 'innodb_log_file_size' 'MySQL 不写 log_file_size'
+
+echo '== 2a) 服务端不认的日志参数不落盘 =='
+# MariaDB 12.3 曾在 innodb_redo_log_capacity 上直接启动失败（validate-config 却放行）：
+# 参数表里没有就不写；校验失败就返回非 0 并还原可用配置，不留半成品。
+# db_server_bin 桩固定回 mysqld，所以「认 / 不认」都通过替 mysqld 这个桩来实现。
+DB_INNODB_BUFFER_POOL=1G
+mkstub mysqld 'innodb_log_file_size' 0
+db_configure mysql >/dev/null 2>&1
+hasnt "$(cat "$ef")" 'innodb_redo_log_capacity' '服务端 help 无该参数时不写'
+# 把上一轮「可用」的配置当作旧版脚本留下的文件：校验失败时必须原样还原
+OLD_BAK=$TMP/db.good.cnf
+cp -f -- "$ef" "$OLD_BAK"
+WS_CHANGED_DST=(); WS_CHANGED_BAK=()
+OLD_SAFE_INSTALL=$(declare -f safe_install)
+safe_install() { cp -f -- "$1" "$2"; mark_changed "$2" "$OLD_BAK"; }
+mkstub mysqld 'innodb_redo_log_capacity' 1
+if db_configure mysql >/dev/null 2>&1; then
+    bad '校验失败时应返回非 0'
+else
+    ok '校验失败时返回非 0'
+fi
+if [[ $(cat "$ef" 2>/dev/null) == *'table_open_cache = 2000'* ]] && \
+   [[ $(cat "$ef" 2>/dev/null) != *innodb_redo_log_capacity* ]]; then
+    ok '校验失败后还原为上一次可用的旧配置（不留半成品）'
+else
+    bad '校验失败后应还原为上一次可用的旧配置'
+fi
+eval "$OLD_SAFE_INSTALL"
 
 echo '== 2b) 数据库配置校验只执行一次 =='
-DBBIN=$TMP/dbbin
-mkdir -p "$DBBIN"
-printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\n' "$TMP/mariadbd.log" >"$DBBIN/mariadbd"
-chmod +x "$DBBIN/mariadbd"
-: >"$TMP/mariadbd.log"
-PATH="$DBBIN:$PATH" db_configure mariadb >/dev/null 2>&1
-eq "$(wc -l <"$TMP/mariadbd.log")" '1' 'validate-config 只调用一次'
-has "$(cat "$TMP/mariadbd.log")" '--validate-config' '校验命令带 --validate-config'
+mkstub mysqld 'innodb_redo_log_capacity' 0
+: >"$VALIDATE_LOG"
+db_configure mysql >/dev/null 2>&1
+eq "$(tr -cd x <"$VALIDATE_LOG" | wc -c | tr -d ' ')" '1' 'validate-config 只调用一次'
 
 echo '== 2c) 写凭据不改调用方 umask =='
 EXPECTED_MASK=$(umask 027; umask)

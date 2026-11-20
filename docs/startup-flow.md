@@ -1182,6 +1182,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 背景：OpenJDK 2026-11-17 公告 CVE-2026-114938（Java4Shell），影响 OpenJDK 17.0.6 及以上的 x86-64 AVX-512 VBMI 路径；ARM64 不受影响。修复构建为 17.0.21.1 / 21.0.13.1 / 25.0.5.1（27.0.1.1 一并登记）。
 - 数据：新增 `config/security.conf`，按分支维护 `JDK_SECURITY_MIN_<branch>`、`JDK_SECURITY_ADVISORY_<branch>`、受影响架构与 CPU 指令集；文件由方案版本统一更新，不复制到 `--config` 副本。用户开关在 `versions.conf` 的「健康检查」段：`JDK_SECURITY_CHECK`（默认 yes）、`JDK_SECURITY_ALERT_LEVEL`（warn | crit）。
 - 检查：`health` 扫描 `RUNTIME_PREFIX/jdk/*`，包含历史残留目录与 `current`；版本优先读 `.webstack-version`，缺失时执行 `bin/java -version`。同一分支的多个目录合并为一项，取最低版本与基线比较。
+- 版本解析（2026-11-20 修正）：分支取「第一个数字段」（21.0.13+9 → 21），不再用 `${v%%.*}`——那样 21.0.13+9 会变成键 `JDK_SECURITY_MIN_21.0.13+9` 而整段跳过。基线比较先剥离 Adoptium 构建号（`+9` / `+LTS`）再补到四段用 `sort -V`：`21.0.13+9` 判为 `21.0.13.0.0`，**不**视为等效于公告的 `21.0.13.1`（公告写 .1 就要求真的到 .1，否则继续告警）；基线只给主版本（如 `"21"`）时该分支任何版本都达标。
 - 判定：低于基线且当前为受影响架构 / CPU 时为 `warn`；`JDK_SECURITY_ALERT_LEVEL=crit` 时升级为 `crit`。ARM64 或缺少 AVX-512 指令集时为 `ok`，detail 说明“当前硬件不受该 CVE 影响，仍建议升级”；无法读取 cpuinfo 时按受影响处理并注明。未安装 JDK 或关闭检查时只记 `skip`。
 - 告警：复用 `health_notify` 与 12 小时节流，key 为 `security-jdk-<branch>`；detail 带 CVE、当前最低版本、基线与托管目录。只读，不自动升级、不修改 JVM 参数；升级仍需管理员执行 `upgrade --with jdk` 并重启 Java 服务。
 - 接线：`webstack.sh` 模块加载 `jdk_security`、`health` 调用基线检查、`ws_init` 与 `config` 子命令加载 `security.conf`；`config show` 新增「JDK 安全基线」分组，`config check` 校验开关、级别与版本格式；README 与帮助同步。

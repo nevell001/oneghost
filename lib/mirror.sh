@@ -25,15 +25,25 @@ fi
 : "${MIRROR_DOWNLOAD_TIMEOUT:=300}"
 : "${MIRROR_DOWNLOAD_RETRY:=2}"
 : "${MIRROR_AUTO_LATENCY:=1.5}"
+# 择优时是否测速并按速度排序（见 mirror_pick）；关掉后回到「首个可达」的行为
+: "${MIRROR_MEASURE_SPEED:=yes}"
+: "${MIRROR_SPEED_WINDOW:=524288}"       # 测速最多取多少字节（512KB）
+: "${MIRROR_SPEED_CAP_TIME:=6}"          # 测速最多等多少秒
+: "${MIRROR_WARN_SPEED:=81920}"          # 低于 80KB/s 提示「这是慢源」；官方直连通常远低于此
 
 # 注意：本文件由 common.sh 的 ws_init() 在【函数内部】source。bash 的 declare
 # 在函数内会隐式创建局部变量，ws_init 一返回这些关联数组就消失了；随后
 # mirror_load_table() 里的 MIRROR_URLS=() 会把它们重建为「索引数组」，
 # 于是 MIRROR_URLS[nginx] 的下标进入算术上下文，键 nginx 被当成变量名，
 # 在 set -u 下报 "nginx: unbound variable"。必须用 -g 强制全局（bash >= 4.2）。
-declare -gA MIRROR_URLS=() MIRROR_OFFICIAL=() MIRROR_PROBE=()
-declare -gA MIRROR_PROBE_CACHE=() MIRROR_CHOSEN=()
+# default（而非普通赋值）：allow_undeclared_variables 时在函数内 source 也不会变成局部变量
+declare -gA MIRROR_URLS MIRROR_OFFICIAL MIRROR_PROBE
+declare -gA MIRROR_PROBE_CACHE MIRROR_CHOSEN
+MIRROR_URLS=() MIRROR_OFFICIAL=() MIRROR_PROBE=()
+MIRROR_PROBE_CACHE=() MIRROR_CHOSEN=()
+: "${WS_MIRROR_ORIG_FILES:=}"
 WS_MIRROR_ORIG_FILES=()
+declare -g MIRROR_USED_URL
 MIRROR_USED_URL=""
 MIRROR_KEYS="nginx sury_key sury_base remi_rpm remi_base mariadb_setup mariadb_apt mariadb_yum mysql_apt mysql_yum mysql_key pgdg_key pgdg_apt pgdg_rpm_key pgdg_rpm acme acme_single"
 
@@ -96,7 +106,7 @@ mirror_load_table() {
     mirror_register sury_key "${MIRROR_SURY_KEY_URLS:-}" "${MIRROR_SURY_KEY_OFFICIAL:-https://packages.sury.org/php/apt.gpg}" ''
     mirror_register sury_base "${MIRROR_SURY_BASE_URLS:-}" "${MIRROR_SURY_BASE_OFFICIAL:-https://packages.sury.org/php/}" "${MIRROR_SURY_BASE_PROBE:-dists/%CODENAME%/Release}"
     mirror_register remi_rpm "${MIRROR_REMI_RPM_URLS:-}" "${MIRROR_REMI_RPM_OFFICIAL:-https://rpms.remirepo.net/%PATH%}" ''
-    mirror_register remi_base "${MIRROR_REMI_BASE_URLS:-}" "${MIRROR_REMI_BASE_OFFICIAL:-https://rpms.remirepo.net/}" ''
+    mirror_register remi_base "${MIRROR_REMI_BASE_URLS:-}" "${MIRROR_REMI_BASE_OFFICIAL:-https://rpms.remirepo.net/}" "${MIRROR_REMI_SPEED_PROBE:-enterprise/%MAJOR%/php84/%ARCH%/repodata/repomd.xml}"
     mirror_register mariadb_setup "${MIRROR_MARIADB_SETUP_URLS:-}" "${MIRROR_MARIADB_SETUP_OFFICIAL:-https://downloads.mariadb.com/MariaDB/mariadb_repo_setup}" ''
     mirror_register mariadb_apt "${MIRROR_MARIADB_APT_URLS:-}" "${MIRROR_MARIADB_APT_OFFICIAL:-https://apt.mariadb.org/mariadb/repo}" ''
     mirror_register mariadb_yum "${MIRROR_MARIADB_YUM_URLS:-}" "${MIRROR_MARIADB_YUM_OFFICIAL:-http://yum.mariadb.org}" ''
@@ -212,29 +222,98 @@ mirror_note_chosen() {
     printf '%s\n' "$v" > "$d/$k" 2>/dev/null || true
 }
 
-# 返回「首个可达」的 URL（用于把仓库 base 写进配置文件），无可达镜像则官方
-mirror_pick() {
+# 候选连带上限的传输耗时（秒）。比单纯探活更能反映「能连上但很慢」的源：
+# 线上实测官方 rpms.remirepo.net 连 TLS 就要 2~4 秒、小文件只有 6~8KB/s，
+# 而镜像站 0.1 秒内即可连上、传输快 20~70 倍。测速失败返回非 0。
+mirror_time_limited() {
+    local url=$1 cap=${2:-${MIRROR_SPEED_CAP_TIME}} t
+    [[ ${DRY_RUN:-0} -eq 1 || ${WS_READONLY_RUN:-0} -eq 1 ]] && t=0
+    if [[ -z ${t:-} ]]; then
+        t=$(curl -fsSL --connect-timeout 3 --max-time "$cap" \
+                --range "0-$(( MIRROR_SPEED_WINDOW - 1 ))" \
+                -o /dev/null -w '%{time_total}' "$url" 2>/dev/null) || return 1
+    fi
+    [[ -n $t ]] || return 1
+    printf '%s' "$t"
+}
+
+# 下载速度（字节/秒）：按「最少耗时」换算，用来给候选排序并在日志里报实际数字。
+mirror_speed_bps() {
+    local t=$1 bytes=${2:-${MIRROR_SPEED_WINDOW}}
+    [[ -n $t ]] || { printf '0'; return 0; }
+    awk -v b="$bytes" -v t="$t" 'BEGIN{ s = (t > 0) ? b / t : 0; printf "%d", s }'
+}
+
+# 写一行「某类来源的实测速度」，让用户一眼看出是镜像还是官方直连在拖慢安装
+mirror_log_speed() {
+    local label=$1 url=$2 t=$3 bps
+    [[ -n $t ]] || return 0
+    bps=$(mirror_speed_bps "$t")
+    if (( bps > 0 && bps < MIRROR_WARN_SPEED )); then
+        log_warn "${label} 实测约 $(awk -v s="$bps" 'BEGIN{printf "%.0f", s/1024}')KB/s（偏慢）：$url"
+        log_warn '  慢源会拖长安装：可在 config/mirrors.conf 调整候选顺序，或改用国内镜像/内网源'
+    else
+        log_info "${label} 实测约 $(awk -v s="$bps" 'BEGIN{printf "%.0f", s/1024}')KB/s：$url"
+    fi
+}
+
+# 择优候选：逐个探活，顺带测速，返回「耗时<空格>URL」；探活失败或无测速探针时耗时为空。
+mirror_pick_candidates() {
     local key=$1; shift
-    local official probe_tpl u purl
+    local official probe_tpl u purl t
     official=$(mirror_tpl "${MIRROR_OFFICIAL[$key]:-}" "$@")
-    mirror_enabled || { printf '%s' "$official"; return 0; }
     probe_tpl=${MIRROR_PROBE[$key]:-}
     while IFS= read -r u; do
-        [[ -n $u && $u != "$official" ]] || continue
+        [[ -n $u ]] || continue
         purl=$u
-        if [[ -n $probe_tpl ]]; then
-            purl="${u%/}/$(mirror_tpl "$probe_tpl" "$@")"
+        [[ -n $probe_tpl ]] && purl="${u%/}/$(mirror_tpl "$probe_tpl" "$@")"
+        mirror_probe_url "$purl" || continue
+        t=''
+        if is_true "${MIRROR_MEASURE_SPEED}" && [[ -n $probe_tpl ]]; then
+            t=$(mirror_time_limited "$purl") || t=''
         fi
-        if mirror_probe_url "$purl"; then
-            MIRROR_CHOSEN[$key]=$u
-            mirror_note_chosen "$key" "$u"
-            log_debug "镜像择优：$key → $u"
-            printf '%s' "$u"
-            return 0
-        fi
+        printf '%s %s\n' "${t:--}" "$u"
     done < <(mirror_candidates "$key" "$@")
-    mirror_note_chosen "$key" "$official"
-    printf '%s' "$official"
+}
+
+# 返回最合适的 URL（用于把仓库 base 写进配置文件），无可达候选则官方上游。
+# 「最合适」= 可达且实测最快：只比「谁能连上」会挑中「连得上但只有几 KB/s」的源，
+# 这正是线上 remi 卡十几分钟的原因。官方上游永远参与比较，镜像全慢时也能量出差距。
+mirror_pick() {
+    local key=$1; shift
+    local official rows best_url='' best_t='' t u chosen_t=''
+    official=$(mirror_tpl "${MIRROR_OFFICIAL[$key]:-}" "$@")
+    mirror_enabled || { printf '%s' "$official"; return 0; }
+    rows=$(mirror_pick_candidates "$key" "$@")
+    if [[ -z $rows ]]; then
+        mirror_note_chosen "$key" "$official"
+        printf '%s' "$official"
+        return 0
+    fi
+    # 有实测耗时的候选按耗时升序；没有测速的候选保留原顺序排在测速候选之后
+    local measured ranked
+    measured=$(printf '%s\n' "$rows" | awk '$1 != "-"' | sort -g -k1,1)
+    ranked=$(printf '%s\n' "$rows" | awk '$1 == "-"')
+    while IFS=' ' read -r t u; do
+        [[ -n $u ]] || continue
+        if [[ $t != '-' ]]; then
+            best_url=$u; best_t=$t
+            break
+        fi
+        [[ -z $best_url ]] && best_url=$u
+    done < <(printf '%s\n%s\n' "$measured" "$ranked" | awk 'NF')
+    [[ -n $best_url ]] || best_url=$official
+    # 官方直连被选中时也要说清楚：此时没有可用的国内镜像候选
+    [[ $best_url == "$official" ]] && log_warn "未找到可用的国内镜像，回落到官方上游：$official"
+    MIRROR_CHOSEN[$key]=$best_url
+    mirror_note_chosen "$key" "$best_url"
+    chosen_t=$best_t
+    if [[ -n $chosen_t ]]; then
+        mirror_log_speed "镜像择优（$key）" "$best_url" "$chosen_t"
+    else
+        log_debug "镜像择优：$key → $best_url（无测速数据）"
+    fi
+    printf '%s' "$best_url"
 }
 
 # 逐个候选下载，全失败返回 1（由调用方决定 die 还是继续）；成功时 MIRROR_USED_URL 记录来源
@@ -539,22 +618,45 @@ mirror_check() {
         "OS=${OS_ID:-debian}"
         "MAJOR=${OS_MAJOR:-12}"
         "PATH=enterprise/remi-release-${OS_MAJOR:-9}.rpm"
+        "ARCH=$(uname -m 2>/dev/null || printf 'x86_64')"
         "VER=8.4"
     )
-    local key probe_tpl u purl state
+    local key probe_tpl u purl state t bps official
+    local seen_official=0
     for key in $MIRROR_KEYS; do
+        seen_official=0
         mirror_key_applies "$key" || continue
         probe_tpl=${MIRROR_PROBE[$key]:-}
+        official=$(mirror_tpl "${MIRROR_OFFICIAL[$key]:-}" "${sample_kv[@]}")
         while IFS= read -r u; do
             [[ -n $u ]] || continue
+            # 有的候选列表把官方地址也写进去了（如 remi_base），mirror_raw_candidates
+            # 还会再追加一次官方兜底：同一地址只列一次，否则报表里会出现两遍官方源。
+            if [[ -n $official && $u == "$official" ]] && (( seen_official )); then continue; fi
+            if [[ -n $official && $u == "$official" ]]; then seen_official=1; fi
             purl=$u
             if [[ -n $probe_tpl ]]; then
                 purl="${u%/}/$(mirror_tpl "$probe_tpl" "${sample_kv[@]}")"
             fi
-            if mirror_probe_url "$purl"; then state='可达'; else state='不可达'; fi
-            printf '  %-14s %-7s %s\n' "$key" "$state" "$u"
+            t=''
+            if mirror_probe_url "$purl"; then
+                state='可达'
+                # 探针是真实文件时才测速：比「能否连上」更能反映下载体验
+                if [[ -n $probe_tpl ]]; then t=$(mirror_time_limited "$purl") || t=''; fi
+            else
+                state='不可达'
+            fi
+            if [[ -n $t ]]; then
+                bps=$(mirror_speed_bps "$t")
+                printf '  %-14s %-7s %7s %s\n' "$key" "$state" \
+                    "$(awk -v s="$bps" 'BEGIN{printf "%.0fKB/s", s/1024}')" "$u"
+            else
+                printf '  %-14s %-7s %7s %s\n' "$key" "$state" '-' "$u"
+            fi
         done < <(mirror_raw_candidates "$key" "${sample_kv[@]}")
     done
-    printf '\n  说明：不可达的候选会被自动跳过，最后一个官方地址是必然兜底。\n'
+    printf '\n  说明：不可达的候选会被自动跳过，最后一个官方地址是必然兜底；\n'
+    printf '        「实测速度」为取前 %dKB 的实测值，择优时按它从快到慢排序。\n' \
+        "$(( MIRROR_SPEED_WINDOW / 1024 ))"
     printf '  启用：sudo bash webstack.sh --mirror cn install --all\n\n'
 }
