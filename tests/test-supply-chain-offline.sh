@@ -114,6 +114,26 @@ echo '== 7) mirror_download 拒绝不安全 / 损坏的 tarball =='
 progress_supported() { return 1; }
 _ws_http_size() { printf '0'; }
 _ws_run_capture() { "$@"; }
+# mirror_download 会直接调用 curl；离线自检不能依赖宿主机安装 curl。
+# 这里只实现 file:// 复制，覆盖安全 / 不安全 / 损坏归档三条路径。
+curl() {
+    local -a args=("$@")
+    local i=0 out='' url='' a=''
+    while ((i < ${#args[@]})); do
+        a=${args[i]}
+        case $a in
+            -o) i=$((i + 1)); out=${args[i]:-} ;;
+            --retry|--retry-delay|--connect-timeout|--max-time) i=$((i + 1)) ;;
+            -*) ;;
+            *) url=$a ;;
+        esac
+        i=$((i + 1))
+    done
+    [[ $url == file://* ]] || return 22
+    [[ -n $out ]] || return 0
+    [[ -f ${url#file://} ]] || return 22
+    cp -- "${url#file://}" "$out"
+}
 mirror_candidates() { printf 'file://%s\n' "$MIRROR_TEST_CAND"; }
 MIRROR_DOWNLOAD_RETRY=0
 MIRROR_DOWNLOAD_TIMEOUT=10

@@ -1220,5 +1220,5 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 检查：`health` 扫描 `/etc/php/<branch>/fpm` 及 `php` CLI，优先 `php<branch> -v` / `php-fpm<branch> -v`；同一分支只报一项。低于基线默认 warn，`PHP_SECURITY_ALERT_LEVEL=crit` 时升级为 crit；版本无法识别或没有基线数据分别给出 warn / skip。
 - 告警：复用 `health_notify` 与 12 小时节流，key 为 `security-php-<branch>`；detail 指明当前版本、最低修复版本和升级命令。只读，不自动升级；PHP 升级后需重启对应 FPM。
 - 接线：`webstack.sh` 加载 `php_security`、`health` 调用检查、`config show|check` 增加 PHP 安全基线分组与校验；README 同步。
-- 回归：新增 `tests/test-php-security-offline.sh`（27 项：基线、分支边界、未知版本、严格模式、JSON、告警键、接线）；`test-jdk-security-offline.sh` 45 项、`test-config-cmd-offline.sh` 142 项通过。全量自检 88 个文件 / 51 个脚本 / 3385 项断言；唯一失败为既有 `test-supply-chain-offline.sh`（aarch64 容器环境）。
+- 回归：新增 `tests/test-php-security-offline.sh`（27 项：基线、分支边界、未知版本、严格模式、JSON、告警键、接线）；`test-jdk-security-offline.sh` 45 项、`test-config-cmd-offline.sh` 142 项通过。全量自检 88 个文件 / 51 个脚本 / 3387 项断言全部通过；`test-supply-chain-offline.sh` 已改为自带 `file://` curl 桩，不再依赖宿主机安装 curl。
 - 未覆盖：容器内独立 PHP / 应用自带运行时；不自动修改 `session.*`、`memory_limit` 等缓解参数。
