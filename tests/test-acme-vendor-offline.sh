@@ -280,5 +280,39 @@ else
     bad "同内容同步仍改写了文件：$(printf '%s' "$after" | tr '\n' ' ')"
 fi
 
+echo '== 11) 同步时一并更新散布的版本引用 =='
+# 版本号除了 mirrors.conf，还散落在 lib/ 的兜底默认值与文档示例里。
+# 只改 conf 会让这些地方悄悄停在旧版本——而兜底值仅在 mirrors.conf 未加载时
+# 生效，出问题极难定位。这里验证同步函数确实覆盖了它们。
+eval "$(sed -n '/^_sync_version_refs()/,/^}/p' "$ROOT/tools/sync-acme.sh")"
+FAKE=$TMP/verrefs; mkdir -p "$FAKE/lib" "$FAKE/docs" "$FAKE/vendor"
+# 该函数按 $ROOT 拼文件路径：测试期间临时指向假目录，结束后还原
+_REAL_ROOT=$ROOT
+ROOT=$FAKE
+say() { :; }
+printf 'ACME_TARBALL_URL=${ACME_TARBALL_URL:-https://x/tar.gz/refs/tags/v0.0.1}\n' >"$FAKE/lib/https.sh"
+printf 'x="https://x/tar.gz/refs/tags/v0.0.1"\n' >"$FAKE/lib/mirror.sh"
+printf '| acme.sh | [GitHub v0.0.1](https://x/v0.0.1) |\n' >"$FAKE/README.md"
+printf 'tag `v0.0.1`（commit `%s`）归档 SHA256 `%s…%s`\n' \
+    '0000000000000000000000000000000000000000' '00000000' '000000' >"$FAKE/docs/startup-flow.md"
+printf 'bash tools/sync-acme.sh --tag v0.0.1\n' >"$FAKE/vendor/README.md"
+NEWSHA='abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789'
+_sync_version_refs 'v9.9.9' '1111111111111111111111111111111111111111' "$NEWSHA" "$NEWSHA" 'v0.0.1'
+# 兜底默认值必须跟着改（本文件签名：has <名称> <内容> <子串>）
+has 'lib/https.sh 兜底值已更新' "$(cat "$FAKE/lib/https.sh")" 'tags/v9.9.9'
+has 'lib/mirror.sh 兜底值已更新' "$(cat "$FAKE/lib/mirror.sh")" 'tags/v9.9.9'
+has 'README 版本引用已更新' "$(cat "$FAKE/README.md")" 'v9.9.9'
+has '文档 tag 已更新' "$(cat "$FAKE/docs/startup-flow.md")" 'v9.9.9'
+has '文档 commit 已更新' "$(cat "$FAKE/docs/startup-flow.md")" '1111111111111111111111111111111111111111'
+has '文档 SHA256 摘要已更新' "$(cat "$FAKE/docs/startup-flow.md")" 'abcdef01…456789'
+has 'vendor/README 示例已更新' "$(cat "$FAKE/vendor/README.md")" 'v9.9.9'
+# 旧版本不得残留（eq <名称> <实际> <期望>）
+eq '无旧版本残留' "$(grep -rl 'v0\.0\.1' "$FAKE" 2>/dev/null | wc -l | tr -d ' ')" '0'
+# 同 tag 时不做无谓改写
+before=$(cat "$FAKE/lib/https.sh")
+_sync_version_refs 'v9.9.9' '1111111111111111111111111111111111111111' "$NEWSHA" "$NEWSHA" 'v9.9.9'
+eq '同 tag 时文件不变' "$(cat "$FAKE/lib/https.sh")" "$before"
+ROOT=$_REAL_ROOT
+
 printf '\n合计：%d 通过 / %d 失败\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

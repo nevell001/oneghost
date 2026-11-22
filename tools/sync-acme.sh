@@ -5,6 +5,49 @@ if [ -z "${BASH_VERSION:-}" ]; then
     printf '%s\n' '[FAIL] tools/sync-acme.sh 只能在 bash 下执行，请改用 bash。' >&2
     exit 1
 fi
+# 版本号散布在多处：mirrors.conf 是唯一真源，但 lib/ 里还有**兜底默认值**
+# （$ACME_TARBALL_URL:-...v3.1.x），文档里有示例与目录清单。只改 conf 会让
+# 这些地方悄悄停在旧版本——兜底值仅在 mirrors.conf 未加载时才生效，出问题
+# 时极难排查。下面把这些位置一并同步，避免依赖人工记忆。
+#
+# 只替换形如 vX.Y.Z 的 tag，且只在这些固定文件里替换，不做全仓扫描。
+_sync_version_refs() {
+    local tag=$1 commit=$2 tarball_sha=$3 single_sha=$4 old_tag=$5
+    [[ -n $old_tag && $old_tag != "$tag" ]] || return 0
+    local f changed=0
+
+    # lib/ 里的兜底默认值
+    for f in "$ROOT/lib/https.sh" "$ROOT/lib/mirror.sh"; do
+        [[ -f $f ]] || continue
+        if grep -qF "tags/${old_tag}" "$f" 2>/dev/null; then
+            sed -i.bak "s|tags/${old_tag}|tags/${tag}|g" "$f" && rm -f "$f.bak"
+            say "  更新兜底默认值：${f#$ROOT/}"
+            ((changed += 1))
+        fi
+    done
+
+    # README 的组件表与说明、目录清单；docs 的固定副本说明；vendor/README 的示例
+    for f in "$ROOT/README.md" "$ROOT/docs/startup-flow.md" "$ROOT/vendor/README.md"; do
+        [[ -f $f ]] || continue
+        if grep -qF "$old_tag" "$f" 2>/dev/null; then
+            sed -i.bak "s|${old_tag}|${tag}|g" "$f" && rm -f "$f.bak"
+            say "  更新版本引用：${f#$ROOT/}"
+            ((changed += 1))
+        fi
+    done
+
+    # startup-flow 里还带着 commit 与短哈希，一并刷新
+    f="$ROOT/docs/startup-flow.md"
+    if [[ -f $f ]]; then
+        sed -i.bak -E "s|commit \`[0-9a-f]{40}\`|commit \`${commit}\`|g" "$f" && rm -f "$f.bak"
+        sed -i.bak -E "s|归档 SHA256 \`[0-9a-f]{8}…[0-9a-f]{6}\`|归档 SHA256 \`${tarball_sha:0:8}…${tarball_sha: -6}\`|g" "$f" && rm -f "$f.bak"
+        sed -i.bak -E "s|单文件 SHA256 \`[0-9a-f]{8}…[0-9a-f]{6}\`|单文件 SHA256 \`${single_sha:0:8}…${single_sha: -6}\`|g" "$f" && rm -f "$f.bak"
+    fi
+
+    (( changed > 0 )) && say "共更新 ${changed} 个文件的版本引用" || true
+    return 0
+}
+
 # 同步 acme.sh 固定版本：下载 GitHub tag 归档 → 校验 → 写入 vendor/ →
 # 更新 config/mirrors.conf 的下载地址与 SHA256。
 #
@@ -416,6 +459,13 @@ chmod 644 "$tarball" "$single" "$license"
 write_sha_file "${tarball}.sha256" "$tarball_sha" "acme.sh-${TAG}.tar.gz" || die '写入归档 .sha256 失败'
 write_sha_file "${single}.sha256" "$single_sha" 'acme.sh' || die '写入单文件 .sha256 失败'
 
+# 记下即将被覆盖的旧 tag：供随后同步 lib/ 兜底默认值与文档里的版本引用
+PREV_TAG=''
+if [[ -f "${VENDOR}/acme.sh.version" ]]; then
+    PREV_TAG=$(sed -n 's/^ACME_VENDOR_TAG="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' \
+        "${VENDOR}/acme.sh.version" 2>/dev/null | head -n1)
+fi
+
 cat > "${VENDOR}/acme.sh.version" <<EOF
 # OneGhost vendor 元数据（由 tools/sync-acme.sh 生成/更新，请勿手工编辑）
 # 固定版本 + 哈希的目的：安装 acme.sh 时不再无条件跟随 master，
@@ -445,8 +495,12 @@ conf_set MIRROR_ACME_SINGLE_OFFICIAL \
 conf_set ACME_TARBALL_SHA256 "$tarball_sha" "$CONF" || die "更新 ACME_TARBALL_SHA256 失败"
 conf_set ACME_SINGLE_SHA256 "$single_sha" "$CONF" || die "更新 ACME_SINGLE_SHA256 失败"
 
+# 旧 tag 在写 conf 之前抓，否则已经被改掉就无从比较
+_sync_version_refs "$TAG" "$commit" "$tarball_sha" "$single_sha" "${PREV_TAG:-}"
+
 say "已同步 acme.sh ${TAG}（commit ${commit}）"
 say "  vendor/acme.sh-${TAG}.tar.gz  ${tarball_sha}"
 say "  vendor/acme.sh                ${single_sha}"
 say "已更新 ${CONF}"
-info '下一步：提交 vendor/ 与 config/mirrors.conf，并推送到 Gitee'
+info '下一步：提交 vendor/、config/mirrors.conf 以及被同步的版本引用文件，并推送到 Gitee'
+info '  自检：bash tools/sync-acme.sh --check && bash tools/selfcheck.sh'
