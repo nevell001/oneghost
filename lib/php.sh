@@ -174,9 +174,25 @@ php_repo_setup() {
                 mark=${#WS_MIRROR_ORIG_FILES[@]}
                 for f in /etc/yum.repos.d/remi*.repo; do
                     [[ -f $f ]] || continue
-                    mirror_rewrite_repo_file "$f" \
-                        "${MIRROR_REMI_BASE_OFFICIAL:-https://rpms.remirepo.net/}" "$remi_base"
-                    mirror_rewrite_repo_file "$f" 'http://rpms.remirepo.net/' "$remi_base"
+                    # remi 的 .repo 里有三种域名写法，必须都覆盖：
+                    #   mirrorlist=http://cdn.remirepo.net/enterprise/...   ← el10 实测是这个
+                    #   baseurl=https://rpms.remirepo.net/enterprise/...
+                    # 只替换 rpms. 前缀时，cdn. 那批完全不匹配，函数在第一个
+                    # grep 就 return 0（debug 级日志，用户看不到），结果整轮
+                    # 「镜像加速已启用」但实际仍走国外 CDN——实测 8.7 KB/s。
+                    # cdn.remirepo.net 那批是 mirrorlist 形式，结构为
+                    #   mirrorlist=http://cdn.remirepo.net/enterprise/10/modular/$basearch/mirror
+                    # 其中 /mirror 是「返回镜像列表」的端点，国内镜像上没有这个端点
+                    # （实测 .../modular/aarch64/mirror → 404，而 .../modular/aarch64 → 200）。
+                    # 所以不能只换域名：必须把 mirrorlist 改为 baseurl，并去掉末尾 /mirror，
+                    # 否则换完仍是 404，看起来像「镜像不可用」。
+                    _remi_mirrorlist_rewrite "$f" "$remi_base"
+                    for _remi_off in \
+                        "${MIRROR_REMI_BASE_OFFICIAL:-https://rpms.remirepo.net/}" \
+                        'http://rpms.remirepo.net/'; do
+                        mirror_rewrite_repo_file "$f" "$_remi_off" "$remi_base"
+                    done
+                    unset _remi_off
                 done
                 mirror_verify_repos "$mark" || \
                     log_warn 'remi 镜像刷新失败，已还原官方 remi 源（不影响后续安装）'
@@ -247,6 +263,35 @@ php_repo_setup() {
 # 改写 remi 源后做一次真实下载测速：分别看模块旁的 php 包和 safe 侧的第三方依赖
 # （php-pecl-zip 依赖 remi-libzip，只在 remi-safe 里），都慢就说明这个镜像不适合用。
 # 只读、只打日志：不换源、不改配置，避免在用户机器上做多余的自动决策。
+# 把 remi 的 mirrorlist=http://cdn.remirepo.net/...$basearch/mirror
+# 改写成 baseurl=<镜像>/enterprise/10/modular/$basearch
+# 只改 mirrorlist 行，baseurl 行交给 mirror_rewrite_repo_file 处理。
+_remi_mirrorlist_rewrite() {
+    local f=$1 mir=${2:-} tmp line out rc=0
+    [[ -f $f && -n $mir ]] || return 0
+    grep -qE '^[[:space:]]*mirrorlist=.*remirepo\.net' "$f" 2>/dev/null || return 0
+    tmp=$(mktemp) || return 1
+    while IFS= read -r line; do
+        case $line in
+            mirrorlist=*remirepo.net*)
+                # 取出 mirrorlist URL，换域名、去末尾 /mirror、改成 baseurl
+                local url=${line#mirrorlist=}
+                url=${url%/mirror}
+                url=${url//http:\/\/cdn.remirepo.net/${mir%/}}
+                url=${url//https:\/\/cdn.remirepo.net/${mir%/}}
+                url=${url//http:\/\/rpms.remirepo.net/${mir%/}}
+                url=${url//https:\/\/rpms.remirepo.net/${mir%/}}
+                printf 'baseurl=%s\n' "$url" ;;
+            *) printf '%s\n' "$line" ;;
+        esac
+    done <"$f" >"$tmp" || rc=1
+    if (( rc == 0 )) && [[ -s $tmp ]]; then
+        cat "$tmp" >"$f" 2>/dev/null || rc=1
+    fi
+    rm -f "$tmp"
+    return $rc
+}
+
 php_remi_speed_check() {
     local base=$1 ver=$2 arch el f t bps slow=0 checked=0
     base=${base%/}

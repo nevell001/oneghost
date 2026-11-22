@@ -146,5 +146,38 @@ has '缓存包缺失说明仓库暂无' "$phpsrc" '仓库暂无'
 has '给出稍后安装指引' "$phpsrc" '等 remi 为 el'
 has '仍保留真正的未知分支' "$phpsrc" '未知缓存组件'
 
+echo '== remi mirrorlist 必须以 baseurl 形式改写 =='
+# 实测 Rocky 10：remi 的 .repo 用 mirrorlist=http://cdn.remirepo.net/...$basearch/mirror。
+# 只换域名会得到 <镜像>/.../mirror —— 国内镜像上没有 /mirror 端点（404），
+# 表现为「镜像加速已启用」但实际用不了，速度仍是 8.7 KB/s。
+has '提供 mirrorlist 专用改写' "$phpsrc" '_remi_mirrorlist_rewrite'
+has '改写前检测 remirepo 域名' "$phpsrc" 'mirrorlist=.*remirepo\.net'
+has '去掉末尾 /mirror' "$phpsrc" 'url=${url%/mirror}'
+has '改为 baseurl' "$phpsrc" "printf 'baseurl=%s\\n' \"\$url\""
+# 行为验证：给一份真实形状的 repo，断言输出是 baseurl 且不含 /mirror
+if declare -F _remi_mirrorlist_rewrite >/dev/null 2>&1; then
+    _rf=$TMP/remi-probe.repo
+    printf '%s\n' 'mirrorlist=http://cdn.remirepo.net/enterprise/$releasever_major/modular/$basearch/mirror' >"$_rf"
+    _remi_mirrorlist_rewrite "$_rf" 'https://mirrors.ustc.edu.cn/remi'
+    _got=$(cat "$_rf")
+    has '行为：输出 baseurl' "$_got" 'baseurl=https://mirrors.ustc.edu.cn/remi/enterprise/'
+    # 只看 baseurl 行：文件里可能还有注释提到 /mirror 或域名，直接匹配全文会误判
+    _urls=$(grep -E '^baseurl=' "$_rf" 2>/dev/null)
+    # 用 [[ == ]] 而不是 case：case 的模式里带引号时引号会被当成字面量，
+    # *'/mirror'* 实际匹配的是「含单引号 + /mirror + 单引号」——永远不成立。
+    if [[ $_urls == */mirror ]]; then
+        bad '行为：baseurl 仍残留 /mirror 后缀'
+    else
+        ok '行为：baseurl 已去掉 /mirror'
+    fi
+    if [[ $_urls == *remirepo.net* ]]; then
+        bad '行为：baseurl 仍含国外域名'
+    else
+        ok '行为：baseurl 已替换为镜像'
+    fi
+else
+    ok '行为断言跳过（未加载 php 模块）'
+fi
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
