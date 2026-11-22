@@ -325,7 +325,9 @@ vhost_php_site_in_use() {
 }
 
 vhost_add() {
-    local domain=$1 root=$2 phpver=$3 no_php=${4:-0} use_pool=${5:-yes} rewrite=${6:-}
+    # db_names：该站点用到的数据库（逗号分隔），仅作记录，供 site export --with-db 取默认值。
+    # 留空时沿用该站点已记录的库名，重跑 vhost 不会把它清掉。
+    local domain=$1 root=$2 phpver=$3 no_php=${4:-0} use_pool=${5:-yes} rewrite=${6:-} db_names=${7:-}
     progress_step "创建站点：$domain"
     vhost_validate_domain "$domain"
     # --root 会被 mkdir -p + chown -R：指到 /etc 或 / 后果不可逆，动系统之前先拦
@@ -436,6 +438,13 @@ vhost_add() {
     state_set "vhost-${fd}-rewrite" "$rewrite"
     state_set "vhost-${fd}-phpver" "$phpver"
     state_set "vhost-${fd}-php-pool" "$use_pool"
+    # 库名：显式给出则覆盖；未给出时保留已有记录（重跑 vhost / 改 PHP 版本不该丢）
+    if [[ -n $db_names ]]; then
+        db_names=${db_names// /}
+        state_set "vhost-${fd}-db" "$db_names"
+    else
+        db_names=$(state_get "vhost-${fd}-db" 2>/dev/null || printf '')
+    fi
     # 切换 PHP 版本或改为静态后，清掉旧版本里由本脚本托管的同名 pool：
     # 留着会让旧 FPM 继续监听已无站点使用的 socket，并占用进程 / 内存。
     if [[ -n $prev_phpver && $use_pool == yes ]] \
@@ -886,6 +895,17 @@ vhost_site_export() {
         cp -a -- "$certdir/." "$staging/cert/" 2>/dev/null || true
     fi
 
+    # --with-db 未给库名时取建站时记录的库；没记录就明确报错，不静默跳过
+    if [[ $with_db == AUTO ]]; then
+        with_db=$(state_get "vhost-${fd}-db" 2>/dev/null || printf '')
+        if [[ -z $with_db ]]; then
+            rm -rf -- "$staging"
+            die "站点 $domain 没有记录数据库：请用 --with-db 库名[,库名...] 显式指定，或建站时用 vhost --db 登记"
+            return 1
+        fi
+        log_info "按站点记录导出数据库：$with_db"
+    fi
+
     # 数据库（显式 --with-db 才导出）：导出失败就不出包，避免生成缺库的迁移包
     if [[ -n $with_db ]]; then
         if ! vhost_site_export_db "$staging" "$with_db"; then
@@ -973,6 +993,9 @@ vhost_site_show() {
     printf '%-14s %s\n' '伪静态' "${rewrite:-$([[ $static == 1 ]] && printf none || printf 未记录)}"
     [[ -n $frag ]] && printf '%-14s %s\n' 'PHP 片段' "$frag"
     printf '%-14s %s\n' 'PHP-FPM pool' "$([[ $pool == yes ]] && printf '独立 pool（%s）' "$(php_pool_dir "${phpver:-}")/${fd}.conf" || printf '复用发行版默认 pool')"
+    local dbnames
+    dbnames=$(state_get "vhost-${fd}-db" 2>/dev/null || printf '')
+    printf '%-14s %s\n' '数据库' "${dbnames:-未登记（site set --db 库名 可补）}"
     printf '%-14s %s%s\n' '自定义伪静态' "$custom" "$([[ -f $custom ]] && printf '' || printf '（未生成）')"
     if [[ -n $(state_get "cert-${fd}") || -d "${SSL_DIR:-}/$fd" ]]; then
         cert=$(state_get "cert-${fd}-cert" 2>/dev/null || printf '')
@@ -991,7 +1014,7 @@ vhost_site_show() {
 
 # site set：未指定的项沿用当前记录，最终仍走 vhost_add（保留 PHP 降级 / HTTPS 重建等校验）
 vhost_site_set() {
-    local domain=$1 new_php=$2 new_static=$3 new_rewrite=$4 new_root=$5 new_pool=$6
+    local domain=$1 new_php=$2 new_static=$3 new_rewrite=$4 new_root=$5 new_pool=$6 new_db=${7:-}
     local fd conf root phpver static rewrite pool
     vhost_validate_domain "$domain"
     fd=$(vhost_file_domain "$domain")
@@ -1013,8 +1036,9 @@ vhost_site_set() {
         static=0
     fi
     [[ -n $new_static ]] && static=$new_static
+    [[ -n $new_db ]] && log_info "登记数据库：$new_db"
     log_info "站点 ${domain} 目标状态：根目录=$root PHP=${phpver} 静态=${static} 伪静态=${rewrite:-默认} pool=${pool}"
-    vhost_add "$domain" "$root" "$phpver" "$static" "$pool" "$rewrite"
+    vhost_add "$domain" "$root" "$phpver" "$static" "$pool" "$rewrite" "$new_db"
 }
 
 vhost_site_rm_file() {
@@ -1148,12 +1172,12 @@ site_usage() {
 用法:
   bash webstack.sh site list
   bash webstack.sh site show --domain NAME
-  sudo bash webstack.sh site export --domain NAME [--out DIR] [--with-db NAMES] [--dry-run]
+  sudo bash webstack.sh site export --domain NAME [--out DIR] [--with-db [NAMES]] [--dry-run]
   sudo bash webstack.sh site import --from FILE [--domain NEW] [--root PATH]
        [--with-cert] [--force] [--dry-run]
   sudo bash webstack.sh site set --domain NAME [--php-version VER] [--static]
        [--rewrite wordpress|thinkphp|laravel|none] [--root PATH] [--php-pool yes|no]
-       [--allow-outside-webroot]
+       [--db NAMES] [--allow-outside-webroot]
   sudo bash webstack.sh site remove --domain NAME [--purge-dir] [--dry-run] [-y]
 
 说明:
@@ -1163,10 +1187,11 @@ site_usage() {
     站点根目录默认保留；--purge-dir 会先打包备份再删除目录（要求输入 yes，-y 不够，
     自动化可再加 --force）；
   * 自定义伪静态里已经填写规则时，site remove 会保留该文件；
+  * --db 登记该站点用到的数据库（逗号分隔），供 site export --with-db 取默认值；
   * site export 导出站点文件（排除缓存 / 日志 / 依赖）、托管配置、证书与
     SITE-META 元数据为一个 tar.gz，默认写到 BACKUP_ROOT，可用 --out 指定目录；
     只导出托管站点；--with-db 把指定数据库（逗号分隔）一并打包（系统不记录
-    站点与库的对应关系，必须显式给出；库不存在时整体中止，不出残缺包）；
+    站点与库的对应关系时只需给 --with-db，自动取已登记的库名）；
   * site import 从导出包复原站点：默认落到 WEB_ROOT_BASE 下、不覆盖已有站点
     （--force 才覆盖），证书默认不恢复（域名可能已变，--with-cert 显式要）。
 EOF
@@ -1200,10 +1225,11 @@ site_cmd_main() {
             [[ -n $domain ]] || { printf '[FAIL] site show 需要 --domain\n' >&2; return 2; }
             vhost_site_show "$domain" ;;
         set)
-            local domain='' new_php='' new_static='' new_rewrite='' new_root='' new_pool=''
+            local domain='' new_php='' new_static='' new_rewrite='' new_root='' new_pool='' new_db=''
+            local db_given=0''
             while (($#)); do
                 case $1 in
-                    --domain|--php-version|--rewrite|--root|--php-pool)
+                    --domain|--php-version|--rewrite|--root|--php-pool|--db)
                         (($# >= 2)) && [[ -n ${2:-} ]] || { printf '[FAIL] site set 参数 %s 缺少值\n' "$1" >&2; return 2; } ;;
                 esac
                 case $1 in
@@ -1212,6 +1238,7 @@ site_cmd_main() {
                     --rewrite) new_rewrite=${2:-}; shift 2 ;;
                     --root) new_root=${2:-}; shift 2 ;;
                     --php-pool) new_pool=${2:-}; shift 2 ;;
+                    --db) new_db=${2:-}; db_given=1; shift 2 ;;
                     --static|--no-php) new_static=1; shift ;;
                     --allow-outside-webroot) WS_ALLOW_OUTSIDE_WEBROOT=1; shift ;;
                     --dry-run) DRY_RUN=1; shift ;;
@@ -1225,7 +1252,7 @@ site_cmd_main() {
             case $new_pool in ''|yes|no) ;; *)
                 printf '[FAIL] --php-pool 只接受 yes / no\n' >&2; return 2 ;;
             esac
-            vhost_site_set "$domain" "$new_php" "$new_static" "$new_rewrite" "$new_root" "$new_pool" ;;
+            vhost_site_set "$domain" "$new_php" "$new_static" "$new_rewrite" "$new_root" "$new_pool" "$new_db" ;;
         export)
             local domain='' out_dir='' with_db=''
             while (($#)); do
@@ -1237,8 +1264,13 @@ site_cmd_main() {
                         (($# >= 2)) && [[ -n ${2:-} ]] || { printf '[FAIL] site export 参数 --out 缺少值\n' >&2; return 2; }
                         out_dir=${2:-}; shift 2 ;;
                     --with-db)
-                        (($# >= 2)) && [[ -n ${2:-} ]] || { printf '[FAIL] site export 参数 --with-db 缺少值（库名，多个用逗号分隔）\n' >&2; return 2; }
-                        with_db=${2:-}; shift 2 ;;
+                        # 带值时用指定库名；不带值（下个参数是另一个选项或结束）时
+                        # 自动取该站点建站时记录的库名
+                        if (($# >= 2)) && [[ -n ${2:-} && ${2:-} != -* ]]; then
+                            with_db=${2:-}; shift 2
+                        else
+                            with_db=AUTO; shift
+                        fi ;;
                     --dry-run) DRY_RUN=1; shift ;;
                     -h|--help) site_usage; return 0 ;;
                     *) printf '[FAIL] site export 未知参数：%s\n' "$1" >&2; return 2 ;;

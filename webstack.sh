@@ -312,10 +312,11 @@ HTTPS 选项:
   bash webstack.sh site list                    列出托管站点（类型 / 伪静态 / HTTPS / 根目录）
   bash webstack.sh site show --domain example.com
   sudo bash webstack.sh site set --domain example.com --php-version 8.3
+  sudo bash webstack.sh site set --domain example.com --db wordpress_db
   sudo bash webstack.sh site set --domain example.com --static
   sudo bash webstack.sh site set --domain example.com --rewrite laravel --php-pool no
   sudo bash webstack.sh site remove --domain example.com [--purge-dir] [--dry-run]
-  sudo bash webstack.sh site export --domain example.com [--out DIR] [--with-db DB] [--dry-run]
+  sudo bash webstack.sh site export --domain example.com [--out DIR] [--with-db [DB]] [--dry-run]
   sudo bash webstack.sh site import --from FILE [--domain NEW] [--root PATH]
                                     [--with-cert] [--force] [--dry-run]
                       set 只改给出的项，其余沿用现有记录，内部仍走 vhost 的
@@ -326,8 +327,8 @@ HTTPS 选项:
                       export 导出一个站点用于迁移：站点文件（排除缓存 / 日志 /
                       依赖目录）+ vhost / PHP / 伪静态 / pool 配置 + 证书 +
                       SITE-META 元数据，打成 tar.gz 写到 --out 或 BACKUP_ROOT；
-                      --with-db 库名[,库名...] 把数据库一并导出（系统不记录站点与
-                      库的对应关系，必须显式指定；库不存在时整体中止不生成残缺包）。
+                      --with-db 把数据库一并导出：给库名则导出指定库，不给则用
+                      vhost/site set --db 登记的库名；库不存在时整体中止不生成残缺包。
                       import 复原：站点根默认落到 WEB_ROOT_BASE/<域名>，已有站点 /
                       非空目录须加 --force；证书默认不恢复（--with-cert 显式要）。
   说明：非脚本托管的 vhost 不会被 list / show / set / remove 接管。
@@ -2280,7 +2281,8 @@ case $ACTION in
         vhost_no_php=0
         flag no_php && vhost_no_php=1
         vhost_add "$(opt domain)" "$(opt web_root "${WEB_ROOT_BASE}/$(opt domain)")" \
-            "$vhost_phpver" "$vhost_no_php" "$(opt php_pool yes)" "$(opt rewrite)"
+            "$vhost_phpver" "$vhost_no_php" "$(opt php_pool yes)" "$(opt rewrite)" \
+            "$(opt db '')"
         progress_finish
         ws_summary ;;
     https)

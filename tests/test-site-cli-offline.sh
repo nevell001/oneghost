@@ -498,7 +498,44 @@ else
     ok '未指定 --with-db 不打包数据库'
 fi
 
-echo '== 9) CLI 集成（只读，无需 root） =='   
+echo '== 8f) 站点登记数据库 + --with-db 自动带出 =='
+mk_site autodb.test 8.4 0 wordpress yes
+printf '<?php\n' >"$WEB_ROOT_BASE/autodb.test/index.php"
+# 桩：服务端只有 shop_db
+db_server_present() { return 0; }
+db_cred_password() { printf ''; }
+db_socket_opt() { printf ''; }
+_dbs_site_user_db_list() { printf 'shop_db\n'; }
+db_dump_bin() { printf '%s/bin/stub-dump' "$TMP"; }
+
+# 1) vhost_add 第 7 参数登记库名
+vhost_add autodb.test "$WEB_ROOT_BASE/autodb.test" 8.4 0 yes wordpress 'shop_db' >/dev/null 2>&1
+eq "$(state_get "vhost-$(vhost_file_domain autodb.test)-db" 2>/dev/null)" 'shop_db' 'vhost_add 登记库名'
+# 2) 重跑 vhost 不传 --db 时保留已有记录
+vhost_add autodb.test "$WEB_ROOT_BASE/autodb.test" 8.4 0 yes wordpress '' >/dev/null 2>&1
+eq "$(state_get "vhost-$(vhost_file_domain autodb.test)-db" 2>/dev/null)" 'shop_db' '重跑 vhost 保留库名记录'
+# 3) site show 显示库名
+has "$(vhost_site_show autodb.test 2>/dev/null)" 'shop_db' 'site show 显示数据库'
+# 4) site set --db 可补登记
+mk_site nodb.test 8.4 0 wordpress yes
+has "$(vhost_site_show nodb.test 2>/dev/null)" '未登记' '未登记站点在 show 里提示'
+vhost_site_set nodb.test '' '' '' '' '' 'shop_db' >/dev/null 2>&1
+eq "$(state_get "vhost-$(vhost_file_domain nodb.test)-db" 2>/dev/null)" 'shop_db' 'site set --db 登记库名'
+# 5) --with-db 不给值：取记录
+auto=$(vhost_site_export autodb.test "$TMP/auto-out" AUTO 2>/dev/null | tail -n1)
+[[ -s $auto ]] && ok '--with-db 自动导出成功' || bad '--with-db 自动导出失败'
+has "$(tar tzf "$auto" 2>/dev/null)" './db/shop_db.sql.gz' '自动带出的库已打包'
+has "$(tar xzOf "$auto" ./SITE-META 2>/dev/null)" 'DATABASES=shop_db' '自动带出的库写入元数据'
+# 6) 站点未登记库时：明确报错，不静默跳过
+mk_site none.test 8.4 0 wordpress yes
+if ( vhost_site_export none.test "$TMP/none-out" AUTO ) >/dev/null 2>&1; then
+    bad '未登记库的站点却导出成功'
+else
+    ok '未登记库时拒绝导出'
+fi
+eq "$(find "$TMP/none-out" -name '*.tar.gz' 2>/dev/null | wc -l | tr -d ' ')" '0' '未登记库时不产出包'
+
+echo '== 9) CLI 集成（只读，无需 root） =='    
 out=$(bash "$ROOT/webstack.sh" site --help 2>&1)
 rc=$?
 [[ $rc -eq 0 ]] && ok 'site --help 退出码 0' || bad "site --help 应由主入口正常处理（实际 $rc）"
