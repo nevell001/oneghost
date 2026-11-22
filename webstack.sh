@@ -108,6 +108,7 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
                   --json 输出机器可读结果；退出码 0 正常 / 1 告警 / 2 严重
   version-check   只读版本体检：配置基线 / 本机已装 / 上游最新 / EOL（无需 root）
   upgrade         同分支补丁升级：Nginx/PHP/DB/Node/JDK/Maven/Redis（先打印计划）
+                  --rollback 退回上一次升级前的版本（按升级前快照降级软件包）
   self-update     更新 OneGhost 方案本身：默认只读检查；--apply 执行、-y 免确认
                   （更新代码/模板后自动 refresh；不装组件、不改站点 vhost）
   refresh         只重建脚本托管的系统级配置（Nginx/PHP/systemd/证书续期），不装组件
@@ -139,7 +140,9 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   sudo bash webstack.sh self-update -y           执行更新：git merge --ff-only + 用新代码 refresh
   sudo bash webstack.sh self-update --apply      同上，但逐项确认（适合交互终端）
   sudo bash webstack.sh self-update --to REF     指定目标分支 / 标签 / 提交（默认跟踪上游）
+  sudo bash webstack.sh upgrade --rollback       回退上一次 upgrade 升级的组件版本（按升级前快照降级包）
   sudo bash webstack.sh self-update --rollback   回退到上一次自动更新前的提交并 refresh
+                  （两者作用对象不同：upgrade 回退组件版本，self-update 回退脚本自身）
   sudo bash webstack.sh refresh                  只重建托管系统配置（不装组件、不改站点 vhost）
   说明：更新前会备份配置文件并生成当前代码快照；工作区有未提交改动时拒绝执行。
         config/local.conf 是本机覆盖层，不随代码更新（只写要改的键即可）。
@@ -2188,7 +2191,12 @@ case $ACTION in
     version-check)
         version_check_report ;;
     upgrade)
-        do_upgrade ;;
+        if flag rollback; then
+            # 回滚只依赖上次 upgrade 留下的快照；没有任何升级记录时明确报错
+            upgrade_rollback || exit 1
+        else
+            do_upgrade
+        fi ;;
     mirror)
         # 镜像管理：状态 / 只读探测 / 切换档位 / 恢复源文件
         detect_os

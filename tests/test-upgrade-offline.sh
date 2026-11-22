@@ -246,5 +246,100 @@ out=$(do_upgrade 2>&1)
 has "$out" 'dry-run' 'dry-run 提示'
 [[ ! -s $TMP/actions ]] && ok 'dry-run 未执行任何升级动作' || bad 'dry-run 仍执行了动作'
 
+echo '== 6) 升级快照：记录升级前版本，供回滚使用 =='
+DRY_RUN=0
+# 已装包的完整版本号（含发行版后缀）由包管理器给出
+dpkg-query() {
+    case ${*: -1} in
+        php8.4-cli) printf '8.4.27-1+0~20260101.1' ;;
+        php8.4-fpm) printf '8.4.27-1+0~20260101.1' ;;
+        php8.4-common) printf '8.4.27-1+0~20260101.1' ;;
+        redis-server) printf '8.0.2-1' ;;
+        *) return 1 ;;
+    esac
+}
+# 注意字段语义：php 行是 id|当前|目标|描述；redis-pkg 行是 id|当前|目标|**包名**。
+# 这里给的是包名 redis-server（与 _up_collect_plan 生成的格式一致）。
+UP_ACTIONS=("php|8.4|8.4.28|PHP 补丁 8.4 → 8.4.28" "redis-pkg|8.0.2|8.0.6|redis-server")
+SNAP=$(_up_snapshot_write 20260301-090000)
+[[ -f $SNAP ]] && ok '快照文件已写入' || bad '快照文件未写入'
+SNAPTEXT=$(cat "$SNAP" 2>/dev/null)
+has "$SNAPTEXT" 'SNAPSHOT_AT=20260301-090000' '快照含时间戳'
+has "$SNAPTEXT" 'STEP=php|8.4|8.4.28' '快照含 PHP 升级步骤'
+has "$SNAPTEXT" 'STEP=redis-pkg|8.0.2|8.0.6' '快照含 Redis 升级步骤'
+# 关键：降级要按「包=完整版本」装回，只记上游版本号无法降级
+has "$SNAPTEXT" 'PKG=php8.4-cli|8.4.27-1+0~20260101.1' '快照记录 PHP 包完整版本'
+has "$SNAPTEXT" 'PKG=php8.4-fpm|8.4.27-1+0~20260101.1' '快照记录 fpm 包完整版本'
+has "$SNAPTEXT" 'PKG=redis-server|8.0.2-1' '快照记录 Redis 包完整版本'
+eq "$(stat -c %a "$SNAP" 2>/dev/null)" '600' '快照权限 600'
+
+echo '== 7) 回滚：按快照降级软件包 =='
+# 记录将执行的 apt 命令；--allow-downgrades 缺了 apt 会拒绝降级
+apt-get() { printf 'apt:%s\n' "$*" >>"$TMP/actions"; return 0; }
+export DEBIAN_FRONTEND=noninteractive
+: >"$TMP/actions"
+DRY_RUN=1
+out=$(upgrade_rollback 2>&1); rc=$?
+eq "$rc" '0' 'dry-run 回滚返回 0'
+has "$out" '将回退软件包：php8.4-cli → 8.4.27-1+0~20260101.1' 'dry-run 列出 PHP 包降级'
+has "$out" '将回退软件包：redis-server → 8.0.2-1' 'dry-run 列出 Redis 包降级'
+[[ ! -s $TMP/actions ]] && ok 'dry-run 回滚未执行安装' || bad 'dry-run 回滚执行了安装'
+
+DRY_RUN=0
+ASSUME_YES=1
+confirm() { return 0; }
+: >"$TMP/actions"
+upgrade_rollback >/dev/null 2>&1; rc=$?
+eq "$rc" '0' '回滚返回 0'
+ACT=$(cat "$TMP/actions" 2>/dev/null)
+has "$ACT" 'apt:install -y --allow-downgrades --allow-change-held-packages php8.4-cli=8.4.27-1+0~20260101.1' \
+    'PHP 包按精确版本降级（含 --allow-downgrades）'
+has "$ACT" 'apt:install -y --allow-downgrades --allow-change-held-packages redis-server=8.0.2-1' \
+    'Redis 包按精确版本降级'
+has "$ACT" 'svc:' '回滚后重启服务'
+
+echo '== 8) 回滚失败与边界 =='
+# 旧版本已不在仓库：必须如实报失败，不能假装成功
+apt-get() { return 100; }
+: >"$TMP/actions"
+( upgrade_rollback ) >/dev/null 2>&1; rc=$?
+eq "$rc" '1' '降级失败时回滚返回非 0'
+# 没有快照
+mv -f "$SNAP" "$SNAP.bak"
+( upgrade_rollback ) >/dev/null 2>&1; rc=$?
+eq "$rc" '1' '无快照时回滚返回非 0'
+mv -f "$SNAP.bak" "$SNAP"
+# 快照里没有记录到版本的包：跳过并告警，不算失败
+printf 'SNAPSHOT_AT=x\nPKG=brokenpkg|\n' >"$SNAP"
+apt-get() { printf 'apt:%s\n' "$*" >>"$TMP/actions"; return 0; }
+: >"$TMP/actions"
+( upgrade_rollback ) >/dev/null 2>&1; rc=$?
+eq "$rc" '0' '空版本条目跳过不失败'
+[[ ! -s $TMP/actions ]] && ok '空版本条目未触发安装' || bad '空版本条目触发了安装'
+
+echo '== 9) 失败时按配置决定是否自动回滚 =='
+UP_ACTIONS=("php|8.4|8.4.28|PHP 补丁")
+SNAP=$(_up_snapshot_write 20260301-100000)
+upgrade_apply() { return 1; }
+upgrade_plan() { :; }
+db_backup_dump() { return 0; }
+apt_update_once() { return 0; }
+ws_cancel() { :; }
+confirm() { return 0; }
+# 默认 no：只提示，不回滚
+UPGRADE_AUTO_ROLLBACK=no
+ASSUME_YES=1
+: >"$TMP/actions"
+out=$(do_upgrade 2>&1); rc=$?
+eq "$rc" '1' '升级失败返回非 0'
+has "$out" 'upgrade --rollback' '失败时提示可回滚'
+[[ ! -s $TMP/actions ]] && ok '默认不自动回滚' || bad '默认却自动回滚了'
+# yes：自动回滚
+UPGRADE_AUTO_ROLLBACK=yes
+: >"$TMP/actions"
+out=$(do_upgrade 2>&1); rc=$?
+eq "$rc" '1' '自动回滚后仍返回非 0（升级本身失败）'
+has "$(cat "$TMP/actions" 2>/dev/null)" 'apt:install' '自动回滚执行了降级'
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

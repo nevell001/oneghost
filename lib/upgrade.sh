@@ -348,6 +348,179 @@ _up_collect_plan() {
     return 0
 }
 
+# ---------------------------------------------------------------------------
+# 升级回滚
+# ---------------------------------------------------------------------------
+# 为什么需要：upgrade_apply 逐项升级、失败只计数继续，升级完可能处于
+# 「一半新一半旧」的状态；补丁升级也可能引入回归，需要能退回上一版。
+# 做法：升级前把每个待升级组件的当前版本写成快照（含包版本号与来源方式），
+# 升级失败或用户显式要求时按快照降级。
+# 能回滚到什么程度取决于来源：
+#   repo / pkg —— 用包管理器装回旧版本（需要旧版本仍在仓库缓存里，含 apt 缓存
+#                 与 remi / sury 的历史包；缺失时明确报错，不假装成功）
+#   source     —— 源码组件需重新编译旧版本，本模块只回退软链与状态记录
+# 数据库数据目录不随回滚还原（版本回退不等于数据回退），调用方需自行备份。
+_up_snapshot_path() { printf '%s' "${STATE_DIR%/}/state/upgrade-snapshot" ; }
+
+# 记录升级前版本：_up_snapshot_write <时间戳>
+_up_snapshot_write() {
+    local stamp=${1:-$(date +%Y%m%d-%H%M%S)}
+    local path a id f2 f3 f4 f5 cur pkg
+    path=$(_up_snapshot_path)
+    [[ -n ${STATE_DIR:-} ]] || return 0
+    mkdir -p "${STATE_DIR%/}/state" 2>/dev/null || return 1
+    {
+        printf '# OneGhost 升级前快照（回滚依据）\n'
+        printf 'SNAPSHOT_AT=%s\n' "$stamp"
+        for a in "${UP_ACTIONS[@]}"; do
+            IFS='|' read -r id f2 f3 f4 f5 <<< "$a"
+            case $id in
+                db) cur=${f4}; pkg=${f5} ;;   # db 行的 f2=类型 f4=目标；当前版本另取
+                *)  cur=${f2} ;;               # 其余行 f2 均为当前版本
+            esac
+            printf 'STEP=%s|%s|%s|%s|%s\n' "$id" "$f2" "$f3" "$f4" "$f5"
+        done
+        # 包级精确版本：降级时要按「包=版本」装回，不能只写上游版本号
+        local -a pkgs=()
+        for a in "${UP_ACTIONS[@]}"; do
+            IFS='|' read -r id f2 f3 f4 f5 <<< "$a"
+            case $id in
+                php)
+                    local list
+                    list=$(state_get "php-${f2}-pkgs" 2>/dev/null || printf '')
+                    # shellcheck disable=SC2086
+                    [[ -n $list ]] && pkgs+=($list) || pkgs+=("php${f2}-cli" "php${f2}-fpm" "php${f2}-common") ;;
+                # db 行是 id|类型|cur|目标|包（5 段，包名在 f5）；
+                # redis-pkg / memcached-pkg / postgresql-pkg 是 id|cur|目标|包（4 段，包名在 f4）
+                db) [[ -n ${f5:-} ]] && pkgs+=("$f5") ;;
+                redis-pkg|memcached-pkg|postgresql-pkg) [[ -n ${f4:-} ]] && pkgs+=("$f4") ;;
+            esac
+        done
+        if ((${#pkgs[@]})); then
+            local p v
+            for p in "${pkgs[@]}"; do
+                v=$(_up_installed_pkg_ver "$p")
+                printf 'PKG=%s|%s\n' "$p" "$v"
+            done
+        fi
+    } >"$path.tmp" && mv -f "$path.tmp" "$path"
+    chmod 600 "$path" 2>/dev/null || true
+    printf '%s' "$path"
+}
+
+# 已装软件包的完整版本（含 epoch 与发行版后缀），用于精确降级
+_up_installed_pkg_ver() {
+    local pkg=${1:-} ver=''
+    [[ -n $pkg ]] || return 1
+    case ${PKG_MGR:-} in
+        apt) ver=$(dpkg-query -W -f='${Version}' "$pkg" 2>/dev/null || printf '') ;;
+        dnf|yum) ver=$(rpm -q --qf '%{VERSION}-%{RELEASE}' "$pkg" 2>/dev/null || printf '') ;;
+    esac
+    [[ -n $ver && $ver != *'not installed'* ]] || return 1
+    printf '%s' "$ver"
+}
+
+# 按包管理器装回精确版本；装不回来时返回非 0（调用方要如实报告）
+_up_pkg_install_pinned() {
+    local pkg=${1:-} ver=${2:-}
+    [[ -n $pkg && -n $ver ]] || return 1
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        log_info "[dry-run] 将回退软件包：${pkg}=${ver}"
+        return 0
+    fi
+    export DEBIAN_FRONTEND=noninteractive
+    case ${PKG_MGR:-} in
+        apt)
+            # --allow-downgrades 必须给：否则 apt 认为「已是最新」拒绝降级
+            run apt-get install -y --allow-downgrades --allow-change-held-packages "${pkg}=${ver}" ;;
+        dnf|yum)
+            # dnf 的 distro-sync 只能回到仓库当前版本；历史构建要显式版本号
+            run "${PKG_MGR:-}" -y distro-sync --allowerasing "${pkg}-${ver}" ;;
+        *) log_warn "不支持的包管理器：${PKG_MGR:-未知}"; return 1 ;;
+    esac
+}
+
+# 回滚到上一次升级前快照
+upgrade_rollback() {
+    local path a id f2 f3 f4 f5 pkg ver rc=0 failed=0 done_n=0
+    path=$(_up_snapshot_path)
+    [[ -f $path ]] || { log_error "没有升级快照可回滚：$path（只记录最近一次 upgrade 的起点版本）"; return 1; }
+    local stamp=''
+    stamp=$(grep -m1 '^SNAPSHOT_AT=' "$path" 2>/dev/null | cut -d= -f2-)
+    log_info "回滚目标：${stamp:-未知时间} 的快照"
+    # dry-run 不确认、不装包，只列出将执行的降级
+    if [[ ${DRY_RUN:-0} -ne 1 ]]; then
+        confirm '确认回滚到该快照的版本？（数据库数据目录不会还原）' \
+            || { log_info '已取消，未做任何变更'; return 1; }
+    fi
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        local _p _v _n=0 _line=''
+        while IFS= read -r _line; do
+            case $_line in PKG=*) ;; *) continue ;; esac
+            _line=${_line#PKG=}
+            _p=${_line%%|*}; _v=${_line#*|}
+            [[ -n $_p && -n $_v && $_v != "$_line" ]] || continue
+            log_info "[dry-run] 将回退软件包：${_p} → ${_v}"
+            ((_n += 1))
+        done <"$path"
+        log_info "[dry-run] 共 ${_n} 个软件包将降级；服务重启与数据目录处理在实装时进行"
+        return 0
+    fi
+
+    # 1) 软件包：按记录的精确版本逐个装回
+    local _line=''
+    while IFS= read -r _line; do
+        case $_line in PKG=*) ;; *) continue ;; esac
+        _line=${_line#PKG=}
+        pkg=${_line%%|*}; ver=${_line#*|}
+        [[ -n $pkg && -n $ver && $ver != "$_line" ]] || { log_warn "快照里 ${pkg:-?} 没有记录到版本，跳过"; continue; }
+        log_step "回退：${pkg} → ${ver}"
+        if _up_pkg_install_pinned "$pkg" "$ver"; then
+            ((done_n += 1))
+        else
+            log_warn "回退失败：${pkg}=${ver}（该版本可能已不在仓库缓存中）"
+            ((failed += 1))
+        fi
+    done <"$path"
+
+    # 2) 服务重启：装回旧包后让运行中的进程也回到旧版本
+    local unit
+    for a in $(grep '^STEP=' "$path" 2>/dev/null | cut -d= -f2- | tr '\n' ' '); do
+        IFS='|' read -r id f2 f3 f4 f5 <<< "$a"
+        case $id in
+            php)
+                unit=$(php_fpm_unit "$f2" 2>/dev/null || printf '')
+                [[ -n $unit ]] && _up_restart_unit "$unit" || true ;;
+            redis-pkg) _up_restart_unit "$(redis_unit 2>/dev/null || printf '')" || true ;;
+            memcached-pkg) _up_restart_unit "$(memcached_unit 2>/dev/null || printf '')" || true ;;
+            postgresql-pkg)
+                if declare -F postgresql_restart >/dev/null 2>&1; then
+                    postgresql_restart 30 || ((failed += 1))
+                else
+                    _up_restart_unit "$(postgresql_unit 2>/dev/null || printf 'postgresql')" || true
+                fi ;;
+            db)
+                local _dbunit
+                _dbunit=$(state_get "db-${f2}-unit" 2>/dev/null || printf '')
+                [[ -n $_dbunit ]] && _up_restart_unit "$_dbunit" || true ;;
+            nginx) nginx_test_and_reload || ((failed += 1)) ;;
+        esac
+    done
+    # runtime 类（node/jdk/maven）与源码组件不在此回退：它们的版本由软链决定
+    if grep -qE '^STEP=(node|jdk|maven|redis-source|composer)\|' "$path" 2>/dev/null; then
+        log_warn '快照含 node / jdk / maven / 源码编译组件：这些组件不通过包管理器降级，请按日志手动指定旧版本重装'
+    fi
+
+    if (( failed )); then
+        log_error "回滚有 ${failed} 个步骤失败（成功 ${done_n} 个）：请检查上面日志；包版本可能已不在仓库缓存里"
+        log_warn "可尝试：apt-get install --allow-downgrades <包>=<版本>，或从备份恢复后重装"
+        return 1
+    fi
+    log_info "回滚完成：已装包按快照版本恢复（成功 ${done_n} 个），相关服务已重启"
+    log_warn '数据库 / Redis 的数据目录未做还原：若数据已被新版本迁移，请从备份恢复数据文件'
+    return 0
+}
+
 upgrade_plan() {
     local want=${1:-}
     printf '\n===== 升级计划（只升级已安装、由本脚本托管的组件） =====\n'
@@ -476,11 +649,27 @@ do_upgrade() {
             log_warn 'DB_BACKUP_BEFORE_UPGRADE=no：跳过升级前 PostgreSQL 备份'
         fi
     fi
+    # 升级前写快照：任何一步失败或事后发现回归，都有据可回退
+    local snap=''
+    snap=$(_up_snapshot_write 2>/dev/null || printf '')
+    [[ -n $snap ]] && log_info "已记录升级前版本快照：$snap（回滚：upgrade --rollback）"
+
     upgrade_apply || rc=$?
     if (( rc == 0 )); then
         log_info '升级完成：补丁已更新，数据目录与服务配置未改动'
+        log_info '如需退回本次升级前的版本：webstack.sh upgrade --rollback'
         return 0
     fi
-    log_error "升级过程中有 ${rc} 个步骤失败，请按上面的日志逐项处理"
+    log_error "升级过程中有 ${rc} 个步骤失败"
+    if is_true "${UPGRADE_AUTO_ROLLBACK:-no}" && [[ -n $snap ]]; then
+        log_warn "UPGRADE_AUTO_ROLLBACK=yes：自动回滚到升级前版本"
+        if ASSUME_YES=1 upgrade_rollback; then
+            log_info '已自动回滚到升级前版本'
+            return 1
+        fi
+        log_error '自动回滚失败，需人工介入'
+        return 1
+    fi
+    log_warn '未自动回滚。当前可能处于部分升级状态；退回升级前版本请执行：webstack.sh upgrade --rollback'
     return 1
 }
