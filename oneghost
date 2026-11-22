@@ -272,7 +272,11 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   --root PATH         站点根目录，默认 ${WEB_ROOT_BASE}/${domain}
                       必须位于 WEB_ROOT_BASE 下；使用其他目录需同时加 --allow-outside-webroot
   --allow-outside-webroot 显式允许 --root 指向 WEB_ROOT_BASE 之外（默认拒绝）
-  --rewrite RULE      PHP 站点伪静态：wordpress（默认）/ thinkphp / laravel / none
+  --rewrite RULE      PHP 站点伪静态：wordpress（默认）/ thinkphp / laravel /
+                      other（生成模板供自写）/ none
+  --www-redirect      把裸域 example.com 301 跳转到 www.example.com
+                      （业务配置挂在 www 上；跳转块单独生成，含 ACME 放行）
+  --no-www-redirect   不跳转（默认）；用于关掉之前开启的跳转
                       none 表示不做前端控制器回退，只返回真实存在的文件
   --no-php            创建纯静态站点，不生成 PHP-FPM pool / fastcgi 配置
   --php-pool yes|no   是否为站点创建独立 PHP-FPM pool（默认 yes）
@@ -641,6 +645,9 @@ while (($#)); do
         --domain)         OPT[domain]=${2:-}; shift 2 ;;
         --root)           OPT[web_root]=${2:-}; shift 2 ;;
         --rewrite)        OPT[rewrite]=${2:-}; shift 2 ;;
+        # 裸域 → www 的 301 跳转（仅 vhost / site set 用）
+        --www-redirect)   OPT[www_redirect]=yes; shift ;;
+        --no-www-redirect) OPT[www_redirect]=no; shift ;;
         --php-pool)       OPT[php_pool]=${2:-yes}; shift 2 ;;
         --email)          OPT[email]=${2:-}; shift 2 ;;
         --issue-mode)     OPT[issue_mode]=${2:-}; shift 2 ;;

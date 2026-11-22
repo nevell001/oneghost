@@ -153,7 +153,9 @@ has "$out" '[ OK ]' '快速部署可走完（仅装组件）'
 [[ $MIRROR_PROFILE == off ]] && ok '选 2 = 国际直连' || bad "MIRROR_PROFILE=$MIRROR_PROFILE"
 
 reset_menu
-printf '2\nexample.com\nn\n' > "$TMP/in2"
+# 域名之后新增了「裸域 301 到 www」询问（默认 no）：
+# 输入序列要多给一个答案，否则后面的 HTTPS 答案会被它吃掉
+printf '2\nexample.com\nn\nn\n' > "$TMP/in2"
 quick_deploy <"$TMP/in2" >"$TMP/out2" 2>&1
 out=$(cat "$TMP/out2")
 [[ $(opt domain) == example.com ]] && ok '域名写入 OPT' || bad '域名未写入'
@@ -162,7 +164,7 @@ out=$(cat "$TMP/out2")
 has "$out" '/data/wwwroot/example.com' '摘要里给出站点根目录'
 
 reset_menu
-printf '1\nexample.com\ny\nali@example.com\n' > "$TMP/in3"
+printf '1\nexample.com\nn\ny\nali@example.com\n' > "$TMP/in3"
 quick_deploy <"$TMP/in3" >"$TMP/out3" 2>&1
 [[ ${OPT[https]-} == 1 ]] && ok 'HTTPS 选是时启用' || bad 'HTTPS 未启用'
 [[ ${OPT[issue_mode]-} == webroot ]] && ok '默认 webroot 验证' || bad "issue_mode=${OPT[issue_mode]-}"

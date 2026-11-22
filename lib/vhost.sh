@@ -42,7 +42,7 @@ vhost_validate_domain() {
 # ---------------------------------------------------------------------------
 # PHP 站点把 location / 的转发规则做成独立片段：换框架只换片段，vhost 与
 # HTTPS 重建都引用同一个 include，不会出现「开 HTTPS 后规则丢了」。
-vhost_rewrite_choices() { printf '%s' "${REWRITE_CHOICES:-wordpress thinkphp laravel none}"; }
+vhost_rewrite_choices() { printf '%s' "${REWRITE_CHOICES:-wordpress thinkphp laravel other none}"; }
 vhost_rewrite_default() { printf '%s' "${REWRITE_DEFAULT:-wordpress}"; }
 
 vhost_rewrite_normalize() {
@@ -53,6 +53,10 @@ vhost_rewrite_normalize() {
         wp|wordpress)               v=wordpress ;;
         tp|think|thinkphp)          v=thinkphp ;;
         laravel|lara)               v=laravel ;;
+        # other = 用户自填：生成一份带示例的空规则文件并停下，等用户编辑。
+        # 与 none 的区别：none 只认真实文件（404），other 生成「待填写」的片段，
+        # 且不写默认 try_files 回退——用户想怎么写完全由自己决定。
+        other|custom|self|自定义|其他) v=other ;;
         none|off|no|static|关闭|无) v=none ;;
         *) return 1 ;;
     esac
@@ -89,6 +93,23 @@ vhost_rewrite_setup() {
         printf 'try_files $uri $uri/ =404;'
         return 0
     fi
+    # other：生成带示例的空规则文件，让用户自己填。已存在则原样保留。
+    # 注意**不返回默认 try_files 回退**——用户既然选了「自己写」，就不该给他
+    # 塞一条可能不符合预期的兜底规则；只 include 这个文件。
+    if [[ $preset == other ]]; then
+        target=$(vhost_rewrite_snippet_path "$fd")
+        if [[ -e $target ]]; then
+            log_info "保留已有自定义伪静态：$target"
+        else
+            tmp=$(mktemp)
+            render_tpl "$WS_TPL_DIR/rewrite-other.conf.tpl" "$tmp"
+            safe_install "$tmp" "$target" 0644
+            rm -f "$tmp"
+            log_info "已生成自定义伪静态模板：$target"
+        fi
+        printf 'include %s;' "$target"
+        return 0
+    fi
     tpl="$WS_TPL_DIR/rewrite-${preset}.conf.tpl"
     if [[ ! -f $tpl ]]; then
         log_warn "找不到伪静态模板：$tpl，改用通用 PHP 回退"
@@ -101,6 +122,70 @@ vhost_rewrite_setup() {
     safe_install "$tmp" "$target" 0644
     rm -f "$tmp"
     printf 'include %s;' "$target"
+}
+
+# ---------------------------------------------------------------------------
+# 裸域 → www 的 301 跳转（可选）
+# ---------------------------------------------------------------------------
+# 用户在建站时选「把 example.com 301 到 www.example.com」后：
+#   - 业务 server 块改用 www.example.com 作为 server_name
+#   - 另生成一个只做跳转的 server 块（含 ACME 放行）
+# 分开写是必要的：同一个 server 里既做跳转又做业务，跳转规则会把业务 location
+# 一起牵连进去。两个 server 各自职责单一，改一个不影响另一个。
+#
+# 不跳转时保持原行为（server_name 就是用户给的域名），完全向后兼容。
+VHOST_WWW_REDIRECT_STATE=''
+
+vhost_www_redirect_path() {
+    printf '%s/www-redirect-%s.conf' "$NGINX_SNIPPET_DIR" "$1"
+}
+
+# 是否启用：显式参数 > 状态记录 > 默认否
+vhost_www_redirect_enabled() {
+    local fd=$1 want=${2:-}
+    case $want in
+        yes|true|1) return 0 ;;
+        no|false|0) return 1 ;;
+        '') ;;
+        *) return 1 ;;
+    esac
+    [[ $(state_get "vhost-${fd}-www-redirect" 2>/dev/null || printf '') == yes ]]
+}
+
+# 生成 / 删除跳转块。conf 为站点主配置，用来判断当前是 HTTP 还是 HTTPS。
+vhost_www_redirect_setup() {
+    local domain=$1 fd=$2 enable=${3:-} conf=${4:-}
+    local target scheme www_name tmp
+    target=$(vhost_www_redirect_path "$fd")
+    if ! vhost_www_redirect_enabled "$fd" "$enable"; then
+        if [[ -e $target ]]; then
+            rm -f -- "$target"
+            log_info "已移除裸域跳转：$target"
+        fi
+        return 0
+    fi
+    # 只处理裸域（单层）。www.example.com、*.example.com、IP 都不适用。
+    case $domain in
+        www.*|\*.*) return 0 ;;
+        *.*.*)       return 0 ;;   # 已经是子域（a.b.c），不做
+    esac
+    [[ $domain == *.* ]] || return 0
+    www_name="www.${domain}"
+    # 跳转目标协议跟随站点本身：已开 HTTPS 就跳到 https，否则 http。
+    scheme=http
+    if [[ -n $conf && -f $conf ]] && grep -qE 'listen[[:space:]]+443' "$conf"; then
+        scheme=https
+    fi
+    tmp=$(mktemp)
+    render_tpl "$WS_TPL_DIR/vhost-www-redirect.tpl" "$tmp" \
+        "SERVER_NAME=$domain" \
+        "WWW_NAME=$www_name" \
+        "WWW_SCHEME=$scheme" \
+        "NGINX_SNIPPET_DIR=$NGINX_SNIPPET_DIR"
+    safe_install "$tmp" "$target" 0644
+    rm -f "$tmp"
+    log_info "已生成裸域跳转：${domain} → ${scheme}://${www_name}（${target}）"
+    return 0
 }
 
 vhost_ensure_root() {
@@ -425,8 +510,21 @@ vhost_add() {
         try_line='try_files $uri $uri/ =404;'
     fi
 
+    # 裸域跳 www：业务块改用 www.域名，另起一个块做 301。
+    # server_name 决定业务落在哪个主机名，跳转块负责把裸域送过来。
+    # 注意：set -u 下 ${OPT[key]:-} 对关联数组「不存在的键」仍会报 unbound，
+    # 必须先判断键存在。实测这一处让所有 vhost 建站直接失败。
+    local www_redirect=''
+    [[ -v OPT[www_redirect] ]] && www_redirect=${OPT[www_redirect]}
     local server_name=$domain
     [[ $domain == \*.* ]] && server_name=$domain
+    if vhost_www_redirect_enabled "$fd" "$www_redirect"; then
+        case $domain in
+            www.*|\*.*) ;;          # 已经是 www / 泛域名，跳过
+            *.*.*)      ;;          # 三级以上域名，跳过
+            *.*)        server_name="www.${domain}" ;;
+        esac
+    fi
     if declare -F https_site_cert_paths >/dev/null 2>&1 \
        && https_site_cert_paths "$fd" \
        && { [[ ! -f $conf ]] || grep -qF "$MANAGED_MARKER" "$conf"; }; then
@@ -434,7 +532,9 @@ vhost_add() {
         # 同时把 80→443 跳转和 443 server 一起按新参数重建。
         log_info '站点已启用 HTTPS：按新参数重建 80→443 配置（证书不重签）'
         https_render_ssl_params
-        https_render_conf_files "$domain" "$fd" "$conf" "$HTTPS_SITE_CERT" "$HTTPS_SITE_KEY" \
+        # 第一个参数是 server_name：启用裸域跳转时它已是 www.域名，
+        # 证书仍然覆盖两个主机名（https 签发时会同时申请 www）。
+        https_render_conf_files "$server_name" "$fd" "$conf" "$HTTPS_SITE_CERT" "$HTTPS_SITE_KEY" \
             "$root" "$php_include" "$index_line" "$try_line"
     else
         # 已是 HTTPS 但证书文件缺失：绝不回退成 HTTP 覆盖，否则 443 会被整段删掉。
@@ -456,6 +556,13 @@ vhost_add() {
         rm -f "$tmp"
     fi
 
+    # 裸域跳转块要在主配置落盘之后再生成：它需要读取主配置判断是否已开 HTTPS
+    # （决定跳转到 http 还是 https）。
+    if ! vhost_www_redirect_setup "$domain" "$fd" "$www_redirect" "$conf"; then
+        rollback_since "$mark"
+        die "站点 $domain 的裸域跳转配置生成失败，本次写入已回滚"
+    fi
+
     if ! nginx_test_and_reload; then
         rollback_since "$mark"
         die "站点 $domain 配置校验失败，本次写入已回滚（原配置保持原样）"
@@ -466,6 +573,12 @@ vhost_add() {
     state_set "vhost-${fd}-php" "${frag:-}"
     state_set "vhost-${fd}-static" "$no_php"
     state_set "vhost-${fd}-rewrite" "$rewrite"
+    # 只记「是否启用」，不记具体值：重跑时仍以本次参数为准，参数缺省时才回落到记录
+    if vhost_www_redirect_enabled "$fd" "$www_redirect"; then
+        state_set "vhost-${fd}-www-redirect" yes
+    else
+        rm -f "$STATE_DIR/state/$(state_key "vhost-${fd}-www-redirect")" 2>/dev/null || true
+    fi
     state_set "vhost-${fd}-phpver" "$phpver"
     state_set "vhost-${fd}-php-pool" "$use_pool"
     # 库名：显式给出则覆盖；未给出时保留已有记录（重跑 vhost / 改 PHP 版本不该丢）

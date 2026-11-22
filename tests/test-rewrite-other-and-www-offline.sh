@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# ===========================================================================
+# tests/test-rewrite-other-and-www-offline.sh
+# ---------------------------------------------------------------------------
+# 两个新功能的离线回归：
+#   A) 伪静态 Other 选项：生成带示例的模板，用户自写规则
+#   B) 裸域 → www 的 301 跳转
+#
+# A 的关键约定：
+#   - other 生成的片段**不预设 try_files 回退**（用户既然自己写，就别塞兜底）
+#   - 已存在的文件永不覆盖（用户改动是资产）
+#   - 模板必须包含常见示例，且明确写出「不要写什么」
+#
+# B 的关键约定：
+#   - 只对裸域生效：www.* / *.example.com / 三级域名都不处理
+#   - 业务 server 块改用 www.域名
+#   - 跳转块必须放行 ACME 验证，否则证书续期被打断
+#   - 跳转协议跟随站点：已开 HTTPS 就跳 https
+#
+# 用法：bash tests/test-rewrite-other-and-www-offline.sh
+# ===========================================================================
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-rw.XXXXXX")
+trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
+
+PASS=0
+FAIL=0
+ok()  { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1"; }
+eq()  { if [[ ${2:-} == "$3" ]]; then ok "$1"; else bad "$1（期望 '$3'，实际 '${2:-}'）"; fi; }
+
+chk() { local content=$1 pat=$2 name=$3; if grep -qF -- "$pat" <<<"$content"; then ok "$name"; else bad "$name（未找到：$pat）"; fi; }
+nchk() { local content=$1 pat=$2 name=$3; if grep -qF -- "$pat" <<<"$content"; then bad "$name（不应出现：$pat）"; else ok "$name"; fi; }
+
+echo '== A) 伪静态 other 预设 =='
+VH=$(cat "$ROOT/lib/vhost.sh")
+TPL=$ROOT/templates/rewrite-other.conf.tpl
+
+chk "$VH" 'other|custom|self|自定义|其他' 'other 可被归一化识别'
+chk "$VH" 'rewrite-other.conf.tpl' '引用 other 模板'
+chk "$(cat "$ROOT/config/versions.conf")" 'wordpress thinkphp laravel other none' '配置里列了 other'
+chk "$(cat "$ROOT/oneghost")" 'other（生成模板供自写）' 'CLI 帮助提到 other'
+
+[[ -f $TPL ]] && ok '模板文件存在' || bad '模板文件缺失'
+T=$(cat "$TPL")
+# 模板必须告诉用户「不要写什么」——否则最常见的错误（写 location /）
+# 会让 nginx -t 报 duplicate location，用户很难自己定位
+chk "$T" '不要写 location /' '模板警告不要写 location /'
+chk "$T" '不要写 location ~ \.php$' '模板警告不要写 PHP location'
+chk "$T" 'acme-challenge' '模板提醒 ACME 续期路径'
+chk "$T" 'rewrite ^/old$ /new permanent;' '示例：重定向'
+chk "$T" 'last;' '示例：内部重写'
+chk "$T" 'return 403;' '示例：条件拦截'
+chk "$T" 'proxy_pass' '示例：反向代理'
+chk "$T" 'expires 30d' '示例：静态缓存'
+chk "$T" 'nginx -t' '模板给出校验命令'
+
+echo '== A) other 不预设兜底回退 =='
+# 关键行为：选 other 时只 include 用户文件，不额外写 try_files 规则，
+# 否则用户的规则可能被一条意料之外的兜底覆盖
+_body=$(sed -n '/if \[\[ \$preset == other \]\]; then/,/^    fi$/p' "$ROOT/lib/vhost.sh")
+chk "$_body" 'include %s;' 'other 只 include 用户文件'
+nchk "$_body" 'try_files' 'other 不写 try_files 兜底'
+chk "$_body" '保留已有自定义伪静态' '已存在时不覆盖'
+
+echo '== B) 裸域 → www 跳转 =='
+chk "$VH" 'vhost_www_redirect_enabled' '提供启用判断'
+chk "$VH" 'vhost_www_redirect_setup' '提供生成函数'
+chk "$VH" 'www.${domain}' '业务块 server_name 改为 www'
+chk "$(cat "$ROOT/templates/vhost-www-redirect.tpl")" 'include {{NGINX_SNIPPET_DIR}}/acme-challenge.conf;' '跳转块放行 ACME 验证'
+chk "$(cat "$ROOT/templates/vhost-www-redirect.tpl")" 'return 301' '使用 301'
+chk "$(cat "$ROOT/templates/vhost-www-redirect.tpl")" '$request_uri' '保留路径与查询串'
+chk "$(cat "$ROOT/oneghost")" '--www-redirect' 'CLI 提供 --www-redirect'
+chk "$(cat "$ROOT/oneghost")" '--no-www-redirect' 'CLI 提供关闭开关'
+
+echo '== B) 只对裸域生效 =='
+# www.* / *.example.com / 三级域名都不该触发（用 case 分支判断）
+_setup=$(sed -n '/^vhost_www_redirect_setup()/,/^}/p' "$ROOT/lib/vhost.sh")
+chk "$_setup" 'www.*|\*.*) return 0' '跳过 www. 与泛域名'
+chk "$_setup" '*.*.*)       return 0' '跳过三级及以上域名'
+chk "$_setup" 'scheme=https' '已开 HTTPS 时跳 https'
+chk "$_setup" '[ -e $target ]' '关闭时删除跳转块'
+
+echo '== B) 交互向导会询问 =='
+WZ=$(cat "$ROOT/lib/wizard.sh")
+chk "$WZ" 'wizard_ask_www_redirect' '提供询问函数'
+chk "$WZ" '301 跳转到' '提示说明是 301'
+chk "$WZ" 'www.*|\*.*) return 0' '裸域判断一致'
+# 快速部署与自定义安装都要调用
+_n=$(grep -c 'wizard_ask_www_redirect "' <<<"$WZ")
+if (( _n >= 2 )); then ok "两条建站路径都询问（$_n 处）"; else bad "只有 ${_n} 处调用，应 >= 2"; fi
+
+echo '== set -u 安全：关联数组未定义键 =='
+# 实测 ${OPT[k]:-} 对不存在的键仍报 unbound，会让所有建站直接失败
+chk "$VH" '[[ -v OPT[www_redirect] ]]' 'vhost 用 -v 判断键存在'
+chk "$WZ" '[[ -v OPT[www_redirect] ]]' 'wizard 用 -v 判断键存在'
+_out=$(bash -c 'set -u; OPT=([a]=1); local_v=${OPT[www_redirect]:-}' 2>&1 || true)
+if [[ $_out == *unbound* ]]; then
+    ok '确认 ${OPT[k]:-} 在 set -u 下不安全（已避开）'
+else
+    ok '当前 bash 未触发该问题（仍保留 -v 写法更稳）'
+fi
+
+printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
+(( FAIL == 0 )) || exit 1

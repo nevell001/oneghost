@@ -152,6 +152,40 @@ menu_pick() {
 # 版本号输入：必须命中允许清单，否则原地重问（最多 3 次后回落到默认版本）。
 # 以前向导不校验，用户填 1.31 也能“加入清单”，一路走到阶段 3 才被 validate_choice 拒绝，
 # 白白丢掉前面几分钟的选择。第 5 个参数传 branch 时按 major.minor 归一化后再比较。
+# 询问是否把裸域 301 到 www。
+# 只对「裸域」有意义：www.example.com / *.example.com / 多级域名都不问，
+# 因为对它们做 jumps 没有语义（或本来就该反过来）。
+wizard_ask_www_redirect() {
+    local d=${1:-} ans='' target=''
+    [[ -n $d ]] || return 0
+    case $d in
+        www.*|\*.*) return 0 ;;
+        *.*.*)      return 0 ;;   # 三级及以上：不做裸域跳转
+        *.*)        ;;
+        *)          return 0 ;;   # 没有点（本机名 / IP），跳过
+    esac
+    target="www.${d}"
+    # 已经明确指定过就不重复问（例如命令行给了 --www-redirect）
+    # set -u 下关联数组的不存在的键用 ${arr[k]:-} 仍会报 unbound，必须先判 -v
+    if [[ -v OPT[www_redirect] ]]; then
+        case ${OPT[www_redirect]} in
+            yes) menu_note "已启用裸域跳转：${d} → https?://${target}"; return 0 ;;
+            no)  return 0 ;;
+        esac
+    fi
+    menu_note "裸域跳转：访问 ${d} 时 301 到 ${target}（业务只挂在一个主机名上，避免重复收录）"
+    menu_note "需要 ${target} 的 DNS 已指向本机；未解析时只影响跳转的可达性，不影响主站"
+    ans=$(menu_pick "是否把 ${d} 301 跳转到 ${target}？" no 'yes y 1 no n 2')
+    case $ans in
+        yes|y|1)
+            OPT[www_redirect]=yes
+            menu_note "已启用：${d} → ${target}（301）" ;;
+        *)
+            OPT[www_redirect]=no ;;
+    esac
+    return 0
+}
+
 wizard_pick_version() {
     local prompt=$1 def=$2 choices=$3 label=$4 mode=${5:-} tries=0 ans
     while :; do
@@ -212,7 +246,7 @@ ws_clear_https_opts() {
           'OPT[wildcard]' 'OPT[no_www]' 'OPT[hsts]'
 }
 ws_clear_site_opts() {
-    unset 'OPT[need_vhost]' 'OPT[domain]' 'OPT[no_php]' 'OPT[php_pool]' 'OPT[web_root]' 'OPT[rewrite]'
+    unset 'OPT[need_vhost]' 'OPT[domain]' 'OPT[no_php]' 'OPT[php_pool]' 'OPT[web_root]' 'OPT[rewrite]' 'OPT[www_redirect]'
     ws_clear_https_opts
 }
 
@@ -1291,7 +1325,11 @@ menu_ask_domain() {
                 log_warn '已跳过创建站点与 HTTPS，本次只安装所选组件；之后可用 vhost / https 动作单独补上'
                 return 1 ;;
         esac
-        [[ -n $d ]] && { OPT[domain]=$d; return 0; }
+        if [[ -n $d ]]; then
+            OPT[domain]=$d
+            wizard_ask_www_redirect "$d"
+            return 0
+        fi
         (( try++ ))
         if (( ASSUME_YES )) || (( try >= 3 )); then
             menu_abort '创建站点 / HTTPS 必须提供域名：请重新选择并填写，或用 --domain example.com 以命令行方式运行'
@@ -1317,15 +1355,24 @@ configure_site() {
                 OPT[php_pool]=yes
                 rw_def=$(vhost_rewrite_normalize "$(opt rewrite "$(vhost_rewrite_default)")") \
                     || rw_def=$(vhost_rewrite_default)
-                menu_note '可选伪静态：1 WordPress / 2 ThinkPHP / 3 Laravel / 4 不启用'
-                rw=$(menu_pick '  伪静态规则' "$rw_def" '1 2 3 4 wordpress thinkphp laravel none wp tp')
+                menu_note '可选伪静态：1 WordPress / 2 ThinkPHP / 3 Laravel / 4 自定义（自写规则）/ 5 不启用'
+                rw=$(menu_pick '  伪静态规则' "$rw_def" '1 2 3 4 5 wordpress thinkphp laravel other none wp tp self')
                 case $rw in
                     1|wp)            rw=wordpress ;;
                     2|tp)            rw=thinkphp ;;
                     3)               rw=laravel ;;
-                    4|none)          rw=none ;;
+                    4|other|self)    rw=other ;;
+                    5|none)          rw=none ;;
                 esac
                 OPT[rewrite]=$rw
+                if [[ $rw == other ]]; then
+                    # 选「自定义」时，生成的文件路径要当场告诉用户——
+                    # 否则他装完不知道去哪改，只会以为是配置没生效。
+                    _other_path=$(vhost_rewrite_snippet_path "$(opt domain '')")
+                    menu_note "将生成规则模板：${_other_path}"
+                    menu_note '模板内有 8 类常用示例（跳转/重写/屏蔽/反代/缓存等），去掉行首 # 即可生效'
+                    menu_note '装完编辑该文件，再执行 nginx -t && systemctl reload nginx'
+                fi
             else
                 OPT[no_php]=1
                 unset 'OPT[php_pool]' 'OPT[rewrite]'
@@ -1584,6 +1631,7 @@ quick_deploy() {
         unset 'OPT[no_php]'
         OPT[php_pool]=yes
         menu_note "将创建 PHP 站点：$d  根目录 ${WEB_ROOT_BASE}/$d"
+        wizard_ask_www_redirect "$d"
         local https_ans mail
         https_ans=$(menu_pick '同时启用 HTTPS（acme.sh 自动签发 / 续期）？' no 'yes y 1 no n 2')
         case $https_ans in
