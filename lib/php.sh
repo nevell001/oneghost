@@ -185,6 +185,16 @@ php_repo_setup() {
                 php_remi_speed_check "$remi_base" "$ver"
             fi
             if command -v dnf >/dev/null 2>&1; then
+                # remi 把 php 模块流定义放在 remi-modular 仓库里，而该仓库默认
+                # enabled=0。不先启用它，dnf module enable php:remi-X 会因「找不到
+                # 模块流」失败，随后报「仓库中找不到核心包 php-cli」——报错位置
+                # 离真正原因隔了一层（实测 Rocky 9.9 上就是这样失败的）。
+                if [[ -f /etc/yum.repos.d/remi-modular.repo ]] \
+                   && ! dnf repolist --enabled 2>/dev/null | grep -q '^remi-modular'; then
+                    log_info '启用 remi-modular 仓库（php 模块流定义所在）'
+                    run_nofail dnf config-manager --set-enabled remi-modular \
+                        || log_warn '启用 remi-modular 失败，模块流可能不可用'
+                fi
                 run_nofail dnf module reset php -y || log_warn 'dnf module reset php 失败（可忽略，继续尝试 enable）'
                 local _mod_out='' _mod_rc=0
                 _mod_out=$(dnf module enable "php:remi-${ver}" -y 2>&1) || _mod_rc=$?
@@ -368,12 +378,34 @@ php_install() {
             debian) mandatory=("php${ver}-cli" "php${ver}-fpm" "php${ver}-common" "php${ver}-mysql") ;;
             *)      mandatory=(php-cli php-fpm php-common php-mysqlnd) ;;
         esac
+        # RHEL 系：核心包缺失时先自己补救一次，再决定是否中止。
+        # 补救 = 显式启用 remi 的 modular（模块流定义）与 php 专属仓库并刷新缓存。
+        # 这两处默认可能是 enabled=0，仓库没开时整组核心包都「找不到」，
+        # 而报错只会说「找不到 php-cli」，看不出是仓库没启用。
+        _php_core_any_missing=0
+        if [[ ${OS_FAMILY:-debian} != debian ]]; then
+            for _p in "${mandatory[@]}"; do
+                pkg_available "$_p" || { _php_core_any_missing=1; break; }
+            done
+        fi
+        if (( _php_core_any_missing )); then
+            log_warn "PHP ${ver} 核心包暂不可见：尝试启用 remi 仓库后重试"
+            local _repo
+            for _repo in remi-modular "remi-php${ver/./}" remi-safe; do
+                [[ -f "/etc/yum.repos.d/${_repo}.repo" ]] || continue
+                dnf repolist --enabled 2>/dev/null | grep -q "^${_repo}" && continue
+                run_nofail dnf config-manager --set-enabled "$_repo" \
+                    || log_warn "启用 ${_repo} 失败"
+            done
+            run_nofail dnf makecache -y || true
+        fi
         for p in "${mandatory[@]}"; do
             if ! pkg_available "$p"; then
                 # 给出可执行的排查动作，而不只是一句「找不到包」：
                 # RHEL 系的 php-cli 依赖 remi 模块流，模块没启用时整组核心包都不可见。
                 log_error "仓库中找不到核心包 ${p}：请确认 PHP ${ver} 在当前发行版可用（--list-versions 查看推荐版本）"
                 log_error "  排查：dnf module list php（确认 remi-${ver} 是否已启用；rocky 9 上模块流由 remi 提供）"
+                log_error "  再查：dnf repolist --enabled | grep remi（remi-modular 与 remi-php${ver/./} 需为启用状态）"
                 log_error "  也可用 --list-versions 查看当前发行版推荐版本，或改用发行版自带 PHP 分支"
                 die "PHP ${ver} 安装中止"
             fi

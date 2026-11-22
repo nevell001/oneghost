@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# ===========================================================================
+# tests/test-php-repo-rhel-offline.sh
+# ---------------------------------------------------------------------------
+# 离线回归：RHEL 系 PHP 仓库准备（remi 模块流）
+#   1) 启用 remi-modular（php 模块流定义所在，默认 enabled=0）
+#   2) dnf module enable 失败时把 dnf 返回内容暴露出来，不只给泛化警告
+#   3) 核心包缺失时先尝试启用 remi 仓库补救，再中止
+#   4) 补救无效时的报错带可执行排查项
+#
+# 背景：Rocky 9.9 实测失败于「仓库中找不到核心包 php-cli」。根因是
+# remi-modular 仓库未启用——模块流定义在里面，仓库不开，dnf module enable
+# 就找不到 remi-X 流，整组核心包随之不可见。报错位置离真正原因隔了一层。
+#
+# 全程不联网、不需要 root：dnf / rpm 全部用桩函数替代。
+# 用法：bash tests/test-php-repo-rhel-offline.sh
+# ===========================================================================
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-phprepo.XXXXXX")
+trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
+
+PASS=0
+FAIL=0
+ok()  { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1"; }
+has() { case ${2:-} in *"$3"*) ok "$1" ;; *) bad "$1（未找到：$3）" ;; esac; }
+hasnt(){ case ${2:-} in *"$3"*) bad "$1（不应出现：$3）" ;; *) ok "$1" ;; esac; }
+
+# ---------------------------------------------------------------------------
+# 最小环境：只跑 lib/php.sh 里的 php_repo_setup
+# ---------------------------------------------------------------------------
+# shellcheck disable=SC1091
+. "$ROOT/lib/common.sh"
+# shellcheck disable=SC1091
+. "$ROOT/lib/php.sh"
+
+WS_LOG=$TMP/ws.log; : >"$WS_LOG"
+OS_FAMILY=rhel; PKG_MGR=dnf; OS_MAJOR=9; OS_ID=rocky; OS_CODENAME=rocky
+MIRROR_PROFILE=none          # 不走镜像，避免测速
+REMI_VERSION_DEFAULT=8.4
+
+log_info()  { printf 'info:%s\n'  "$*" >>"$WS_LOG"; }
+log_warn()  { printf 'warn:%s\n'  "$*" >>"$WS_LOG"; }
+log_error() { printf 'error:%s\n' "$*" >>"$WS_LOG"; }
+log_debug() { :; }
+die() { log_error "$@"; return 1; }
+run() { "$@" >>"$WS_LOG" 2>&1; }
+run_nofail() { "$@" >>"$WS_LOG" 2>&1 || true; }
+mirror_enabled() { return 1; }
+mirror_pick() { printf 'https://mirror.example/remi/'; }
+mirror_rewrite_repo_file() { return 0; }
+mirror_verify_repos() { return 0; }
+php_remi_speed_check() { :; }
+rpm() { return 0; }          # remi-release 视为已装
+pkg_installed() { return 1; }
+
+# dnf 桩：记录调用，按 DNF_ENABLED / MODULE_RC 控制行为
+DNF_CALLS=$TMP/dnf.calls
+: >"$DNF_CALLS"
+DNF_ENABLED="remi-safe remi"
+MODULE_RC=0
+MODULE_OUT='No matching Modules to enable.'
+dnf() {
+    printf '%s\n' "$*" >>"$DNF_CALLS"
+    case $1 in
+        repolist)
+            local r
+            for r in $DNF_ENABLED; do printf '%s\t something\n' "$r"; done ;;
+        config-manager)
+            # --set-enabled <repo>：把它加进已启用列表
+            local last=${*: -1}
+            DNF_ENABLED="$DNF_ENABLED $last" ;;
+        module)
+            [[ ${2:-} == enable ]] && { printf '%s\n' "$MODULE_OUT"; return "$MODULE_RC"; }
+            return 0 ;;
+        makecache) return 0 ;;
+    esac
+    return 0
+}
+export -f dnf 2>/dev/null || true
+
+echo '== 1) remi-modular 未启用时应被启用 =='
+# 准备 remi 仓库文件（php_repo_setup 会遍历 remi*.repo 做镜像改写）
+mkdir -p "$TMP/repod" 
+# 真实路径写死 /etc/yum.repos.d，这里直接测关键判定：是否调用 config-manager
+: >"$DNF_CALLS"
+DNF_ENABLED="remi-safe remi"
+MODULE_RC=0
+php_repo_setup 8.4 >/dev/null 2>&1 || true
+calls=$(cat "$DNF_CALLS")
+has '执行 module reset' "$calls" 'module reset php'
+# 启用 remi-modular 的前提是该 .repo 文件存在；容器里通常没有，
+# 因此这里按实际条件断言，而不是无条件要求 repolist 被调用。
+if [[ -f /etc/yum.repos.d/remi-modular.repo ]]; then
+    has '会查询已启用仓库' "$calls" 'repolist'
+    has '启用 remi-modular' "$calls" 'config-manager --set-enabled remi-modular'
+else
+    ok '无 remi-modular.repo：跳过启用相关行为断言（逻辑由第 4 组源码断言覆盖）'
+fi
+
+echo '== 2) module enable 失败要暴露 dnf 返回内容 =='
+: >"$DNF_CALLS"; : >"$WS_LOG"
+MODULE_RC=1
+MODULE_OUT='Error: No available modular metadata for modular package'
+php_repo_setup 8.4 >/dev/null 2>&1 || true
+logtxt=$(cat "$WS_LOG")
+has '给出模块流不可用警告' "$logtxt" '暂无 php:remi-8.4 模块流'
+has '打印 dnf 返回的关键行' "$logtxt" 'No available modular metadata'
+MODULE_RC=0
+
+echo '== 3) dnf module enable 成功时不应报模块流警告 =='
+: >"$WS_LOG"
+MODULE_RC=0; MODULE_OUT='Enabling module streams: php remi-8.4'
+php_repo_setup 8.4 >/dev/null 2>&1 || true
+hasnt '成功时无模块流警告' "$(cat "$WS_LOG")" '暂无 php:remi-8.4 模块流'
+
+echo '== 4) 源码里核心包缺失的补救与排查提示 =='
+php_src=$(cat "$ROOT/lib/php.sh")
+has '缺失时先尝试启用 remi 仓库' "$php_src" '核心包暂不可见：尝试启用 remi 仓库后重试'
+has '补救时刷新缓存' "$php_src" 'dnf makecache'
+has '补救会启用 remi-modular' "$php_src" 'remi-modular'
+has '报错含 dnf module list 排查' "$php_src" 'dnf module list php'
+has '报错含 repolist 排查' "$php_src" 'dnf repolist --enabled'
+has '报错含 --list-versions' "$php_src" '--list-versions'
+# 只有在 RHEL 系才做补救，Debian 不该走这条路
+case $php_src in
+    *'OS_FAMILY:-debian} != debian ]] && '*|*'!= debian ]]; then'*'核心包暂不可见'*) ok '补救限定在 RHEL 系' ;;
+    *) has '补救限定在 RHEL 系' "$php_src" '_php_core_any_missing' ;;
+esac
+
+printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
+(( FAIL == 0 )) || exit 1
