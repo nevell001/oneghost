@@ -374,8 +374,13 @@ un_db_datadir() {
 # 只猜一个名字会在「包未安装，跳过」和实际残留之间反复横跳。
 un_db_pkg_candidates() {
     case ${OS_FAMILY:-debian} in
-        debian) printf '%s' 'mariadb-server mysql-server mysql-community-server default-mysql-server' ;;
-        *)      printf '%s' 'mariadb-server mysql-server mysql-community-server' ;;
+        # Debian 上 mariadb-server 只是个元包，真正的服务端在 mariadb-server-core；
+        # 客户端与公共文件在 mariadb-client(-core) / mariadb-common。
+        # 只删元包会留下 -core（含 /usr/sbin/mariadbd）与客户端，
+        # 下次安装时被误判成「已有实例」（实测 Debian 13 踩过）。
+        debian) printf '%s' 'mariadb-server mariadb-server-core mariadb-client mariadb-client-core mariadb-common mysql-server mysql-server-core mysql-client mysql-common mysql-community-server mysql-community-client default-mysql-server' ;;
+        # RHEL 侧 mariadb-server 本身就是完整服务端，无需拆 core
+        *)      printf '%s' 'mariadb-server mariadb mysql-server mysql mysql-community-server mysql-community-client' ;;
     esac
 }
 un_plan_db() {
@@ -438,8 +443,15 @@ un_plan_db() {
     else
         un_keep '数据库软件包（--keep-packages：只停服务、删托管配置，不动包）'
     fi
-    if [[ -n ${ver:-} ]]; then UN_STATES+=("db-${type}-${ver}"); fi
-    UN_STATES+=("db-${type}-unit" 'db-root-password')
+    # 状态记录必须清干净：残留的 db-mariadb-<ver>-pkg 会让下次安装误判
+    # 「本脚本装过这个库」，进而在包已被卸载的情况下仍按「已装」处理
+    # （实测 Debian 13：卸载后体检显示有 MariaDB 12.3，实际连 unit 都没有）。
+    if [[ -n ${ver:-} ]]; then
+        UN_STATES+=("db-${type}-${ver}" "db-${type}-${ver}-pkg" \
+                    "db-${type}-${ver}-version" "db-${type}-${ver}-initialized")
+    fi
+    UN_STATES+=("db-${type}-unit" 'db-root-password' \
+                'db-mariadb-keyring' 'db-mysql-keyring')
 
     datadir=$(un_db_datadir || printf '')
     if [[ -n ${datadir:-} && -d $datadir ]]; then
@@ -1214,6 +1226,16 @@ un_pkg_remove() {
         log_error "常见原因：有别的包依赖它（先处理依赖）、或包名已变（dnf list installed | grep -i ${avail[0]}）"
         UN_FAILED+=("pkg:${avail[*]}")
         return 1
+    fi
+    # apt 卸载主包后，自动装上的依赖（libmariadb3 / libaio1t64 等）会留在系统里。
+    # 不清掉它们，下次安装检测仍可能看到与数据库相关的库与残留可执行文件；
+    # 用户手工清理时也得自己再跑一遍 autoremove（实测 Debian 13 就是这样收尾的）。
+    if [[ ${PKG_MGR:-} == apt ]] && [[ $verb == purge ]]; then
+        log_info '清理不再需要的依赖（apt-get autoremove）'
+        WS_CMD_LABEL='清理不再需要的依赖'
+        WS_LIVE_KIND=tail
+        _ws_run_capture env DEBIAN_FRONTEND=noninteractive apt-get autoremove -y \
+            || log_warn 'apt-get autoremove 未完全成功（不影响卸载结果，可稍后手工执行）'
     fi
     return 0
 }

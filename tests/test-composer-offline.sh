@@ -289,5 +289,18 @@ else
     ok '版本不符仍被拒绝'
 fi
 
+echo '== 9) 卸载必须清干净 deb 系数据库残留 =='
+# 用户实测：卸载后 mariadb-server 变 rc，但 mariadb-server-core 仍是 ii
+# （含 /usr/sbin/mariadbd），且状态记录 db-mariadb-12.3-pkg 还在，
+# 导致下次安装被误判成「已有实例」。三处都要堵住。
+un_src=$(cat "$ROOT/lib/uninstall.sh")
+has "$un_src" 'mariadb-server-core' 'deb 包列表含 mariadb-server-core'
+has "$un_src" 'mariadb-client-core' 'deb 包列表含 mariadb-client-core'
+has "$un_src" 'mariadb-common' 'deb 包列表含 mariadb-common'
+has "$un_src" 'mysql-server-core' 'deb 包列表含 mysql-server-core'
+has "$un_src" 'apt-get autoremove' 'purge 后自动清理依赖'
+has "$un_src" 'db-${type}-${ver}-pkg' '清理 db-*-pkg 状态记录'
+has "$un_src" 'db-mariadb-keyring' '清理 keyring 状态记录'
+
 printf '\nPASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
