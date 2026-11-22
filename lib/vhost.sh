@@ -460,6 +460,22 @@ vhost_add() {
         log_info '按参数生成纯静态站点'
     fi
 
+    # 主域名解析检查：建站本身不依赖 DNS，但用户装完第一件事就是访问它。
+    # 解析没配好时表现为「站点建好了但打不开」，很容易被误判成 Nginx / PHP 故障。
+    # 这里只提示不拦截——内网 / hosts 测试、先建站后改 NS 都是正常用法。
+    if declare -F ws_domain_resolves >/dev/null 2>&1; then
+        # 此处 server_name 还没算出来（跳转开关在后面才判），先探业务主域名。
+        # 启用裸域跳转时，www 的解析会在生成跳转块时单独再查一次。
+        local _probe=$domain
+        if ! ws_domain_resolves "$_probe"; then
+            log_warn "${_probe} 当前无法解析到任何地址"
+            log_warn "  站点仍会正常生成；若浏览器打不开，先确认该域名的 A/AAAA 记录已指向本机"
+            log_warn "  内网 / 本地测试可改 hosts：把 ${_probe} 指向本机 IP"
+        else
+            log_debug "${_probe} 解析正常"
+        fi
+    fi
+
     vhost_ensure_root "$domain" "$root"
     declare -F syssec_selinux_label_root >/dev/null 2>&1 && syssec_selinux_label_root "$root" || true
     # 所有站点（含纯静态）都生成自定义伪静态说明文件；已存在则原样保留。
@@ -625,13 +641,27 @@ vhost_add() {
 }
 
 vhost_list() {
-    local f found=0 name
+    local f found=0 name fd extra www
     for f in "$NGINX_VHOST_DIR"/*.conf; do
         [[ -f $f ]] || continue
         name=$(grep -m1 -E '^\s*server_name\s+' "$f" 2>/dev/null | sed -E 's/.*server_name\s+([^;]+);.*/\1/')
         # 发行版 / remi 会在 conf.d 放 php-fpm.conf 之类无 server_name 的片段，不是站点
         [[ -n $name ]] || continue
-        printf '  %-28s %s\n' "$(basename "$f")" "$name"
+        fd=$(basename "$f" .conf)
+        extra=''
+        # 裸域跳转：状态记录里是 yes 才展示，避免把没开跳转的站点也标出来
+        www=$(state_get "vhost-${fd}-www-redirect" 2>/dev/null || printf '')
+        if [[ $www == yes ]]; then
+            # 顺带标出跳转目标当前是否可解析：生成跳转块不等于能跳通，
+            # 用户排查「裸域打不开」时这一列能直接给出方向。
+            if declare -F ws_domain_resolves >/dev/null 2>&1 \
+               && ! ws_domain_resolves "$name"; then
+                extra='  [裸域301→www·未解析]'
+            else
+                extra='  [裸域301→www]'
+            fi
+        fi
+        printf '  %-28s %s%s\n' "$(basename "$f")" "$name" "$extra"
         found=1
     done
     (( found == 1 )) || return 1

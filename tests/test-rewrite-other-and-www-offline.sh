@@ -141,5 +141,26 @@ _body=$(sed -n '/^ws_domain_resolves()/,/^}/p' "$ROOT/lib/common.sh")
 chk "$_body" 'command -v getent' '检查 getent 是否存在'
 chk "$_body" '|| return 0' '缺工具时放行而不是拦截'
 
+echo '== 站点列表展示跳转状态 =='
+chk "$VH" 'vhost-${fd}-www-redirect' 'vhost_list 读取跳转状态'
+chk "$VH" '裸域301→www' '列表里标出跳转'
+chk "$VH" '裸域301→www·未解析' '跳转目标未解析时单独标记'
+# 只对启用跳转的站点展示，不能给所有站点都加标记
+_blist=$(sed -n '/^vhost_list()/,/^}/p' "$ROOT/lib/vhost.sh")
+chk "$_blist" 'if [[ $www == yes ]]' '仅启用的站点才展示标记'
+
+echo '== 主域名解析检查（建站阶段）=='
+chk "$VH" '当前无法解析到任何地址' '主域名未解析时提示'
+chk "$VH" '站点仍会正常生成' '明确说明不阻断'
+chk "$VH" '改 hosts' '给出本地测试的变通办法'
+# 位置：必须在 server_name 计算之前用 $domain，而不是事后补
+_ln_check=$(grep -n '主域名解析检查' "$ROOT/lib/vhost.sh" | cut -d: -f1)
+_ln_sn=$(grep -n 'local server_name=$domain' "$ROOT/lib/vhost.sh" | cut -d: -f1)
+if [[ -n $_ln_check && -n $_ln_sn ]] && (( _ln_check < _ln_sn )); then
+    ok '检查发生在 server_name 计算之前（用 $domain）'
+else
+    bad "位置异常（check=${_ln_check:-?} server_name=${_ln_sn:-?}）"
+fi
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
