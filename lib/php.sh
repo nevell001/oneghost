@@ -209,6 +209,12 @@ php_repo_setup() {
                     fi
                     if ! dnf repolist --enabled 2>/dev/null | grep -q '^remi-modular'; then
                         log_warn '  remi-modular 仍未出现在 repolist，模块流可能仍不可用'
+                    else
+                        # 新启用的仓库在缓存里没有模块元数据：不刷新的话
+                        # dnf module list 只会列出旧的流（实测只有 8.1/8.2/8.3），
+                        # 导致 enable php:remi-8.4 必然失败。
+                        dnf --refresh makecache -y >>"${WS_LOG:-/dev/null}" 2>&1 || \
+                            log_warn '  刷新 dnf 元数据失败，模块流可能不完整'
                     fi
                 fi
                 run_nofail dnf module reset php -y || log_warn 'dnf module reset php 失败（可忽略，继续尝试 enable）'
@@ -420,15 +426,20 @@ php_install() {
                 fi
                 log_info "  尝试启用仓库：${_repo}"
             done
-            # 关键：光启用仓库不够，php 的包是**模块化包**（版本带 .module_php.X.Y），
-            # 必须再 enable 一次模块流才可见。之前漏了这步，补救等于没做。
+            # 关键一步：**先强制刷新元数据**。刚启用的仓库在 dnf 缓存里还没有
+            # 模块元数据，此时 dnf module list 只能看到缓存里旧的流列表
+            # （实测：上游有 remi-8.0..8.12，但缓存里只有 8.1/8.2/8.3，
+            # 于是 enable php:remi-8.4 永远失败）。--refresh 会重新拉取。
+            dnf --refresh makecache -y >>"${WS_LOG:-/dev/null}" 2>&1 || \
+                dnf makecache -y >>"${WS_LOG:-/dev/null}" 2>&1 || true
+            # 模块化包（版本带 .module_php.X.Y）必须 enable 模块流才可见
             if ! dnf module list --enabled php 2>/dev/null | grep -q "remi-${ver}"; then
                 dnf module reset php -y >>"${WS_LOG:-/dev/null}" 2>&1 || true
                 if ! dnf module enable "php:remi-${ver}" -y >>"${WS_LOG:-/dev/null}" 2>&1; then
                     log_warn "  再次启用 php:remi-${ver} 模块流失败"
                 fi
+                dnf --refresh makecache -y >>"${WS_LOG:-/dev/null}" 2>&1 || true
             fi
-            dnf makecache -y >>"${WS_LOG:-/dev/null}" 2>&1 || true
             (( _enabled_any )) || log_warn '  没有可启用的 remi 仓库'
         fi
         for p in "${mandatory[@]}"; do
@@ -444,8 +455,17 @@ php_install() {
                 local _st
                 _st=$(dnf repolist --enabled 2>&1 | grep -i remi | head -n5) || true
                 log_error "  已启用 remi 仓库：${_st:-（无）}"
-                _st=$(dnf module list php 2>&1 | head -n6) || true
-                log_error "  php 模块流：$(printf '%s' "$_st" | tail -n4 | tr '\n' ' ')"
+                # 把可用的流名字单独列出来：若目标版本不在其中，用户一眼就知道
+                # 是「缓存/元数据没有该流」而不是「包名拼错了」。
+                local _streams
+                _streams=$(dnf -q module list php 2>/dev/null \
+                    | awk '$1=="php" && $2 ~ /^[0-9]/ {print $2}' | sort -uV | tr '\n' ' ')
+                log_error "  可用 php 流：${_streams:-（读不到）}"
+                if [[ -n $_streams && " $_streams " != *" ${ver} "* && " $_streams " != *"remi-${ver} "* ]]; then
+                    log_error "  → 其中没有 ${ver}。多为 dnf 元数据过期：执行"
+                    log_error "     dnf clean all && dnf makecache"
+                    log_error "     若仍没有，说明该 remi 仓库未同步 ${ver}，可用 --php-version 选一个已列出的版本"
+                fi
                 die "PHP ${ver} 安装中止"
             fi
             core_pkgs+=("$p")

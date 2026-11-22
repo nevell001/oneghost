@@ -130,7 +130,11 @@ has 'config-manager 不可用时改 .repo 文件' "$php_src" 'config-manager 不
 has '补救后提示无仓库可启用' "$php_src" '没有可启用的 remi 仓库'
 # 失败时打印真实状态，省得用户再猜一轮
 has '失败时打印已启用 remi 仓库' "$php_src" '已启用 remi 仓库'
-has '失败时打印 php 模块流' "$php_src" 'php 模块流：'
+has '失败时打印可用 php 流' "$php_src" '可用 php 流：'
+# 目标版本不在可用流里时，直接给出「元数据过期」的判断与修复命令
+has '缺目标版本时提示元数据过期' "$php_src" 'dnf clean all && dnf makecache'
+# 新启用的仓库在 dnf 缓存里没有模块元数据，必须强制刷新
+has '启用仓库后强制刷新元数据' "$php_src" 'dnf --refresh makecache'
 has '报错含 dnf module list 排查' "$php_src" 'dnf module list php'
 has '报错含 repolist 排查' "$php_src" 'dnf repolist --enabled'
 has '报错含 --list-versions' "$php_src" '--list-versions'
