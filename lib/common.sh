@@ -380,6 +380,37 @@ pkg_install() {
 }
 
 # 包是否可安装（不同发行版包名有差异，缺哪个跳哪个，不让整批失败）
+# dnf/yum 的可用包索引：**整个进程只拉一次**全量列表，后续查询在内存里 grep。
+#
+# 为什么需要：原先每判断一个包就单独跑一次 `dnf list --available <pkg>`。
+# 全项目有 19 处调用，而 dnf 每次都要重新解析元数据；在国内网络访问官方源时
+# 单次查询就能卡到几十秒（实测 `dnf -q list --available 'php84*'` 跑 29s 未完），
+# 于是脚本把「查询超时」误判成「仓库中没有这个包」，报出与事实相反的结论。
+#
+# 索引写临时文件而非变量：全量列表可达数万行，存在 shell 变量里既占内存，
+# 也会因为每次 `${var}` 展开复制而变慢。文件 + grep 是 O(1) 内存。
+_DNF_AVAIL_CACHE=''
+dnf_avail_cache_init() {
+    local force=${1:-}
+    [[ -n $_DNF_AVAIL_CACHE && $force != force && -s $_DNF_AVAIL_CACHE ]] && return 0
+    local tmp
+    tmp=$(mktemp "${TMPDIR:-/tmp}/ws-dnf-avail.XXXXXX") || return 1
+    # --refresh 保证拿到最新元数据；超时/重试收紧，避免一次查询卡住整个安装
+    if ! "${PKG_MGR:-dnf}" -q --refresh list --available \
+            --setopt=timeout=30 --setopt=retries=1 >"$tmp" 2>/dev/null; then
+        # --refresh 失败时退回不刷新（可能只是镜像暂时不可达，本地缓存仍可用）
+        if ! "${PKG_MGR:-dnf}" -q list --available \
+                --setopt=timeout=30 --setopt=retries=1 >"$tmp" 2>/dev/null; then
+            rm -f "$tmp"
+            return 1
+        fi
+    fi
+    [[ -s $tmp ]] || { rm -f "$tmp"; return 1; }
+    [[ -n $_DNF_AVAIL_CACHE && -f $_DNF_AVAIL_CACHE ]] && rm -f "$_DNF_AVAIL_CACHE" 2>/dev/null
+    _DNF_AVAIL_CACHE=$tmp
+    return 0
+}
+
 pkg_available() {
     ensure_os
     case ${PKG_MGR:-} in
@@ -388,8 +419,17 @@ pkg_available() {
         # 只认退出码会把「空仓库」误判成「有包」，或反过来误报没有包。
         # 因此以输出行为准：一行完整的 <name>.<arch> <version> <repo> 才算命中。
         dnf|yum)
-            "${PKG_MGR:-}" -q list --available "$1" 2>/dev/null \
-                | awk 'NF >= 3 && $1 ~ /\.(noarch|x86_64|aarch64|arm64|i686|i386)$/ { f=1 } END { exit !f }'
+            # 索引建不起来（网络全不可达）才退回逐包查询，否则一直走缓存
+            dnf_avail_cache_init || {
+                "${PKG_MGR:-}" -q list --available "$1" \
+                    --setopt=timeout=30 --setopt=retries=1 2>/dev/null \
+                    | awk 'NF >= 3 && $1 ~ /\.(noarch|x86_64|aarch64|arm64|i686|i386)$/ { f=1 } END { exit !f }'
+                return $?
+            }
+            # 包名在第 1 列，形如 php-cli.x86_64；用 ^name\. 精确锚定，
+            # 避免 php-cli 被 php-cli-debuginfo 之类误命中。
+            grep -qE "^${1//./\\.}\.(noarch|x86_64|aarch64|arm64|i686|i386)[[:space:]]" \
+                "$_DNF_AVAIL_CACHE" 2>/dev/null
             ;;
         *) return 1 ;;
     esac

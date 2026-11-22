@@ -67,6 +67,8 @@ _ws_on_exit() {
     if declare -F db_reset_emergency_cleanup >/dev/null 2>&1; then
         db_reset_emergency_cleanup >/dev/null || true
     fi
+    # dnf 可用包索引是临时文件，退出时清理（见 lib/common.sh 的 dnf_avail_cache_init）
+    [[ -n ${_DNF_AVAIL_CACHE:-} && -f ${_DNF_AVAIL_CACHE:-} ]] && rm -f "$_DNF_AVAIL_CACHE"
 }
 trap '_ws_on_exit' EXIT
 

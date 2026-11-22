@@ -403,6 +403,12 @@ php_install() {
         fi
     else
         php_repo_setup "$ver"
+        # php_repo_setup 会新增/改写 remi 或 sury 源，并可能 enable 模块流：
+        # 必须让可用包索引重建，否则「刚配好的源里的包」在旧索引里查不到。
+        # 这与 apt 侧 apt_update_once force 的理由完全相同（线上踩过）。
+        if [[ ${OS_FAMILY:-debian} != debian ]] && declare -F dnf_avail_cache_init >/dev/null 2>&1; then
+            dnf_avail_cache_init force || log_warn '  可用包索引刷新失败，可能影响包可见性判断'
+        fi
         php_fix_php_common
         local mandatory=() p
         local -a core_pkgs=() extra_pkgs=()
