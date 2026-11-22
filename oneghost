@@ -103,6 +103,7 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
                   → 启动校验；不可逆，需输入 yes（-y 需配合 --force）
   status          查看组件版本、服务状态、站点与证书到期日（只读）；
                   --json 输出机器可读结果（退出码 0 正常 / 1 内部错误）
+  top-sites       只读站点资源统计：各站 PHP-FPM worker 的进程数 / CPU / 内存
   logs            只读日志查看：列出站点日志 / 按类型查看 / --follow 实时跟踪
   tasks           用户自定义定时任务：list / add / remove / run（只托管带标记的条目）
   slow            只读慢请求聚合：数据库慢查询与 PHP-FPM 慢请求按站点统计
@@ -570,7 +571,7 @@ while (($#)); do
         --mirror-restore)   OPT[mirror_restore]=1; shift ;;
         # tasks 有独立参数空间，在下面单独分支处理，不能放进这条通用白名单
         # （放进来会被更早匹配，TASKS_ARGS 永远是空的——实测踩过）
-        install|vhost|https|renew|status|health|slow|logs|backup|restore|check|mirror|menu|preflight|uninstall|db-passwd|db-upgrade|version-check|upgrade|refresh|self-update)
+        install|vhost|https|renew|status|health|slow|logs|top-sites|backup|restore|check|mirror|menu|preflight|uninstall|db-passwd|db-upgrade|version-check|upgrade|refresh|self-update)
                           ACTION=$1; shift ;;
         --from)           OPT[restore_from]=${2:-}; shift 2 ;;
         --only)           OPT[restore_only]=${2:-}; shift 2 ;;
@@ -857,7 +858,7 @@ fi
 # status / check 是只读动作：连日志/备份/状态目录都不创建（日志写临时文件）。
 # self-update 默认只检查；只有 --apply / -y / --rollback 才写系统。
 case $ACTION in
-    status|health|check|version-check|slow|logs) WS_READONLY_RUN=1 ;;
+    status|health|check|version-check|slow|logs|top-sites) WS_READONLY_RUN=1 ;;
     tasks)
         case ${TASKS_ARGS[0]:-list} in
             list|-h|--help|help) WS_READONLY_RUN=1 ;;
@@ -984,7 +985,7 @@ fi
 WS_DB_PASSWORD_CONF=${DB_ROOT_PASSWORD:-}
 
 # 加载功能模块（顶层仅定义函数，无副作用）
-for m in components runtime version_pin jdk_security php_security composer redis memcached postgresql fail2ban notify nginx php db backup health sysbaseline app vhost https uninstall upgrade version_check migrations selfupdate slow tasks logs; do
+for m in components runtime version_pin jdk_security php_security composer redis memcached postgresql fail2ban notify nginx php db backup health sysbaseline app vhost https uninstall upgrade version_check migrations selfupdate slow tasks logs topsites; do
     [[ -f "$WS_LIB_DIR/$m.sh" ]] || die "缺少模块：$WS_LIB_DIR/$m.sh"
     # shellcheck disable=SC1091
     . "$WS_LIB_DIR/$m.sh" || die "加载模块失败：$m.sh"
@@ -2187,6 +2188,11 @@ case $ACTION in
         else
             do_status text
         fi ;;
+    top-sites)
+        # 只读：按站点聚合 FPM worker 的进程数 / CPU / 内存
+        _ts_rc=0
+        do_top_sites "$@" || _ts_rc=$?
+        exit "$_ts_rc" ;;
     logs)
         # 只读：统一日志查看；读不到时明确提示权限
         _logs_rc=0

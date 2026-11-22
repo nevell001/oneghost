@@ -163,17 +163,71 @@ NGINX_LOG_DIR=$TMP/nginx
 echo '== 8) 接线检查 =='
 sw=$(cat "$ROOT/oneghost")
 has "$sw" 'tasks logs' '主入口加载 tasks 与 logs 模块'
-has "$sw" 'status|health|check|version-check|slow|logs) WS_READONLY_RUN=1' 'logs 标记为只读'
-has "$sw" 'slow|logs|backup' 'logs 已注册为动作（tasks 走独立分支）'
+has "$sw" 'status|health|check|version-check|slow|logs|top-sites) WS_READONLY_RUN=1' 'logs 标记为只读'
+has "$sw" 'slow|logs|top-sites|backup' 'logs 已注册为动作（tasks 走独立分支）'
 has "$sw" 'do_logs' '主入口分发 do_logs'
 has "$sw" 'do_tasks' '主入口分发 do_tasks'
 # tasks 有独立参数空间，不能混进通用动作白名单（否则参数被吞）
-case $sw in
-    *'install|vhost|https|renew|status|health|slow|logs|backup'*) ok '通用白名单不含 tasks' ;;
-    *) bad 'tasks 混进了通用白名单（会导致参数丢失）' ;;
+# 精确判断：通用白名单那一行里不能出现独立的 tasks（top-sites 不算）
+wl=$(printf '%s\n' "$sw" | grep -E '^\s+install\|vhost\|https\|renew' | head -n1)
+case "$wl" in
+    *'|tasks|'*) bad 'tasks 混进了通用白名单（会导致参数丢失）' ;;
+    *) ok '通用白名单不含 tasks' ;;
 esac
 has "$(_tasks_usage_text)" 'tasks add' 'tasks 用法说明完整'
 has "$(_LOGS_USAGE_TEXT)" '--follow' 'logs 用法说明完整'
+
+echo '== 9) top-sites：按站点聚合 FPM 资源 =='
+# shellcheck disable=SC1091
+. "$ROOT/lib/topsites.sh"
+# ps 桩：三个站点，CPU 与内存排序**相反**，才能验证排序键真的生效
+ps() {
+    cat <<'PSEOF'
+php-fpm: pool cpu-heavy.com  50.0  10000
+php-fpm: pool mem-heavy.com   1.0 200000
+php-fpm: pool mid.com        10.0  50000
+php-fpm: pool mid.com         5.0  10000
+PSEOF
+}
+out=$(do_top_sites 2>&1)
+has "$out" 'cpu-heavy.com' '列出站点'
+has "$out" '— 合计 —' '输出合计行'
+# 聚合正确：mid.com 两个 worker 合为 2
+has "$out" 'mid.com' '多 worker 站点聚合'
+# 默认按 CPU：cpu-heavy 在 mem-heavy 之前
+cpu_order=$(printf '%s\n' "$out" | grep -nE 'cpu-heavy|mem-heavy' | head -2 | awk -F: '{print $2}' | tr -d ' ')
+case $cpu_order in
+    cpu-heavy*) ok '默认按 CPU 排序' ;;
+    *) bad "默认排序不是 CPU：$cpu_order" ;;
+esac
+# 按内存：mem-heavy 必须第一
+out_mem=$(do_top_sites --sort mem 2>&1 | grep -E 'cpu-heavy|mem-heavy' | head -1)
+has "$out_mem" 'mem-heavy' '按内存排序生效'
+# 按 worker 数：mid.com（2 个）应排第一
+out_w=$(do_top_sites --sort workers 2>&1 | sed -n '2p')
+has "$out_w" 'mid.com' '按 worker 数排序生效'
+# limit
+eq "$(do_top_sites --limit 2 2>&1 | grep -cE '^  [a-z].*\.com')" '2' 'limit 限制站点数'
+# JSON：结构 + 数字类型干净
+js=$(do_top_sites --json 2>&1)
+has "$js" '"sites":[' 'JSON 含 sites'
+has "$js" '"shared_pool":[' 'JSON 含 shared_pool'
+hasnt "$js" '"cpu": ' 'cpu 数字无多余空格'
+# 无 FPM 进程：明确提示且非 0
+ps() { :; }
+: >"$WS_LOG"
+( do_top_sites ) >/dev/null 2>&1; rc=$?
+[[ $rc -ne 0 ]] && ok '无 worker 时返回非 0' || bad '无 worker 却返回 0'
+has "$(cat "$WS_LOG")" '未检测到 PHP-FPM worker' '无 worker 时有明确提示'
+# 共享 pool 的站点要单独提示（无法按站点拆分）
+state_set 'vhost-shared.com-php-pool' 'no'
+: >"$WS_LOG"
+ps() { printf 'php-fpm: pool dedicated.com 1.0 1000\n'; }
+out=$(do_top_sites 2>&1)
+has "$out" 'shared.com' '共享 pool 站点被单独列出'
+# 参数校验
+has "$(do_top_sites --sort bogus 2>&1)" '只接受' '非法排序键被拒绝'
+has "$(do_top_sites --limit abc 2>&1)" '需要数字' '非法 limit 被拒绝'
 
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

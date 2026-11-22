@@ -20,7 +20,7 @@
 | 数据与缓存 | Redis（发行版或源码 8/7）、Memcached、PostgreSQL；数据库全库备份与跨大版本 `db-upgrade` |
 | 运维 | `backup` / `restore`、`health` + JSON、托管 PHP / JDK 安全基线告警、sysctl / swap / 安全更新基线、`upgrade` 同分支补丁 + `--rollback` 升级回滚、`self-update` 代码更新 |
 | 迁移 | `site export` / `site import`：站点文件 + vhost / PHP / 伪静态 / pool 配置 + 证书 + 元数据打成单一归档，支持改名迁移；`--with-db` 连数据库一起带走 |
-| 可观测 | `slow` 慢查询与慢请求按站点聚合（`--by-site` / `--site` / `--fpm` / `--json`）；慢阈值可配置；`logs` 统一日志查看 |
+| 可观测 | `slow` 慢查询与慢请求按站点聚合；`logs` 统一日志查看；`top-sites` 站点级 CPU / 内存占用 |
 | 定时 | `tasks` 管理用户自定义 cron（只托管带标记的条目，不碰手工任务） |
 | 防护 | fail2ban（默认只写配置不启用，开启前检查 SSH 密码登录）；firewalld / ufw 放行、SELinux 适配 |
 | 交互 | 快速部署 / 自定义安装两个入口；阶段 0 体检 → 阶段 3 清单确认；确认前零变更；`--dry-run` 严格零写入 |
@@ -127,6 +127,7 @@ sudo bash oneghost install --with nginx --nginx-method repo --nginx-version 1.30
 | 慢请求定位 | `slow --by-site`、`slow --by-site --site example.com`、`slow --fpm`、`slow --json` |
 | 日志查看 | `logs`、`logs --site example.com --type nginx`、`logs --site example.com --type php --follow` |
 | 定时任务 | `tasks list`、`tasks add --name wp-cron --schedule "*/10 * * * *" --command "..."`、`tasks run --name X`、`tasks remove --name X` |
+| 站点资源 | `top-sites`、`top-sites --sort mem`、`top-sites --json`（按站点聚合 FPM 进程数 / CPU / 内存） |
 | 补丁升级 | `sudo bash oneghost upgrade --dry-run`、`upgrade -y --with nginx,php,db,node,jdk,maven,redis,memcached,postgresql` |
 | 数据库跨大版本 | `sudo bash oneghost db-upgrade --db-version 9.7 --dry-run`（确认后去掉 `--dry-run`） |
 | 方案自更新 | `bash oneghost self-update`（只读检查）、`sudo bash oneghost self-update -y`、`self-update --rollback`、`refresh` |
@@ -292,7 +293,7 @@ lib/
   selfupdate.sh migrations.sh config_cmd.sh preflight.sh wizard.sh mirror.sh
   nginx.sh php.sh db.sh backup.sh health.sh jdk_security.sh php_security.sh
   sysbaseline.sh vhost.sh https.sh syssec.sh uninstall.sh notify.sh slow.sh
-  tasks.sh logs.sh
+  tasks.sh logs.sh topsites.sh
 templates/
   22 个配置模板：Nginx 主配置、vhost、SSL、ACME、FPM pool、PHP ini、伪静态、
   systemd unit、日志轮转、数据库调优、登录环境脚本
