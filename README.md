@@ -17,7 +17,9 @@
 | 运行时 | Node.js 22/24/26、Adoptium JDK 17/21/25、Maven 3.9.x / 3.10.0；支持完整版本 + pin 策略；预编译包安装到 `/usr/local/<id>/<ver>`，维护 `current` 与 `/usr/local/bin` 命令软链 |
 | 站点 / HTTPS | acme.sh webroot / standalone / DNS-01、泛域名、自动续期、失败告警；HTTP→HTTPS、HSTS、纯静态与 PHP 站点 |
 | 数据与缓存 | Redis（发行版或源码 8/7）、Memcached、PostgreSQL；数据库全库备份与跨大版本 `db-upgrade` |
-| 运维 | `backup` / `restore`、`health` + JSON、托管 PHP / JDK 安全基线告警、sysctl / swap / 安全更新基线、`upgrade` 同分支补丁、`self-update` 代码更新 |
+| 运维 | `backup` / `restore`、`health` + JSON、托管 PHP / JDK 安全基线告警、sysctl / swap / 安全更新基线、`upgrade` 同分支补丁 + `--rollback` 升级回滚、`self-update` 代码更新 |
+| 迁移 | `site export` / `site import`：站点文件 + vhost / PHP / 伪静态 / pool 配置 + 证书 + 元数据打成单一归档，支持改名迁移；`--with-db` 连数据库一起带走 |
+| 可观测 | `slow` 慢查询与慢请求按站点聚合（`--by-site` / `--site` / `--fpm` / `--json`）；慢阈值可配置 |
 | 防护 | fail2ban（默认只写配置不启用，开启前检查 SSH 密码登录）；firewalld / ufw 放行、SELinux 适配 |
 | 交互 | 快速部署 / 自定义安装两个入口；阶段 0 体检 → 阶段 3 清单确认；确认前零变更；`--dry-run` 严格零写入 |
 
@@ -34,7 +36,7 @@
 | 组件 | 默认 | 可选 |
 |---|---|---|
 | Nginx | **1.30.7** | 1.30.7 / 1.31.9（mainline） |
-| PHP | **8.4** | 8.4 / 8.5 / 8.3 / 8.2 |
+| PHP | **8.4** | 8.4 / 8.5 / 8.6 / 8.3 / 8.2 |
 | MariaDB | **12.3** | 12.3 / 11.8 / 11.4 / 10.11 |
 | MySQL | **8.4** | 8.4 / 9.7 |
 | Node.js | **24** | 26 / 24 / 22（LTS） |
@@ -117,6 +119,10 @@ sudo bash oneghost install --with nginx --nginx-method repo --nginx-version 1.30
 | 可选组件 | `install --with composer`、`install --with redis`、`install --with memcached`、`install --with postgresql --postgresql-version 16`、`install --with fail2ban` |
 | 只建站 / 只开 HTTPS | `vhost --domain example.com`、`https --domain example.com --email admin@example.com` |
 | 站点管理 | `site list`、`site show --domain example.com`、`site set --domain example.com --php-version 8.3`、`site remove --domain example.com [--purge-dir]` |
+| 建站自动建库 | `vhost --domain example.com --db auto`（建库 + 建用户 + 只授权本库 + 写 600 凭据文件） |
+| 站点迁移 | `site export --domain example.com [--with-db 库名]`、目标机 `site import --from 归档 [--domain 新域名]` |
+| 升级回滚 | `upgrade --rollback --dry-run`、`upgrade --rollback`（按升级前快照降级软件包） |
+| 慢请求定位 | `slow --by-site`、`slow --by-site --site example.com`、`slow --fpm`、`slow --json` |
 | 补丁升级 | `sudo bash oneghost upgrade --dry-run`、`upgrade -y --with nginx,php,db,node,jdk,maven,redis,memcached,postgresql` |
 | 数据库跨大版本 | `sudo bash oneghost db-upgrade --db-version 9.7 --dry-run`（确认后去掉 `--dry-run`） |
 | 方案自更新 | `bash oneghost self-update`（只读检查）、`sudo bash oneghost self-update -y`、`self-update --rollback`、`refresh` |
@@ -182,7 +188,7 @@ bash oneghost config show --sources
 | 定时任务 | `BACKUP_SCHEDULE=yes` 维护每日备份 timer；`HEALTH_SCHEDULE=yes` 维护每日健康检查 timer |
 | 系统基线 | `SYSCTL_TUNE`、`SWAP_SIZE`、`AUTO_SECURITY_UPDATES` 写托管配置；卸载只清理托管内容 |
 
-PHP 安全基线：`health` 按已安装的 PHP-FPM / CLI 分支，对照 `config/security.conf` 的最低修复版本（当前为 8.2.36 / 8.3.37 / 8.4.28 / 8.5.13）；低于基线告警，升级后需重启对应 PHP-FPM。
+PHP 安全基线：`health` 按已安装的 PHP-FPM / CLI 分支，对照 `config/security.conf` 的最低修复版本（当前为 8.2.36 / 8.3.37 / 8.4.28 / 8.5.13 / 8.6.0）；低于基线告警，升级后需重启对应 PHP-FPM。
 
 JDK 安全基线：`health` 扫描 `/usr/local/jdk/*`（含 `current` 与历史残留目录），对照 `config/security.conf` 中每个大版本的最低修复版本。低于基线时，x86-64 且具备 AVX-512 VBMI 指令集的机器记告警；ARM64 或缺少对应指令集时降为提示。告警只读、不自动升级，也不改用户 JVM 参数；`JDK_SECURITY_ALERT_LEVEL=crit` 可把受影响场景提升为严重。
 
@@ -243,7 +249,8 @@ bash tools/selfcheck.sh --fast     # 跳过长测试
 ## 目录结构
 
 ```text
-oneghost                 主入口：参数解析、动作分发、交互向导、config 子命令入口
+oneghost                    主入口：参数解析、动作分发、交互向导、config 子命令入口
+webstack.sh                 兼容入口：转发到 oneghost（旧脚本无需改动）
 VERSION                     方案版本号
 README.md                   项目说明
 LICENSE                     MIT 许可证
@@ -255,10 +262,11 @@ lib/
   common.sh progress.sh components.sh runtime.sh version_pin.sh composer.sh app.sh
   redis.sh memcached.sh postgresql.sh fail2ban.sh version_check.sh upgrade.sh
   selfupdate.sh migrations.sh config_cmd.sh preflight.sh wizard.sh mirror.sh
-  nginx.sh php.sh db.sh backup.sh health.sh jdk_security.sh sysbaseline.sh vhost.sh https.sh
-  syssec.sh uninstall.sh notify.sh
+  nginx.sh php.sh db.sh backup.sh health.sh jdk_security.sh php_security.sh
+  sysbaseline.sh vhost.sh https.sh syssec.sh uninstall.sh notify.sh slow.sh
 templates/
-  21 个配置模板：Nginx 主配置、vhost、SSL、ACME、FPM pool、PHP ini、伪静态、systemd unit、日志轮转、数据库调优、登录环境脚本
+  20 个配置模板：Nginx 主配置、vhost、SSL、ACME、FPM pool、PHP ini、伪静态、
+  systemd unit、日志轮转、数据库调优、登录环境脚本
 tools/
   renew-all.sh reset-db-password.sh selfcheck.sh sync-acme.sh webstack-completion.bash
 vendor/
@@ -283,6 +291,9 @@ tests/
 | **Low** | `--force` 会覆盖无托管标记的用户配置（仍先备份）；Ubuntu 的 ondrej PPA 无可靠国内镜像，启用 `cn` 时改用 sury；`config show` 只展示内置的已知键，其它变量用 `config get KEY`。 |
 | **Low** | Nginx `repo` 模式需要完整补丁号；官方仓库只保留当前可见的包版本。仓库裁剪目标版本时会失败并列出可用版本，可改版本、切回 `source` 或显式开启 `NGINX_SOURCE_FALLBACK=yes`。首次接管发行版主配置会备份为 `nginx.conf.webstack-pkg-orig`。 |
 | **Low** | `health` 的 PHP 安全基线只检查本机已安装的 PHP-FPM / CLI 分支，不检查容器内独立 PHP 或应用自带运行时；基线数据随方案版本更新。 |
+| **Mid** | `site import` 不会自动导入数据库：归档里的 `db/*.sql.gz` 只解出到备份目录并打印恢复命令，覆盖目标库是不可逆操作，必须由管理员执行。导入默认不覆盖已存在站点或非空根目录（需 `--force`），证书默认不恢复（域名可能已变，用 `--with-cert`）。站点里的绝对路径按目标机的 `WEB_ROOT_BASE` 重新落位。 |
+| **Mid** | `upgrade --rollback` 只按快照降级**软件包**：node / JDK / Maven 与源码编译组件不走包管理器，需手工重装旧版本；数据库与 Redis 的**数据目录不还原**，若新版本已迁移数据文件，必须从备份恢复数据。旧版本若已从仓库缓存清除，降级会失败并如实报错。快照只保留最近一次 `upgrade` 的起点版本。 |
+| **Low** | `slow` 的数据库慢查询按 SQL 里的 `/* site:<域名> */` 注释聚合；系统无法自动得知站点与库的关系，**应用侧必须自带该标记**，否则归入「未标记」。站点名由 PHP-FPM pool 的 `env[WEBSTACK_SITE]` 提供。未标记比例高时先检查应用是否加了注释，而不是怀疑采集。 |
 | **Low** | JDK `pin` 依赖 Adoptium 当前可解析的构建；历史精确补丁若已不在 latest/feature API 中会失败并提示改用主版本，不能伪造下载地址。PHP `pin` 只锁定 cli/fpm/common/mysql 等核心包，PECL / 扩展版本仍独立。 |
 
 ## 文档
