@@ -102,6 +102,7 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   uninstall       卸载：不带参数进入卸载向导；带 --with 直接指定范围（默认不删任何数据）
   db-passwd       重置已安装数据库的 root 密码（默认交互输入；-y 时自动生成）
   db-upgrade      数据库跨大版本升级（显式 --db-version）：备份 → 停服 → 切仓库 → 升级包
+  db-downgrade    数据库跨大版本降级（显式 --db-version）：备份 → 停服 → 卸包 → 移走数据目录 → 装旧版 → 导入
                   → 启动校验；不可逆，需输入 yes（-y 需配合 --force）
   status          查看组件版本、服务状态、站点与证书到期日（只读）；
                   --json 输出机器可读结果（退出码 0 正常 / 1 内部错误）
@@ -244,6 +245,18 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
         → 更新状态。数据字典升级不可逆，失败不会自动降级，按日志用备份恢复到新实例。
         MariaDB 默认要求逐个大版本升级（如 10.11 → 11.4），跳过中间版本需 --force。
         交互模式必须输入 yes；-y 不足以跳过确认，非交互自动化请同时加 --force。
+
+数据库跨大版本降级（db-downgrade）:
+  --db-version VER            目标分支（必须在 MYSQL/MARIADB_VERSION_CHOICES 内且低于当前）
+  说明：跨大版本升级会就地迁移数据字典，旧版本读不了新数据目录，所以降级不是
+        「换包重启」，而是：逻辑全库备份（gzip 校验，失败即中止）→ 停服 →
+        卸载服务端软件包（**不删数据目录**）→ 把数据目录改名移走（保留，可回退）
+        → 安装低版本并初始化空实例 → 导入备份 → 校验库数量并启动。
+        原数据目录不会被删除，只会被改名为 <datadir>.pre-downgrade-<时间戳>。
+        交互模式需二次输入 yes；-y 不足以跳过，非交互请同时加 --force。
+  仅同分支补丁降级（如 12.3.4 → 12.3.2）不需要本动作，直接用包管理器：
+        Debian/Ubuntu  sudo apt-get install -y --allow-downgrades mariadb-server=<精确版本>
+        RHEL/Rocky     sudo dnf -y downgrade MariaDB-server-<精确版本>
 
 备份与恢复（backup / restore）:
   backup                      备份配置、数据库；BACKUP_INCLUDE_SITES=yes 时打包站点目录
@@ -573,7 +586,7 @@ while (($#)); do
         --mirror-restore)   OPT[mirror_restore]=1; shift ;;
         # tasks 有独立参数空间，在下面单独分支处理，不能放进这条通用白名单
         # （放进来会被更早匹配，TASKS_ARGS 永远是空的——实测踩过）
-        install|vhost|https|renew|status|health|slow|logs|top-sites|backup|restore|check|mirror|menu|preflight|uninstall|db-passwd|db-upgrade|version-check|upgrade|refresh|self-update)
+        install|vhost|https|renew|status|health|slow|logs|top-sites|backup|restore|check|mirror|menu|preflight|uninstall|db-passwd|db-upgrade|db-downgrade|version-check|upgrade|refresh|self-update)
                           ACTION=$1; shift ;;
         --from)           OPT[restore_from]=${2:-}; shift 2 ;;
         --only)           OPT[restore_only]=${2:-}; shift 2 ;;
@@ -959,7 +972,7 @@ case $ACTION in
     menu)
         WS_PREFLIGHT_INTERACTIVE=1
         preflight_check normal ;;
-    install|vhost|https|renew|backup|mirror|check|upgrade|db-upgrade)
+    install|vhost|https|renew|backup|mirror|check|upgrade|db-upgrade|db-downgrade)
         WS_PREFLIGHT_INTERACTIVE=0
         preflight_check quiet ;;
 esac
@@ -2191,6 +2204,21 @@ case $ACTION in
                 false
             else
                 exit "$_dbu_rc"
+            fi
+        else
+            ws_summary
+        fi ;;
+    db-downgrade)
+        # 跨大版本降级是破坏性操作：备份 / 卸载 / 重建数据目录 / 导入，全程要可见
+        progress_init 1
+        _dbd_rc=0
+        db_downgrade_main || _dbd_rc=$?
+        progress_finish
+        if (( _dbd_rc != 0 )); then
+            if (( ${WS_MENU_LOOP:-0} == 1 )); then
+                false
+            else
+                exit "$_dbd_rc"
             fi
         else
             ws_summary

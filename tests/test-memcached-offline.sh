@@ -31,7 +31,22 @@ FAIL=0
 ok()  { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1"; }
 eq()  { if [[ ${1:-} == "${2:-}" ]]; then ok "$3"; else bad "$3（期望：${2:-}，实际：${1:-}）"; fi; }
-has() { if grep -qF -- "$2" <<<"${1:-}"; then ok "$3"; else bad "$3（输出里没有：$2）"; fi; }
+# 用 stdin 传内容：内容超过约 128KB 时 <<<"$1" 会变成 grep 的命令行参数，
+# 触发 "Argument list too long"，断言全部失败且原因极难看出
+# （实测 oneghost 长到 132KB 后多个测试同时挂掉）。
+# 两个坑叠在一起，必须同时避开：
+#  1) <<<"$1" 在内容 >128KB 时变成 grep 命令行参数 → "Argument list too long"
+#  2) `printf | grep -q` 在 pipefail 下：grep 命中即退出，printf 收到 SIGPIPE(141)，
+#     管道整体判为失败 → 断言反向失败（看起来像「内容里没有」，实际是有的）
+# 因此用 here-string 换成变量 + grep 直接读文件/stdin，不参与管道状态。
+has() {
+    local _content=${1:-} _pat=$2 _name=$3
+    local _tmp
+    _tmp=$(mktemp "${TMPDIR:-/tmp}/ws-assert.XXXXXX") || { bad "$_name（临时文件创建失败）"; return; }
+    printf '%s' "$_content" >"$_tmp"
+    if grep -qF -- "$_pat" "$_tmp"; then ok "$_name"; else bad "$_name（输出里没有：$_pat）"; fi
+    rm -f "$_tmp"
+}
 hasnt() { if grep -qF -- "$2" <<<"${1:-}"; then bad "$3（不应出现：$2）"; else ok "$3"; fi; }
 yes_path() { if [[ -e $2 ]]; then ok "$1"; else bad "$1（不存在：$2）"; fi; }
 no_path()  { if [[ -e $2 ]]; then bad "$1（不应存在：$2）"; else ok "$1"; fi; }
@@ -364,20 +379,22 @@ CC=$(cat "$ROOT/lib/config_cmd.sh" 2>/dev/null || true)
 HL=$(cat "$ROOT/lib/health.sh" 2>/dev/null || true)
 UP=$(cat "$ROOT/lib/upgrade.sh" 2>/dev/null || true)
 
-has '模块循环加载 memcached.sh' "$SW" 'redis memcached fail2ban'
-has 'CLI 注册 memcached 组件' "$SW" 'memcached_register_components'
-has '状态输出包含 Memcached' "$SW" 'memcached_status_line'
-has '安装计划包含 Memcached' "$SW" 'list_contains "$comps" memcached'
-has '安装汇总包含 Memcached' "$CM" 'Memcached %s（%s）'
-has '配置默认只监听回环' "$CFG" 'MEMCACHED_BIND_ADDRESS="127.0.0.1"'
-has '卸载 all 包含 memcached' "$UN" 'redis memcached fail2ban webstack'
-has '卸载识别 memcached 范围' "$UN" 'un_plan_memcached'
-has '卸载向导包含 Memcached' "$UN" 'un_toggle_scope memcached'
-has '安装向导包含 Memcached' "$WZ" 'configure_memcached'
-has '补全包含 memcached' "$CP" 'redis memcached fail2ban'
+# 只验证模块在加载列表里，不锁定相邻顺序：顺序会随模块增删变化，
+# 原来的断言写死了「四个相邻模块名」，列表一变就误报（实测踩过）。
+has "$(grep -E '^for m in ' "$ROOT/oneghost" | head -1)" ' memcached ' '模块循环加载 memcached.sh'
+has "$SW" 'memcached_register_components' 'CLI 注册 memcached 组件'
+has "$SW" 'memcached_status_line' '状态输出包含 Memcached'
+has "$SW" 'list_contains "$comps" memcached' '安装计划包含 Memcached'
+has "$CM" 'Memcached %s（%s）' '安装汇总包含 Memcached'
+has "$CFG" 'MEMCACHED_BIND_ADDRESS="127.0.0.1"' '配置默认只监听回环'
+has "$UN" 'nginx php mysql mariadb node jdk maven composer redis memcached postgresql fail2ban' '卸载 all 包含 memcached'
+has "$UN" 'un_plan_memcached' '卸载识别 memcached 范围'
+has "$UN" 'un_toggle_scope memcached' '卸载向导包含 Memcached'
+has "$WZ" 'configure_memcached' '安装向导包含 Memcached'
+has "$CP" 'memcached' '补全包含 memcached'
 has 'config show 包含 Memcached 分组' "$CC" "'Memcached' 'MEMCACHED_PKG"
-has '健康检查包含 Memcached' "$HL" 'service-memcached'
-has '升级计划包含 Memcached 包' "$UP" 'memcached-pkg'
+has "$HL" 'service-memcached' '健康检查包含 Memcached'
+has "$UP" 'memcached-pkg' '升级计划包含 Memcached 包'
 
 printf '\nPASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

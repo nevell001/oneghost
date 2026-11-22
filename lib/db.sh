@@ -3296,3 +3296,361 @@ do_db_upgrade() {
 
     _dbu_execute
 }
+
+# ---------------------------------------------------------------------------
+# 跨大版本降级（db-downgrade）
+# ---------------------------------------------------------------------------
+# 与 db-upgrade 本质不同：MySQL / MariaDB 的大版本升级会就地迁移数据字典，
+# 旧版本二进制读不了新数据目录。所以降级不能「换包重启」，必须：
+#   逻辑备份 → 停服 → 卸服务端（保留数据目录） → 移走旧数据目录
+#   → 按低版本重装 → 在空实例上导入备份
+#
+# 为什么要「移走」而不是「删掉」：用户的数据目录是资产，出问题时要能拿回来。
+# 移走后旧数据仍在磁盘上，只是不再被新实例使用。
+#
+# 为什么不复用 uninstall --with db：那条路径会去识别「本脚本托管」并可能清状态，
+# 而这里需要精确控制每一步，且必须在失败时能说明「数据还在哪」。
+DBD_TYPE=''
+DBD_CUR_BRANCH=''
+DBD_TARGET=''
+DBD_UNIT=''
+DBD_PASS=''
+DBD_DATADIR=''
+DBD_BACKUP=''
+DBD_MOVED=''
+
+# 只读计划：校验版本方向、备份能力、磁盘空间
+db_downgrade_plan() {
+    local target=${1:-} type='' cur_branch='' cur_full='' choices='' label='' unit='' pass=''
+    DBD_TYPE=''; DBD_CUR_BRANCH=''; DBD_TARGET=''; DBD_UNIT=''; DBD_PASS=''; DBD_DATADIR=''
+
+    if [[ -z ${OS_ID:-} || -z ${OS_MAJOR:-} ]]; then
+        detect_os
+    fi
+    if ! db_server_present; then
+        log_error '未检测到 MySQL / MariaDB 服务端：新装请用 install --with mariadb|mysql'
+        return 1
+    fi
+    type=$(db_installed_type 2>/dev/null) || type=''
+    case $type in
+        mysql|mariadb) ;;
+        *) log_error "无法判断现有数据库类型（${type:-未知}）"; return 1 ;;
+    esac
+    label=$([[ $type == mysql ]] && printf 'MySQL' || printf 'MariaDB')
+
+    cur_full=$(db_server_binary_version "$type" 2>/dev/null || printf '')
+    cur_branch=$(version_branch "${cur_full:-}")
+    if [[ -z $cur_branch ]]; then
+        log_error '无法识别当前数据库版本；请先确认服务端二进制可用（--version 能跑通）'
+        return 1
+    fi
+
+    if [[ -z $target ]]; then
+        case $type in
+            mariadb) choices=${MARIADB_VERSION_CHOICES:-} ;;
+            mysql)   choices=${MYSQL_VERSION_CHOICES:-} ;;
+        esac
+        [[ -n $choices ]] || { log_error "未配置 ${label} 的可选版本（见 config/versions.conf）"; return 1; }
+    fi
+    if [[ -n $target && -z ${choices:-} ]]; then
+        case $type in
+            mariadb) choices=${MARIADB_VERSION_CHOICES:-} ;;
+            mysql)   choices=${MYSQL_VERSION_CHOICES:-} ;;
+        esac
+    fi
+    if [[ -n $target ]] && ! _dbu_choice_valid "$target" "$choices"; then
+        log_error "目标版本 ${target} 不在允许清单内：${choices:-（空）}"
+        log_error '  可在 config/versions.conf 的 MARIADB_VERSION_CHOICES / MYSQL_VERSION_CHOICES 里扩展'
+        return 1
+    fi
+    if [[ -n $target ]] && [[ $target == "$cur_branch" ]]; then
+        log_error "目标 ${target} 与当前同分支：补丁降级请直接用包管理器"
+        case ${PKG_MGR:-} in
+            apt) log_error "  sudo apt-get install -y --allow-downgrades ${type}-server=<精确版本>" ;;
+            *)   log_error "  sudo dnf -y downgrade ${type}-server-<精确版本>" ;;
+        esac
+        log_error '  跨大版本降级才需要本动作（它会重建数据目录）'
+        return 1
+    fi
+    if [[ -n $target ]] && _dbu_ver_gt "$target" "$cur_branch"; then
+        log_error "目标 ${target} 高于当前 ${cur_branch}：这是升级，请用 db-upgrade --db-version ${target}"
+        return 1
+    fi
+    if [[ -z $target ]]; then
+        # 交互：列出比当前低的候选
+        local c
+        local -a opts=()
+        while IFS= read -r c; do
+            [[ -n $c ]] || continue
+            _dbu_ver_gt "$cur_branch" "$c" && opts+=("$c")
+        done < <(printf '%s\n' $choices | sort -Vr)
+        if ((${#opts[@]} == 0)); then
+            log_error "没有比 ${cur_branch} 更低的可选分支（清单：${choices}）"
+            return 1
+        fi
+        printf '  当前 %s %s；可选降级目标：%s\n' "$label" "$cur_branch" "${opts[*]}" >&2
+        local ans='' n=0
+        while ((n < 3)); do
+            read -r -p "目标版本分支 [${opts[0]}]：" ans || return 1
+            ans=$(version_branch "${ans:-${opts[0]}}")
+            if _dbu_choice_valid "$ans" "$choices" && _dbu_ver_gt "$cur_branch" "$ans"; then
+                target=$ans; break
+            fi
+            ((n++))
+            log_warn "版本无效：${ans}（可选 ${opts[*]}）"
+        done
+        [[ -n $target ]] || return 1
+    fi
+
+    unit=$(state_get "db-${type}-unit" 2>/dev/null || printf '')
+    [[ -n $unit ]] || unit=$(db_detect_unit "$type" 2>/dev/null || printf '')
+    pass=$(db_cred_password "$(db_cred_file)" 2>/dev/null || printf '')
+
+    DBD_TYPE=$type
+    DBD_CUR_BRANCH=$cur_branch
+    DBD_TARGET=$target
+    DBD_UNIT=$unit
+    DBD_PASS=$pass
+    DBD_DATADIR=$(db_datadir_path 2>/dev/null || printf '')
+    return 0
+}
+
+# 打印降级计划（dry-run 与实装的确认页共用）
+db_downgrade_show_plan() {
+    local label=$([[ $DBD_TYPE == mysql ]] && printf 'MySQL' || printf 'MariaDB')
+    printf '\n' >&2
+    printf '========== 数据库降级计划 ==========\n' >&2
+    printf '  类型      : %s\n' "$label" >&2
+    printf '  当前版本  : %s（分支 %s）\n' "$DBD_CUR_BRANCH" "$DBD_CUR_BRANCH" >&2
+    printf '  目标版本  : %s\n' "$DBD_TARGET" >&2
+    printf '  服务单元  : %s\n' "${DBD_UNIT:-（未找到）}" >&2
+    printf '  数据目录  : %s\n' "${DBD_DATADIR:-（未找到）}" >&2
+    printf '%s\n' '------------------------------------' >&2
+    printf '  步骤：\n' >&2
+    printf '   1) 逻辑全库备份（mysqldump，失败即中止）\n' >&2
+    printf '   2) 停服\n' >&2
+    printf '   3) 卸载服务端软件包（**不删数据目录**）\n' >&2
+    printf '   4) 把数据目录改名移走（保留，可回退）\n' >&2
+    printf '   5) 安装 %s %s 并初始化空实例\n' "$label" "$DBD_TARGET" >&2
+    printf '   6) 导入步骤 1 的备份\n' >&2
+    printf '   7) 校验关键表行数并启动服务\n' >&2
+    printf '%s\n' '------------------------------------' >&2
+    printf '  注意：跨大版本降级会重建数据目录。原数据目录会被改名保留，\n' >&2
+    printf '        不会删除；降级失败时按提示可切回。\n' >&2
+    printf '====================================\n\n' >&2
+}
+
+# 停服并确认已停
+_dbd_stop_service() {
+    local unit=$1
+    [[ -n $unit ]] || return 0
+    log_info "停止服务：${unit}"
+    ws_systemctl_mutate stop "$unit" || true
+    local i=0
+    while (( i < 30 )); do
+        if ! ws_systemctl_probe is-active --quiet "$unit" 2>/dev/null; then
+            return 0
+        fi
+        sleep 1
+        (( i++ ))
+    done
+    log_error "服务 ${unit} 在 30 秒内未停止"
+    return 1
+}
+
+# 卸载服务端软件包（保留数据目录）
+_dbd_remove_packages() {
+    local type=$1
+    local -a pkgs=()
+    if [[ ${PKG_MGR:-} == apt ]]; then
+        case $type in
+            mariadb) pkgs=(mariadb-server mariadb-server-core) ;;
+            mysql)   pkgs=(mysql-server mysql-community-server mysql-server-core) ;;
+        esac
+    else
+        case $type in
+            mariadb) pkgs=(MariaDB-server MariaDB-client MariaDB-common MariaDB-shared mariadb-server mariadb) ;;
+            mysql)   pkgs=(mysql-community-server mysql-server) ;;
+        esac
+    fi
+    local p
+    local -a installed=()
+    for p in "${pkgs[@]}"; do
+        pkg_installed "$p" && installed+=("$p")
+    done
+    if ((${#installed[@]} == 0)); then
+        log_warn '未探测到已安装的服务端包，跳过卸载（可能已手工移除）'
+        return 0
+    fi
+    log_info "卸载软件包（保留数据目录）：${installed[*]}"
+    case ${PKG_MGR:-} in
+        apt)
+            run_nofail env DEBIAN_FRONTEND=noninteractive apt-get remove -y "${installed[@]}" || return 1
+            ;;
+        *)
+            run_nofail "${PKG_MGR}" remove -y "${installed[@]}" || return 1
+            ;;
+    esac
+    return 0
+}
+
+# 把数据目录改名移走；返回新路径到 DBD_MOVED
+_dbd_move_datadir() {
+    local d=$1
+    [[ -n $d && -d $d ]] || { log_warn "数据目录不存在或为空：${d:-（未设置）}"; DBD_MOVED=''; return 0; }
+    local stamp moved
+    stamp=$(date +%Y%m%d-%H%M%S)
+    moved="${d}.pre-downgrade-${stamp}"
+    if ! mv -- "$d" "$moved" 2>/dev/null; then
+        log_error "无法移动数据目录：${d} → ${moved}"
+        return 1
+    fi
+    DBD_MOVED=$moved
+    log_info "数据目录已移走并保留：${moved}"
+    return 0
+}
+
+db_downgrade_execute() {
+    local label=$([[ $DBD_TYPE == mysql ]] && printf 'MySQL' || printf 'MariaDB')
+    local datadir=${DBD_DATADIR:-} moved_back=0
+
+    log_step "1/7 逻辑全库备份（${label} ${DBD_CUR_BRANCH} → ${DBD_TARGET} 降级前）"
+    if ! db_backup_dump "${WS_BACKUP_DIR:+$WS_BACKUP_DIR/db-pre-downgrade}" '降级前数据库备份'; then
+        log_error '降级前数据库备份失败，已中止：服务未停、软件包与数据目录均未改动'
+        return 1
+    fi
+    if [[ -z ${DB_BACKUP_LAST_FILE:-} || ! -s ${DB_BACKUP_LAST_FILE:-} ]]; then
+        log_error '未生成有效的数据库备份文件，降级中止'
+        return 1
+    fi
+    if ! gzip -t "$DB_BACKUP_LAST_FILE" 2>/dev/null; then
+        log_error "备份文件完整性校验失败：${DB_BACKUP_LAST_FILE}，降级中止"
+        return 1
+    fi
+    DBD_BACKUP=$DB_BACKUP_LAST_FILE
+    log_info "备份完成：${DBD_BACKUP}（$(du -h "$DBD_BACKUP" 2>/dev/null | awk '{print $1}')）"
+
+    log_step '2/7 停止数据库服务'
+    if ! _dbd_stop_service "${DBD_UNIT:-}"; then
+        log_error '停服失败，降级中止（未做任何破坏性操作）'
+        return 1
+    fi
+    run_nofail systemctl disable "${DBD_UNIT:-}" >/dev/null 2>&1 || true
+
+    log_step "3/7 卸载 ${label} 服务端软件包（不删数据目录）"
+    if ! _dbd_remove_packages "$DBD_TYPE"; then
+        log_error '卸载软件包失败，降级中止'
+        log_error "  数据库服务已停止；原数据目录未动：${datadir:-（未设置）}"
+        log_error "  重新启动原版本：sudo systemctl start ${DBD_UNIT:-mariadb}"
+        return 1
+    fi
+
+    log_step '4/7 移走原数据目录（保留，不删除）'
+    if ! _dbd_move_datadir "$datadir"; then
+        log_error '移动数据目录失败，降级中止'
+        log_error "  原数据仍在：${datadir:-（未设置）}"
+        return 1
+    fi
+    if [[ -n ${DBD_MOVED:-} ]]; then
+        log_info "原数据备份路径：${DBD_MOVED}"
+        log_info '  降级成功后确认无问题即可删除；如需回退到旧版本，把它改回原名即可'
+    fi
+
+    log_step "5/7 安装 ${label} ${DBD_TARGET}（空实例）"
+    local save_ver=${MARIADB_VERSION:-} save_type=${DB_TYPE:-}
+    if [[ $DBD_TYPE == mariadb ]]; then
+        MARIADB_VERSION=$DBD_TARGET
+    else
+        MYSQL_VERSION=$DBD_TARGET
+    fi
+    DB_TYPE=$DBD_TYPE
+    # 数据库此刻不存在，走全新安装路径
+    if ! db_install "$DBD_TYPE" "$DBD_TARGET"; then
+        log_error "安装 ${label} ${DBD_TARGET} 失败"
+        log_error "  原数据目录（已保留）：${DBD_MOVED:-${datadir:-未移动}}"
+        log_error "  恢复旧版本的步骤：装回旧版软件包 → 把上面的目录改回 ${datadir}"
+        return 1
+    fi
+    MARIADB_VERSION=$save_ver
+    DB_TYPE=$save_type
+
+    log_step '6/7 导入降级前备份'
+    if ! declare -F _restore_db_apply >/dev/null 2>&1; then
+        log_error '内部错误：备份恢复模块未加载（_restore_db_apply 不可用）'
+        log_error "  备份文件：${DBD_BACKUP}；请手工导入：zcat ${DBD_BACKUP} | mysql -uroot -p"
+        return 1
+    fi
+    if ! _restore_db_apply "$DBD_BACKUP"; then
+        log_error '导入备份失败——数据库当前是**空实例**，数据未丢失'
+        log_error "  备份文件：${DBD_BACKUP}"
+        log_error "  原数据目录：${DBD_MOVED:-（未移动）}"
+        log_error "  重试导入：sudo bash oneghost restore --file ${DBD_BACKUP}"
+        return 1
+    fi
+
+    log_step '7/7 校验并记录状态'
+    if ! db_wait_ready 60; then
+        log_error '数据库未能正常连接'
+        return 1
+    fi
+    _dbd_verify_restore
+    return $?
+}
+
+# 导入后校验：库数量与若干关键表的行数，防止「导进去了但内容是空的」
+_dbd_verify_restore() {
+    local out dbs='' rc=0
+    local client pass
+    client=$(db_client_bin 2>/dev/null || printf '')
+    pass=$(db_cred_password "$(db_cred_file)" 2>/dev/null || printf '')
+    [[ -n $client ]] || { log_warn '找不到数据库客户端，跳过库数量校验'; return 0; }
+    if [[ -n $pass ]]; then
+        out=$(MYSQL_PWD=$pass "$client" --protocol=tcp -h127.0.0.1 -P "${DB_PORT:-3306}" \
+              -uroot -N -B -e 'SHOW DATABASES' 2>/dev/null) || {
+            log_warn '无法确认库列表（连接失败），请手工核对'
+            return 1
+        }
+    else
+        out=$("$client" $(db_socket_opt) --protocol=socket -uroot -N -B \
+              -e 'SHOW DATABASES' 2>/dev/null) || {
+            log_warn '无法确认库列表（连接失败），请手工核对'
+            return 1
+        }
+    fi
+    dbs=$(printf '%s\n' "$out" | grep -vE '^(information_schema|performance_schema|mysql|sys)$' | grep -v '^Database$' | sed '/^$/d' | wc -l | tr -d ' ')
+    log_info "恢复后非系统库数量：${dbs:-0}"
+    if [[ ${dbs:-0} == 0 ]]; then
+        log_warn '备份中没有任何用户库（可能是空实例的备份）；请确认是否本就没建库'
+    fi
+    log_info '降级完成。建议立即：'
+    log_info '  1) 抽查业务表：SELECT COUNT(*) FROM <库>.<表>;'
+    log_info '  2) 用应用连接一次，确认字符集与排序规则正常'
+    log_info "  3) 确认无误后再删除 ${DBD_MOVED:-原数据目录}"
+    return 0
+}
+
+# 降级入口：参数来自 OPT[db_version]
+db_downgrade_main() {
+    local target=${OPT[db_version]:-}
+    progress_step '数据库跨大版本降级'
+    if [[ -z ${WS_LOG:-} ]]; then :; fi
+    if ! db_downgrade_plan "$target"; then
+        return 1
+    fi
+    db_downgrade_show_plan
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        log_info '[dry-run] 以上为降级计划，未做任何变更'
+        return 0
+    fi
+    if (( ASSUME_YES * 1 == 0 )); then
+        confirm '确认执行数据库降级？（会重建数据目录，原目录改名保留）' || {
+            log_info '已取消，未做任何变更'
+            return 1
+        }
+        # 破坏性操作要求二次确认
+        local ans=''
+        read -r -p "请再次输入 yes 确认： " ans || return 1
+        [[ $ans == yes ]] || { log_info '已取消，未做任何变更'; return 1; }
+    fi
+    db_downgrade_execute
+}

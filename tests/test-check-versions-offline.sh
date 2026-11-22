@@ -25,7 +25,22 @@ FAIL=0
 ok()  { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1"; }
 eq()  { if [[ ${2:-} == "$3" ]]; then ok "$1"; else bad "$1（期望 '$3'，实际 '$2'）"; fi; }
-has() { if grep -qF -- "$2" <<<"${1:-}"; then ok "$3"; else bad "$3（输出里没有：$2）"; fi; }
+# 用 stdin 传内容：内容超过约 128KB 时 <<<"$1" 会变成 grep 的命令行参数，
+# 触发 "Argument list too long"，断言全部失败且原因极难看出
+# （实测 oneghost 长到 132KB 后多个测试同时挂掉）。
+# 两个坑叠在一起，必须同时避开：
+#  1) <<<"$1" 在内容 >128KB 时变成 grep 命令行参数 → "Argument list too long"
+#  2) `printf | grep -q` 在 pipefail 下：grep 命中即退出，printf 收到 SIGPIPE(141)，
+#     管道整体判为失败 → 断言反向失败（看起来像「内容里没有」，实际是有的）
+# 因此用 here-string 换成变量 + grep 直接读文件/stdin，不参与管道状态。
+has() {
+    local _content=${1:-} _pat=$2 _name=$3
+    local _tmp
+    _tmp=$(mktemp "${TMPDIR:-/tmp}/ws-assert.XXXXXX") || { bad "$_name（临时文件创建失败）"; return; }
+    printf '%s' "$_content" >"$_tmp"
+    if grep -qF -- "$_pat" "$_tmp"; then ok "$_name"; else bad "$_name（输出里没有：$_pat）"; fi
+    rm -f "$_tmp"
+}
 hasnt() { if grep -qF -- "$2" <<<"${1:-}"; then bad "$3（不应出现：$2）"; else ok "$3"; fi; }
 
 echo '== 1) 脚本本身可解析、有执行位 =='

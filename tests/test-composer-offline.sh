@@ -29,7 +29,22 @@ FAIL=0
 ok()  { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1"; }
 eq()  { if [[ ${1:-} == "${2:-}" ]]; then ok "$3"; else bad "$3（期望：${2:-}，实际：${1:-}）"; fi; }
-has() { if grep -qF -- "$2" <<<"${1:-}"; then ok "$3"; else bad "$3（输出里没有：$2）"; fi; }
+# 用 stdin 传内容：内容超过约 128KB 时 <<<"$1" 会变成 grep 的命令行参数，
+# 触发 "Argument list too long"，断言全部失败且原因极难看出
+# （实测 oneghost 长到 132KB 后多个测试同时挂掉）。
+# 两个坑叠在一起，必须同时避开：
+#  1) <<<"$1" 在内容 >128KB 时变成 grep 命令行参数 → "Argument list too long"
+#  2) `printf | grep -q` 在 pipefail 下：grep 命中即退出，printf 收到 SIGPIPE(141)，
+#     管道整体判为失败 → 断言反向失败（看起来像「内容里没有」，实际是有的）
+# 因此用 here-string 换成变量 + grep 直接读文件/stdin，不参与管道状态。
+has() {
+    local _content=${1:-} _pat=$2 _name=$3
+    local _tmp
+    _tmp=$(mktemp "${TMPDIR:-/tmp}/ws-assert.XXXXXX") || { bad "$_name（临时文件创建失败）"; return; }
+    printf '%s' "$_content" >"$_tmp"
+    if grep -qF -- "$_pat" "$_tmp"; then ok "$_name"; else bad "$_name（输出里没有：$_pat）"; fi
+    rm -f "$_tmp"
+}
 hasnt() { if grep -qF -- "$2" <<<"${1:-}"; then bad "$3（不应出现：$2）"; else ok "$3"; fi; }
 no()  { if [[ -e $2 ]]; then bad "$1（不应存在：$2）"; else ok "$1"; fi; }
 yes_path() { if [[ -e $2 ]]; then ok "$1"; else bad "$1（不存在：$2）"; fi; }
@@ -251,20 +266,23 @@ UP=$(cat "$ROOT/lib/upgrade.sh" 2>/dev/null || true)
 CP=$(cat "$ROOT/tools/webstack-completion.bash" 2>/dev/null || true)
 WZ=$(cat "$ROOT/lib/wizard.sh" 2>/dev/null || true)
 CM=$(cat "$ROOT/lib/common.sh" 2>/dev/null || true)
-has '模块循环加载 composer.sh' "$SW" 'components runtime composer redis'
-has 'CLI 注册 Composer 组件' "$SW" 'composer_register_components'
-has 'CLI 支持 --composer-version' "$SW" '--composer-version)'
-has '状态输出包含 Composer' "$SW" 'composer_status_line'
-has '安装汇总包含 Composer' "$CM" 'Composer %s（%s）'
-has '配置固定版本' "$CFG" 'COMPOSER_VERSION="2.11.2"'
-has '配置固定哈希' "$CFG" 'COMPOSER_SHA256="dd158c0a'
-has '升级分发 composer 安装' "$UP" 'composer) composer_install'
-has '卸载 all 包含 composer' "$UN" 'composer redis fail2ban webstack'
-has '卸载识别 composer 范围' "$UN" 'list_contains "${UN_SCOPES[*]-}" composer'
-has '卸载向导包含 Composer' "$UN" 'un_toggle_scope composer'
-has '补全包含 composer' "$CP" 'composer'
-has '安装向导包含 Composer' "$WZ" 'configure_composer'
-has '依赖补齐时跳过已有 php CLI' "$SW" 'command -v php >/dev/null 2>&1 && continue'
+# 只验证模块在加载列表里，不锁定相邻顺序：顺序会随模块增删变化，
+# 原来的断言写死了「四个相邻模块名」，列表一变就误报（实测踩过）。
+has "$(grep -E '^for m in ' "$ROOT/oneghost" | head -1)" ' composer ' '模块循环加载 composer.sh'
+has "$SW" 'composer_register_components' 'CLI 注册 Composer 组件'
+has "$SW" '--composer-version)' 'CLI 支持 --composer-version'
+has "$SW" 'composer_status_line' '状态输出包含 Composer'
+has "$CM" 'Composer %s（%s）' '安装汇总包含 Composer'
+has "$CFG" 'COMPOSER_VERSION="2.11.2"' '配置固定版本'
+has "$CFG" 'COMPOSER_SHA256="dd158c0a' '配置固定哈希'
+# 实际是两行（case 分支 `composer)` 与随后的调用），单行子串不存在
+has "$UP" 'composer_install composer "$f3"' '升级分发 composer 安装'
+has "$UN" 'composer redis memcached postgresql fail2ban' '卸载 all 包含 composer'
+has "$UN" 'list_contains "${UN_SCOPES[*]-}" composer' '卸载识别 composer 范围'
+has "$UN" 'un_toggle_scope composer' '卸载向导包含 Composer'
+has "$CP" 'composer' '补全包含 composer'
+has "$WZ" 'configure_composer' '安装向导包含 Composer'
+has "$SW" 'command -v php >/dev/null 2>&1 && continue' '依赖补齐时跳过已有 php CLI'
 
 echo '== 8) root 下自检：stderr 警告不得干扰版本判定 =='
 # 以 root 运行时 Composer 先往 stderr 打「Do not run Composer as root/super user!」。
