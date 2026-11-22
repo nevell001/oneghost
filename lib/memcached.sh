@@ -247,7 +247,7 @@ _memcached_service_active() {
     local unit
     unit=$(memcached_unit)
     command -v systemctl >/dev/null 2>&1 || return 1
-    systemctl is-active --quiet "$unit"
+    ws_systemctl_probe is-active --quiet "$unit"
 }
 
 _memcached_stop_disable() {
@@ -414,7 +414,7 @@ memcached_status_line() {
     ver=$(memcached_installed_version 2>/dev/null || printf '')
     unit=$(memcached_unit)
     if command -v systemctl >/dev/null 2>&1; then
-        state=$(systemctl is-active "$unit" 2>/dev/null || printf '未运行')
+        state=$(ws_systemctl_probe is-active "$unit" 2>/dev/null || printf '未运行')
     elif command -v service >/dev/null 2>&1; then
         service "$unit" status >/dev/null 2>&1 && state='运行中' || state='未运行'
     fi

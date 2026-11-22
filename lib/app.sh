@@ -180,7 +180,7 @@ _app_unit_active() {
     local unit=$(_app_unit_name "$1")
     declare -F has_systemd >/dev/null 2>&1 || return 1
     has_systemd || return 1
-    systemctl is-active --quiet "$unit" >/dev/null 2>&1
+    ws_systemctl_probe is-active --quiet "$unit" >/dev/null 2>&1
 }
 
 # 本应用自己的旧服务占着同一端口：允许更新 unit 并重启。
@@ -200,10 +200,10 @@ _app_unit_managed() {
 }
 
 _app_systemctl_reload() { run_nofail systemctl daemon-reload; }
-_app_systemctl_enable() { run_nofail systemctl enable "$1"; }
+_app_systemctl_enable() { run_nofail ws_systemctl_mutate enable "$1"; }
 _app_systemctl_disable() { run_nofail systemctl disable "$1"; }
-_app_systemctl_start()  { run_nofail systemctl start "$1"; }
-_app_systemctl_restart(){ run_nofail systemctl restart "$1"; }
+_app_systemctl_start()  { run_nofail ws_systemctl_mutate start "$1"; }
+_app_systemctl_restart(){ run_nofail ws_systemctl_mutate restart "$1"; }
 _app_systemctl_disable_now() { run_nofail systemctl disable --now "$1"; }
 
 # ---------------------------------------------------------------------------

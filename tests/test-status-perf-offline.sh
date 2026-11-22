@@ -47,10 +47,13 @@ eq_json=$(printf '%s' "$SW" | grep -c 'while IFS=.*read -r _su _sa _se')
 
 echo '== 2) 超时兜底 =='
 has "$SW" 'sc_cmd=(timeout 5 systemctl)' '批量查询带 5 秒超时'
-has "$FB" 'timeout 3 systemctl is-active' 'fail2ban 状态查询带 3 秒超时'
+has "$FB" 'ws_systemctl_probe is-active' 'fail2ban 状态查询走带超时的封装'
 # timeout 不存在时要能回退，不能因为缺命令就报错
 has "$SW" 'command -v timeout >/dev/null 2>&1 && sc_cmd=(timeout 5 systemctl)' '无 timeout 时回退到裸 systemctl'
-has "$FB" 'if command -v timeout >/dev/null 2>&1; then' 'fail2ban 同样做存在性判断'
+# timeout(1) 看不到 shell 函数，所以封装内部对「systemctl 是函数」的情况
+# 退回纯 shell 计时——否则单元测试的 systemctl 桩会被绕过
+has "$(cat "$ROOT/lib/common.sh")" 'declare -F systemctl >/dev/null 2>&1' '封装兼容 shell 函数形式的 systemctl'
+has "$(cat "$ROOT/lib/common.sh")" '_ws_systemctl_with_timeout' '带超时的统一封装函数'
 
 echo '== 3) 输出顺序对齐 =='
 # mapfile 按行读取，systemctl 多单元输出与参数同序，索引必须一一对应

@@ -127,13 +127,8 @@ fail2ban_status_line() {
     fi
     ver=$(fail2ban_installed_version 2>/dev/null || printf '')
     if command -v systemctl >/dev/null 2>&1; then
-        # 加超时：status 是只读命令，不该被 systemctl 的 D-Bus 等待拖住
-        # （实测 systemctl is-active 在服务 inactive 时可能等 socket 超时）。
-        if command -v timeout >/dev/null 2>&1; then
-            state=$(timeout 3 systemctl is-active "$(fail2ban_unit)" 2>/dev/null || printf '未运行')
-        else
-            state=$(systemctl is-active "$(fail2ban_unit)" 2>/dev/null || printf '未运行')
-        fi
+        # 探活一律限时：systemctl 在 D-Bus / socket 异常时可拖到 20 秒以上
+        state=$(ws_systemctl_probe is-active "$(fail2ban_unit)" 2>/dev/null || printf '未运行')
     elif command -v service >/dev/null 2>&1; then
         service "$(fail2ban_unit)" status >/dev/null 2>&1 && state='运行中' || state='未运行'
     fi
@@ -356,14 +351,15 @@ _fail2ban_service_active() {
     local unit
     unit=$(fail2ban_unit)
     command -v systemctl >/dev/null 2>&1 || return 1
-    systemctl is-active --quiet "$unit"
+    # 安装流程里的探活一律限时，超时按「未运行」处理
+    ws_systemctl_probe is-active --quiet "$unit"
 }
 
 _fail2ban_stop_disable() {
     local unit
     unit=$(fail2ban_unit)
     if command -v systemctl >/dev/null 2>&1 && declare -F has_systemd >/dev/null 2>&1 && has_systemd; then
-        systemctl disable --now "$unit" >/dev/null 2>&1 && return 0
+        ws_systemctl_mutate disable --now "$unit" >/dev/null 2>&1 && return 0
     elif command -v service >/dev/null 2>&1; then
         service "$unit" stop >/dev/null 2>&1 && return 0
     fi

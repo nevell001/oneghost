@@ -327,7 +327,7 @@ EOF
         safe_install "$tmp" "$unitd/webstack-backup.timer" 0644 || { rm -f "$tmp"; return 1; }
         rm -f "$tmp"
         run_nofail systemctl daemon-reload || true
-        if run_nofail systemctl enable --now webstack-backup.timer; then
+        if run_nofail ws_systemctl_mutate enable --now webstack-backup.timer; then
             log_info "备份定时任务已启用（systemd timer，每日按 ${BACKUP_TIME} 执行）"
         else
             log_warn '备份 timer 启用失败：请手工 systemctl status webstack-backup.timer'
@@ -712,7 +712,7 @@ _do_restore_locked() {
             die '配置已回滚（Nginx 校验失败）；详见日志'
         fi
         has_systemd && run_nofail systemctl daemon-reload || true
-        if has_systemd && systemctl is-active --quiet nginx 2>/dev/null; then
+        if has_systemd && ws_systemctl_probe is-active --quiet nginx 2>/dev/null; then
             run_nofail systemctl reload nginx || log_warn 'Nginx reload 失败，请手工处理'
         fi
         [[ -d /etc/mysql || -f /etc/my.cnf ]] && \

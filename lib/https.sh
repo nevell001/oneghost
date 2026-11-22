@@ -225,7 +225,7 @@ https_issue() {
         standalone)
             # 显式 stop / start，保证任何分支都恢复 nginx
             local stopped=0 rc=0
-            if has_systemd && systemctl is-active --quiet nginx 2>/dev/null; then
+            if has_systemd && ws_systemctl_probe is-active --quiet nginx 2>/dev/null; then
                 systemctl stop nginx >>"$WS_LOG" 2>&1; stopped=1
             fi
             WS_CMD_LABEL="acme.sh 签发 $primary（standalone）"

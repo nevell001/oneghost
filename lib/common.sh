@@ -321,6 +321,58 @@ has_systemd() {
     [[ $HAS_SYSTEMD -eq 1 ]] && command -v systemctl >/dev/null 2>&1
 }
 
+# 带超时的 systemctl 封装。
+#
+# 为什么需要：systemctl 在 D-Bus / socket 异常时会长时间阻塞（实测单个
+# `is-active` 可拖到 20 秒以上）。安装流程里凡是用它「探活」的地方都应当限时，
+# 否则用户看到的是「安装中途卡住，要按回车」——而那根本不是交互提示，
+# 只是命令在等超时。默认 5 秒；超时按「非 active」处理。
+# 注意：enable / start / restart 这类**有副作用**的动作也用同一个上限，
+# 但给得宽一些（15 秒），避免正常启停被误判为失败。
+# 实现说明：**不能用 `timeout N systemctl ...`** —— timeout 是外部命令，
+# 只能执行 PATH 里的可执行文件，看不到 shell 函数。单元测试普遍用
+# `systemctl() { ... }` 函数桩，包一层 timeout 会让它们全部失效（实测一次
+# 改动打挂 71 条断言）。所以这里在后台起 systemctl 并自己计时。
+_ws_systemctl_with_timeout() {
+    local secs=$1; shift
+    # 有 timeout(1) 且 systemctl 是外部命令时优先用它（精确、开销低）。
+    # 若 systemctl 是 shell 函数（单元测试场景），timeout 看不到函数，
+    # 必须退回纯 shell 计时，否则会把测试桩绕过、反而调到真实 systemctl。
+    if command -v timeout >/dev/null 2>&1 && ! declare -F systemctl >/dev/null 2>&1; then
+        timeout "$secs" systemctl "$@"
+        return $?
+    fi
+    local pid rc
+    systemctl "$@" &
+    pid=$!
+    # 用 wait -n 不可行（会捕获其它子进程），这里轮询 kill -0；
+    # sleep 0.2 在 bash 5 可用，退化环境用整数秒
+    local waited=0 limit=$(( secs * 5 ))
+    while kill -0 "$pid" 2>/dev/null; do
+        if (( waited >= limit )); then
+            kill -TERM "$pid" 2>/dev/null || true
+            sleep 0.2 2>/dev/null || sleep 1
+            kill -KILL "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+            return 124            # 与 timeout(1) 的退出码一致
+        fi
+        sleep 0.2 2>/dev/null || sleep 1
+        waited=$((waited + 1))
+    done
+    wait "$pid"; rc=$?
+    return $rc
+}
+
+ws_systemctl_probe() {
+    # 只读探活：is-active / is-enabled / status
+    _ws_systemctl_with_timeout "${WS_SYSTEMCTL_PROBE_TIMEOUT:-5}" "$@"
+}
+
+ws_systemctl_mutate() {
+    # 有副作用的动作：enable / disable / start / stop / restart
+    _ws_systemctl_with_timeout "${WS_SYSTEMCTL_MUTATE_TIMEOUT:-15}" "$@"
+}
+
 pkg_installed() {
     local p=$1
     ensure_os
@@ -1050,10 +1102,10 @@ service_ctl() {
         if has_systemd; then
             run systemctl daemon-reload
             run systemctl enable "$unit"
-            if systemctl is-active --quiet "$unit"; then
-                run systemctl restart "$unit"
+            if ws_systemctl_probe is-active --quiet "$unit"; then
+                run ws_systemctl_mutate restart "$unit"
             else
-                run systemctl start "$unit"
+                run ws_systemctl_mutate start "$unit"
             fi
         else
             run_nofail service "$unit" start || log_warn "非 systemd 环境，请自行配置 $unit 开机自启"
@@ -1066,7 +1118,7 @@ service_ctl() {
         if has_systemd; then
             run systemctl daemon-reload
             run systemctl enable "$unit"
-            if systemctl is-active --quiet "$unit"; then
+            if ws_systemctl_probe is-active --quiet "$unit"; then
                 run systemctl reload "$unit"
             else
                 run systemctl start "$unit"
@@ -1093,7 +1145,7 @@ service_start_soft() {
         # 失败计数 / start-limit 命中时 systemctl 会直接拒绝启动，看起来像“没有原因”。
         run_nofail systemctl reset-failed "$unit" || true
         run_nofail systemctl enable "$unit" || log_warn "设置开机自启失败：$unit（服务仍会尝试启动）"
-        if systemctl is-active --quiet "$unit"; then
+        if ws_systemctl_probe is-active --quiet "$unit"; then
             run_nofail systemctl restart "$unit" || return 1
         else
             run_nofail systemctl start "$unit" || return 1
@@ -1147,7 +1199,7 @@ nginx_test_report() {
     return 0
 }
 nginx_reload() {
-    if has_systemd && systemctl is-active --quiet nginx 2>/dev/null; then
+    if has_systemd && ws_systemctl_probe is-active --quiet nginx 2>/dev/null; then
         systemctl reload nginx >>"$WS_LOG" 2>&1
     elif [[ -f /run/nginx.pid ]]; then
         kill -HUP "$(cat /run/nginx.pid)" >>"$WS_LOG" 2>&1

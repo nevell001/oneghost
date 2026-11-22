@@ -2304,7 +2304,7 @@ db_skip_grant_residual_sweep() {
         log_info '临时免密配置已删除（未找到数据库服务单元，无需重启）'
         return "$rc"
     fi
-    if db_wait_ready 1 || { has_systemd && systemctl is-active --quiet "$unit" 2>/dev/null; }; then
+    if db_wait_ready 1 || { has_systemd && ws_systemctl_probe is-active --quiet "$unit" 2>/dev/null; }; then
         if db_restart_unit "$unit"; then
             log_info "已重启 $unit：密码校验恢复"
         else
@@ -2564,7 +2564,7 @@ db_unit_active() {
     has_systemd || return 1
     # 只认 stdout 里的 active：--quiet 只看退出码，测试桩 / 异常 systemctl
     # 输出任何成功码都会被误判成「实例在跑」。
-    out=$(systemctl is-active "$unit" 2>/dev/null) || true
+    out=$(ws_systemctl_probe is-active "$unit" 2>/dev/null) || true
     out=${out//$'\r'/}; out=${out//$'\n'/}
     [[ $out == active ]]
 }
@@ -2696,7 +2696,7 @@ db_adopt_existing() {
     fi
 
     # 已经在跑就别重启：这是别人的实例，重启一次就是一次计划外中断
-    if has_systemd && systemctl is-active --quiet "$unit"; then
+    if has_systemd && ws_systemctl_probe is-active --quiet "$unit"; then
         log_info "既有实例已在运行（unit=$unit）"
         return 0
     fi

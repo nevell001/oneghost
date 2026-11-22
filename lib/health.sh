@@ -73,7 +73,7 @@ _health_unit_exists() {
 _health_unit_active() {
     local u=$1 state
     if ! has_systemd; then return 2; fi
-    state=$(systemctl is-active "$u" 2>/dev/null || true)
+    state=$(ws_systemctl_probe is-active "$u" 2>/dev/null || true)
     [[ $state == active ]]
 }
 
