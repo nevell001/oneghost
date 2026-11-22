@@ -276,6 +276,38 @@ sudo bash oneghost uninstall --with postgresql --dry-run
 实现要点：`tasks` 必须早于通用动作白名单匹配，否则参数会被吞（实测踩过，
 已加用例锁定）；`top-sites` 的 JSON 转义自带实现，不依赖模块加载顺序。
 
+## 待评估：arm64 上的 MySQL 二进制安装
+
+> 状态：**搁置**。已有调研结论，等真实需求出现再决定是否实现。
+> 记录在此是为了避免重复调研。
+
+**背景**：Oracle 的 MySQL apt 源不提供 arm64 包，因此在 Debian/Ubuntu
+arm64 上选 MySQL 会失败（当前实现已在清单里标为不可选并提示改选 MariaDB）。
+
+**技术可行性**：成立。Oracle 确实提供 arm64 的通用二进制包，例如
+`mysql-8.4.7-linux-glibc2.28-aarch64.tar.xz`（约 909 MB，官方 CDN 可下载）；
+要求 glibc ≥ 2.28，Debian 12/13 与 Rocky 9/10 均满足。
+
+**不做的理由（当前判断）**：
+
+1. `lib/db.sh` 有 63 处依赖仓库包（`db_repo_setup` / `pkg_install` / 服务单元），
+   二进制路径是一条**平行实现**，无法复用；
+2. 需要自建：mysql 用户与数据目录、systemd 单元、`mysqld --initialize`、
+   客户端软链（且不能与 MariaDB 的 `mysql` / `mysqldump` 冲突）、卸载清理；
+3. `upgrade` 与 `db-upgrade` **完全依赖包管理器**，二进制安装下两者都不可用，
+   等于这两个命令要各写一套或明确不支持；
+4. 估算 400–600 行代码 + 独立测试，且只服务于「arm64 且必须用 MySQL」
+   这一个组合；
+5. **已有一个零成本替代**：MariaDB 是 MySQL 分支，arm64 支持完整。
+
+**如果将来要做**，建议的最小范围：只实现「下载官方 tar.xz → 解压到
+`/usr/local/mysql` → 初始化 → 写 systemd unit → 启动」，用独立开关
+（如 `--db-method=binary`）与现有仓库路径隔离，并**明确声明不支持**
+`upgrade` / `db-upgrade`（遇到时提示改用 MariaDB 或手工迁移）。约 200 行。
+
+**触发条件**（满足其一再评估）：出现明确的 arm64 + MySQL 生产需求；
+或上游发行版/第三方提供了可靠的 arm64 MySQL 仓库。
+
 ## 明确不做（已决策，不再重复讨论）
 
 以下能力被有意排除在本项目范围之外。写在文档里是为了避免每次讨论功能时

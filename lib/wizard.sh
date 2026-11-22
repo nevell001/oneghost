@@ -998,7 +998,9 @@ configure_db() {
     if [[ $type == mysql ]] && declare -F db_mysql_apt_arch_blocked >/dev/null 2>&1 \
        && db_mysql_apt_arch_blocked; then
         log_error "本机是 Debian/Ubuntu arm64：MySQL 官方 apt 源没有 arm64 包，脚本的 mysql 安装会失败。"
-        log_info '请返回组件清单选择 4) MariaDB LTS（官方 apt 源覆盖 arm64），或自备 MySQL arm64 tar / 自建源。'
+        log_info '请返回组件清单选择 4) MariaDB LTS（官方 apt 源覆盖 arm64）。'
+        # 明确「本脚本不提供二进制安装」，避免用户以为可以自己丢个 tar 进去
+        log_info '本脚本当前不支持 arm64 二进制安装 MySQL（评估结论见 docs/roadmap.md「待评估」一节）。'
         # 暂停一下再退回清单：否则用户只看到菜单重新打印，会以为「刚才那次输入丢了」，
         # 于是反复输入 5（实测连续 12 次）。这里让提示停留，并明确下一步按什么。
         if menu_tty && (( ! ASSUME_YES )); then

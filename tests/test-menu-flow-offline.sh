@@ -340,6 +340,7 @@ wiz=$(cat "$ROOT/lib/wizard.sh")
 has '清单渲染含 arm64 判定' "$wiz" 'db_mysql_apt_arch_blocked'
 has '不可选时给出改选提示' "$wiz" '请选 4) MariaDB'
 has '选中后有明确下一步引导' "$wiz" '按回车返回组件清单，然后输入 4 选 MariaDB'
+has '明确说明不支持二进制安装' "$wiz" '不支持 arm64 二进制安装 MySQL'
 # 判定函数本身存在且能区分架构
 if grep -q '^db_mysql_apt_arch_blocked()' "$ROOT"/lib/*.sh; then
     ok 'db_mysql_apt_arch_blocked 已定义'
