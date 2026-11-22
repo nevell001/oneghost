@@ -147,7 +147,7 @@ git() {
         *'rev-parse --verify --quiet origin/main^{commit}') return 0 ;;
         *'rev-list --left-right --count HEAD...origin/main')
             printf '%s\t%s\n' "$GIT_AHEAD" "$GIT_BEHIND" ;;
-        *'show origin/main:VERSION') printf '1.1.0\n' ;;
+        *'show origin/main:VERSION') printf '1.2.0\n' ;;
         *'show origin/main:lib/migrations.sh') printf 'WS_SCHEMA_TARGET=2\n' ;;
         *'status --porcelain --untracked-files=no') printf '%s' "$GIT_DIRTY" ;;
         *'log --oneline --no-decorate -n 25 HEAD..origin/main')
@@ -167,7 +167,7 @@ git() {
 }
 
 out=$(ws_self_update_check 2>&1)
-has '检查显示远端版本' '远端版本   1.1.0' <(printf '%s' "$out")
+has '检查显示远端版本' '远端版本   1.2.0' <(printf '%s' "$out")
 has '检查显示新提交数' '可更新：2 个新提交' <(printf '%s' "$out")
 has '检查显示待迁移 schema' 'schema 0 → 2' <(printf '%s' "$out")
 has '检查列出提交' 'aaa111 feat' <(printf '%s' "$out")
