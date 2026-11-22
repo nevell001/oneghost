@@ -267,7 +267,23 @@ sudo bash oneghost uninstall --purge-all --dry-run
 bash tools/selfcheck.sh            # bash -n + 全部离线测试 + 汇总
 bash tools/selfcheck.sh --list     # 列出检查项
 bash tools/selfcheck.sh --fast     # 跳过长测试
+bash tools/check-versions.sh       # 核查各组件是否落后于上游（只读，不联网也能跑）
 ```
+
+`tools/check-versions.sh` 与 `oneghost version-check` 分工不同：
+
+| 工具 | 查什么 | 数据源 |
+| --- | --- | --- |
+| `check-versions.sh` | **补丁号**（8.4.27 → 8.4.28）、各分支最新版 | 上游发布页 / API |
+| `oneghost version-check` | **产品生命周期**（EOL 日期、是否停止维护） | endoflife.date |
+
+```bash
+bash tools/check-versions.sh              # 全部组件
+bash tools/check-versions.sh php nginx    # 只看几个
+bash tools/check-versions.sh --json       # 机器可读
+```
+
+脚本只把事实列出来，不替你决定该不该升——LTS 与 rolling 的区别（如 MariaDB 13.x 是 rolling 而非 LTS）、新大版本的兼容性影响，仍需人工判断。
 
 - 依赖分必需 / 仅编译 Nginx 需要 / 可选三档；可选依赖装不上只告警，不中止。
 - 包名按发行版多候选回落（如 `pkgconfig → pkgconf-pkg-config`），失败时回显 dnf / apt 原始报错与下一步。

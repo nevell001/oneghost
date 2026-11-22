@@ -1,0 +1,385 @@
+#!/usr/bin/env bash
+
+# 被非 bash 解释器 source 时尽早给出明确报错（主入口另有自动 re-exec 守卫）。
+if [ -z "${BASH_VERSION:-}" ]; then
+    printf '%s\n' '[FAIL] tools/check-versions.sh 只能在 bash 下执行，请改用 bash。' >&2
+    exit 1
+fi
+# ===========================================================================
+# 组件版本核查：比对「本项目固定的版本」与「上游当前最新」
+# ---------------------------------------------------------------------------
+# 为什么需要：`oneghost version-check` 查的是**产品生命周期**
+# （PHP 8.4 何时 EOL），不查补丁号。而「8.4.27 出了 8.4.28」这种事只能靠
+# 逐个上游核对——手工做一次要开七八个网页，容易漏。
+#
+# 设计约定：
+#  1) **只读**：不写任何配置文件、不改仓库。要改版本时人工改 conf 后提交。
+#  2) 每个组件独立查询、独立超时：某个上游挂了不影响其它组件出结果。
+#  3) 输出「当前 → 上游最新」，并标注是否需要动（update / ok / unknown）。
+#  4) 不判断「该不该升」——LTS 与 rolling 的区别、EOL 日期这类判断留给人，
+#     脚本只负责把事实摆出来（MariaDB 13.x 是 rolling 而非 LTS，就是这种坑）。
+#
+# 用法：
+#   bash tools/check-versions.sh              # 查全部
+#   bash tools/check-versions.sh php nginx    # 只查指定组件
+#   bash tools/check-versions.sh --json       # 机器可读输出
+#   bash tools/check-versions.sh --timeout 10 # 单个查询超时（默认 25 秒）
+# ===========================================================================
+
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+TIMEOUT=${WS_CHECK_TIMEOUT:-25}
+JOBS=()
+JSON=0
+ONLY=()
+
+say()  { printf '%s\n' "$*"; }
+row()  { printf '  %-12s %-22s %-22s %s\n' "$@"; }
+
+usage() {
+    say '用法: bash tools/check-versions.sh [--json] [--timeout N] [组件...]'
+    say ''
+    say '组件: nginx php mariadb mysql postgresql maven node jdk composer redis memcached acme'
+    say '不带组件参数时检查全部。'
+}
+
+while (($#)); do
+    case $1 in
+        --json)    JSON=1; shift ;;
+        --timeout) TIMEOUT=${2:-25}; shift 2 ;;
+        -h|--help) usage; exit 0 ;;
+        -*) say "未知选项：$1"; usage; exit 2 ;;
+        *)  ONLY+=("$1"); shift ;;
+    esac
+done
+
+want() {
+    ((${#ONLY[@]} == 0)) && return 0
+    local x
+    for x in "${ONLY[@]}"; do [[ $x == "$1" ]] && return 0; done
+    return 1
+}
+
+# 带超时的 HTTP GET，只取前 max 字节（上游 JSON 可能很大）
+# 带超时的 HTTP GET。
+# 注意：不要用 `curl ... | head -c` 再取 PIPESTATUS[0] —— head 读够字节就关闭
+# 管道，curl 收到 SIGPIPE 退出码 141，函数被判成「查询失败」。
+# 响应体越大（GitHub releases API、acme 仓库页）越容易中招，小响应反而正常，
+# 这种「有的能查有的查不了」极难排查。改为先落临时文件再截断。
+fetch() {
+    local url=$1 limit=${2:-400000} tmp rc=0
+    tmp=$(mktemp "${TMPDIR:-/tmp}/wscv.XXXXXX") || return 1
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --connect-timeout 8 --max-time "$TIMEOUT" -o "$tmp" "$url" 2>/dev/null || rc=$?
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -T "$TIMEOUT" -O "$tmp" "$url" 2>/dev/null || rc=$?
+    else
+        rm -f "$tmp"; return 1
+    fi
+    if (( rc == 0 )) && [[ -s $tmp ]]; then
+        head -c "$limit" "$tmp"
+    fi
+    rm -f "$tmp"
+    return $rc
+}
+
+# 与 fetch 相同，但可单独指定该次请求的超时秒数（个别上游响应特别大/慢时用）
+fetch_long() {
+    local url=$1 limit=${2:-400000} tmo=${3:-60} tmp rc=0
+    tmp=$(mktemp "${TMPDIR:-/tmp}/wscv.XXXXXX") || return 1
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --connect-timeout 10 --max-time "$tmo" -o "$tmp" "$url" 2>/dev/null || rc=$?
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -T "$tmo" -O "$tmp" "$url" 2>/dev/null || rc=$?
+    else
+        rm -f "$tmp"; return 1
+    fi
+    if (( rc == 0 )) && [[ -s $tmp ]]; then
+        head -c "$limit" "$tmp"
+    fi
+    rm -f "$tmp"
+    return $rc
+}
+
+# 版本比较：a 是否大于 b（都在同一分支内比较补丁号）
+ver_gt() {
+    local a=$1 b=$2
+    [[ $a == "$b" ]] && return 1
+    local -a A B
+    IFS=. read -r -a A <<<"$a"
+    IFS=. read -r -a B <<<"$b"
+    local i n=${#A[@]}
+    (( ${#B[@]} > n )) && n=${#B[@]}
+    for ((i = 0; i < n; i++)); do
+        local x=${A[i]:-0} y=${B[i]:-0}
+        # 非数字段（如 21.0.13.1 里的构建号）按数字前缀比较
+        x=${x%%[!0-9]*}; y=${y%%[!0-9]*}
+        x=${x:-0}; y=${y:-0}
+        (( 10#$x > 10#$y )) && return 0
+        (( 10#$x < 10#$y )) && return 1
+    done
+    return 1
+}
+
+# 结果收集：每个组件一行 status|name|current|latest|note
+declare -a RESULTS=()
+add_result() { RESULTS+=("$1|$2|$3|$4|$5"); }
+
+# ---------------------------------------------------------------------------
+# 各组件探测
+# ---------------------------------------------------------------------------
+# 从 conf 里读某个变量的值（去掉注释与引号）
+conf_val() {
+    local key=$1 file=$2 v=''
+    [[ -f $file ]] || return 1
+    v=$(sed -n "s/^${key}=\"\{0,1\}\([^\"]*\)\"\{0,1\}.*/\1/p" "$file" | head -n1)
+    # 键不存在时必须返回非 0：sed 没有匹配也是退出码 0，直接返回会让
+    # 调用方把空字符串当成合法取值（进而显示成 "当前版本为空"）。
+    [[ -n $v ]] || return 1
+    printf '%s' "$v"
+}
+
+probe_nginx() {
+    local cur body latest stable mainline
+    cur=$(conf_val NGINX_VERSION_DEFAULT "$ROOT/config/versions.conf")
+    body=$(fetch 'https://nginx.org/en/download.html') || { add_result unknown nginx "$cur" '?' '查询失败'; return; }
+    # 下载页里有 stable 与 mainline 两个版本号
+    mainline=$(printf '%s' "$body" | grep -oE 'nginx-1\.[0-9]+\.[0-9]+\.tar\.gz' | sed 's/nginx-//;s/\.tar\.gz//' | sort -uV | tail -n1)
+    stable=$(printf '%s' "$body" | grep -oE 'nginx-1\.[0-9]+\.[0-9]+\.tar\.gz' | sed 's/nginx-//;s/\.tar\.gz//' | sort -uV | grep -E '^1\.[0-9]*[02468]\.' | tail -n1)
+    latest=${stable:-$mainline}
+    local st=ok note=''
+    [[ -n $latest && $cur != "$latest" ]] && { st=update; note="stable=$stable mainline=$mainline"; }
+    add_result "$st" nginx "$cur" "${latest:-?}" "$note"
+}
+
+probe_php() {
+    local body b cur latest st note
+    body=$(fetch 'https://www.php.net/releases/index.php?json&version=8&max=12') \
+        || { add_result unknown php '各分支' '?' '查询失败'; return; }
+    local -a branches=(8.2 8.3 8.4 8.5 8.6)
+    local -a parts=()
+    st=ok; note=''
+    for b in "${branches[@]}"; do
+        # 分支内最新补丁：JSON 的键就是版本号
+        latest=$(printf '%s' "$body" | grep -oE "\"${b//./\\.}\.[0-9]+\"" | tr -d '"' | sort -uV | tail -n1)
+        cur=$(conf_val "PHP_SECURITY_MIN_${b//./}" "$ROOT/config/security.conf")
+        [[ -n $cur ]] || cur=$(conf_val PHP_VERSION_DEFAULT "$ROOT/config/versions.conf")
+        if [[ -z $latest ]]; then
+            parts+=("$b:?")
+        elif [[ -n $cur && $cur != "$latest" ]] && ver_gt "$latest" "$cur"; then
+            st=update
+            parts+=("$b:$cur→$latest")
+        else
+            parts+=("$b:$latest")
+        fi
+    done
+    add_result "$st" php "$(conf_val PHP_VERSION_DEFAULT "$ROOT/config/versions.conf")" "${parts[*]}" '格式 分支:当前→最新'
+}
+
+probe_mariadb() {
+    local cur body latest st=ok note=''
+    cur=$(conf_val MARIADB_VERSION_DEFAULT "$ROOT/config/versions.conf")
+    body=$(fetch 'https://archive.mariadb.org/') || { add_result unknown mariadb "$cur" '?' '查询失败'; return; }
+    # archive 列表含所有历史版本；取目标分支内最新
+    latest=$(printf '%s' "$body" | grep -oE "mariadb-${cur//./\\.}\.[0-9]+/" | tr -d '/' | sed 's/mariadb-//' | sort -uV | tail -n1)
+    # 同时看有没有更新的 LTS/rolling 大版本
+    local newest
+    newest=$(printf '%s' "$body" | grep -oE "mariadb-1[0-9]\.[0-9]+\.[0-9]+/" | tr -d '/' | sed 's/mariadb-//' | sort -uV | tail -n1)
+    # 变量名后紧跟中文时要用 ${}：全角括号会被 bash 当成变量名的一部分
+    # （实测 "=$newest（注意" 被解析成变量 newest（，报 unbound variable）
+    [[ -n $latest && -n $newest && $latest != "$newest" ]] && note="上游最新大版本=${newest}（注意 13.x 为 rolling，非 LTS）"
+    [[ -n $latest ]] || { add_result unknown mariadb "$cur" '?' '未找到该分支'; return; }
+    # 当前列显示「默认分支（该分支最新已发布版）」：只写 12.3 看不出补丁进度，
+    # 只写 12.3.4 又看不出默认分支是哪个。
+    add_result "$st" mariadb "${cur}（${latest}）" "$latest" "${note:-分支 ${cur}}"
+}
+
+probe_mysql() {
+    local cur body latest
+    cur=$(conf_val MYSQL_VERSION_DEFAULT "$ROOT/config/versions.conf")
+    body=$(fetch 'https://dev.mysql.com/downloads/mysql/') || { add_result unknown mysql "$cur" '?' '查询失败'; return; }
+    latest=$(printf '%s' "$body" | grep -oE 'MySQL Community Server [0-9]+\.[0-9]+\.[0-9]+' | sed 's/.* //' | sort -uV | tail -n1)
+    local st=ok note='按大版本分支取最新补丁'
+    if [[ -n $latest && $latest != "$cur"* ]]; then
+        # 上游最新是别的大版本（如 26.x）：这不是「同分支补丁更新」，
+        # 标成 info 并说明，避免让人以为 8.4 分支落后了。
+        st=info
+        note="本项目默认 ${cur}；上游最新大版本 ${latest%%.*} 为不同分支"
+    fi
+    add_result "$st" mysql "$cur" "${latest:-?}" "$note"
+}
+
+probe_postgresql() {
+    local cur body latest
+    cur=$(conf_val POSTGRESQL_VERSION "$ROOT/config/versions.conf")
+    body=$(fetch 'https://www.postgresql.org/versions.json') || { add_result unknown postgresql "$cur" '?' '查询失败'; return; }
+    # 取仍受支持的最大大版本
+    latest=$(printf '%s' "$body" | tr ',' '\n' | grep -oE '"major": *"[0-9]+"' | grep -oE '[0-9]+' | sort -n | tail -n1)
+    local st=ok real=$cur
+    # POSTGRESQL_VERSION=auto 表示「跟随发行版仓库」，此时没有一个确定的版本号可比：
+    # 当前列如实写 auto，并在说明里点明上游最新大版本，避免让人以为项目锁在 auto。
+    [[ $cur =~ ^[0-9]+$ ]] || real="auto"
+    [[ -n $latest && $cur =~ ^[0-9]+$ ]] && (( latest > cur )) && st=update
+    add_result "$st" postgresql "$real" "${latest:-?}" '本项目 auto=跟随发行版仓库；此列为上游最新大版本'
+}
+
+probe_maven() {
+    local cur body latest
+    cur=$(conf_val MAVEN_VERSION_CHOICES "$ROOT/config/runtimes.conf" | awk '{print $1}')
+    body=$(fetch 'https://dlcdn.apache.org/maven/maven-3/') \
+        || { add_result unknown maven "$cur" '?' '查询失败'; return; }
+    latest=$(printf '%s' "$body" | grep -oE '3\.[0-9]+\.[0-9]+/' | tr -d '/' | sort -uV | tail -n1)
+    local st=ok
+    [[ -n $latest && $latest != "$cur" ]] && st=update
+    add_result "$st" maven "$cur" "${latest:-?}" ''
+}
+
+probe_node() {
+    local body
+    # index.json 会随历史版本增长（已 >1MB），head -c 截断会切坏 JSON；
+    # 官方另有 dist/latest 指针，但那是单版本。这里取完整 index 前若干条，
+    # 并按「每个大版本第一条即是该分支最新」来读。
+    body=$(fetch 'https://nodejs.org/dist/index.json' 2000000) \
+        || { add_result unknown node '22/24/26' '?' '查询失败'; return; }
+    local -a parts=()
+    local v missing=0
+    for v in 22 24 26; do
+        local m
+        m=$(printf '%s' "$body" | grep -oE "\"version\": *\"v${v}\.[0-9]+\.[0-9]+\"" | head -n1 | grep -oE "${v}\.[0-9]+\.[0-9]+")
+        [[ -n $m ]] || missing=1
+        parts+=("$v:${m:-?}")
+    done
+    local st=auto
+    (( missing )) && st=unknown
+    add_result "$st" node '22/24/26' "${parts[*]}" 'branch 策略自动取最新补丁'
+}
+
+probe_jdk() {
+    local body
+    local -a parts=()
+    local v
+    local missing=0
+    for v in 17 21 25; do
+        # GitHub API 对未鉴权请求有频率限制（60 次/小时），连续查多个仓库
+        # 容易在中途开始 403。查不到就记 ?，但不因此把整行判成失败。
+        # Adoptium 的 releases/latest 响应有 500~600KB（内含全部平台的资产清单），
+        # 实测单次 23~27 秒；沿用全局 25 秒超时会稳定超时（rc=28）。
+        # 这三个请求单独给足时间，避免「有时能查有时不能」。
+        body=$(fetch_long "https://api.github.com/repos/adoptium/temurin${v}-binaries/releases/latest" 60000 75) \
+            || { parts+=("$v:?"); ((missing++)); continue; }
+        local tag
+        tag=$(printf '%s' "$body" | grep -oE '"tag_name": *"jdk-[^"]*"' | head -n1 | awk -F'"' '{print $4}' | sed 's/^jdk-//')
+        local cur
+        cur=$(conf_val "JDK_SECURITY_MIN_${v}" "$ROOT/config/security.conf")
+        [[ -n $tag ]] || ((missing++))
+        # 上游 tag 形如 21.0.13.1+2：主版本号与前三个数字段与安全基线一致即视为对齐
+        local mark=''
+        if [[ -n $tag && -n $cur && ${tag%%+*} == "${cur%.}" ]]; then mark='(=)'; fi
+        parts+=("$v:${cur:-?}→${tag:-?}$mark")
+    done
+    local st=auto
+    (( missing )) && st=unknown
+    add_result "$st" jdk '17/21/25' "${parts[*]}" '格式 分支:安全基线→上游tag'
+}
+
+probe_composer() {
+    local cur body latest
+    cur=$(conf_val COMPOSER_VERSION "$ROOT/config/versions.conf")
+    body=$(fetch 'https://getcomposer.org/versions') || { add_result unknown composer "$cur" '?' '查询失败'; return; }
+    latest=$(printf '%s' "$body" | grep -oE '"version": *"[0-9]+\.[0-9]+\.[0-9]+"' | head -n1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
+    local st=ok
+    [[ -n $latest && $latest != "$cur" ]] && st=update
+    add_result "$st" composer "$cur" "${latest:-?}" ''
+}
+
+probe_redis() {
+    local body latest
+    body=$(fetch 'https://api.github.com/repos/redis/redis/releases/latest' 60000) || { add_result unknown redis 'auto(8)' '?' '查询失败'; return; }
+    # 注意 JSON 里可能有多个同名键（嵌套对象），sed 's/.*"//' 这类「贪婪吃掉到最后一个引号」
+    # 的写法会把值删空。统一用：取第一个匹配 → 按引号切出最后一段。
+    latest=$(printf '%s' "$body" | grep -oE '"tag_name": *"[^"]*"' | head -n1 | awk -F'"' '{print $4}')
+    local st=auto
+    [[ -n $latest ]] || st=unknown
+    add_result "$st" redis 'auto(8)' "${latest:-?}" 'auto=发行版仓库'
+}
+
+probe_memcached() {
+    local body latest
+    body=$(fetch 'https://memcached.org/' 80000) || { add_result unknown memcached '发行版包' '?' '查询失败'; return; }
+    latest=$(printf '%s' "$body" | grep -oE 'memcached-[0-9]+\.[0-9]+\.[0-9]+' | sed 's/memcached-//' | sort -uV | tail -n1)
+    add_result 'auto' memcached '发行版包' "${latest:-?}" ''
+}
+
+probe_acme() {
+    local body latest cur
+    cur=$(sed -n 's/^ACME_VENDOR_TAG="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$ROOT/vendor/acme.sh.version" 2>/dev/null | head -n1)
+    body=$(fetch 'https://api.github.com/repos/acmesh-official/acme.sh/releases/latest' 60000) \
+        || { add_result unknown acme "${cur:-?}" '?' '查询失败'; return; }
+    latest=$(printf '%s' "$body" | grep -oE '"tag_name": *"[^"]*"' | head -n1 | awk -F'"' '{print $4}')
+    # 本地存的是 v3.1.7，上游 tag 可能是 3.1.7（或反之）：比较前统一去掉 v 前缀，
+    # 否则每次都会误报「需更新」。
+    local lcur=${cur#v} llat=${latest#v}
+    local st=ok
+    if [[ -z $latest ]]; then
+        st=unknown
+    elif [[ -n $lcur && $llat != "$lcur" ]]; then
+        st=update
+    fi
+    add_result "$st" acme "${cur:-?}" "${latest:-?}" '同步：bash tools/sync-acme.sh'
+}
+
+# ---------------------------------------------------------------------------
+# 主流程
+# ---------------------------------------------------------------------------
+ALL=(nginx php mariadb mysql postgresql maven node jdk composer redis memcached acme)
+
+(( JSON )) || say '正在查询上游版本（每个组件独立超时，失败不影响其它）…'
+
+for c in "${ALL[@]}"; do
+    want "$c" || continue
+    "probe_${c}"
+done
+
+if (( JSON )); then
+    printf '{"results":['
+    first=1
+    for r in "${RESULTS[@]}"; do
+        IFS='|' read -r st name cur latest note <<<"$r"
+        (( first )) || printf ','
+        first=0
+        printf '{"name":"%s","status":"%s","current":"%s","latest":"%s","note":"%s"}' \
+            "$name" "$st" "$cur" "$latest" "${note//\"/\'}"
+    done
+    printf ']}\n'
+    exit 0
+fi
+
+say ''
+printf '  %-12s %-22s %-22s %s\n' '组件' '本项目' '上游最新' '说明'
+printf '  %s\n' '--------------------------------------------------------------------------------------------'
+updates=0
+unknown=0
+for r in "${RESULTS[@]}"; do
+    IFS='|' read -r st name cur latest note <<<"$r"
+    case $st in
+        update)  mark='[需更新]'; ((updates++)) ;;
+        unknown) mark='[查询失败]'; ((unknown++)) ;;
+        auto)    mark='[自动]' ;;
+        info)    mark='[参考]' ;;
+        *)       mark='[OK]' ;;
+    esac
+    printf '  %-12s %-22s %-22s %s %s\n' "$name" "$cur" "$latest" "$mark" "$note"
+done
+
+say ''
+if (( updates )); then
+    say "有 ${updates} 个组件上游有更新。是否升级由人判断——"
+    say '  注意 MariaDB 13.x 是 rolling（非 LTS），PostgreSQL 新大版本需评估扩展兼容性。'
+    say '  改版本：编辑 config/versions.conf 或 config/runtimes.conf 后重跑 tools/selfcheck.sh。'
+else
+    say '所有可核查的组件均已是最新。'
+fi
+(( unknown )) && say "另有 ${unknown} 个组件查询失败（网络或上游限流），可稍后重试。"
+say '提示：本工具只查补丁号；产品生命周期（EOL 日期）请用 sudo bash oneghost version-check。'
+exit 0
