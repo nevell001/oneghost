@@ -1336,11 +1336,41 @@ _ws_config_mode() {
 _ws_config_uid() {
     stat -L -c '%u' -- "$1" 2>/dev/null || stat -L -f '%u' -- "$1" 2>/dev/null
 }
+# 在 git 工作区里、且该文件的内容与 HEAD 完全一致时，尝试把组/其他写位去掉。
+# 依据：git 记录的内容没变，说明权限放宽不是有人改过文件，只是 umask 造成
+# （Debian/Ubuntu 默认 umask 002，clone 出来就是 664）。这种情况下就地 chmod
+# 是安全的，而直接 die 会把「克隆到 home 再 sudo」这条最常见路径挡死——实测
+# 全新 clone 首次运行必然失败。
+# 返回 0 = 已修正；1 = 不适用（非 git、内容有改动、或 chmod 失败）。
+_ws_config_try_fix_mode() {
+    local f=${1:?}
+    command -v git >/dev/null 2>&1 || return 1
+    local dir; dir=$(dirname "$f")
+    # sudo 下仓库往往属于普通用户，git 会以 dubious ownership 拒绝——
+    # 这里只读自身文件、不信任外部输入，允许把该目录加入 safe.directory。
+    local -a g=(git -C "$dir" -c "safe.directory=$dir")
+    "${g[@]}" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 1
+    local rel; rel=$("${g[@]}" ls-files --full-name -- "$(basename "$f")" 2>/dev/null | head -n1)
+    [[ -n $rel ]] || return 1
+    # 内容必须与 HEAD 一致：有本地改动就说明文件可能真被动过，不能自作主张
+    "${g[@]}" diff --quiet HEAD -- "$rel" 2>/dev/null || return 1
+    # 不用 `chmod --`：BSD/macOS 的 chmod 不认这个分隔符（脚本面向 Linux，
+    # 但开发期在 macOS 上跑测试时会栽在这里）。路径来自本函数入参，非用户拼接。
+    chmod go-w "$f" 2>/dev/null || return 1
+    return 0
+}
+
 _ws_config_guard() {
     local f=${1:?} label=${2:-配置文件} mode uid
     [[ -f $f ]] || die "$label 不是普通文件：$f"
     mode=$(_ws_config_mode "$f") || die "无法读取 $label 的权限：$f"
     uid=$(_ws_config_uid "$f" || printf '')
+    if [[ $mode =~ ^[0-7]+$ ]] && (( (8#$mode) & 8#022 )); then
+        if _ws_config_try_fix_mode "$f"; then
+            log_info "$label 权限过宽（$f，原 $mode）：已按 git 记录自动修正为 go-w"
+            mode=$(_ws_config_mode "$f")
+        fi
+    fi
     if [[ $mode =~ ^[0-7]+$ ]] && (( (8#$mode) & 8#022 )); then
         if [[ ${WS_ALLOW_UNSAFE_CONFIG:-0} == 1 ]]; then
             log_warn "$label 对其他用户可写（$f，权限 $mode）；WS_ALLOW_UNSAFE_CONFIG=1 已放行"

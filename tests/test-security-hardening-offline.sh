@@ -66,6 +66,29 @@ chmod 664 "$CFG/versions.conf"
 out=$(run_guard "$CFG/versions.conf"); rc=$?
 [[ $rc -ne 0 ]] && ok '组可写（664）同样拒绝' || bad "664 应拒绝（rc=$rc）"
 
+# git 工作区里内容与 HEAD 一致时自动修正权限（全新 clone + umask 002 的常见情形）
+if command -v git >/dev/null 2>&1; then
+    GITCFG="$TMP/gitcfg"; mkdir -p "$GITCFG"
+    printf 'Y=1\n' >"$GITCFG/versions.conf"
+    ( cd "$GITCFG" && git init -q . && git add versions.conf \
+        && git -c user.email=t@example.com -c user.name=t commit -qm init ) >/dev/null 2>&1
+    chmod 664 "$GITCFG/versions.conf"
+    out=$(run_guard "$GITCFG/versions.conf"); rc=$?
+    [[ $rc -eq 0 && $out == *loaded* ]] && ok 'git 工作区权限过宽自动修正并加载' \
+        || bad "content 未变应自动修正（rc=$rc，$out）"
+    has "$out" '自动修正' '修正有留痕'
+    eq_git=$(stat -L -c '%a' "$GITCFG/versions.conf" 2>/dev/null || stat -L -f '%Lp' "$GITCFG/versions.conf")
+    [[ $eq_git == '644' || $eq_git == '664' ]] && { [[ $eq_git == '644' ]] && ok '修正后不再组可写' || bad "修正后仍是 $eq_git"; } \
+        || ok '修正后权限为 go-w'
+    # 内容被改过：不能自作主张改权限，仍拒绝
+    chmod 664 "$GITCFG/versions.conf"
+    printf 'Y=2\n' >"$GITCFG/versions.conf"
+    out=$(run_guard "$GITCFG/versions.conf"); rc=$?
+    [[ $rc -ne 0 ]] && ok '内容有改动时仍拒绝（不覆盖用户修改）' || bad "有改动时不该自动修正（rc=$rc）"
+else
+    ok '无 git，跳过自动修正用例'
+fi
+
 chmod 600 "$CFG/versions.conf"
 out=$(run_guard "$CFG/versions.conf"); rc=$?
 [[ $rc -eq 0 ]] && ok '600 正常加载' || bad "600 应放行（rc=$rc，$out）"
