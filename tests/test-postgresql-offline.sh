@@ -57,7 +57,9 @@ eq '默认 unit' "$POSTGRESQL_UNIT" 'postgresql'
 eq '默认只监听回环' "$POSTGRESQL_BIND_ADDRESS" '127.0.0.1'
 eq '默认端口 5432' "$POSTGRESQL_PORT" '5432'
 eq '默认版本 auto' "$POSTGRESQL_VERSION" 'auto'
-has '版本可选清单' 'auto 18 17 16' "$POSTGRESQL_VERSION_CHOICES"
+# 从配置读期望值，避免每次上游发新大版本都要改测试（实测加 19 时挂过一次）
+_expected=$(grep -E '^POSTGRESQL_VERSION_CHOICES=' "$ROOT/config/versions.conf" | sed 's/.*="//;s/"$//')
+has '版本可选清单' "$_expected" "$POSTGRESQL_VERSION_CHOICES"
 eq 'PGDG apt 指纹已固定' "$PGDG_APT_KEY_FINGERPRINT" 'B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8'
 eq 'PGDG RPM 指纹已固定' "$PGDG_RPM_KEY_FINGERPRINT" 'D4BF08AE67A0B4C7A1DBCCD240BCA2B408B40D20'
 has 'PHP 扩展清单包含 pgsql' 'pgsql' "$PHP_EXT_CHOICES"
@@ -234,7 +236,7 @@ reset_pg() {
     POSTGRESQL_PORT=5432
     POSTGRESQL_UNIT=postgresql
     POSTGRESQL_VERSION=auto
-    POSTGRESQL_VERSION_CHOICES='auto 18 17 16'
+    POSTGRESQL_VERSION_CHOICES='auto 19 18 17 16'
     OS_FAMILY=debian
     OS_CODENAME=trixie
     OS_MAJOR=''
@@ -256,7 +258,7 @@ eq '注册了 postgresql' "$(component_exists postgresql && printf yes)" 'yes'
 eq '组件类型 db' "$(component_kind postgresql)" 'db'
 eq '安装函数' "${COMP_INSTALL_FN[postgresql]}" 'postgresql_install'
 eq '版本选项' "$(component_version_opt postgresql)" 'postgresql_version'
-eq '版本清单' "$(component_choices postgresql)" 'auto 18 17 16'
+eq '版本清单' "$(component_choices postgresql)" 'auto 19 18 17 16'
 eq '版本默认值' "$(component_default_version postgresql)" 'auto'
 
 echo '== 2) 配置校验 =='
@@ -286,7 +288,9 @@ eq '空白与大小写' "$(postgresql_requested_version '  16 ')" '16'
 eq '非法值原样交给校验' "$(postgresql_requested_version banana)" 'banana'
 POSTGRESQL_VERSION=17
 eq '清单内版本通过' "$(postgresql_validate_config >/dev/null 2>&1; printf '%s' $?)" '0'
-POSTGRESQL_VERSION=19
+# 用一个不可能存在的大版本验证拒绝路径：19 已经是合法版本（2026-11 发布），
+# 拿它当「清单外」会随着上游发版而失效。
+POSTGRESQL_VERSION=99
 out=$(postgresql_validate_config 2>&1); rc=$?
 eq '清单外版本拒绝' "$rc" '1'
 has '提示允许清单' '不在允许清单内' "$out"

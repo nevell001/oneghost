@@ -1217,14 +1217,14 @@ configure_postgresql() {
     fi
     menu_note "监听 ${POSTGRESQL_BIND_ADDRESS:-127.0.0.1}:${POSTGRESQL_PORT:-5432}；不改 postgresql.conf / pg_hba.conf；跨大版本只用 dump/restore"
     menu_note "auto = 发行版默认；18 / 17 / 16 = 版本化包，发行版仓库没有时启用 PGDG（公钥按指纹校验）"
-    menu_item 1 '安装 / 更新托管配置' normal "可选版本：${POSTGRESQL_VERSION_CHOICES:-auto 18 17 16}；ALTER SYSTEM 写 auto.conf"
+    menu_item 1 '安装 / 更新托管配置' normal "可选版本：${POSTGRESQL_VERSION_CHOICES:-auto 19 18 17 16}；ALTER SYSTEM 写 auto.conf"
     menu_item 2 '不安装（从清单移除）' normal
     menu_item 3 '返回组件清单' normal
     ans=$(menu_pick '请选择 1 / 2 / 3' 1 '1 2 3')
     case $ans in
         1)
             ver=$(wizard_pick_version '  PostgreSQL 版本' "$(opt postgresql_version "${POSTGRESQL_VERSION:-auto}")" \
-                "${POSTGRESQL_VERSION_CHOICES:-auto 18 17 16}" 'PostgreSQL')
+                "${POSTGRESQL_VERSION_CHOICES:-auto 19 18 17 16}" 'PostgreSQL')
             OPT[postgresql_version]=$ver
             menu_add postgresql
             MENU_LAST_KEY=postgresql
