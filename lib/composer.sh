@@ -241,7 +241,16 @@ _composer_verify_file() {
     local file=${1:-} ver=${2:-} out=''
     [[ -f $file ]] || return 1
     chmod 0755 "$file" 2>/dev/null || return 1
-    out=$("$file" --version --no-ansi 2>&1 | head -n1) || out=''
+    # 只取 stdout：以 root 运行时 Composer 会先往 stderr 打
+    # 「Do not run Composer as root/super user!」，用 2>&1 | head -n1 会把这句
+    # 警告当成版本输出，导致自检必然失败（实测 Debian 13 root 下装不上）。
+    # 版本信息本身走 stdout，不受影响。
+    out=$("$file" --version --no-ansi 2>/dev/null | head -n1) || out=''
+    # 兜底：万一版本只在合并输出里，再整体匹配一次（不取首行）
+    if [[ $out != *"$ver"* ]]; then
+        local all; all=$("$file" --version --no-ansi 2>&1 || true)
+        [[ $all == *"$ver"* ]] && out=$all
+    fi
     if [[ $out != *"$ver"* ]]; then
         _composer_warn "Composer 自检失败：期望版本 $ver，实际输出：${out:-（无输出）}"
         return 1

@@ -266,5 +266,28 @@ has '补全包含 composer' "$CP" 'composer'
 has '安装向导包含 Composer' "$WZ" 'configure_composer'
 has '依赖补齐时跳过已有 php CLI' "$SW" 'command -v php >/dev/null 2>&1 && continue'
 
+echo '== 8) root 下自检：stderr 警告不得干扰版本判定 =='
+# 以 root 运行时 Composer 先往 stderr 打「Do not run Composer as root/super user!」。
+# 若用 2>&1 | head -n1 取首行，拿到的是这句警告而不是版本号，自检必然失败
+# （实测 Debian 13 root 安装被卡在 Composer 这一步）。
+TESTCR=$TMP/croot; mkdir -p "$TESTCR"
+cat >"$TESTCR/composer" <<'CROOT'
+#!/bin/sh
+echo "Do not run Composer as root/super user! See https://getcomposer.org/root for details" >&2
+echo "Composer version 2.11.2 2026-01-01 12:00:00"
+CROOT
+chmod +x "$TESTCR/composer"
+if _composer_verify_file "$TESTCR/composer" 2.11.2; then
+    ok 'root 警告不影响版本自检'
+else
+    bad 'root 警告导致自检失败'
+fi
+# 版本不符仍必须拒绝，否则上面的修复会变成「怎么都通过」
+if _composer_verify_file "$TESTCR/composer" 9.9.9; then
+    bad '版本不符却没被拒绝'
+else
+    ok '版本不符仍被拒绝'
+fi
+
 printf '\nPASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
