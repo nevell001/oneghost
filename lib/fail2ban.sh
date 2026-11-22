@@ -127,7 +127,13 @@ fail2ban_status_line() {
     fi
     ver=$(fail2ban_installed_version 2>/dev/null || printf '')
     if command -v systemctl >/dev/null 2>&1; then
-        state=$(systemctl is-active "$(fail2ban_unit)" 2>/dev/null || printf '未运行')
+        # 加超时：status 是只读命令，不该被 systemctl 的 D-Bus 等待拖住
+        # （实测 systemctl is-active 在服务 inactive 时可能等 socket 超时）。
+        if command -v timeout >/dev/null 2>&1; then
+            state=$(timeout 3 systemctl is-active "$(fail2ban_unit)" 2>/dev/null || printf '未运行')
+        else
+            state=$(systemctl is-active "$(fail2ban_unit)" 2>/dev/null || printf '未运行')
+        fi
     elif command -v service >/dev/null 2>&1; then
         service "$(fail2ban_unit)" status >/dev/null 2>&1 && state='运行中' || state='未运行'
     fi

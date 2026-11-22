@@ -1868,6 +1868,40 @@ _status_json_lines() {
     done <<<"$out"
 }
 
+# 收集要展示的服务单元，并一次性批量查询状态。
+# 逐个 systemctl 在 D-Bus 异常时会各自等 socket 超时（~25s），十几次调用能把
+# status 拖到几十秒（实测 27.6s，CPU 时间仅 0.01s，完全卡在 I/O 等待）。
+# 输出：每行 "单元<TAB>active<TAB>enabled"，供 text / json 两种模式共用。
+_ws_service_states() {
+    local units='' u pu
+    command -v systemctl >/dev/null 2>&1 && \
+        units=$(systemctl list-unit-files --type=service --no-legend --no-pager 2>/dev/null)
+    local -a show_units=()
+    for u in nginx mariadb mysql mysqld php-fpm redis-server redis memcached postgresql fail2ban; do
+        text_has "^${u}\.service" "$units" && show_units+=("$u")
+    done
+    if [[ -n $units ]]; then
+        while IFS= read -r pu; do
+            [[ -n $pu ]] && show_units+=("$pu")
+        done < <(printf '%s\n' "$units" \
+            | awk '$1 ~ /^php[0-9.]+-fpm\.service$/ { sub(/\.service$/, "", $1); print $1 }' \
+            | sort -u)
+    fi
+    ((${#show_units[@]})) || return 0
+    local -a sc_cmd=(systemctl)
+    command -v timeout >/dev/null 2>&1 && sc_cmd=(timeout 5 systemctl)
+    local act_states en_states
+    act_states=$("${sc_cmd[@]}" is-active "${show_units[@]}" 2>/dev/null)
+    en_states=$("${sc_cmd[@]}" is-enabled "${show_units[@]}" 2>/dev/null)
+    local -a act_arr=() en_arr=()
+    mapfile -t act_arr <<<"$act_states"
+    mapfile -t en_arr <<<"$en_states"
+    local i
+    for i in "${!show_units[@]}"; do
+        printf '%s\t%s\t%s\n' "${show_units[i]}" "${act_arr[i]:-unknown}" "${en_arr[i]:-unknown}"
+    done
+}
+
 do_status_json() {
     local osid osver nginx_line nginx_ok=false php_line php_ok=false
     local line first u units pu
@@ -1941,29 +1975,15 @@ do_status_json() {
     printf ']}'
 
     printf ',"services":['
-    units=''
-    command -v systemctl >/dev/null 2>&1 && \
-        units=$(systemctl list-unit-files --type=service --no-legend --no-pager 2>/dev/null)
     first=1
-    for u in nginx mariadb mysql mysqld php-fpm redis-server redis memcached postgresql fail2ban; do
-        if text_has "^${u}\.service" "$units"; then
-            (( first )) || printf ','
-            first=0
-            printf '{"unit":"%s","active":"%s","enabled":"%s"}' "$u" \
-                "$(_ws_json_escape "$(systemctl is-active "$u" 2>/dev/null)")" \
-                "$(_ws_json_escape "$(systemctl is-enabled "$u" 2>/dev/null)")"
-        fi
-    done
-    if [[ -n $units ]]; then
-        while IFS= read -r pu; do
-            [[ -n $pu ]] || continue
-            (( first )) || printf ','
-            first=0
-            printf '{"unit":"%s","active":"%s","enabled":"%s"}' "$pu" \
-                "$(_ws_json_escape "$(systemctl is-active "$pu" 2>/dev/null)")" \
-                "$(_ws_json_escape "$(systemctl is-enabled "$pu" 2>/dev/null)")"
-        done < <(printf '%s\n' "$units" | awk '$1 ~ /^php[0-9.]+-fpm\.service$/ { sub(/\.service$/, "", $1); print $1 }' | sort -u)
-    fi
+    local _su _sa _se
+    while IFS=$'\t' read -r _su _sa _se; do
+        [[ -n $_su ]] || continue
+        (( first )) || printf ','
+        first=0
+        printf '{"unit":"%s","active":"%s","enabled":"%s"}' "$(_ws_json_escape "$_su")" \
+            "$(_ws_json_escape "$_sa")" "$(_ws_json_escape "$_se")"
+    done < <(_ws_service_states)
     printf ']'
 
     local db_present=false db_type='' db_ver='' db_unit='' db_managed=false cred_ok=false cred_file cred_status
@@ -2055,21 +2075,13 @@ do_status() {
     # 先把单元清单收进变量：`systemctl ... | grep -q` 在 pipefail 下会因 SIGPIPE 误判
     command -v systemctl >/dev/null 2>&1 && \
         units=$(systemctl list-unit-files --type=service --no-legend --no-pager 2>/dev/null)
-    for u in nginx mariadb mysql mysqld php-fpm redis-server redis memcached postgresql fail2ban; do
-        if text_has "^${u}\.service" "$units"; then
-            printf '%-12s %s / %s\n' "$u" \
-                "$(systemctl is-active "$u" 2>/dev/null)" "$(systemctl is-enabled "$u" 2>/dev/null)"
-        fi
-    done
-    # 版本化的 PHP-FPM 单元（php8.4-fpm / php8.5-fpm …）不在固定名单里，单独扫一遍
-    if [[ -n $units ]]; then
-        local pu
-        while IFS= read -r pu; do
-            [[ -n $pu ]] || continue
-            printf '%-12s %s / %s\n' "$pu" \
-                "$(systemctl is-active "$pu" 2>/dev/null)" "$(systemctl is-enabled "$pu" 2>/dev/null)"
-        done < <(printf '%s\n' "$units" | awk '$1 ~ /^php[0-9.]+-fpm\.service$/ { sub(/\.service$/, "", $1); print $1 }' | sort -u)
-    fi
+    # 服务状态：单元收集与批量查询统一交给 _ws_service_states（text / json 共用），
+    # 避免两处各写一遍、也避免逐单元 systemctl 在 D-Bus 异常时逐个等超时。
+    local _su _sa _se
+    while IFS=$'\t' read -r _su _sa _se; do
+        [[ -n $_su ]] || continue
+        printf '%-12s %s / %s\n' "$_su" "$_sa" "$_se"
+    done < <(_ws_service_states)
 
     # 数据库：先把「有没有实例 / 是不是本脚本装的」判断清楚，再决定展示什么。
     # 既有实例（非本脚本安装）绝不显示「密码未生效，重跑 install 可补齐」这种误导话术。
