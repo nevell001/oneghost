@@ -85,10 +85,13 @@ db_config_dir() { printf '%s' "$DB_CNF_DIR"; }
 # 版本探测要走桩，不能看宿主机装了哪个数据库
 mkstub() {
     local name=$1 help=$2 rc=$3
+    # 同时模拟「支持 / 不支持 --validate-config」两种版本：
+    # MariaDB 10.11 没有该选项，产品代码会先探测再决定是否校验；
+    # 桩的 --verbose 输出里带上该选项名，表示「这个版本支持校验」。
     printf '%s\n' '#!/bin/sh' \
         'for a in "$@"; do' \
         '  case $a in' \
-        "    --verbose) printf '%s\\n' '$help'; exit 0 ;;" \
+        "    --verbose) printf '%s\\n--validate-config\\n' '$help'; exit 0 ;;" \
         "    --validate-config) printf x >>'$VALIDATE_LOG'; exit $rc ;;" \
         '  esac' \
         'done' >"$STUBDB/$name"

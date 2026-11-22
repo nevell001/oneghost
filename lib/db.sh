@@ -1410,6 +1410,25 @@ db_log_setting_for() {
 # 为什么不靠 --validate-config：实测 MariaDB 12.3 对 innodb_redo_log_capacity
 # 这种未知参数照样返回 0，只有真正启动时才报 unknown variable 并 Aborting。
 # $1=服务端二进制 $2=help 文本缓存文件 $3=key；help 只取一次，供整段渲染复用。
+# 该服务端是否支持 --validate-config（MariaDB 11.x+ / MySQL 8+）。
+# 结果按二进制路径缓存，避免每次配置都跑一遍 --verbose --help。
+DB_VALIDATE_CONFIG_SUPPORTED=''
+db_validate_config_supported() {
+    local bin=${1:-}
+    [[ -n $bin ]] || return 1
+    if [[ -n ${DB_VALIDATE_CONFIG_SUPPORTED:-} ]]; then
+        [[ $DB_VALIDATE_CONFIG_SUPPORTED == 1 ]]
+        return
+    fi
+    # 用 --help 输出判断，比真跑一次 --validate-config 更便宜且无副作用
+    if "$bin" --verbose --help 2>/dev/null | grep -q -- '--validate-config'; then
+        DB_VALIDATE_CONFIG_SUPPORTED=1
+    else
+        DB_VALIDATE_CONFIG_SUPPORTED=0
+    fi
+    [[ $DB_VALIDATE_CONFIG_SUPPORTED == 1 ]]
+}
+
 db_key_supported() {
     local help_file=$1 key=$2 alt
     [[ -n $key && -s $help_file ]] || return 1
@@ -1512,8 +1531,13 @@ db_configure() {
     local probe=''
     probe=$(mktemp) && cp -f -- "$tmp" "$probe" 2>/dev/null || probe=''
     if [[ -n $bin ]]; then
-        # WS_LOG 可能为空（只读 / 测试调用）：空路径会让重定向直接报错
-        if ! "$bin" --user=root --defaults-file="$probe" --validate-config \
+        # --validate-config 是 MariaDB 11.x 才有的选项：10.11 会直接返回
+        # 「unknown option」并 exit 2，若按「校验失败」处理就会把完全正确的
+        # 配置判成坏的、干脆不写盘（实测 Rocky 9 装 MariaDB 10.11 时命中）。
+        # 先探测该选项是否存在，不支持时退回「参数名过滤」这一层保护。
+        if ! db_validate_config_supported "$bin"; then
+            log_info '当前数据库版本不支持 --validate-config，跳过文件级校验（参数名过滤仍然生效）'
+        elif ! "$bin" --user=root --defaults-file="$probe" --validate-config \
                 >>"${WS_LOG:-/dev/null}" 2>&1; then
             log_error "数据库配置校验失败：本次生成的 99-webstack.cnf 不可用，未写入磁盘"
             log_warn "校验输出见 ${WS_LOG:-日志}；修好后重跑即可（其余组件会跳过）"
