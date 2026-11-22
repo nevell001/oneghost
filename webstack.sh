@@ -8,7 +8,7 @@
 #   sudo bash webstack.sh install --with nginx,php,mariadb \
 #          --nginx-version 1.30.7 --php-version 8.4 --db-version 12.3 \
 #          --php-cache opcache,apcu,redis --php-ext curl,gd,zip,intl
-#   sudo bash webstack.sh vhost --domain example.com --php-version 8.4 --rewrite thinkphp
+#   sudo bash webstack.sh vhost --domain example.com [--db auto] --php-version 8.4 --rewrite thinkphp
 #   sudo bash webstack.sh https --domain example.com --email a@b.com
 #   sudo bash webstack.sh renew --domain example.com ; sudo bash webstack.sh status
 #   sudo bash webstack.sh uninstall --with all --dry-run     # 卸载预演（零变更）

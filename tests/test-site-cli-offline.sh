@@ -33,6 +33,8 @@ hasnt(){ case ${1:-} in *"$2"*) bad "$3（不应出现：$2）" ;; *) ok "$3" ;;
 # shellcheck disable=SC1091
 . "$ROOT/lib/php.sh"
 # shellcheck disable=SC1091
+. "$ROOT/lib/db.sh"
+# shellcheck disable=SC1091
 . "$ROOT/lib/vhost.sh"
 # set 用例会把 vhost_add 换成只记录参数的桩；import 用例要验证真实建站，
 # 这里先把库里的原函数存成独立名字，导入段再换回来。
@@ -535,7 +537,52 @@ else
 fi
 eq "$(find "$TMP/none-out" -name '*.tar.gz' 2>/dev/null | wc -l | tr -d ' ')" '0' '未登记库时不产出包'
 
-echo '== 9) CLI 集成（只读，无需 root） =='    
+echo '== 8g) 建站自动建库（--db auto） =='
+# 桩：把 SQL 记下来，不连真实库
+PROV_SQL=$TMP/prov.sql
+: >"$PROV_SQL"
+db_server_present() { return 0; }
+db_client_bin() { printf 'stub-client'; }
+db_root_socket_ok() { return 0; }
+db_socket_opt() { printf ''; }
+db_run_sql() { printf '%s\n---\n' "$1" >>"$PROV_SQL"; return 0; }
+db_exists() { return 1; }
+db_random_password() { printf 'FixedPass123!'; }
+HOME=$TMP
+
+# 库名生成与白名单
+eq "$(db_site_default_name example.com)" 'example_com_db' '域名生成库名'
+eq "$(db_site_default_name my-site.org)" 'my_site_org_db' '连字符转下划线'
+if db_ident_ok 'bad;drop'; then bad '注入型库名被放行'; else ok '注入型库名拒绝'; fi
+if db_ident_ok 'has-dash'; then bad '含连字符库名被放行'; else ok '含连字符库名拒绝'; fi
+if db_ident_ok ''; then bad '空库名被放行'; else ok '空库名拒绝'; fi
+
+# 建库 + 建用户 + 只授权到本库
+out=$(db_site_provision autodb2.test site_autodb2_test autodb2_user 2>/dev/null)
+has "$out" 'site_autodb2_test|autodb2_user|' '返回库名|用户名|凭据路径'
+sqltext=$(cat "$PROV_SQL")
+has "$sqltext" 'CREATE DATABASE IF NOT EXISTS `site_autodb2_test`' '建库语句'
+has "$sqltext" 'CHARACTER SET utf8mb4' '库字符集 utf8mb4'
+has "$sqltext" "'autodb2_user'@'127.0.0.1'" '同时建 127.0.0.1 用户'
+has "$sqltext" 'GRANT ALL PRIVILEGES ON `site_autodb2_test`.*' '只授权到本库'
+if grep -q 'ON \*\.\*' "$PROV_SQL"; then bad '授予了全局权限'; else ok '未授予全局权限'; fi
+if grep -q "'%'" "$PROV_SQL"; then bad '用户来源包含通配 %'; else ok '用户来源不含通配 %'; fi
+# 凭据文件：600 且含必要字段
+CRED="$TMP/.webstack_site_site_autodb2_test.cnf"
+[[ -f $CRED ]] && ok '凭据文件已生成' || bad '凭据文件未生成'
+eq "$(stat -c %a "$CRED" 2>/dev/null)" '600' '凭据文件权限 600'
+has "$(cat "$CRED" 2>/dev/null)" 'database=site_autodb2_test' '凭据含库名'
+has "$(cat "$CRED" 2>/dev/null)" 'user=autodb2_user' '凭据含用户名'
+
+# 库已存在：不改密码、不动数据
+: >"$PROV_SQL"
+db_exists() { return 0; }
+out=$(db_site_provision autodb2.test site_autodb2_test autodb2_user 2>/dev/null)
+has "$out" 'site_autodb2_test|autodb2_user|' '已存在时仍返回凭据信息'
+if grep -q 'CREATE DATABASE' "$PROV_SQL"; then bad '已存在的库仍执行建库'; else ok '已存在的库不重复创建'; fi
+if grep -q 'ALTER USER' "$PROV_SQL"; then bad '未要求重置却改了密码'; else ok '未要求重置不改密码'; fi
+
+echo '== 9) CLI 集成（只读，无需 root） =='     
 out=$(bash "$ROOT/webstack.sh" site --help 2>&1)
 rc=$?
 [[ $rc -eq 0 ]] && ok 'site --help 退出码 0' || bad "site --help 应由主入口正常处理（实际 $rc）"

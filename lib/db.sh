@@ -1993,6 +1993,147 @@ db_root_password_sql() {
     esac
 }
 
+# ---------------------------------------------------------------------------
+# 为站点建库 / 建用户 / 授权
+# ---------------------------------------------------------------------------
+# 安全约束（都是踩过的坑）：
+#  1) 用户只授权到自己的库（库名.表名），不给全局或 mysql 库权限；
+#  2) 用户来源只允许 localhost 与 127.0.0.1，不开 %（默认只允许本机应用连接）；
+#  3) 库名 / 用户名做白名单校验后再拼 SQL——标识符不能用参数化，只能严格校验；
+#  4) 密码用 db_random_password 生成，写独立凭据文件（600），不回显到屏幕以外的地方；
+#  5) 库已存在时默认不改动（不 DROP、不改密码），显式 --reset-password 才改。
+
+# 标识符白名单：字母数字下划线，1..64 字符（MySQL/MariaDB 上限 64）
+db_ident_ok() {
+    local n=${1:-}
+    [[ $n =~ ^[A-Za-z0-9_]{1,64}$ ]]
+}
+
+# 生成并校验站点库名（默认 <域名去点>_db），不合法时返回非 0
+db_site_default_name() {
+    local domain=${1:-} base
+    base=${domain//./_}
+    base=${base//-/_}
+    base=${base:0:50}
+    [[ -n $base ]] || return 1
+    printf '%s_db' "$base"
+}
+
+# 在 root 权限下执行一段 SQL（不是查询）：成功返回 0，输出写日志
+db_run_sql() {
+    local sql=${1:-} client rc=0 out=''
+    [[ -n $sql ]] || return 1
+    client=$(db_client_bin)
+    [[ -n $client ]] || { log_error '未找到 mysql / mariadb 客户端'; return 1; }
+    if db_root_socket_ok; then
+        out=$(printf '%s\n' "$sql" | "$client" $(db_socket_opt) --protocol=socket -uroot 2>&1) || rc=$?
+    else
+        local pass
+        pass=$(db_cred_password 2>/dev/null || printf '')
+        [[ -n $pass ]] || { log_error '无法以 root 身份连接数据库（既无 socket 免密也无记录密码）'; return 1; }
+        out=$(printf '%s\n' "$sql" | MYSQL_PWD=$pass "$client" --protocol=tcp \
+            -h127.0.0.1 -P "${DB_PORT:-3306}" -uroot --connect-expired-password 2>&1) || rc=$?
+        if (( rc != 0 )); then
+            out=$(printf '%s\n' "$sql" | MYSQL_PWD=$pass "$client" --protocol=tcp \
+                -h127.0.0.1 -P "${DB_PORT:-3306}" -uroot 2>&1) || rc=$?
+        fi
+    fi
+    [[ -n $out ]] && printf '%s\n' "$out" >>"${WS_LOG:-/dev/null}" 2>/dev/null
+    DB_SQL_TAIL=$out
+    return $rc
+}
+
+# 库是否已存在
+db_exists() {
+    local name=${1:-} client out=''
+    [[ -n $name ]] || return 1
+    client=$(db_client_bin)
+    [[ -n $client ]] || return 1
+    local q="SELECT schema_name FROM information_schema.schemata WHERE schema_name='$(db_sql_escape "$name")';"
+    if db_root_socket_ok; then
+        out=$(printf '%s\n' "$q" | "$client" $(db_socket_opt) --protocol=socket -uroot --batch --skip-column-names 2>/dev/null)
+    else
+        local pass
+        pass=$(db_cred_password 2>/dev/null || printf '')
+        [[ -n $pass ]] || return 1
+        out=$(printf '%s\n' "$q" | MYSQL_PWD=$pass "$client" --protocol=tcp -h127.0.0.1 \
+            -P "${DB_PORT:-3306}" -uroot --batch --skip-column-names 2>/dev/null)
+    fi
+    [[ $out == "$name" ]]
+}
+
+# 站点专属凭据文件：/root/.webstack_site_<库名>.cnf（600，mysql 客户端可直接 --defaults-file）
+db_site_cred_file() {
+    printf '%s/.webstack_site_%s.cnf' "${HOME:-/root}" "${1:-}"
+}
+
+# db_site_provision <域名> <库名> <用户名> [reset_password=0]
+# 输出：库名|用户名|凭据文件路径
+db_site_provision() {
+    local domain=${1:-} dbname=${2:-} dbuser=${3:-} reset=${4:-0}
+    db_ident_ok "$dbname" || { log_error "库名不合法：${dbname:-空}（只允许字母数字下划线，最长 64）"; return 1; }
+    db_ident_ok "$dbuser" || { log_error "用户名不合法：${dbuser:-空}（只允许字母数字下划线，最长 64）"; return 1; }
+    if ! db_server_present 2>/dev/null; then
+        log_warn '未检测到数据库服务端，跳过自动建库'
+        return 1
+    fi
+    local existed=0 sql='' pass cred
+    db_exists "$dbname" && existed=1
+
+    if (( existed )); then
+        if [[ $reset == 1 ]]; then
+            pass=$(db_random_password 24) || { log_error '随机密码生成失败'; return 1; }
+            sql="ALTER USER '$(db_sql_escape "$dbuser")'@'localhost' IDENTIFIED BY '$(db_sql_escape "$pass")';"
+            db_run_sql "$sql" || { log_error "重置用户密码失败：$dbuser"; return 1; }
+            log_info "数据库已存在，已按要求重置用户密码：$dbname"
+        else
+            # 已存在：只确保授权，不改密码、不动数据
+            sql="CREATE USER IF NOT EXISTS '$(db_sql_escape "$dbuser")'@'localhost' IDENTIFIED BY '$(db_random_password 24)';"
+            db_run_sql "$sql" || { log_error "创建用户失败：$dbuser"; return 1; }
+            db_run_sql "GRANT ALL PRIVILEGES ON \`${dbname}\`.* TO '$(db_sql_escape "$dbuser")'@'localhost';" \
+                || { log_error "授权失败：$dbuser → $dbname"; return 1; }
+            log_info "数据库已存在，沿用原有数据与密码（仅确认授权）：$dbname"
+            printf '%s|%s|%s\n' "$dbname" "$dbuser" "$(db_site_cred_file "$dbname")"
+            return 0
+        fi
+    else
+        pass=$(db_random_password 24) || { log_error '随机密码生成失败'; return 1; }
+        local euser epass
+        euser=$(db_sql_escape "$dbuser"); epass=$(db_sql_escape "$pass")
+        # 用 printf 拼多行 SQL：直接写 "\n" 会得到字面反斜杠 n，整段 SQL 语法错误
+        sql=$(printf '%s\n' \
+            "CREATE DATABASE IF NOT EXISTS \`${dbname}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;" \
+            "CREATE USER IF NOT EXISTS '${euser}'@'localhost' IDENTIFIED BY '${epass}';" \
+            "ALTER USER '${euser}'@'localhost' IDENTIFIED BY '${epass}';" \
+            "CREATE USER IF NOT EXISTS '${euser}'@'127.0.0.1' IDENTIFIED BY '${epass}';" \
+            "ALTER USER '${euser}'@'127.0.0.1' IDENTIFIED BY '${epass}';" \
+            "GRANT ALL PRIVILEGES ON \`${dbname}\`.* TO '${euser}'@'localhost';" \
+            "GRANT ALL PRIVILEGES ON \`${dbname}\`.* TO '${euser}'@'127.0.0.1';" \
+            "FLUSH PRIVILEGES;")
+        db_run_sql "$sql" || { log_error "建库失败：$dbname（详见 ${WS_LOG:-日志}）"; return 1; }
+        log_info "已建库：$dbname（utf8mb4），用户：$dbuser@localhost / 127.0.0.1"
+    fi
+
+    # 凭据文件：600，可直接给 mysql 客户端用 --defaults-file
+    cred=$(db_site_cred_file "$dbname")
+    local prev_umask
+    prev_umask=$(umask); umask 077
+    {
+        printf '# OneGhost 站点数据库凭据（权限 600）\n'
+        printf '# 站点：%s  生成时间：%s\n' "${domain:-?}" "$(date -Iseconds)"
+        printf '[client]\n'
+        printf 'user=%s\n' "$dbuser"
+        printf 'password=%s\n' "$pass"
+        printf 'host=127.0.0.1\n'
+        printf 'port=%s\n' "${DB_PORT:-3306}"
+        printf 'database=%s\n' "$dbname"
+    } >"$cred"
+    umask "$prev_umask"
+    chmod 600 "$cred" 2>/dev/null || log_warn "无法把 $cred 设为 600"
+    log_info "凭据文件：$cred（600，可 mysql --defaults-file=$cred）"
+    printf '%s|%s|%s\n' "$dbname" "$dbuser" "$cred"
+}
+
 db_apply_root_password() {
     local pass=$1 auth=${2:-socket} flavor=${3:-mysql} client sql out='' rc=0
     client=$(db_client_bin)

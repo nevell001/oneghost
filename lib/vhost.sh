@@ -441,6 +441,14 @@ vhost_add() {
     # 库名：显式给出则覆盖；未给出时保留已有记录（重跑 vhost / 改 PHP 版本不该丢）
     if [[ -n $db_names ]]; then
         db_names=${db_names// /}
+        # --db auto：按域名生成库名并自动建库 / 建用户 / 授权
+        if [[ $db_names == auto ]]; then
+            db_names=$(db_site_default_name "$domain" 2>/dev/null || printf '')
+            if [[ -n $db_names ]] && declare -F db_site_provision >/dev/null 2>&1; then
+                db_site_provision "$domain" "$db_names" "$(db_site_default_name "$domain" 2>/dev/null | sed 's/_db$/_user/')" \
+                    || log_warn "自动建库失败：站点仍已创建，可稍后手工建库或用 site set --db 登记"
+            fi
+        fi
         state_set "vhost-${fd}-db" "$db_names"
     else
         db_names=$(state_get "vhost-${fd}-db" 2>/dev/null || printf '')
@@ -1188,6 +1196,8 @@ site_usage() {
     自动化可再加 --force）；
   * 自定义伪静态里已经填写规则时，site remove 会保留该文件；
   * --db 登记该站点用到的数据库（逗号分隔），供 site export --with-db 取默认值；
+    --db auto 按域名自动建库（<域名去点>_db）并建用户 / 授权，凭据写到
+    ~/.webstack_site_<库名>.cnf（600，可用 mysql --defaults-file= 直接连）；
   * site export 导出站点文件（排除缓存 / 日志 / 依赖）、托管配置、证书与
     SITE-META 元数据为一个 tar.gz，默认写到 BACKUP_ROOT，可用 --out 指定目录；
     只导出托管站点；--with-db 把指定数据库（逗号分隔）一并打包（系统不记录
