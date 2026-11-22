@@ -31,7 +31,12 @@ hasnt(){ case ${1:-} in *"$2"*) bad "$3（不应出现：$2）" ;; *) ok "$3" ;;
 # shellcheck disable=SC1091
 . "$ROOT/lib/common.sh"
 # shellcheck disable=SC1091
+. "$ROOT/lib/php.sh"
+# shellcheck disable=SC1091
 . "$ROOT/lib/vhost.sh"
+# set 用例会把 vhost_add 换成只记录参数的桩；import 用例要验证真实建站，
+# 这里先把库里的原函数存成独立名字，导入段再换回来。
+eval "real_vhost_add_lib$(declare -f vhost_add | sed '1s/^vhost_add//')"
 
 DRY_RUN=0
 FORCE=0
@@ -43,6 +48,9 @@ NGINX_CONF=$TMP/nginx/nginx.conf
 NGINX_VHOST_DIR=$TMP/nginx/conf.d
 NGINX_SNIPPET_DIR=$TMP/nginx/snippets
 NGINX_LOG_DIR=$TMP/nginx/log
+ACME_WEBROOT=$TMP/acme
+RUN_USER=www
+RUN_GROUP=www
 NGINX_BIN=$TMP/nginx/nginx
 SSL_DIR=$TMP/ssl
 WS_BACKUP_DIR=$TMP/backups
@@ -50,7 +58,7 @@ WS_TPL_DIR=$ROOT/templates
 WS_LOG=$TMP/ws.log
 : >"$WS_LOG"
 mkdir -p "$NGINX_VHOST_DIR" "$NGINX_SNIPPET_DIR" "$NGINX_LOG_DIR" "$WEB_ROOT_BASE" \
-         "$SSL_DIR" "$WS_BACKUP_DIR"
+         "$SSL_DIR" "$WS_BACKUP_DIR" "$ACME_WEBROOT"
 : >"$NGINX_BIN"; chmod +x "$NGINX_BIN"
 REWRITE_DEFAULT=wordpress
 
@@ -64,7 +72,13 @@ progress_step() { :; }
 
 php_pool_dir() { printf '%s/pools/%s' "$TMP" "$1"; }
 php_fpm_present() { return 0; }
+php_socket_path() { printf '%s/sock/%s.sock' "$TMP" "${2:-x}"; }
+php_fpm_unit() { printf 'php-fpm'; }
+service_ctl() { return 0; }
 nginx_test_and_reload() { return "${NGINX_TEST_OK:-0}"; }
+vhost_ensure_root() { mkdir -p "$2"; }
+syssec_firewall_open_web() { return 0; }
+syssec_selinux_label_root() { return 0; }
 
 # set 的行为只验证「最终传给 vhost_add 的参数」；真实写入由 vhost 自己的测试覆盖
 VHOST_ADD_LOG=$TMP/vhost_add.args
@@ -355,7 +369,86 @@ has "$(cat "$WS_LOG")" '将导出站点' 'dry-run 说明将导出'
 eq "$(find "$TMP/export-dry" -name '*.tar.gz' | wc -l | tr -d ' ')" '0' 'dry-run 不生成归档'
 DRY_RUN=0
 
-echo '== 9) CLI 集成（只读，无需 root） ==' 
+echo '== 8d) site import：从导出包复原站点 =='
+# 前面的 set 用例把 vhost_add 换成了只记录参数的桩；导入必须验证真实建站流程。
+vhost_add() { real_vhost_add_lib "$@"; }
+
+mk_site import.test 8.4 0 wordpress yes
+printf '<?php echo 1;\n' >"$WEB_ROOT_BASE/import.test/index.php"
+mkdir -p "$WEB_ROOT_BASE/import.test/cache"
+printf 'junk\n' >"$WEB_ROOT_BASE/import.test/cache/x.tmp"
+mkdir -p "$SSL_DIR/import.test"
+printf 'CERT\n' >"$SSL_DIR/import.test/fullchain.pem"
+printf 'KEY\n' >"$SSL_DIR/import.test/privkey.pem"
+IMP_OUT=$TMP/import-out
+imp_archive=$(vhost_site_export import.test "$IMP_OUT" 2>/dev/null | tail -n1)
+[[ -s $imp_archive ]] && ok '准备：导出包已生成' || bad '准备：导出包生成失败'
+
+# 清掉源站点，模拟「另一台机器」
+rm -rf "$WEB_ROOT_BASE/import.test" "$NGINX_VHOST_DIR/import.test.conf"
+rm -f "$NGINX_SNIPPET_DIR"/php-import.test.conf "$NGINX_SNIPPET_DIR"/rewrite-import.test*
+rm -rf "$(php_pool_dir 8.4)/import.test.conf"
+rm -f "$STATE_DIR/state/"vhost-import.test-*
+
+# dry-run 不落盘
+( DRY_RUN=1; vhost_site_import "$imp_archive" '' 0 '' ) >/dev/null 2>&1
+[[ ! -e "$NGINX_VHOST_DIR/import.test.conf" ]] && ok 'dry-run 不创建站点' || bad 'dry-run 创建了站点'
+DRY_RUN=0
+
+# 正式导入（原域名）
+( vhost_site_import "$imp_archive" '' 0 '' ) >/dev/null 2>&1; rc=$?
+eq "$rc" '0' '导入返回 0'
+if [[ -f $WEB_ROOT_BASE/import.test/index.php ]]; then
+    ok '站点文件已复原'
+else
+    bad "站点文件未复原（内容：$(ls -A "$WEB_ROOT_BASE/import.test" 2>/dev/null | tr '\n' ' ')）"
+fi
+[[ -d $WEB_ROOT_BASE/import.test/cache ]] && bad '缓存目录被导出' || ok '缓存目录未被导出'
+[[ -f $NGINX_VHOST_DIR/import.test.conf ]] && ok 'vhost 已重建' || bad 'vhost 未重建'
+has "$(cat "$NGINX_VHOST_DIR/import.test.conf" 2>/dev/null)" 'php-import.test.conf' 'vhost 引入了 PHP 片段'
+[[ -f $NGINX_SNIPPET_DIR/php-import.test.conf ]] && ok 'PHP 片段已重建' || bad 'PHP 片段未重建'
+[[ -f $(php_pool_dir 8.4)/import.test.conf ]] && ok 'FPM pool 已重建' || bad 'FPM pool 未重建'
+eq "$(state_get "vhost-$(vhost_file_domain import.test)-root" 2>/dev/null)" "$WEB_ROOT_BASE/import.test" '状态记录 root'
+eq "$(state_get "vhost-$(vhost_file_domain import.test)-phpver" 2>/dev/null)" '8.4' '状态记录 PHP 版本'
+eq "$(state_get "vhost-$(vhost_file_domain import.test)-rewrite" 2>/dev/null)" 'wordpress' '状态记录伪静态'
+# 导出时源站点带证书。模拟「另一台机器」时要把目标证书目录一起清掉，
+# 否则残留的本机证书会让「默认不恢复」这条断言失去意义。
+rm -rf "$SSL_DIR/import.test"
+( vhost_site_import "$imp_archive" '' 0 '' ) >/dev/null 2>&1
+[[ -d $SSL_DIR/import.test ]] && bad '证书默认被恢复了' || ok '证书默认不恢复'
+
+# 已存在站点时拒绝覆盖
+if ( vhost_site_import "$imp_archive" '' 0 '' ) >/dev/null 2>&1; then
+    bad '重复导入被放行'
+else
+    ok '重复导入拒绝（需 --force）'
+fi
+# --force 可覆盖
+( FORCE=1; vhost_site_import "$imp_archive" '' 0 '' ) >/dev/null 2>&1
+eq "$?" '0' '--force 覆盖导入'
+
+# 改名导入：站点根必须跟着新域名，不能残留旧域名目录
+( FORCE=1; vhost_site_import "$imp_archive" renamed.test 0 '' ) >/dev/null 2>&1; rc=$?
+eq "$rc" '0' '改名导入返回 0'
+[[ -f $WEB_ROOT_BASE/renamed.test/index.php ]] && ok '改名后站点根用新域名' || bad '改名后站点根不是新域名'
+[[ -f $NGINX_VHOST_DIR/renamed.test.conf ]] && ok '改名后 vhost 用新域名' || bad '改名后 vhost 不是新域名'
+has "$(cat "$NGINX_VHOST_DIR/renamed.test.conf" 2>/dev/null)" 'php-renamed.test.conf' '改名后仍启用 PHP'
+[[ -f $NGINX_SNIPPET_DIR/php-renamed.test.conf ]] && ok '改名后 PHP 片段用新域名' || bad '改名后 PHP 片段不是新域名'
+
+# --with-cert 显式恢复证书
+rm -rf "$SSL_DIR/import.test"
+( FORCE=1; vhost_site_import "$imp_archive" '' 1 '' ) >/dev/null 2>&1
+[[ -f $SSL_DIR/import.test/fullchain.pem ]] && ok '--with-cert 恢复证书' || bad '--with-cert 未恢复证书'
+
+# 坏包拒绝：非 tar / 缺 SITE-META
+printf 'not a tarball\n' >"$TMP/bad.tar.gz"
+if ( vhost_site_import "$TMP/bad.tar.gz" '' 0 '' ) >/dev/null 2>&1; then bad '非 tar 包被接受'; else ok '非 tar 包拒绝'; fi
+mkdir -p "$TMP/nometa" && printf 'x\n' >"$TMP/nometa/files.txt"
+tar czf "$TMP/nometa.tar.gz" -C "$TMP/nometa" . 2>/dev/null
+if ( vhost_site_import "$TMP/nometa.tar.gz" '' 0 '' ) >/dev/null 2>&1; then bad '缺 SITE-META 被接受'; else ok '缺 SITE-META 拒绝'; fi
+if ( vhost_site_import "$TMP/nosuch.tar.gz" '' 0 '' ) >/dev/null 2>&1; then bad '不存在的包被接受'; else ok '不存在的包拒绝'; fi
+
+echo '== 9) CLI 集成（只读，无需 root） =='  
 out=$(bash "$ROOT/webstack.sh" site --help 2>&1)
 rc=$?
 [[ $rc -eq 0 ]] && ok 'site --help 退出码 0' || bad "site --help 应由主入口正常处理（实际 $rc）"

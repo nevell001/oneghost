@@ -526,6 +526,142 @@ vhost_site_pool_files() {
 }
 
 # ---------------------------------------------------------------------------
+# site import：从 site export 的归档复原站点
+# ---------------------------------------------------------------------------
+# 设计原则：
+#   * 默认不覆盖目标机已有站点：站点根非空 / vhost 已存在时先拒绝，--force 才继续；
+#   * 站点文件先解压到临时目录，校验通过再落到根目录，避免半解压留下坏站点；
+#   * 证书默认不恢复（域名变了就不再匹配），--with-cert 显式要求时按文件覆盖；
+#   * 复原走 vhost_add，保证 pool / 伪静态 / 角色与目标机现有实现一致。
+vhost_site_import() {
+    local archive=$1 new_domain=${2:-} want_cert=${3:-0} root_override=${4:-}
+    local staging meta domain fd root phpver static rewrite pool
+    [[ -f $archive ]] || die "导入包不存在：$archive"
+    tar tzf "$archive" >/dev/null 2>&1 || die "不是有效的 tar.gz：$archive"
+
+    staging=$(mktemp -d "${TMPDIR:-/tmp}/ws-site-import.XXXXXX") || die '无法创建临时目录'
+    if ! tar xzf "$archive" -C "$staging" 2>>"${WS_LOG:-/dev/null}"; then
+        rm -rf -- "$staging"; die "解压失败：$archive"
+    fi
+    meta="$staging/SITE-META"
+    if [[ ! -f $meta ]]; then
+        rm -rf -- "$staging"
+        die "导入包缺少 SITE-META：$archive（不是 site export 生成的包？）"
+    fi
+    domain=$(vhost_site_meta_get "$meta" DOMAIN)
+    phpver=$(vhost_site_meta_get "$meta" PHP_VERSION)
+    static=$(vhost_site_meta_get "$meta" STATIC)
+    rewrite=$(vhost_site_meta_get "$meta" REWRITE)
+    pool=$(vhost_site_meta_get "$meta" PHP_POOL)
+    root=$(vhost_site_meta_get "$meta" ROOT)
+    [[ -n $domain ]] || { rm -rf -- "$staging"; die "SITE-META 缺少 DOMAIN：$archive"; }
+    # 改名导入：域名可以不同，但文件域与站点根都要跟着换。
+    # 旧的 ROOT 是源机的绝对路径，改名后继续沿用它会把 sitedata 灌到旧域名目录下。
+    local renamed=0
+    [[ -n $new_domain ]] && { vhost_validate_domain "$new_domain"; domain=$new_domain; renamed=1; }
+    vhost_validate_domain "$domain"
+    fd=$(vhost_file_domain "$domain")
+    [[ -n $root_override ]] && root=$root_override
+    if [[ -z $root_override ]] && (( renamed )); then
+        root="${WEB_ROOT_BASE%/}/$fd"
+    fi
+    [[ -n $root ]] || root="${WEB_ROOT_BASE%/}/$fd"
+    # 存档里的绝对路径可能来自另一台机器：默认一律落到本机 WEB_ROOT_BASE 下，
+    # 除非显式 --root。这样迁移不会往 /srv 之类不存在的路径里灌文件。
+    case $root in
+        "${WEB_ROOT_BASE%/}"/*) ;;
+        *) root="${WEB_ROOT_BASE%/}/$fd" ;;
+    esac
+
+    local conf; conf=$(vhost_conf_path "$fd")
+    local force_ok=${FORCE:-0}
+    if [[ -e $conf && $force_ok -ne 1 ]]; then
+        rm -rf -- "$staging"
+        die "目标机已存在站点 $domain（$conf）：加 --force 覆盖，或先 site remove"
+    fi
+    if [[ -d $root ]] && [[ -n $(find "$root" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) ]] && (( ! force_ok )); then
+        rm -rf -- "$staging"
+        die "站点根目录已存在且非空：$root（加 --force 覆盖，或先备份后清空）"
+    fi
+
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        log_info "[dry-run] 将导入 $domain → $root（PHP=${phpver:-静态}，伪静态=${rewrite:-none}，pool=${pool:-?}）"
+        log_info "[dry-run] 将复原 vhost / PHP 片段 / pool；证书$([[ $want_cert -eq 1 ]] && printf '会恢复' || printf '默认不恢复（域名可能已变）')"
+        rm -rf -- "$staging"
+        return 0
+    fi
+
+    # 站点文件：先解到临时目录，校验结构后再同步到目标根目录
+    local no_php=0
+    [[ $static == 1 ]] && no_php=1
+    if [[ -f $staging/files/site.tar.gz ]]; then
+        local tf="$staging/files-extract"
+        mkdir -p "$tf" || { rm -rf -- "$staging"; die '无法创建解压目录'; }
+        if ! tar xzf "$staging/files/site.tar.gz" -C "$tf" --no-same-owner --no-same-permissions 2>>"${WS_LOG:-/dev/null}"; then
+            rm -rf -- "$staging"; die "站点文件解压失败：$archive"
+        fi
+        mkdir -p -- "$root" || { rm -rf -- "$staging"; die "无法创建站点根目录：$root"; }
+        if ! cp -a -- "$tf/." "$root/" 2>>"${WS_LOG:-/dev/null}"; then
+            rm -rf -- "$staging"; die "站点文件写入失败：$root"
+        fi
+        log_info "站点文件已复原：$root（$(find "$root" -type f 2>/dev/null | wc -l | tr -d ' ') 个文件）"
+    else
+        log_warn "导入包不含站点文件，只复原配置：$archive"
+    fi
+
+    # 用目标机现有实现重建站点：pool / 伪静态 / PHP-FPM 均按本机约定生成。
+    # vhost_add 在 PHP 不可用时会「静默降级为静态」——迁移场景下这会让 index.php
+    # 变成可下载的源码。导入前先确认 PHP 可用，不可用就中止而不是降级。
+    if (( no_php == 0 )) && declare -F php_fpm_present >/dev/null 2>&1 \
+       && ! php_fpm_present "${phpver:-8.4}"; then
+        rm -rf -- "$staging"
+        die "目标机没有 PHP ${phpver:-8.4} 的 FPM：导入会降级为静态站点（源码可被直接下载），已中止。先安装：webstack.sh install --with php --php-version ${phpver:-8.4}"
+    fi
+    if ! vhost_add "$domain" "$root" "${phpver:-8.4}" "$no_php" "${pool:-yes}" "$rewrite"; then
+        rm -rf -- "$staging"
+        die "站点重建失败：$domain（详见 ${WS_LOG:-日志}）"
+    fi
+    # 重建后复核：预期 PHP 站点却拿到静态配置，说明中途发生了降级，必须提示。
+    # fastcgi_pass 在被 include 的 PHP 片段里，不在 vhost 本身：vhost 出现
+    # include …php-<域>.conf 才算真的启用了 PHP（实测直接 grep vhost 会误判）。
+    if (( no_php == 0 )); then
+        local cfrag="php-${fd}.conf"
+        if ! grep -qE "include[[:space:]]+[^;]*${cfrag}" "$(vhost_conf_path "$fd")" 2>/dev/null; then
+            rm -rf -- "$staging"
+            die "站点 $domain 重建后未启用 PHP（疑似降级为静态）：请检查 PHP-FPM 与 ${WS_LOG:-日志}"
+        fi
+    fi
+
+    # 证书可选：默认不恢复，域名变化后旧证书不匹配
+    if [[ $want_cert -eq 1 && -d $staging/cert ]]; then
+        local dst="${SSL_DIR:-/etc/webstack/ssl}/$fd"
+        mkdir -p -- "$dst" || log_warn "无法创建证书目录：$dst"
+        if cp -a -- "$staging/cert/." "$dst/" 2>/dev/null; then
+            chmod 600 -- "$dst/privkey.pem" 2>/dev/null || true
+            log_info "证书已恢复：$dst（确认与域名匹配，或重新签发：webstack.sh https --domain $domain）"
+        else
+            log_warn "证书恢复失败：$dst"
+        fi
+    fi
+
+    rm -rf -- "$staging"
+    log_info "站点已导入：$domain → $root"
+    log_info "  后续：按需启用 HTTPS（webstack.sh https --domain $domain）；检查应用配置里的数据库连接"
+    return 0
+}
+
+# 读取 SITE-META 的 KEY=value（容忍两侧引号）
+vhost_site_meta_get() {
+    local file=${1:-} key=${2:-} line
+    [[ -f $file && -n $key ]] || return 1
+    line=$(grep -m1 "^${key}=" "$file" 2>/dev/null) || return 1
+    line=${line#*=}
+    line=${line#\"}
+    line=${line%\"}
+    printf '%s' "$line"
+}
+
+# ---------------------------------------------------------------------------
 # site export：把一个站点打包成可迁移的归档
 # ---------------------------------------------------------------------------
 # 内容分三部分，缺一不可：
@@ -889,6 +1025,8 @@ site_usage() {
   bash webstack.sh site list
   bash webstack.sh site show --domain NAME
   sudo bash webstack.sh site export --domain NAME [--out DIR] [--dry-run]
+  sudo bash webstack.sh site import --from FILE [--domain NEW] [--root PATH]
+       [--with-cert] [--force] [--dry-run]
   sudo bash webstack.sh site set --domain NAME [--php-version VER] [--static]
        [--rewrite wordpress|thinkphp|laravel|none] [--root PATH] [--php-pool yes|no]
        [--allow-outside-webroot]
@@ -903,7 +1041,9 @@ site_usage() {
   * 自定义伪静态里已经填写规则时，site remove 会保留该文件；
   * site export 导出站点文件（排除缓存 / 日志 / 依赖）、托管配置、证书与
     SITE-META 元数据为一个 tar.gz，默认写到 BACKUP_ROOT，可用 --out 指定目录；
-    只导出托管站点。
+    只导出托管站点；
+  * site import 从导出包复原站点：默认落到 WEB_ROOT_BASE 下、不覆盖已有站点
+    （--force 才覆盖），证书默认不恢复（域名可能已变，--with-cert 显式要）。
 EOF
 }
 
@@ -978,6 +1118,28 @@ site_cmd_main() {
             done
             [[ -n $domain ]] || { printf '[FAIL] site export 需要 --domain\n' >&2; return 2; }
             vhost_site_export "$domain" "$out_dir" ;;
+        import)
+            local archive='' new_domain='' want_cert=0 root_override=''
+            while (($#)); do
+                case $1 in
+                    --from)
+                        (($# >= 2)) && [[ -n ${2:-} ]] || { printf '[FAIL] site import 参数 --from 缺少值\n' >&2; return 2; }
+                        archive=${2:-}; shift 2 ;;
+                    --domain)
+                        (($# >= 2)) && [[ -n ${2:-} ]] || { printf '[FAIL] site import 参数 --domain 缺少值\n' >&2; return 2; }
+                        new_domain=${2:-}; shift 2 ;;
+                    --root)
+                        (($# >= 2)) && [[ -n ${2:-} ]] || { printf '[FAIL] site import 参数 --root 缺少值\n' >&2; return 2; }
+                        root_override=${2:-}; shift 2 ;;
+                    --with-cert) want_cert=1; shift ;;
+                    --force) FORCE=1; shift ;;
+                    --dry-run) DRY_RUN=1; shift ;;
+                    -h|--help) site_usage; return 0 ;;
+                    *) printf '[FAIL] site import 未知参数：%s\n' "$1" >&2; return 2 ;;
+                esac
+            done
+            [[ -n $archive ]] || { printf '[FAIL] site import 需要 --from <归档>\n' >&2; return 2; }
+            vhost_site_import "$archive" "$new_domain" "$want_cert" "$root_override" ;;
         remove)
             local domain='' purge=0
             while (($#)); do

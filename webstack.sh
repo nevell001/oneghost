@@ -313,6 +313,8 @@ HTTPS 选项:
   sudo bash webstack.sh site set --domain example.com --rewrite laravel --php-pool no
   sudo bash webstack.sh site remove --domain example.com [--purge-dir] [--dry-run]
   sudo bash webstack.sh site export --domain example.com [--out DIR] [--dry-run]
+  sudo bash webstack.sh site import --from FILE [--domain NEW] [--root PATH]
+                                    [--with-cert] [--force] [--dry-run]
                       set 只改给出的项，其余沿用现有记录，内部仍走 vhost 的
                       PHP 降级 / HTTPS 重建校验；remove 删除 vhost / PHP 片段 /
                       FPM pool / 伪静态片段 / 证书目录与状态，站点根目录默认保留；
@@ -321,6 +323,8 @@ HTTPS 选项:
                       export 导出一个站点用于迁移：站点文件（排除缓存 / 日志 /
                       依赖目录）+ vhost / PHP / 伪静态 / pool 配置 + 证书 +
                       SITE-META 元数据，打成 tar.gz 写到 --out 或 BACKUP_ROOT。
+                      import 复原：站点根默认落到 WEB_ROOT_BASE/<域名>，已有站点 /
+                      非空目录须加 --force；证书默认不恢复（--with-cert 显式要）。
   说明：非脚本托管的 vhost 不会被 list / show / set / remove 接管。
 
 配置工具（config，无需 root）:
