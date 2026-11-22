@@ -136,5 +136,15 @@ case $php_src in
     *) has '补救限定在 RHEL 系' "$php_src" '_php_core_any_missing' ;;
 esac
 
+echo '== RHEL 10：PHP CLI 版本切换与缓存包提示 =='
+phpsrc=$(cat "$ROOT/lib/php.sh")
+has '提供 php_cli_select' "$phpsrc" 'php_cli_select()'
+has '安装后调用版本切换' "$phpsrc" 'php_cli_select "$ver"'
+has 'alternatives --set php' "$phpsrc" 'alternatives --set php'
+has '候选未注册时先 --install' "$phpsrc" 'alternatives --install /usr/bin/php php'
+has '缓存包缺失说明仓库暂无' "$phpsrc" '仓库暂无'
+has '给出稍后安装指引' "$phpsrc" '等 remi 为 el'
+has '仍保留真正的未知分支' "$phpsrc" '未知缓存组件'
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

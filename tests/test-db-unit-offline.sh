@@ -665,6 +665,26 @@ has '沿用实例时说明密码未改动' '沿用本机已有实例，本次未
 (( rc != 0 )) && ok '残留数据目录时中止安装' || bad '残留数据目录仍继续安装'
 has '中止原因点名残留数据目录' '检测到残留数据目录'
 
+echo '== Rocky 10 / RHEL 10：MySQL 包名与仓库选择 =='
+# 实测 Rocky 10.3 aarch64：官方仓库只有 mysql-community-server-debug，
+# 正式包是 AppStream 的 mysql8.4-server；两者抢同一批文件，装一起必冲突。
+dbsrc=$(cat "$ROOT/lib/db.sh")
+has_src() { if grep -qF -- "$2" <<<"$dbsrc"; then ok "$1"; else bad "$1（源码里没有：$2）"; fi; }
+has_src '候选含版本化包名 mysql8.4-server' 'mysql${_branch}-server'
+has_src '提供发行版包可用性判断' 'db_mysql_distro_pkg_available'
+has_src '发行版有包时跳过官方仓库' '发行版仓库已提供 MySQL'
+has_src '跳过理由说明避免冲突' '避免与发行版包文件冲突'
+# 判断函数必须在配置仓库之前被调用，否则冲突已经写进 repo 文件
+_p1=$(printf '%s
+' "$dbsrc" | grep -n 'db_mysql_distro_pkg_available "\$ver"' | head -1 | cut -d: -f1)
+_p2=$(printf '%s
+' "$dbsrc" | grep -n '^                db_mysql_repo_yum "\$ver"' | head -1 | cut -d: -f1)
+if [[ -n $_p1 && -n $_p2 ]] && (( _p1 < _p2 )); then
+    ok '先判断发行版包，再决定是否配官方仓库'
+else
+    bad "顺序异常（distro_check=${_p1:-?} repo_yum=${_p2:-?}）"
+fi
+
 echo
 printf ' 结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

@@ -983,6 +983,14 @@ db_repo_setup() {
                     apt_update_once force
                 fi
             else
+                # RHEL 10 起，官方仓库在 aarch64 上只提供 mysql-community-server-debug，
+                # 正式包只有 AppStream 的版本化包（mysql8.4-server）。这两个包会抢
+                # /usr/sbin/mysqld、/var/lib/mysql 等同一批文件，装到一起必然冲突。
+                # 所以先问一句：发行版自带的包够不够用？够就完全不碰官方仓库。
+                if db_mysql_distro_pkg_available "$ver"; then
+                    log_info "发行版仓库已提供 MySQL ${ver} 服务端包，跳过配置官方仓库（避免与发行版包文件冲突）"
+                    return 0
+                fi
                 db_mysql_repo_yum "$ver"
             fi ;;
     esac
@@ -1201,6 +1209,21 @@ EOF
     rm -f "$tmp"
 }
 
+# 发行版仓库里是否已有可用的版本化 MySQL 服务端包（RHEL 10 的 mysql8.4-server）。
+# 有则不应再配置第三方官方仓库——两者提供同一批文件，装在一起会文件冲突。
+db_mysql_distro_pkg_available() {
+    local ver=${1:-} branch=${ver%.*} p
+    [[ -n $branch ]] || return 1
+    [[ ${PKG_MGR:-} == dnf || ${PKG_MGR:-} == yum ]] || return 1
+    for p in "mysql${branch}-server"; do
+        if pkg_available "$p" 2>/dev/null; then
+            log_debug "发行版仓库可用：${p}"
+            return 0
+        fi
+    done
+    return 1
+}
+
 db_mysql_repo_yum() {
     # DB_REPO_YUM_DIR 仅用于离线测试注入；生产环境一律 /etc/yum.repos.d
     local ver=$1 file="${DB_REPO_YUM_DIR:-/etc/yum.repos.d}/webstack-mysql.repo"
@@ -1251,7 +1274,27 @@ db_pick_package() {
                 dnf|yum) candidates=(MariaDB-server mariadb-server) ;;
                 *)       candidates=(mariadb-server) ;;
             esac ;;
-        mysql)   candidates=(mysql-community-server mysql-server) ;;
+        # MySQL 在 RHEL 系有三种包名形态，必须都试：
+        #   mysql-community-server   Oracle 官方仓库（RHEL 8 / 9）
+        #   mysql-server             AppStream（RHEL 9，无版本号）
+        #   mysql8.4-server          AppStream（RHEL 10，包名里嵌大版本）
+        # 实测 Rocky 10 aarch64：官方仓库只有 mysql-community-server-debug，
+        # 正式包不存在；而 AppStream 提供 mysql8.4-server。此时若只认官方名，
+        # 会被判成「仓库中找不到服务端包」，而真正可用的发行版包就在手边。
+        mysql)
+            local _mv=${ver:-${MYSQL_VERSION:-}}
+            local _branch=${_mv%.*}
+            case ${PKG_MGR:-} in
+                dnf|yum)
+                    # 发行版自带的版本化包优先：它与官方包互斥（会抢同一批文件），
+                    # 且随系统安全更新，比手工加第三方仓库更稳。
+                    if [[ -n $_branch ]]; then
+                        candidates=("mysql${_branch}-server" mysql-community-server mysql-server)
+                    else
+                        candidates=(mysql-community-server mysql-server)
+                    fi ;;
+                *) candidates=(mysql-community-server mysql-server) ;;
+            esac ;;
     esac
     for p in "${candidates[@]}"; do
         [[ -z $p ]] && continue

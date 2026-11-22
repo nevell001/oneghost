@@ -505,7 +505,20 @@ php_install() {
         for c in $cache_list; do
             c=$(printf '%s' "$c" | tr -d '[:space:]'); [[ -z $c ]] && continue
             pkg=$(php_cache_pkg "$ver" "$c")
-            [[ -z $pkg ]] && { log_warn "未知缓存组件：$c（跳过）"; continue; }
+            if [[ -z $pkg ]]; then
+                # php_cache_pkg 返回空有两种原因：真的不认识这个名字，或认识的
+                # 但候选包全部不在仓库里。后者在 Rocky 10 + remi 上很常见
+                # （php-pecl-apcu6/5/ 都还没有 el10 构建），报「未知」会误导人
+                # 去查名字是否拼错。
+                case $c in
+                    apcu|redis|memcached)
+                        log_warn "仓库暂无 ${c} 的 PECL 包（php-pecl-${c}6/5/ 均不可用），跳过缓存组件 ${c}"
+                        log_warn "  稍后可用：sudo dnf install php-pecl-${c}（等 remi 为 el${OS_MAJOR:-?} 提供构建）" ;;
+                    *)
+                        log_warn "未知缓存组件：$c（跳过）" ;;
+                esac
+                continue
+            fi
             pkg_available "$pkg" && extra_pkgs+=("$pkg") \
                 || log_warn "仓库无 $pkg，跳过缓存组件 $c（可稍后用 pecl 安装）"
         done
@@ -562,10 +575,55 @@ php_install() {
     local unit
     unit=$(php_fpm_unit "$ver")
     service_ctl enable-now "$unit"
+    # RHEL 系用 alternatives 管理 php 命令指向哪个版本：装上 php85-* 不会让
+    # `php` 自动切到 8.5，仍是之前那个（实测装 8.5 后 `php -v` 还是 8.6）。
+    # 用户选了哪个版本，命令行就该是哪个版本，否则 composer / 脚本会拿到别的 PHP。
+    php_cli_select "$ver"
     if command -v php >/dev/null 2>&1; then
         log_info "PHP CLI：$(php -v 2>/dev/null | head -n1)"
     fi
     log_info "PHP-FPM 服务 $unit 已启动并设为开机自启"
+}
+
+# 让 `php` / `phpize` 等命令指向指定版本（RHEL 系 alternatives）。
+# Debian 系用 update-alternatives，路径规律不同，独立处理。
+php_cli_select() {
+    local ver=${1:-} branch='' cur='' target=''
+    [[ -n $ver ]] || return 0
+    branch=$(version_branch "$ver")
+    # 只有存在该版本的服务端二进制时才切换，避免把 php 指到不存在的路径
+    case ${OS_FAMILY:-debian} in
+        debian)
+            command -v update-alternatives >/dev/null 2>&1 || return 0
+            target="/usr/bin/php${branch}"
+            [[ -x $target ]] || return 0
+            update-alternatives --set php "$target" >>"${WS_LOG:-/dev/null}" 2>&1 \
+                || log_debug "update-alternatives --set php 失败（可能尚未注册该版本）"
+            return 0 ;;
+    esac
+    command -v alternatives >/dev/null 2>&1 || return 0
+    # remi 把 cli 装成 /usr/bin/php{branch}，alternatives 名字是 php
+    target="/usr/bin/php${branch}"
+    [[ -x $target ]] || target=$(command -v "php${branch}" 2>/dev/null || printf '')
+    [[ -n $target && -x $target ]] || {
+        log_debug "未找到 /usr/bin/php${branch}，跳过 alternatives 切换"
+        return 0
+    }
+    cur=$(readlink -f "$(command -v php 2>/dev/null || printf '')" 2>/dev/null || printf '')
+    if [[ -n $cur && $cur == "$target" ]]; then
+        return 0
+    fi
+    # --set 要求该路径已在 alternatives 候选里；不在时才注册（--install 需要优先级）
+    if alternatives --set php "$target" >>"${WS_LOG:-/dev/null}" 2>&1; then
+        log_info "php 命令已切换到 ${ver}（${target}）"
+    else
+        alternatives --install /usr/bin/php php "$target" 80 \
+            >>"${WS_LOG:-/dev/null}" 2>&1 \
+            && alternatives --set php "$target" >>"${WS_LOG:-/dev/null}" 2>&1 \
+            && log_info "php 命令已注册并切换到 ${ver}（${target}）" \
+            || log_warn "php 命令未能切换到 ${ver}：可手工执行 alternatives --config php"
+    fi
+    return 0
 }
 
 php_configure() {
