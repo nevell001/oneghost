@@ -47,7 +47,7 @@ _WEBSTACK_APP_REMOVE_OPTS="--name --dry-run"
 _WEBSTACK_SITE_SUBS="list show set remove export import"
 _WEBSTACK_SITE_SET_OPTS="--domain --php-version --static --rewrite --root --allow-outside-webroot --php-pool --dry-run"
 _WEBSTACK_SITE_REMOVE_OPTS="--domain --purge-dir --dry-run"
-_WEBSTACK_SITE_EXPORT_OPTS="--domain --out --dry-run"
+_WEBSTACK_SITE_EXPORT_OPTS="--domain --out --with-db --dry-run"
 _WEBSTACK_SITE_IMPORT_OPTS="--from --domain --root --with-cert --force --dry-run"
 
 # 该选项后面是否跟一个参数（用于扫描命令行时跳过选项值）。

@@ -448,7 +448,57 @@ tar czf "$TMP/nometa.tar.gz" -C "$TMP/nometa" . 2>/dev/null
 if ( vhost_site_import "$TMP/nometa.tar.gz" '' 0 '' ) >/dev/null 2>&1; then bad '缺 SITE-META 被接受'; else ok '缺 SITE-META 拒绝'; fi
 if ( vhost_site_import "$TMP/nosuch.tar.gz" '' 0 '' ) >/dev/null 2>&1; then bad '不存在的包被接受'; else ok '不存在的包拒绝'; fi
 
-echo '== 9) CLI 集成（只读，无需 root） =='  
+echo '== 8e) site export --with-db：数据库一并打包 =='
+mk_site dbexp.test 8.4 0 wordpress yes
+printf '<?php\n' >"$WEB_ROOT_BASE/dbexp.test/index.php"
+# 桩：服务端存在，只有 appdb / blogdb 两个库
+db_server_present() { return 0; }
+db_dump_bin() { printf 'stub-dump'; }
+db_cred_password() { printf ''; }
+db_socket_opt() { printf ''; }
+_dbs_site_user_db_list() { printf 'appdb\nblogdb\n'; }
+stub-dump() { printf -- '-- stub dump\nCREATE DATABASE IF NOT EXISTS x;\n'; }
+# 用 PATH 上的脚本代替真实 dump 二进制
+mkdir -p "$TMP/bin"
+printf '#!/bin/sh\nprintf -- "-- stub dump\\n"\n' >"$TMP/bin/stub-dump"
+chmod +x "$TMP/bin/stub-dump"
+db_dump_bin() { printf '%s/bin/stub-dump' "$TMP"; }
+
+DBEXP_OUT=$TMP/dbexp-out
+archive=$(vhost_site_export dbexp.test "$DBEXP_OUT" 'appdb,blogdb' 2>/dev/null | tail -n1)
+[[ -s $archive ]] && ok '带库导出生成归档' || bad '带库导出未生成归档'
+dblist=$(tar tzf "$archive" 2>/dev/null)
+has "$dblist" './db/appdb.sql.gz' '归档含 appdb'
+has "$dblist" './db/blogdb.sql.gz' '归档含 blogdb'
+has "$(tar xzOf "$archive" ./SITE-META 2>/dev/null)" 'DATABASES=appdb,blogdb' '元数据记录 DATABASES'
+# 归档权限仍为 600（含数据库，更敏感）
+eq "$(stat -c %a "$archive" 2>/dev/null)" '600' '含库归档权限 600'
+
+# 指定的库不存在：整体中止，绝不能产出缺库的包
+NODB_OUT=$TMP/nodb-out
+if ( vhost_site_export dbexp.test "$NODB_OUT" 'nosuchdb' ) >/dev/null 2>&1; then
+    bad '不存在的库被放行'
+else
+    ok '不存在的库拒绝导出'
+fi
+eq "$(find "$NODB_OUT" -name '*.tar.gz' 2>/dev/null | wc -l | tr -d ' ')" '0' '库不存在时不产出残缺包'
+# 部分存在也不行
+if ( vhost_site_export dbexp.test "$NODB_OUT" 'appdb,nosuchdb' ) >/dev/null 2>&1; then
+    bad '部分库不存在仍导出'
+else
+    ok '部分库不存在时整体中止'
+fi
+eq "$(find "$NODB_OUT" -name '*.tar.gz' 2>/dev/null | wc -l | tr -d ' ')" '0' '部分库不存在时不产出残缺包'
+
+# 不带 --with-db 时归档里不应有 db 目录（保持原行为）
+plain=$(vhost_site_export dbexp.test "$TMP/plain-out" '' 2>/dev/null | tail -n1)
+if tar tzf "$plain" 2>/dev/null | grep -q '^\./db/'; then
+    bad '未指定 --with-db 却打包了数据库'
+else
+    ok '未指定 --with-db 不打包数据库'
+fi
+
+echo '== 9) CLI 集成（只读，无需 root） =='   
 out=$(bash "$ROOT/webstack.sh" site --help 2>&1)
 rc=$?
 [[ $rc -eq 0 ]] && ok 'site --help 退出码 0' || bad "site --help 应由主入口正常处理（实际 $rc）"
@@ -463,7 +513,7 @@ has "$WEBSTACK_TEXT" 'SITE_ARGS=("$@")' '主入口捕获 SITE_ARGS'
 has "$WEBSTACK_TEXT" 'site_cmd_main "${SITE_ARGS[@]}"' '主入口分发 site_cmd_main'
 has "$WEBSTACK_TEXT" '_ws_site_readonly' 'site list/show 无需 root'
 has "$COMPLETION_TEXT" 'export' '补全含 export 子命令'
-has "$COMPLETION_TEXT" '_WEBSTACK_SITE_EXPORT_OPTS="--domain --out --dry-run"' '补全含 export 选项'
+has "$COMPLETION_TEXT" '_WEBSTACK_SITE_EXPORT_OPTS="--domain --out --with-db --dry-run"' '补全含 export 选项（含 --with-db）'
 has "$COMPLETION_TEXT" 'vhost site app' '补全含 site 动作'
 
 echo

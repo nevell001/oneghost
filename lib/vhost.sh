@@ -526,6 +526,105 @@ vhost_site_pool_files() {
 }
 
 # ---------------------------------------------------------------------------
+# site export --with-db：把站点用到的数据库一并打进归档
+# ---------------------------------------------------------------------------
+# 系统里没有任何「站点 ↔ 数据库」的映射（vhost 只记录根目录 / PHP / 伪静态），
+# 所以库名必须由用户显式给出，不做猜测——猜错会导出错误的库或漏导。
+# 库名允许逗号分隔多个；导出前逐个核验存在，任何一个不存在就整体中止，
+# 避免生成「看着成功、实际缺库」的迁移包。
+
+# 列出服务端上用户创建的库（排除系统库），用于导出前核验与报错提示
+_dbs_site_user_db_list() {
+    local dump pass out
+    dump=$(db_dump_bin 2>/dev/null || printf '')
+    [[ -n $dump ]] || return 1
+    pass=$(db_cred_password 2>/dev/null || printf '')
+    local -a args=(--batch --skip-column-names -e
+        "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('information_schema','performance_schema','mysql','sys') ORDER BY schema_name")
+    local sock
+    sock=$(db_socket_opt 2>/dev/null || printf '')
+    # shellcheck disable=SC2086
+    if [[ -n $pass ]]; then
+        out=$(MYSQL_PWD=$pass "$dump" --protocol=tcp -h127.0.0.1 -P "${DB_PORT:-3306}" -uroot "${args[@]}" 2>/dev/null || printf '')
+    else
+        out=$("$dump" $sock --protocol=socket -uroot "${args[@]}" 2>/dev/null || printf '')
+    fi
+    printf '%s' "$out"
+}
+
+# 导出一个库到 <out>（gzip）；库不存在 / 导出失败返回非 0
+_dbs_site_dump_one() {
+    local dbname=${1:-} out=${2:-} dump pass sock rc=0
+    [[ -n $dbname && -n $out ]] || return 1
+    dump=$(db_dump_bin 2>/dev/null || printf '')
+    [[ -n $dump ]] || { log_error '未找到 mariadb-dump / mysqldump，无法导出数据库'; return 1; }
+    pass=$(db_cred_password 2>/dev/null || printf '')
+    sock=$(db_socket_opt 2>/dev/null || printf '')
+    if [[ -n $pass ]]; then
+        MYSQL_PWD=$pass "$dump" --protocol=tcp -h127.0.0.1 -P "${DB_PORT:-3306}" -uroot \
+            --single-transaction --quick --routines --events --triggers \
+            --default-character-set=utf8mb4 --databases "$dbname" 2>>"${WS_LOG:-/dev/null}" \
+            | gzip -c >"$out" || rc=$?
+    else
+        # shellcheck disable=SC2086
+        "$dump" $sock --protocol=socket -uroot \
+            --single-transaction --quick --routines --events --triggers \
+            --default-character-set=utf8mb4 --databases "$dbname" 2>>"${WS_LOG:-/dev/null}" \
+            | gzip -c >"$out" || rc=$?
+    fi
+    (( rc == 0 )) && [[ -s $out ]]
+}
+
+# 把 --with-db 指定的库导出到 $1 目录，并在 SITE-META 追加 DATABASES 行
+vhost_site_export_db() {
+    local staging=${1:-} dbs_spec=${2:-}
+    [[ -n $staging && -n $dbs_spec ]] || return 1
+    local -a names=()
+    local n
+    IFS=',' read -r -a names <<<"$dbs_spec"
+    ((${#names[@]})) || return 1
+    if ! db_server_present 2>/dev/null; then
+        die '指定了 --with-db，但本机没有检测到数据库服务端'
+        return 1
+    fi
+    # 先核验：所有库都必须存在，缺一个就整体中止
+    local avail='' missing=()
+    avail=$(_dbs_site_user_db_list 2>/dev/null || printf '')
+    for n in "${names[@]}"; do
+        n=${n//[[:space:]]/}
+        [[ -n $n ]] || continue
+        if [[ -n $avail ]] && ! grep -qxF "$n" <<<"$avail"; then
+            missing+=("$n")
+        fi
+    done
+    if ((${#missing[@]})); then
+        log_error "这些数据库不存在：${missing[*]}"
+        if [[ -n $avail ]]; then
+            log_info "服务端现有库：$(printf '%s' "$avail" | tr '\n' ' ')"
+        else
+            log_warn '无法读取库列表（权限或服务端不可用），请手工确认库名'
+        fi
+        return 1
+    fi
+    mkdir -p "$staging/db" || return 1
+    local ok=0
+    for n in "${names[@]}"; do
+        n=${n//[[:space:]]/}
+        [[ -n $n ]] || continue
+        if _dbs_site_dump_one "$n" "$staging/db/${n}.sql.gz"; then
+            chmod 600 "$staging/db/${n}.sql.gz" 2>/dev/null || true
+            log_info "已导出数据库：${n}（$(du -h "$staging/db/${n}.sql.gz" 2>/dev/null | cut -f1)）"
+            ((ok += 1))
+        else
+            log_error "数据库导出失败：${n}"
+            return 1
+        fi
+    done
+    printf 'DATABASES=%s\n' "$(printf '%s' "$dbs_spec" | tr -d ' ')" >>"$staging/SITE-META"
+    (( ok > 0 ))
+}
+
+# ---------------------------------------------------------------------------
 # site import：从 site export 的归档复原站点
 # ---------------------------------------------------------------------------
 # 设计原则：
@@ -644,6 +743,21 @@ vhost_site_import() {
         fi
     fi
 
+    # 归档里带了数据库时，明确告诉用户去哪里取、怎么恢复——迁移最常漏的就是这步
+    local meta_dbs=''
+    meta_dbs=$(vhost_site_meta_get "$meta" DATABASES 2>/dev/null || printf '')
+    if [[ -n $meta_dbs ]]; then
+        local dbfile
+        mkdir -p "${WS_BACKUP_DIR:-${BACKUP_ROOT:-/var/backups/webstack}}/site-import-${fd}" 2>/dev/null || true
+        for dbfile in "$staging/db"/*.sql.gz; do
+            [[ -f $dbfile ]] || continue
+            cp -a -- "$dbfile" "${WS_BACKUP_DIR:-${BACKUP_ROOT:-/var/backups/webstack}}/site-import-${fd}/" 2>/dev/null || true
+        done
+        log_info "归档内含数据库：${meta_dbs}"
+        log_info "  已解出到：${WS_BACKUP_DIR:-${BACKUP_ROOT:-/var/backups/webstack}}/site-import-${fd}/"
+        log_info "  恢复方式（先确认目标库不需要保留现有数据）："
+        log_info "    zcat site-import-${fd}/<库名>.sql.gz | mariadb -uroot -p   # 脚本里带 CREATE DATABASE"
+    fi
     rm -rf -- "$staging"
     log_info "站点已导入：$domain → $root"
     log_info "  后续：按需启用 HTTPS（webstack.sh https --domain $domain）；检查应用配置里的数据库连接"
@@ -670,7 +784,8 @@ vhost_site_meta_get() {
 #   3) SITE-META：域名 / 根目录 / PHP 版本 / 伪静态 / pool 开关，供导入端复原
 # 只导出托管站点；用户自建 vhost 不属于本脚本管辖范围。
 vhost_site_export() {
-    local domain=$1 out_dir=${2:-} fd conf root phpver static rewrite frag pool
+    local domain=$1 out_dir=${2:-} with_db=${3:-}
+    local fd conf root phpver static rewrite frag pool
     local custom certdir stamp out staging
     vhost_validate_domain "$domain"
     fd=$(vhost_file_domain "$domain")
@@ -769,6 +884,15 @@ vhost_site_export() {
     if [[ -d $certdir ]]; then
         mkdir -p "$staging/cert"
         cp -a -- "$certdir/." "$staging/cert/" 2>/dev/null || true
+    fi
+
+    # 数据库（显式 --with-db 才导出）：导出失败就不出包，避免生成缺库的迁移包
+    if [[ -n $with_db ]]; then
+        if ! vhost_site_export_db "$staging" "$with_db"; then
+            rm -rf -- "$staging"
+            die "数据库导出失败，未生成归档：$with_db"
+            return 1
+        fi
     fi
 
     if ! ( umask 027; tar -czf "$out" -C "$staging" . ) >>"${WS_LOG:-/dev/null}" 2>&1; then
@@ -1024,7 +1148,7 @@ site_usage() {
 用法:
   bash webstack.sh site list
   bash webstack.sh site show --domain NAME
-  sudo bash webstack.sh site export --domain NAME [--out DIR] [--dry-run]
+  sudo bash webstack.sh site export --domain NAME [--out DIR] [--with-db NAMES] [--dry-run]
   sudo bash webstack.sh site import --from FILE [--domain NEW] [--root PATH]
        [--with-cert] [--force] [--dry-run]
   sudo bash webstack.sh site set --domain NAME [--php-version VER] [--static]
@@ -1041,7 +1165,8 @@ site_usage() {
   * 自定义伪静态里已经填写规则时，site remove 会保留该文件；
   * site export 导出站点文件（排除缓存 / 日志 / 依赖）、托管配置、证书与
     SITE-META 元数据为一个 tar.gz，默认写到 BACKUP_ROOT，可用 --out 指定目录；
-    只导出托管站点；
+    只导出托管站点；--with-db 把指定数据库（逗号分隔）一并打包（系统不记录
+    站点与库的对应关系，必须显式给出；库不存在时整体中止，不出残缺包）；
   * site import 从导出包复原站点：默认落到 WEB_ROOT_BASE 下、不覆盖已有站点
     （--force 才覆盖），证书默认不恢复（域名可能已变，--with-cert 显式要）。
 EOF
@@ -1102,7 +1227,7 @@ site_cmd_main() {
             esac
             vhost_site_set "$domain" "$new_php" "$new_static" "$new_rewrite" "$new_root" "$new_pool" ;;
         export)
-            local domain='' out_dir=''
+            local domain='' out_dir='' with_db=''
             while (($#)); do
                 case $1 in
                     --domain)
@@ -1111,13 +1236,16 @@ site_cmd_main() {
                     --out)
                         (($# >= 2)) && [[ -n ${2:-} ]] || { printf '[FAIL] site export 参数 --out 缺少值\n' >&2; return 2; }
                         out_dir=${2:-}; shift 2 ;;
+                    --with-db)
+                        (($# >= 2)) && [[ -n ${2:-} ]] || { printf '[FAIL] site export 参数 --with-db 缺少值（库名，多个用逗号分隔）\n' >&2; return 2; }
+                        with_db=${2:-}; shift 2 ;;
                     --dry-run) DRY_RUN=1; shift ;;
                     -h|--help) site_usage; return 0 ;;
                     *) printf '[FAIL] site export 未知参数：%s\n' "$1" >&2; return 2 ;;
                 esac
             done
             [[ -n $domain ]] || { printf '[FAIL] site export 需要 --domain\n' >&2; return 2; }
-            vhost_site_export "$domain" "$out_dir" ;;
+            vhost_site_export "$domain" "$out_dir" "$with_db" ;;
         import)
             local archive='' new_domain='' want_cert=0 root_override=''
             while (($#)); do
