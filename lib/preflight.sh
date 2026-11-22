@@ -320,9 +320,17 @@ _ws_probe_db_state() {
         done
     fi
     unit=$(_ws_db_find_unit "$type" 2>/dev/null) || unit=''
+    # 只有在「此前没有任何线索」时才用单元反推类型与来源。
+    # 之前这里只判 `-z $type`，但 src 的赋值跟着同一条 if——看着没错；
+    # 真正的问题是：状态记录（src=state）与二进制残留都可能与「单元存在」
+    # 不一致，靠单元反推会覆盖掉更可信的来源，掩盖「卸载残留」的情况。
     if [[ -z $type && -n $unit ]]; then
         [[ $unit == mariadb ]] && type=mariadb || type=mysql
         src=unit
+    fi
+    # 已有类型但没有包时，来源保持原样（state / pkg），不要被 unit 改写
+    if [[ -z $src && -n $type ]]; then
+        src=pkg
     fi
     _ws_db_server_bin_present && bin_present=yes
     # 判定「服务端可用」要同时满足：识别到数据库类型 + 有可管理的运行形态。
@@ -330,19 +338,23 @@ _ws_probe_db_state() {
     # 也管不了（systemctl 会报 unit not found），报成「已有实例」只会让人以为
     # 数据库还在跑（实测：卸载后留下 /usr/sbin/mariadbd 与状态记录，体检却
     # 显示「MariaDB 12.3 运行=未运行」，安装时又去 start 一个不存在的 unit）。
-    if [[ -n $type && ( -n $pkg || $bin_present == yes ) ]]; then
-        # 判据放宽的顺序很重要：
-        #   1) 有包（mariaDB-server / mysql-server）→ 服务端可用，包管理器能管
-        #   2) 有 systemd unit 或 init.d → 可管理
-        #   3) 只剩二进制 + 状态记录、既无包也无 unit → 卸载残留
-        # 仅在 (3) 标 residual。之前把 (1) 也要求 unit，导致测试容器里
-        # 「只有包、systemd 未运行」被误判为残留。
-        if [[ -n $pkg ]] || [[ -n $unit ]] \
-           || [[ -x /etc/init.d/${type} ]] || [[ -x /etc/init.d/mysqld ]]; then
-            server=yes
-        else
-            src=residual
+    # 「服务端可用」的真正判据是：能起、有数据、能管。三者缺一就不是可用实例。
+    #   必须满足其一：包已安装（管理器能修复/重装） 或 数据目录非空（有东西可起）
+    #   仅有二进制 / unit / 状态记录都不够——实测 Debian 13 卸载后留下
+    #   mariadb-server-core（ii）+ /usr/sbin/mariadbd + 状态记录，
+    #   mariadb-server 是 rc、/var/lib/mysql 已删，这种残骸起来必失败。
+    local _datadir_present='' _d
+    # 测试可覆盖：WS_DB_DATADIRS（空格分隔）
+    for _d in ${WS_DB_DATADIRS:-/var/lib/mysql /var/lib/mariadb}; do
+        if [[ -d $_d ]] && [[ -n $(find "$_d" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) ]]; then
+            _datadir_present=1; break
         fi
+    done
+    if [[ -n $type ]] && { [[ -n $pkg ]] || [[ -n $_datadir_present ]]; }; then
+        server=yes
+    elif [[ -n $type ]]; then
+        # 有类型线索但既没有包也没有数据目录 => 卸载残留
+        src=residual
     fi
 
     # 版本优先级：包记录 → 服务端二进制 → 客户端。手装实例没有包记录，

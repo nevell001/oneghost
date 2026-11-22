@@ -117,11 +117,19 @@ eq '状态记录 → 版本' "$WS_ENV_DB_VER" '11.8'
 # （实测 Debian 13 卸载后重装：体检显示有 MariaDB 12.3，实际连 unit 都没有）。
 eq '状态记录 + 二进制但无 unit → 判为残留' "$WS_ENV_DB_SRC" 'residual'
 eq '状态记录 + 二进制但无 unit → 不算服务端' "$WS_ENV_DB_SERVER" 'no'
-# 补一个有 unit 的对照组：此时才算真正的「本脚本安装记录」
+# 光有 unit 仍然不够：必须「包已安装」或「数据目录非空」才算可用实例。
 : >"$WS_DB_UNIT_DIRS/mariadb.service"
 _ws_probe_db_state
-eq '有 unit 时 → 来源 state' "$WS_ENV_DB_SRC" 'state'
-eq '有 unit 时 → 服务端存在' "$WS_ENV_DB_SERVER" 'yes'
+eq '只有 unit、无包无数据 → 仍判残留' "$WS_ENV_DB_SRC" 'residual'
+eq '只有 unit、无包无数据 → 不算服务端' "$WS_ENV_DB_SERVER" 'no'
+# 补上数据目录才算真正的可用实例
+DATADIR_FAKE=$TMP/datadir-mysql
+mkdir -p "$DATADIR_FAKE" && : >"$DATADIR_FAKE/ibdata1"
+WS_DB_DATADIRS=$DATADIR_FAKE
+_ws_probe_db_state
+eq '有 unit + 数据目录 → 服务端存在' "$WS_ENV_DB_SERVER" 'yes'
+WS_DB_DATADIRS=/var/lib/mysql
+rm -rf "$DATADIR_FAKE"
 rm -f "$WS_DB_UNIT_DIRS/mariadb.service"
 unset WS_DB_SERVER_BINS
 
@@ -138,7 +146,7 @@ reset_db
 : >"$WS_DB_UNIT_DIRS/mariadb.service"
 _ws_probe_db_state
 eq '只有服务单元 → 类型' "$WS_ENV_DB_TYPE" 'mariadb'
-eq '只有服务单元 → 来源' "$WS_ENV_DB_SRC" 'unit'
+eq '只有服务单元 → 来源判残留' "$WS_ENV_DB_SRC" 'residual'
 eq '只有服务单元 → 单元名' "$WS_ENV_DB_UNIT" 'mariadb'
 eq '只有服务单元（无包 / 二进制）→ 不算服务端' "$WS_ENV_DB_SERVER" 'no'
 
