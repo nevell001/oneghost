@@ -23,7 +23,7 @@ request_terminate_timeout = 60s
 ; 分散在主日志与本文件之间，排障时容易漏看（PHP 手册：catch_workers_output
 ; 是把 worker 输出重定向到「主 error_log」）。
 slowlog = /var/log/php-fpm/{{POOL_NAME}}.slow.log
-request_slowlog_timeout = 5s
+request_slowlog_timeout = {{PHP_SLOW_TIMEOUT}}s
 
 security.limit_extensions = .php
 php_admin_value[error_log] = /var/log/php-fpm/{{POOL_NAME}}.error.log

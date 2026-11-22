@@ -259,6 +259,12 @@ vhost_php_setup() {
     if [[ $use_pool == yes ]]; then
         socket=$(php_socket_path "$fd" "$phpver")
         local tmp pool_file max_children pools secure_line=''
+        # 慢请求阈值：必须正整数秒（request_slowlog_timeout 只接受整数 + 单位）
+        local pool_slow_timeout=${PHP_FPM_SLOW_TIMEOUT:-5}
+        [[ $pool_slow_timeout =~ ^[0-9]+$ ]] && (( pool_slow_timeout > 0 )) || {
+            log_warn "PHP_FPM_SLOW_TIMEOUT 不是合法秒数（${PHP_FPM_SLOW_TIMEOUT:-}），回退为 5"
+            pool_slow_timeout=5
+        }
         pool_file="$(php_pool_dir "$phpver")/${fd}.conf"
         pools=$(( $(vhost_php_pool_count "$phpver") + 1 ))
         max_children=$(vhost_php_max_children "$pools")
@@ -275,7 +281,8 @@ vhost_php_setup() {
             "WEB_ROOT=$root" \
             "PM_MAX_CHILDREN=$max_children" \
             "SESSION_SECURE_LINE=$secure_line" \
-            "POOL_NAME_SHORT=$fd"
+            "POOL_NAME_SHORT=$fd" \
+            "PHP_SLOW_TIMEOUT=$pool_slow_timeout"
         safe_install "$tmp" "$pool_file" 0644
         rm -f "$tmp"
         log_info "独立 PHP-FPM pool：$pool_file（socket=$socket，pm.max_children=$max_children，共 $pools 个托管 pool）"

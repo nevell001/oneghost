@@ -153,6 +153,32 @@ printf '%s\n' "$tpl" | grep -q '{{POOL_NAME_SHORT}}' && ok '模板含 POOL_NAME_
 vhost=$(cat "$ROOT/lib/vhost.sh")
 has "$vhost" 'POOL_NAME_SHORT=$fd' '渲染时传入站点名'
 
+echo '== 6b) 慢阈值可配置 =='
+# 阈值写死会让「没有慢记录」无法区分是健康还是阈值太大
+ver=$(cat "$ROOT/config/versions.conf")
+has "$ver" 'DB_SLOW_TIME=' '配置项 DB_SLOW_TIME'
+has "$ver" 'PHP_FPM_SLOW_TIMEOUT=' '配置项 PHP_FPM_SLOW_TIMEOUT'
+db_tpl=$(cat "$ROOT/templates/db-tuning.cnf.tpl")
+has "$db_tpl" 'long_query_time = {{DB_SLOW_TIME}}' 'DB 模板用可配置占位符'
+hasnt "$db_tpl" 'long_query_time = 2$' 'DB 模板未写死阈值'
+has "$tpl" 'request_slowlog_timeout = {{PHP_SLOW_TIMEOUT}}s' 'FPM 模板用可配置占位符'
+hasnt "$tpl" 'request_slowlog_timeout = 5s' 'FPM 模板未写死阈值'
+# 渲染端必须传值：漏传会让模板残留占位符（本项目已踩过两次）
+has "$(cat "$ROOT/lib/db.sh")" 'DB_SLOW_TIME=$slow_time' 'db.sh 渲染时传阈值'
+has "$vhost" 'PHP_SLOW_TIMEOUT=$pool_slow_timeout' 'vhost.sh 渲染时传阈值'
+has "$(cat "$ROOT/lib/db.sh")" 'DB_SLOW_TIME 不是合法秒数' 'DB 阈值非法值回退'
+has "$vhost" 'PHP_FPM_SLOW_TIMEOUT 不是合法秒数' 'FPM 阈值非法值回退'
+
+echo '== 6c) 按站点过滤 =='
+mk_slowlog
+agg_shop=$(_slow_agg_by_site "$TMP/slow.log" 10 'shop.example.com')
+eq "$agg_shop" "$(printf 'shop.example.com\t2')" '只统计指定站点'
+agg_none=$(_slow_agg_by_site "$TMP/slow.log" 10 'none.example.com')
+eq "$agg_none" '' '不存在的站点返回空'
+agg_all=$(_slow_agg_by_site "$TMP/slow.log" 10)
+has "$agg_all" 'blog.example.com' '不过滤时含其它站点'
+has "$(_slow_usage_text)" '--site' '用法说明含 --site'
+
 echo '== 7) CLI 注册与只读 =='
 sw=$(cat "$ROOT/webstack.sh")
 has "$sw" 'migrations selfupdate slow' '主入口加载 slow 模块'

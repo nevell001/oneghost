@@ -250,7 +250,8 @@ render_pool() {
         "WEB_ROOT=/data/wwwroot/example.com" \
         "PM_MAX_CHILDREN=4" \
         "SESSION_SECURE_LINE=$secure_line" \
-        "POOL_NAME_SHORT=example.com"
+        "POOL_NAME_SHORT=example.com" \
+        "PHP_SLOW_TIMEOUT=5"
 }
 render_pool "$TMP/pool-https.conf" 'php_admin_flag[session.cookie_secure] = on'
 grep -qF 'php_admin_flag[session.cookie_secure] = on' "$TMP/pool-https.conf" \

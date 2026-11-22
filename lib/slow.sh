@@ -27,7 +27,7 @@ fi
 _slow_usage_text() {
     cat <<'EOF'
 用法:
-  bash webstack.sh slow [--by-site] [--limit N] [--json]
+  bash webstack.sh slow [--by-site] [--site DOMAIN] [--limit N] [--json]
   bash webstack.sh slow --fpm [--limit N]
 
 说明:
@@ -35,6 +35,8 @@ _slow_usage_text() {
   * 默认列出最近慢查询（按库）与慢请求（按站点文件）；
   * --by-site 按站点聚合：从慢日志的 /* site:<域名> */ 注释里取站点名，
     没有站点标记的归到「未标记」；
+  * --site DOMAIN 只看某个站点（配合 --by-site 定位单个站点）；
+  * 输出首行显示当前阈值；「没有记录」时先看阈值是否过大，再怀疑没配置；
   * --fpm 只看 PHP-FPM 慢请求（每站点一个 slowlog 文件）；
   * 需要读取 DB_SLOW_LOG_FILE 与 /var/log/php-fpm/*.slow.log，权限不足会明确提示；
   * 站点标记由 PHP-FPM pool 的 env[WEBSTACK_SITE] 提供（建站时自动写入），
@@ -69,7 +71,7 @@ _slow_check_readable() {
 #   SET timestamp=...;
 #   /* site:example.com */ SELECT ...;
 _slow_agg_by_site() {
-    local file=${1:-} limit=${2:-20}
+    local file=${1:-} limit=${2:-20} site_filter=${3:-}
     _slow_check_readable "$file" '数据库慢查询日志' || return 1
     # 逐行扫：遇到站点注释就记下当前站点，随后出现的 Query_time 归属该站点；
     # 没标记的记为「未标记」。用 awk 做单遍统计，避免大文件多次读写。
@@ -96,8 +98,11 @@ _slow_agg_by_site() {
         }
         END {
             settle()
-            for (k in cnt) printf "%s\t%d\n", k, cnt[k]
-        }' "$file" 2>/dev/null | sort -t $'\t' -k2,2nr | head -n "$limit"
+            for (k in cnt) {
+                if (filter != "" && k != filter) continue
+                printf "%s\t%d\n", k, cnt[k]
+            }
+        }' filter="$site_filter" "$file" 2>/dev/null | sort -t $'\t' -k2,2nr | head -n "$limit"
 }
 
 # 从慢日志里取每条慢查询的耗时摘要（按站点），用于 --by-site 展示最慢的几条
@@ -170,11 +175,14 @@ _slow_fpm_by_site() {
 
 # 主入口
 do_slow() {
-    local by_site=0 only_fpm=0 limit=20 json=0
+    local by_site=0 only_fpm=0 limit=20 json=0 site_filter=''
     while (($#)); do
         case $1 in
             --by-site) by_site=1; shift ;;
             --fpm) only_fpm=1; shift ;;
+            --site)
+                (($# >= 2)) && [[ -n ${2:-} ]] || { printf '[FAIL] slow --site 需要域名\n' >&2; return 2; }
+                site_filter=${2:-}; shift 2 ;;
             --json) json=1; shift ;;
             --limit)
                 (($# >= 2)) && [[ ${2:-} =~ ^[0-9]+$ ]] || { printf '[FAIL] slow --limit 需要数字\n' >&2; return 2; }
@@ -188,13 +196,19 @@ do_slow() {
     local dbfile=${DB_SLOW_LOG_FILE:-/var/log/webstack/db-slow.log}
     local rc=0
 
+    # 展示当前阈值：判断"没记录"到底是没问题还是阈值太大，否则容易误判
+    local _slow_q=${DB_SLOW_TIME:-2} _slow_f=${PHP_FPM_SLOW_TIMEOUT:-5}
+    printf '阈值：数据库 long_query_time=%ss，PHP-FPM request_slowlog_timeout=%ss' "$_slow_q" "$_slow_f"
+    [[ -n $site_filter ]] && printf '（只看站点 %s）' "$site_filter"
+    printf '\n'
+
     if (( ! only_fpm )); then
         printf '\n===== 数据库慢查询（%s）=====\n' "$dbfile"
         if _slow_check_readable "$dbfile" '数据库慢查询日志'; then
             if [[ $by_site -eq 1 ]]; then
                 printf '  %-32s %s\n' '站点' '慢查询数'
                 local agg
-                agg=$(_slow_agg_by_site "$dbfile" "$limit")
+                agg=$(_slow_agg_by_site "$dbfile" "$limit" "$site_filter")
                 if [[ -z $agg ]]; then
                     printf '  （日志里没有 Query_time 记录）\n'
                 else

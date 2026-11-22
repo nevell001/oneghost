@@ -1427,6 +1427,12 @@ db_configure() {
             chown mysql:mysql "$slow_log" 2>/dev/null || true
         fi
     fi
+    # 阈值必须规范化：非法值会让服务端启动失败（long_query_time 只接受数字）
+    local slow_time=${DB_SLOW_TIME:-2}
+    if ! [[ $slow_time =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+        log_warn "DB_SLOW_TIME 不是合法秒数（$slow_time），回退为 2"
+        slow_time=2
+    fi
     render_tpl "$WS_TPL_DIR/db-tuning.cnf.tpl" "$tmp" \
         "DB_BIND_ADDRESS=${DB_BIND_ADDRESS:-127.0.0.1}" \
         "DB_INNODB_BUFFER_POOL=$pool" \
@@ -1435,7 +1441,8 @@ db_configure() {
         "DB_TABLE_OPEN_CACHE=$toc" \
         "DB_TMP_TABLE_SIZE=$tmpsize" \
         "DB_SLOW_QUERY=$slow" \
-        "DB_SLOW_LOG_FILE=$slow_log"
+        "DB_SLOW_LOG_FILE=$slow_log" \
+        "DB_SLOW_TIME=$slow_time"
     # 逐项核对服务端是否认识模板里的每个参数（只针对 mysqld 段）。
     # 不认识的行直接剔除并告警：宁可少调一项，也不能留下一份启动即挂的配置。
     if [[ -n $bin ]]; then

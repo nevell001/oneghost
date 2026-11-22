@@ -104,7 +104,8 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   status          查看组件版本、服务状态、站点与证书到期日（只读）；
                   --json 输出机器可读结果（退出码 0 正常 / 1 内部错误）
   slow            只读慢请求聚合：数据库慢查询与 PHP-FPM 慢请求按站点统计
-                  --by-site 按站点聚合；--fpm 只看 PHP-FPM；--json 机器可读
+                  --by-site 按站点聚合；--site 只看某站点；--fpm 只看 PHP-FPM；
+                  --json 机器可读；输出首行显示当前慢阈值
   health          只读健康检查：服务 / 80·443 / 磁盘 / 内存 / 证书 / 最近备份 / 待重启；
                   含托管 JDK 的安全基线告警；
                   --json 输出机器可读结果；退出码 0 正常 / 1 告警 / 2 严重
@@ -561,6 +562,7 @@ while (($#)); do
         --mirror-check)     OPT[mirror_check]=1; shift ;;
         --by-site)          OPT[slow_by_site]=1; shift ;;
         --limit)            OPT[slow_limit]=${2:-}; shift 2 ;;
+        --site)             OPT[slow_site]=${2:-}; shift 2 ;;
         --fpm)              OPT[slow_fpm]=1; shift ;;
         --mirror-restore)   OPT[mirror_restore]=1; shift ;;
         install|vhost|https|renew|status|health|slow|backup|restore|check|mirror|menu|preflight|uninstall|db-passwd|db-upgrade|version-check|upgrade|refresh|self-update)
@@ -2181,6 +2183,7 @@ case $ACTION in
         flag slow_fpm && _slow_args+=(--fpm)
         flag json && _slow_args+=(--json)
         [[ -n $(opt slow_limit '') ]] && _slow_args+=(--limit "$(opt slow_limit)")
+        [[ -n $(opt slow_site '') ]] && _slow_args+=(--site "$(opt slow_site)")
         do_slow "${_slow_args[@]}" || _slow_rc=$?
         exit "$_slow_rc" ;;
     health)
