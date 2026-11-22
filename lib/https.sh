@@ -180,11 +180,8 @@ https_precheck() {
 }
 
 # 域名是否可解析（getent 不可用时按「可解析」处理，不阻断签发）
-https_resolves() {
-    local d=${1#\*.}
-    command -v getent >/dev/null 2>&1 || return 0
-    getent ahostsv4 "$d" >/dev/null 2>&1
-}
+# 兼容别名：实际实现在 common.sh（建站阶段也要用，那时本模块未必已加载）
+https_resolves() { ws_domain_resolves "$1"; }
 
 # 结果通过全局变量返回，不用 `$(https_issue ...)`。
 # 命令替换会开子 shell，die 里的 exit 只退出那个子 shell，调用方拿到空字符串继续往下跑 ——

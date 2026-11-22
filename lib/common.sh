@@ -376,6 +376,19 @@ ws_reject_html() {
     return 0
 }
 
+# 域名是否解析到某地址（有 A 记录即可）。
+# 放在 common.sh 而不是 https.sh：建站阶段就要判断 www 是否可达，
+# 那时 https 模块未必已加载；而且 vhost 与 https 都需要它。
+# 没有 getent 时返回 0（视为可解析）——宁可漏报，也不能因为工具缺失
+# 把正常的建站/签发拦下来。
+ws_domain_resolves() {
+    local d=${1:-}
+    d=${d#\*.}
+    [[ -n $d ]] || return 1
+    command -v getent >/dev/null 2>&1 || return 0
+    getent ahostsv4 "$d" >/dev/null 2>&1
+}
+
 # 带超时的 systemctl 封装。
 #
 # 为什么需要：systemctl 在 D-Bus / socket 异常时会长时间阻塞（实测单个

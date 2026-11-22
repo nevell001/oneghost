@@ -185,6 +185,12 @@ vhost_www_redirect_setup() {
     safe_install "$tmp" "$target" 0644
     rm -f "$tmp"
     log_info "已生成裸域跳转：${domain} → ${scheme}://${www_name}（${target}）"
+    # 解析状态在建站时就给出来：跳转块本身合法，但 www 打不开时
+    # 访问裸域会被送到一个不存在的主机上，用户只看到「打不开」而没有线索。
+    if declare -F ws_domain_resolves >/dev/null 2>&1 && ! ws_domain_resolves "$www_name"; then
+        log_warn "${www_name} 当前无法解析：裸域跳转已生成，但目标主机打不开"
+        log_warn "  补好 ${www_name} 的 A/AAAA 记录后即生效；若开了 HTTPS，签发时也会要求它可解析"
+    fi
     return 0
 }
 

@@ -188,6 +188,22 @@ wizard_ask_www_redirect() {
             # -y / 非交互时菜单不显示，用户看不到上面那行；显式记一条日志，
             # 免得他事后发现「裸域自动跳走了」却不知道是谁改的。
             (( ASSUME_YES )) && log_info "裸域跳转已启用（默认值）：${d} → ${target}；不需要可加 --no-www-redirect"
+            # www 解析不到时，建站本身没问题，但**下一步签证书必然中止**
+            # （证书必须覆盖跳转目标）。与其让用户装到一半才被拦下，
+            # 不如现在就说清楚——如果开了 HTTPS，这是硬性前置条件。
+            if declare -F ws_domain_resolves >/dev/null 2>&1; then
+                if ! ws_domain_resolves "$target"; then
+                    if [[ ${OPT[https]:-0} == 1 ]]; then
+                        menu_note "⚠ ${target} 当前无法解析，而 HTTPS 要求证书覆盖它——请先补 A/AAAA 记录，否则签发会中止"
+                        log_warn "${target} 未解析：HTTPS 签证书时会要求它可以访问（裸域跳转的证书必须包含 www）"
+                    else
+                        menu_note "提示：${target} 当前无法解析；补好 A/AAAA 记录后裸域跳转才会真正生效"
+                        log_warn "${target} 未解析：跳转块仍会生成，但 www 打不开时裸域会跳到不存在的地址"
+                    fi
+                else
+                    menu_note "${target} 解析正常，裸域跳转可直接生效"
+                fi
+            fi
             ;;
     esac
     return 0

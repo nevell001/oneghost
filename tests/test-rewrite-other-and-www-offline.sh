@@ -125,5 +125,21 @@ chk "$_body" 'mandatory_www=1' '启用跳转时置 mandatory 标记'
 # 「只签主域名」的分支要保留（非跳转场景仍适用），但必须被 elif 挡住
 chk "$_body" 'elif (( mandatory_www ))' '强制场景优先于只签主域名'
 
+echo '== B) 建站阶段就提示 www 解析状态 =='
+# 证书那步才拦太晚；建站时 www 的可达性直接决定跳转是否可用，
+# 以及后续 HTTPS 能否成功。
+CM=$(cat "$ROOT/lib/common.sh")
+chk "$CM" 'ws_domain_resolves()' 'DNS 探测放在 common.sh（建站时 https 未必已加载）'
+chk "$HT" 'ws_domain_resolves "$1"' 'https 复用同一实现（无重复逻辑）'
+chk "$WZ" 'ws_domain_resolves "$target"' '向导里检查 www 解析'
+chk "$WZ" 'HTTPS 要求证书覆盖它' '开了 HTTPS 时说明是硬性前置条件'
+chk "$WZ" '解析正常，裸域跳转可直接生效' '解析正常时给正面反馈'
+chk "$VH" '裸域跳转已生成，但目标主机打不开' 'vhost 单独执行时也提示'
+
+# 没有 getent 时不能拦正常流程（宁可漏报）
+_body=$(sed -n '/^ws_domain_resolves()/,/^}/p' "$ROOT/lib/common.sh")
+chk "$_body" 'command -v getent' '检查 getent 是否存在'
+chk "$_body" '|| return 0' '缺工具时放行而不是拦截'
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
