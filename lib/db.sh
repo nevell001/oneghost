@@ -230,8 +230,17 @@ db_show_start_failure() {
             log_error '  journal: 最近 10 分钟没有记录（启动未到达服务端，或 unit 不存在）'
             log_error "  unit: $(systemctl show "$unit" -p LoadState,ActiveState,SubState,Result,ExecMainStatus 2>&1 | tr '\n' ' ')"
         else
+            # journal 里大部分是 Note 级（Normal shutdown / Shutdown complete），
+            # 一律用 log_error 会让用户看到满屏 [FAIL]，误以为这些才是失败原因。
+            # 只把 ERROR/WARNING 级标成错误，其余按信息输出。
             while IFS= read -r line; do
-                [[ -n $line ]] && log_error "  journal: $line"
+                [[ -n $line ]] || continue
+                case $line in
+                    *'[ERROR]'*|*'[Warning]'*|*'[WARNING]'*|*'failed'*|*'Failed'*)
+                        log_error "  journal: $line" ;;
+                    *)
+                        log_info  "  journal: $line" ;;
+                esac
             done <<<"$jout"
         fi
         while IFS= read -r line; do
@@ -2693,6 +2702,25 @@ db_temp_password() {
 # 不能因为它们让已经装好的 Nginx / PHP / 站点陪葬（线上事故：mysqld 启动失败整轮中止）。
 db_adopt_existing() {
     local type=$1 found unit actual branch
+    # 先确认它真的「可以运行」：有 systemd unit 或 init.d。只剩二进制 / 状态
+    # 记录的情况属于卸载残留，既起不来也管不了，不能当作「已有实例」接管——
+    # 否则会打一句「检测到已有数据库实例」然后紧接着「启动失败」，
+    # 用户看到的两句话互相矛盾（实测 Debian 13 卸载后重装就是这种）。
+    local _manageable=''
+    if command -v systemctl >/dev/null 2>&1; then
+        local _u
+        for _u in $(db_unit_candidates "$type" 2>/dev/null); do
+            if systemctl list-unit-files --no-legend --no-pager 2>/dev/null \
+                    | grep -q "^${_u}\.\|^${_u}\.service"; then
+                _manageable=1; break
+            fi
+        done
+    fi
+    [[ -n $_manageable ]] || [[ -x /etc/init.d/${type} ]] || [[ -x /etc/init.d/mysqld ]] || _manageable=''
+    if [[ -z $_manageable ]] && ! db_server_present; then
+        log_warn "检测到 ${type} 残留（有二进制 / 状态记录，但没有可用的服务单元）：按全新安装处理，不复用残留数据"
+        return 1
+    fi
     DB_ADOPTED=1
     log_warn '检测到已有数据库实例（非本脚本安装）：跳过安装与配置、不重置 root 密码（保护既有数据）'
     log_warn "如需由本脚本接管密码：先备份数据，再用 --db-root-password 或 DB_ROOT_PASSWORD 显式指定"
@@ -2762,8 +2790,12 @@ db_install() {
     # 绝不改配置、不重置密码（保护既有数据）。
     # 用 db_server_present 而不是 db_installed：只剩客户端的机器上没有实例可接管。
     if db_server_present && ! state_has "db-${type}-${ver}"; then
-        db_adopt_existing "$type"
-        return 0
+        # 接管失败（例如只有卸载残留、没有可管理的服务单元）时继续走安装流程，
+        # 而不是当成「已处理」直接返回——否则用户永远装不上数据库。
+        if db_adopt_existing "$type"; then
+            return 0
+        fi
+        log_info '未接管既有实例，继续按新装流程处理'
     fi
 
     # 本脚本装过（状态标记存在）：上一次可能停在装包之后、启用服务之前，

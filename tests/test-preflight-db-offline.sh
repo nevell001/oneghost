@@ -112,8 +112,17 @@ WS_DB_SERVER_BINS=$SRV_FAKE
 _ws_probe_db_state
 eq '状态记录 → 类型' "$WS_ENV_DB_TYPE" 'mariadb'
 eq '状态记录 → 版本' "$WS_ENV_DB_VER" '11.8'
-eq '状态记录 → 来源' "$WS_ENV_DB_SRC" 'state'
-eq '状态记录 + 服务端二进制 → 服务端存在' "$WS_ENV_DB_SERVER" 'yes'
+# 只有状态记录 + 二进制、没有 systemd unit / init.d / 包 => 属于卸载残留。
+# 这种残骸起不来也管不了，报成「已有实例」会让用户以为数据库还在跑
+# （实测 Debian 13 卸载后重装：体检显示有 MariaDB 12.3，实际连 unit 都没有）。
+eq '状态记录 + 二进制但无 unit → 判为残留' "$WS_ENV_DB_SRC" 'residual'
+eq '状态记录 + 二进制但无 unit → 不算服务端' "$WS_ENV_DB_SERVER" 'no'
+# 补一个有 unit 的对照组：此时才算真正的「本脚本安装记录」
+: >"$WS_DB_UNIT_DIRS/mariadb.service"
+_ws_probe_db_state
+eq '有 unit 时 → 来源 state' "$WS_ENV_DB_SRC" 'state'
+eq '有 unit 时 → 服务端存在' "$WS_ENV_DB_SERVER" 'yes'
+rm -f "$WS_DB_UNIT_DIRS/mariadb.service"
 unset WS_DB_SERVER_BINS
 
 reset_db

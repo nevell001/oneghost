@@ -325,9 +325,24 @@ _ws_probe_db_state() {
         src=unit
     fi
     _ws_db_server_bin_present && bin_present=yes
-    # 只有单元 / init.d 残留不算服务端：包和二进制都没了，systemctl 会报 unit not found。
+    # 判定「服务端可用」要同时满足：识别到数据库类型 + 有可管理的运行形态。
+    # 只有二进制、没有 systemd unit / init.d 脚本时不算——那种残骸既起不来
+    # 也管不了（systemctl 会报 unit not found），报成「已有实例」只会让人以为
+    # 数据库还在跑（实测：卸载后留下 /usr/sbin/mariadbd 与状态记录，体检却
+    # 显示「MariaDB 12.3 运行=未运行」，安装时又去 start 一个不存在的 unit）。
     if [[ -n $type && ( -n $pkg || $bin_present == yes ) ]]; then
-        server=yes
+        # 判据放宽的顺序很重要：
+        #   1) 有包（mariaDB-server / mysql-server）→ 服务端可用，包管理器能管
+        #   2) 有 systemd unit 或 init.d → 可管理
+        #   3) 只剩二进制 + 状态记录、既无包也无 unit → 卸载残留
+        # 仅在 (3) 标 residual。之前把 (1) 也要求 unit，导致测试容器里
+        # 「只有包、systemd 未运行」被误判为残留。
+        if [[ -n $pkg ]] || [[ -n $unit ]] \
+           || [[ -x /etc/init.d/${type} ]] || [[ -x /etc/init.d/mysqld ]]; then
+            server=yes
+        else
+            src=residual
+        fi
     fi
 
     # 版本优先级：包记录 → 服务端二进制 → 客户端。手装实例没有包记录，
@@ -854,6 +869,11 @@ preflight_check() {
             pf_warn '数据库现状' "$dbdesc" \
                 '已有实例当前未运行：若本次安装数据库，脚本只会确保它启动，绝不重置 root 密码或改写 my.cnf；若本次不装数据库，请自行启动后再使用。'
         fi
+    elif [[ $WS_ENV_DB_SRC == residual ]]; then
+        # 有二进制 / 状态记录，但没有 systemd unit 或 init.d：属于卸载残留，
+        # 既起不来也管不了。必须明确说出来，否则用户会以为数据库还在。
+        pf_warn '数据库现状' "检测到 ${WS_ENV_DB_TYPE:-数据库}${WS_ENV_DB_VER:+ $WS_ENV_DB_VER} 的残留（有二进制或状态记录，但无 systemd unit / init.d 脚本）" \
+            '这份残留无法启动也无法管理：本次选择数据库时会按全新安装处理（不会复用残留数据）；如需保留旧数据，先备份数据目录再重装。'
     elif [[ -n $WS_ENV_DB_DATADIR && -n $(find "$WS_ENV_DB_DATADIR" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) ]]; then
         pf_warn '数据库现状' "检测到残留数据目录 ${WS_ENV_DB_DATADIR}，但未找到服务端（包 / 二进制 / unit）" \
             '数据可能来自已卸载的旧实例，数据字典版本可能更高：不要直接用低版本安装覆盖。先备份并恢复原版本服务端，或移走数据目录后重装。'
