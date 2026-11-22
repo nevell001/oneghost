@@ -389,6 +389,28 @@ vhost_add() {
             no_php=1
             rewrite=none
         }
+        # 返回值必须是「单行、绝对路径、以 .conf 结尾」。vhost_php_setup 用
+        # 命令替换返回片段路径，只要它或它调用的函数往 stdout 打了一行东西，
+        # 拼进 include 就是坏配置——而坏配置会被 nginx -t 拦下，表现为
+        # 「建站失败」而不是「PHP 没启用」，很难定位。这里提前判掉。
+        if [[ $no_php -ne 1 && -n $frag ]] \
+           && ! [[ $frag =~ ^/[^[:space:]]*[.]conf$ ]]; then
+            log_error "PHP 片段路径异常（可能被其它输出污染）：${frag//$'\n'/ | }"
+            # 已有 PHP 站点绝不能因为这种内部错误被打成静态：静默失去 PHP 比建站
+            # 失败更糟（应用 502 / 白屏，用户不知道发生了什么）。按失败回滚处理。
+            if vhost_php_site_in_use "$fd"; then
+                rollback_since "$mark"
+                # die 只 return，不会终止脚本：必须显式 return 才能跳出本函数，
+                # 否则会继续往下走到「降级为静态」把已有 PHP 站点打坏
+                # （实测：日志已打印拒绝降级，站点却仍被降级）。
+                die "站点 $domain 是 PHP 站点，但 PHP 片段路径异常：已回滚本次写入，原配置保持不变"
+                return 1
+            fi
+            log_warn '新站点：PHP 片段路径异常，按静态站点生成（稍后可用 vhost 重试）'
+            frag=""
+            no_php=1
+            rewrite=none
+        fi
     else
         frag=""
     fi

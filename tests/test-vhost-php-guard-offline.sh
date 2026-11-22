@@ -179,6 +179,58 @@ state_set 'vhost-keep.example.com-phpver' 8.3
 [[ $? -eq 0 ]] && ok '切换版本成功' || bad '切换版本应成功'
 [[ -f $userpool ]] && ok '用户自己的 pool 保留' || bad '误删了用户的 pool'
 
+echo '== 6) PHP 片段路径被其它输出污染 =='
+# vhost_php_setup 用命令替换返回片段路径；若它或它调用的函数往 stdout 多打一行，
+# 拼进 include 就是坏配置。这里模拟污染，验证两件事：不写坏配置、已有 PHP 站点不降级。
+PHP_FPM_AVAILABLE=1
+eval "orig_pool_setup$(declare -f vhost_php_setup | sed '1s/^vhost_php_setup//')"
+vhost_php_setup() { echo 'STRAY-OUTPUT'; orig_pool_setup "$@"; }
+
+# 6a) 已有 PHP 站点：必须拒绝并保持原配置
+state_set 'vhost-poll.example.com-php' "$NGINX_SNIPPET_DIR/php-poll.example.com.conf"
+state_set 'vhost-poll.example.com-static' 0
+pollconf=$NGINX_VHOST_DIR/poll.example.com.conf
+cat >"$pollconf" <<'EOF'
+# Managed by oneghost
+server { listen 80; }
+EOF
+before_poll=$(cksum "$pollconf")
+: >"$WS_LOG"
+( vhost_add poll.example.com "$WEB_ROOT_BASE/poll.example.com" 8.4 0 yes wordpress ) \
+    >"$TMP/poll.out" 2>&1
+if [[ $? -ne 0 ]]; then
+    ok '已有 PHP 站点：污染时拒绝并退出非 0'
+else
+    bad '已有 PHP 站点在污染时仍返回成功'
+fi
+has '污染告警写进日志' 'PHP 片段路径异常'
+eq_after_poll=$(cksum "$pollconf")
+[[ $eq_after_poll == "$before_poll" ]] && ok '污染时原配置未被改写' || bad '污染时配置被改写'
+[[ $(state_get 'vhost-poll.example.com-static') == 0 ]] && ok '污染时状态仍为 PHP' \
+    || bad '污染时状态被错误改成静态'
+
+# 6b) 新站点：降级为静态，但绝不能把污染内容写进 vhost
+newconf=$NGINX_VHOST_DIR/fresh.example.com.conf
+: >"$WS_LOG"
+( vhost_add fresh.example.com "$WEB_ROOT_BASE/fresh.example.com" 8.4 0 yes wordpress ) \
+    >"$TMP/fresh.out" 2>&1
+if [[ -f $newconf ]]; then
+    if grep -q 'STRAY-OUTPUT' "$newconf"; then
+        bad '污染内容写进了 vhost'
+    else
+        ok '污染内容未进入 vhost'
+    fi
+    if grep -q "include.*php-fresh[.]example[.]com[.]conf" "$newconf"; then
+        bad '污染时仍写了 PHP include'
+    else
+        ok '污染时未写 PHP include'
+    fi
+else
+    bad '新站点未生成配置'
+fi
+unset -f vhost_php_setup
+vhost_php_setup() { orig_pool_setup "$@"; }
+
 echo
 printf ' 结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
