@@ -236,12 +236,21 @@ run_outdated() {
         PATH="$STUB:$PATH" bash "$ROOT/tools/sync-acme.sh" --outdated 2>&1
 }
 
-out=$(run_outdated '[{"name":"v3.1.6"},{"name":"v3.1.7"}]'); rc=$?
-eq '有新版返回 1' "$rc" '1'
-has '提示新版本 tag' "$out" 'v3.1.7'
-has '给出升级命令' "$out" 'sync-acme.sh --tag v3.1.7'
+# 当前固定版本从 vendor/acme.sh.version 动态读取，不要硬编码 tag：
+# 每次同步 acme.sh 都会改这个文件，硬编码会让测试在同步后误报失败
+# （实测把 v3.1.6 写死后，升到 v3.1.7 就有 3 项挂掉）。
+_cur_tag=$(sed -n 's/^ACME_VENDOR_TAG="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' \
+    "$ROOT/vendor/acme.sh.version" 2>/dev/null | head -n1)
+[[ -n $_cur_tag ]] || die '测试前置失败：读不到 vendor/acme.sh.version 的 tag' 2>/dev/null || true
+_older_tag='v0.0.1'      # 比任何已发布 tag 都旧，保证「本地更新」的判断成立
+_newer_tag='v99.99.99'   # 比当前高得多，保证稳定判定为「有新版」
 
-out=$(run_outdated '[{"name":"v3.1.6"},{"name":"v3.1.5"}]'); rc=$?
+out=$(run_outdated "[{\"name\":\"$_cur_tag\"},{\"name\":\"$_newer_tag\"}]"); rc=$?
+eq '有新版返回 1' "$rc" '1'
+has '提示新版本 tag' "$out" "$_newer_tag"
+has '给出升级命令' "$out" "sync-acme.sh --tag $_newer_tag"
+
+out=$(run_outdated "[{\"name\":\"$_cur_tag\"},{\"name\":\"$_older_tag\"}]"); rc=$?
 eq '已最新返回 0' "$rc" '0'
 has '明确输出已最新' "$out" '已是最新'
 
