@@ -610,9 +610,10 @@ db_mariadb_setup_from_mirror() {
             # 必须是 ASCII-armored 公钥（-----BEGIN PGP PUBLIC KEY BLOCK-----）
             # 或二进制公钥（首字节 0x99/0x98）才算拿到真东西。
             [[ -s $keytmp ]] || continue
-            if head -c 64 "$keytmp" 2>/dev/null | grep -q 'BEGIN PGP PUBLIC KEY BLOCK' \
-               || [[ $(head -c 1 "$keytmp" 2>/dev/null | od -An -tu1 | tr -d ' ') == 153 || \
-                     $(head -c 1 "$keytmp" 2>/dev/null | od -An -tu1 | tr -d ' ') == 152 ]]; then
+            # 用统一的 PGP 判定（lib/common.sh）：HTML 门户页 / 截断内容都会被拒
+            if declare -F ws_looks_like_pgp_key >/dev/null 2>&1; then
+                ws_looks_like_pgp_key "$keytmp" && break
+            elif head -c 64 "$keytmp" 2>/dev/null | grep -q 'BEGIN PGP PUBLIC KEY BLOCK'; then
                 break
             fi
             log_warn "公钥地址返回的不是 PGP 公钥（可能被门户/重定向页替换）：$url"

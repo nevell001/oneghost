@@ -33,7 +33,8 @@ _vc_fetch() {
     [[ -s $file ]] && return 0
     command -v curl >/dev/null 2>&1 || return 1
     if curl -fsSL --connect-timeout 5 --max-time 20 \
-        "https://endoflife.date/api/${product}.json" -o "$file" 2>/dev/null && [[ -s $file ]]; then
+        "https://endoflife.date/api/${product}.json" -o "$file" 2>/dev/null && [[ -s $file ]] \
+       && { ! declare -F ws_looks_like_html >/dev/null 2>&1 || ! ws_looks_like_html "$file"; }; then
         VC_NET_OK=1
         return 0
     fi

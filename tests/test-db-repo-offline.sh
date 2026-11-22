@@ -549,7 +549,13 @@ db_grep() {
     if grep -qF -- "$pat" "$ROOT/lib/db.sh"; then ok "$name"; else bad "$name（未找到：$pat）"; fi
 }
 db_grep 'BEGIN PGP PUBLIC KEY BLOCK' '验证 armored 公钥头'
-db_grep 'od -An -tu1' '验证二进制公钥首字节'
+# 二进制公钥首字节的判定已抽到 lib/common.sh 的 ws_looks_like_pgp_key，
+# db.sh 改为调用它（避免每个下载点各写一份判定）
+if grep -qF 'od -An -tu1' "$ROOT/lib/common.sh" && grep -qF 'ws_looks_like_pgp_key' "$ROOT/lib/db.sh"; then
+    ok '验证二进制公钥首字节（统一在 common.sh）'
+else
+    bad '二进制公钥首字节校验缺失'
+fi
 db_grep '公钥地址返回的不是 PGP 公钥' '内容不是公钥时跳过该地址'
 db_grep '内容不是 PGP 公钥' '明确提示不是 PGP 公钥'
 

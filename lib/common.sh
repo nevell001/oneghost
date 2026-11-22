@@ -321,6 +321,61 @@ has_systemd() {
     [[ $HAS_SYSTEMD -eq 1 ]] && command -v systemctl >/dev/null 2>&1
 }
 
+# ---------------------------------------------------------------------------
+# 下载内容校验（防止把错误页 / 门户页当成真实数据）
+# ---------------------------------------------------------------------------
+# 教训：downloads.mariadb.com 在部分网络下对公钥地址返回 HTTP 200 + HTML
+# 门户页（实测 688KB 的 <!DOCTYPE html>）。curl -f 只认状态码，200 即视为
+# 成功；若只检查「文件非空」，网页就被当成公钥 / JSON / 压缩包使用，
+# 后续报错方向与真实原因完全相反（报「指纹不符」而不是「下载到了网页」）。
+#
+# 下面几个函数统一做「内容像不像它该有的样子」的判断，下载后立即调用。
+
+# 是否像 ASCII-armored PGP 公钥或二进制公钥
+ws_looks_like_pgp_key() {
+    local f=${1:-}
+    [[ -s $f ]] || return 1
+    head -c 64 "$f" 2>/dev/null | grep -q 'BEGIN PGP PUBLIC KEY BLOCK' && return 0
+    local b
+    b=$(head -c 1 "$f" 2>/dev/null | od -An -tu1 2>/dev/null | tr -d '[:space:]')
+    [[ $b == 153 || $b == 152 ]]
+}
+
+# 是否像 JSON（首个非空白字符是 { 或 [）
+ws_looks_like_json() {
+    local f=${1:-}
+    [[ -s $f ]] || return 1
+    local c
+    c=$(tr -d '[:space:]' <"$f" 2>/dev/null | head -c 1)
+    [[ $c == '{' || $c == '[' ]]
+}
+
+# 是否像 HTML（以 < 开头，或以 <!DOCTYPE / <html 开头）
+ws_looks_like_html() {
+    local f=${1:-}
+    [[ -s $f ]] || return 1
+    head -c 64 "$f" 2>/dev/null | tr '[:upper:]' '[:lower:]' \
+        | grep -qE '^[[:space:]]*<(!doctype|html|head|body|\?xml)'
+}
+
+# 是否像 shell 脚本（有 shebang 或 <?php 等已知头）
+ws_looks_like_text_asset() {
+    local f=${1:-}
+    [[ -s $f ]] || return 1
+    head -c 64 "$f" 2>/dev/null | grep -qE '^(#!|<\?php|# |$)'
+}
+
+# 下载后通用体检：是 HTML 就判失败（几乎总是被门户/重定向页替换）
+# 返回 0=可用，1=是 HTML（调用方应换下一个地址）
+ws_reject_html() {
+    local f=${1:-} what=${2:-内容}
+    if ws_looks_like_html "$f"; then
+        log_warn "$what 下载到的不是预期内容，而是一个 HTML 页面（地址被门户页/重定向页替换？）"
+        return 1
+    fi
+    return 0
+}
+
 # 带超时的 systemctl 封装。
 #
 # 为什么需要：systemctl 在 D-Bus / socket 异常时会长时间阻塞（实测单个
@@ -395,8 +450,27 @@ apt_update_once() {
     [[ ${PKG_MGR:-} == apt ]] || return 0
     [[ $APT_UPDATED -eq 1 && $force != force ]] && return 0
     export DEBIAN_FRONTEND=noninteractive
-    run apt-get update -qq
-    APT_UPDATED=1
+    # 用 apt 自身超时 + 外层限时双保险：弱网下 apt-get update 可能长时间挂住，
+    # 而它拿不到索引又会把后续「包不存在」的判断引向错误结论。
+    local -a apt_opts=(
+        -o Acquire::http::Timeout=20
+        -o Acquire::https::Timeout=20
+        -o Acquire::Retries=1
+    )
+    local limit=${WS_APT_UPDATE_TIMEOUT:-300} rc=0
+    if command -v timeout >/dev/null 2>&1 && ! declare -F apt-get >/dev/null 2>&1; then
+        run timeout "$limit" apt-get update -qq "${apt_opts[@]}" || rc=$?
+    else
+        run apt-get update -qq "${apt_opts[@]}" || rc=$?
+    fi
+    # 124 = 超时：不置 APT_UPDATED，允许下次再试；但仍让调用方继续
+    # （本地已有索引时 apt-get install 依然可用，只是可能拿到旧版本）
+    if (( rc == 0 )); then
+        APT_UPDATED=1
+    elif (( rc == 124 )); then
+        log_warn "apt-get update 超过 ${limit}s 未完成（网络慢？），先按现有索引继续"
+    fi
+    return 0
 }
 
 # 真正的安装动作（不做诊断、不 die）：供捕获式调用复用
