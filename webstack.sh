@@ -312,11 +312,15 @@ HTTPS 选项:
   sudo bash webstack.sh site set --domain example.com --static
   sudo bash webstack.sh site set --domain example.com --rewrite laravel --php-pool no
   sudo bash webstack.sh site remove --domain example.com [--purge-dir] [--dry-run]
+  sudo bash webstack.sh site export --domain example.com [--out DIR] [--dry-run]
                       set 只改给出的项，其余沿用现有记录，内部仍走 vhost 的
                       PHP 降级 / HTTPS 重建校验；remove 删除 vhost / PHP 片段 /
                       FPM pool / 伪静态片段 / 证书目录与状态，站点根目录默认保留；
                       --purge-dir 先打包备份再删目录（要求输入 yes，-y 不够，
                       自动化可用 --force）；已填写规则的自定义伪静态会保留。
+                      export 导出一个站点用于迁移：站点文件（排除缓存 / 日志 /
+                      依赖目录）+ vhost / PHP / 伪静态 / pool 配置 + 证书 +
+                      SITE-META 元数据，打成 tar.gz 写到 --out 或 BACKUP_ROOT。
   说明：非脚本托管的 vhost 不会被 list / show / set / remove 接管。
 
 配置工具（config，无需 root）:

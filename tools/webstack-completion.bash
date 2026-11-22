@@ -44,9 +44,10 @@ _WEBSTACK_CONFIG_SUBS="show check init get path"
 _WEBSTACK_APP_SUBS="add list remove"
 _WEBSTACK_APP_ADD_OPTS="--type --name --port --jar --node --dir --java --node-bin --dry-run --force"
 _WEBSTACK_APP_REMOVE_OPTS="--name --dry-run"
-_WEBSTACK_SITE_SUBS="list show set remove"
+_WEBSTACK_SITE_SUBS="list show set remove export"
 _WEBSTACK_SITE_SET_OPTS="--domain --php-version --static --rewrite --root --allow-outside-webroot --php-pool --dry-run"
 _WEBSTACK_SITE_REMOVE_OPTS="--domain --purge-dir --dry-run"
+_WEBSTACK_SITE_EXPORT_OPTS="--domain --out --dry-run"
 
 # 该选项后面是否跟一个参数（用于扫描命令行时跳过选项值）。
 _webstack_takes_arg() {
@@ -288,6 +289,7 @@ _webstack_complete() {
                 case $site_sub in
                     set) opts="$_WEBSTACK_SITE_SET_OPTS $opts" ;;
                     remove) opts="$_WEBSTACK_SITE_REMOVE_OPTS $opts" ;;
+                    export) opts="$_WEBSTACK_SITE_EXPORT_OPTS $opts" ;;
                     *) opts="--domain $opts" ;;
                 esac ;;
             config) opts="--json --shell --sources --config --force $opts" ;;
@@ -347,7 +349,7 @@ _webstack_complete() {
         return 0
     fi
 
-    # 4c) site 子命令：list / show / set / remove。
+    # 4c) site 子命令：list / show / set / remove / export。
     if [[ $action == site ]]; then
         if [[ -z $site_sub ]]; then
             COMPREPLY=($(compgen -W "$_WEBSTACK_SITE_SUBS" -- "$cur"))

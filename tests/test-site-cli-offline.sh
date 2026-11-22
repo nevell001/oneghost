@@ -25,6 +25,7 @@ FAIL=0
 ok()  { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1"; }
 has() { case ${1:-} in *"$2"*) ok "$3" ;; *) bad "$3（未出现：$2）" ;; esac; }
+eq()  { if [[ ${1:-} == "${2:-}" ]]; then ok "$3"; else bad "$3（期望：${2:-}，实际：${1:-}）"; fi; }
 hasnt(){ case ${1:-} in *"$2"*) bad "$3（不应出现：$2）" ;; *) ok "$3" ;; esac; }
 
 # shellcheck disable=SC1091
@@ -292,7 +293,69 @@ out=$(vhost_file_domain 'LEGACY.EXAMPLE.COM')
 [[ $out == 'Legacy.Example.COM' ]] && ok '全大写查询同样命中旧配置' || bad "全大写查询未命中旧配置：$out"
 rm -f "$NGINX_VHOST_DIR/Legacy.Example.COM.conf"
 
-echo '== 9) CLI 集成（只读，无需 root） =='
+echo '== 8c) site export：打包站点 / 配置 / 元数据 =='
+mk_site export.test 8.4 0 wordpress yes
+printf '<?php echo 1;
+' >"$WEB_ROOT_BASE/export.test/index.php"
+for d in cache logs node_modules; do
+    mkdir -p "$WEB_ROOT_BASE/export.test/$d"
+    printf 'junk\n' >"$WEB_ROOT_BASE/export.test/$d/x.tmp"
+done
+mkdir -p "$SSL_DIR/export.test"
+printf 'CERT\n' >"$SSL_DIR/export.test/fullchain.pem"
+EXPORT_OUT=$TMP/export-out
+out=$(vhost_site_export export.test "$EXPORT_OUT" 2>/dev/null); rc=$?
+eq "$rc" '0' '导出返回 0'
+archive=$(printf '%s\n' "$out" | tail -n1)
+[[ -s $archive ]] && ok '生成非空归档' || bad '未生成归档'
+case $archive in
+    "$EXPORT_OUT"/site-export.test-*.tar.gz) ok '归档命名带域名与时间戳' ;;
+    *) bad "归档命名异常：$archive" ;;
+esac
+eq "$(stat -c %a "$archive" 2>/dev/null)" '600' '归档权限 600'
+list=$(tar tzf "$archive" 2>/dev/null)
+has "$list" './SITE-META' '含 SITE-META'
+# vhost / snippet / pool 的 basename 都是 <域名>.conf：必须分目录存放，否则互相覆盖
+has "$list" 'config/vhost/export.test.conf' 'vhost 单独目录'
+has "$list" './config/snippet/php-export.test.conf' 'PHP 片段单独目录'
+has "$list" 'config/pool/export.test.conf' 'pool 单独目录'
+has "$list" 'cert/fullchain.pem' '含证书'
+meta=$(tar xzOf "$archive" ./SITE-META 2>/dev/null)
+has "$meta" 'DOMAIN=export.test' '元数据含域名'
+has "$meta" 'PHP_VERSION=8.4' '元数据含 PHP 版本'
+has "$meta" 'REWRITE=wordpress' '元数据含伪静态'
+has "$meta" 'PHP_POOL=yes' '元数据含 pool 开关'
+has "$meta" 'EXPORT_FORMAT=1' '元数据标识格式版本'
+# 站点文件：保留源码，排除运行期目录
+sites=$(tar xzOf "$archive" ./files/site.tar.gz 2>/dev/null | tar tzf - 2>/dev/null)
+has "$sites" './index.php' '站点文件含源码'
+hasnt "$sites" './cache' '不含 cache'
+hasnt "$sites" './logs' '不含 logs'
+hasnt "$sites" './node_modules' '不含 node_modules'
+# 不接管用户自建站点
+printf '# 用户自建\nserver { listen 80; }\n' >"$NGINX_VHOST_DIR/foreign.test.conf"
+if ( vhost_site_export foreign.test "$EXPORT_OUT" ) >/dev/null 2>&1; then
+    bad '非托管站点被导出'
+else
+    ok '非托管站点拒绝导出'
+fi
+# 不存在 / 缺参数
+if ( vhost_site_export nosuch.test "$EXPORT_OUT" ) >/dev/null 2>&1; then
+    bad '不存在的站点被导出'
+else
+    ok '不存在的站点拒绝导出'
+fi
+# dry-run 不落盘
+DRY_RUN=1
+mkdir -p "$TMP/export-dry"
+# log_info 在测试里写日志文件，dry-run 的说明要去日志里核对
+: >"$WS_LOG"
+vhost_site_export export.test "$TMP/export-dry" >/dev/null 2>&1
+has "$(cat "$WS_LOG")" '将导出站点' 'dry-run 说明将导出'
+eq "$(find "$TMP/export-dry" -name '*.tar.gz' | wc -l | tr -d ' ')" '0' 'dry-run 不生成归档'
+DRY_RUN=0
+
+echo '== 9) CLI 集成（只读，无需 root） ==' 
 out=$(bash "$ROOT/webstack.sh" site --help 2>&1)
 rc=$?
 [[ $rc -eq 0 ]] && ok 'site --help 退出码 0' || bad "site --help 应由主入口正常处理（实际 $rc）"
@@ -306,7 +369,8 @@ COMPLETION_TEXT=$(cat "$ROOT/tools/webstack-completion.bash" 2>/dev/null || true
 has "$WEBSTACK_TEXT" 'SITE_ARGS=("$@")' '主入口捕获 SITE_ARGS'
 has "$WEBSTACK_TEXT" 'site_cmd_main "${SITE_ARGS[@]}"' '主入口分发 site_cmd_main'
 has "$WEBSTACK_TEXT" '_ws_site_readonly' 'site list/show 无需 root'
-has "$COMPLETION_TEXT" '_WEBSTACK_SITE_SUBS="list show set remove"' '补全含 site 子命令'
+has "$COMPLETION_TEXT" 'export' '补全含 export 子命令'
+has "$COMPLETION_TEXT" '_WEBSTACK_SITE_EXPORT_OPTS="--domain --out --dry-run"' '补全含 export 选项'
 has "$COMPLETION_TEXT" 'vhost site app' '补全含 site 动作'
 
 echo

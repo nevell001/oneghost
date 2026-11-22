@@ -525,6 +525,138 @@ vhost_site_pool_files() {
     printf '%s\n' "/etc/php-fpm.d/${fd}.conf"
 }
 
+# ---------------------------------------------------------------------------
+# site export：把一个站点打包成可迁移的归档
+# ---------------------------------------------------------------------------
+# 内容分三部分，缺一不可：
+#   1) 站点文件（站点根目录，排除缓存 / 日志 / 依赖目录，与备份口径一致）
+#   2) 托管配置（vhost、PHP 片段、FPM pool、伪静态片段、证书）
+#   3) SITE-META：域名 / 根目录 / PHP 版本 / 伪静态 / pool 开关，供导入端复原
+# 只导出托管站点；用户自建 vhost 不属于本脚本管辖范围。
+vhost_site_export() {
+    local domain=$1 out_dir=${2:-} fd conf root phpver static rewrite frag pool
+    local custom certdir stamp out staging
+    vhost_validate_domain "$domain"
+    fd=$(vhost_file_domain "$domain")
+    conf=$(vhost_conf_path "$fd")
+    [[ -f $conf ]] || die "站点不存在：$domain（配置：$conf）"
+    grep -qF "$MANAGED_MARKER" "$conf" || die "站点 $domain 的配置没有托管标记，site export 不接管：$conf"
+
+    root=$(vhost_site_root_of "$fd")
+    phpver=$(state_get "vhost-${fd}-phpver" 2>/dev/null || printf '')
+    static=$(state_get "vhost-${fd}-static" 2>/dev/null || printf '')
+    rewrite=$(state_get "vhost-${fd}-rewrite" 2>/dev/null || printf '')
+    frag=$(state_get "vhost-${fd}-php" 2>/dev/null || printf '')
+    pool=$(vhost_site_pool_used "$fd")
+    custom=$(vhost_rewrite_custom_path "$fd")
+    certdir="${SSL_DIR:-}/$fd"
+
+    stamp=$(date +%Y%m%d-%H%M%S)
+    [[ -n $out_dir ]] || out_dir=${BACKUP_ROOT:-/var/backups/webstack}
+    mkdir -p -- "$out_dir" || die "无法创建导出目录：$out_dir"
+    out="$out_dir/site-${fd}-${stamp}.tar.gz"
+
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        log_info "[dry-run] 将导出站点 $domain 到 $out"
+        if [[ -d $root ]]; then
+            log_info "[dry-run] 内容：站点目录 ${root}（存在）、vhost、PHP / 伪静态 / pool 片段、证书、SITE-META"
+        else
+            log_info "[dry-run] 内容：站点目录 ${root}（不存在，仅导出配置与元数据）"
+        fi
+        return 0
+    fi
+
+    staging=$(mktemp -d "${TMPDIR:-/tmp}/ws-site-export.XXXXXX") || die '无法创建临时目录'
+    local meta="$staging/SITE-META"
+    {
+        printf '# OneGhost 站点导出元数据\n'
+        printf 'EXPORT_FORMAT=1\n'
+        printf 'EXPORTED_AT="%s"\n' "$(date -Iseconds)"
+        printf 'DOMAIN=%s\n' "$domain"
+        printf 'FILE_DOMAIN=%s\n' "$fd"
+        printf 'ROOT=%s\n' "$root"
+        printf 'PHP_VERSION=%s\n' "$phpver"
+        printf 'STATIC=%s\n' "$static"
+        printf 'REWRITE=%s\n' "$rewrite"
+        printf 'PHP_POOL=%s\n' "$pool"
+        printf 'HAS_PHP_FRAG=%s\n' "$([[ -n $frag && -f $frag ]] && printf yes || printf no)"
+        printf 'HAS_CUSTOM_REWRITE=%s\n' "$([[ -f $custom ]] && printf yes || printf no)"
+        printf 'HAS_CERT=%s\n' "$([[ -d $certdir ]] && printf yes || printf no)"
+        printf 'SOURCE_HOST=%s\n' "$(hostname 2>/dev/null || printf unknown)"
+    } >"$meta" || { rm -rf -- "$staging"; die "无法写入 $meta"; }
+
+    # 站点文件：排除运行期目录，与 BACKUP_SITE_EXCLUDES 保持一致口径
+    if [[ -d $root ]]; then
+        local -a ex=() pats=()
+        local x
+        # 兜底默认值与 versions.conf 的 BACKUP_SITE_EXCLUDES 保持一致：
+        # 配置未加载时（如只读调用 / 单元测试）也不能把缓存和依赖打进迁移包。
+        read -r -a pats <<<"${BACKUP_SITE_EXCLUDES:-_acme */cache/* */logs/* */node_modules/* */vendor/bundle/*}"
+        for x in "${pats[@]}"; do
+            [[ -n $x ]] || continue
+            # 模式形如 */cache/*：匹配 ./cache/... 里的内容，目录条目本身仍会保留，
+            # 因此额外排除该目录本身。不能再拼 ./ 前缀（会变成 .//cache/* 而失效）。
+            ex+=("--exclude=$x")
+            # */cache/* 只排除目录内容，目录条目本身要单独排除（且不能带尾随 /）。
+            # 注意 vendor/bundle 这类两段式模式只排除该子目录，不是整个 vendor。
+            case $x in
+                */\*) ex+=("--exclude=${x%/*}") ;;
+            esac
+        done
+        mkdir -p "$staging/files"
+        ( umask 027; tar -czf "$staging/files/site.tar.gz" -C "$root" "${ex[@]}" . ) \
+            >>"${WS_LOG:-/dev/null}" 2>&1 \
+            || { rm -rf -- "$staging"; die "站点目录打包失败：$root"; }
+    fi
+
+    # 托管配置：只收带托管标记或属于本站点状态的文件
+    # 按类别分子目录存放：vhost / PHP 片段 / pool 的 basename 都可能是
+    # <域名>.conf，平铺在同一个目录里会互相覆盖（实测 pool 被 vhost 盖掉）。
+    mkdir -p "$staging/config/vhost" "$staging/config/snippet" "$staging/config/pool"
+    cp -a -- "$conf" "$staging/config/vhost/" 2>/dev/null || true
+    [[ -n $frag && -f $frag ]] && cp -a -- "$frag" "$staging/config/snippet/" 2>/dev/null || true
+    [[ -f $custom ]] && cp -a -- "$custom" "$staging/config/snippet/" 2>/dev/null || true
+    # php_pool_dir 由 php.sh 提供；未加载时退回发行版默认路径，不能因缺函数漏收 pool
+    local pf
+    if ! declare -F vhost_site_pool_files >/dev/null 2>&1; then
+        :
+    elif ! declare -F php_pool_dir >/dev/null 2>&1; then
+        for pf in "/etc/php/${phpver:-8.4}/fpm/pool.d/${fd}.conf" "/etc/php-fpm.d/${fd}.conf"; do
+            [[ -f $pf ]] && cp -a -- "$pf" "$staging/config/pool/" 2>/dev/null || true
+        done
+    else
+        while IFS= read -r pf; do
+            [[ -n $pf && -f $pf ]] || continue
+            cp -a -- "$pf" "$staging/config/pool/" 2>/dev/null || true
+        done < <(vhost_site_pool_files "$fd")
+    fi
+    if [[ -d $certdir ]]; then
+        mkdir -p "$staging/cert"
+        cp -a -- "$certdir/." "$staging/cert/" 2>/dev/null || true
+    fi
+
+    if ! ( umask 027; tar -czf "$out" -C "$staging" . ) >>"${WS_LOG:-/dev/null}" 2>&1; then
+        rm -rf -- "$staging" "$out"
+        die "导出打包失败：$out（详见 ${WS_LOG:-日志}）"
+        return 1
+    fi
+    rm -rf -- "$staging"
+    chmod 600 -- "$out" 2>/dev/null || true
+    # 产物必须可读且非空，否则导入端拿到的是坏包
+    if [[ ! -s $out ]] || ! tar tzf "$out" >/dev/null 2>&1; then
+        rm -f -- "$out"
+        die "导出产物校验失败（空包或非 tar）：$out"
+        return 1
+    fi
+
+    log_info "站点已导出：$out"
+    log_info "  域名 ${domain}  PHP=${phpver:-静态}  伪静态=${rewrite:-none}  FPM pool=${pool:-?}"
+    log_info "  内容：$(tar tzf "$out" 2>/dev/null | wc -l | tr -d ' ') 个条目（站点文件 / 配置 / 证书 / SITE-META）"
+    log_info "  迁移：把该文件拷到目标机后执行 sudo bash webstack.sh site import --from <文件>"
+    printf '%s\n' "$out"
+    return 0
+}
+
 vhost_site_list() {
     local f fd domain kind rewrite tls root days found=0
     printf '  %-28s %-10s %-9s %-14s %s\n' '域名' '类型' '伪静态' 'HTTPS' '根目录'
@@ -756,6 +888,7 @@ site_usage() {
 用法:
   bash webstack.sh site list
   bash webstack.sh site show --domain NAME
+  sudo bash webstack.sh site export --domain NAME [--out DIR] [--dry-run]
   sudo bash webstack.sh site set --domain NAME [--php-version VER] [--static]
        [--rewrite wordpress|thinkphp|laravel|none] [--root PATH] [--php-pool yes|no]
        [--allow-outside-webroot]
@@ -767,7 +900,10 @@ site_usage() {
   * site remove 删除 vhost / PHP 片段 / FPM pool / 伪静态片段 / 证书与状态记录，
     站点根目录默认保留；--purge-dir 会先打包备份再删除目录（要求输入 yes，-y 不够，
     自动化可再加 --force）；
-  * 自定义伪静态里已经填写规则时，site remove 会保留该文件。
+  * 自定义伪静态里已经填写规则时，site remove 会保留该文件；
+  * site export 导出站点文件（排除缓存 / 日志 / 依赖）、托管配置、证书与
+    SITE-META 元数据为一个 tar.gz，默认写到 BACKUP_ROOT，可用 --out 指定目录；
+    只导出托管站点。
 EOF
 }
 
@@ -825,6 +961,23 @@ site_cmd_main() {
                 printf '[FAIL] --php-pool 只接受 yes / no\n' >&2; return 2 ;;
             esac
             vhost_site_set "$domain" "$new_php" "$new_static" "$new_rewrite" "$new_root" "$new_pool" ;;
+        export)
+            local domain='' out_dir=''
+            while (($#)); do
+                case $1 in
+                    --domain)
+                        (($# >= 2)) && [[ -n ${2:-} ]] || { printf '[FAIL] site export 参数 --domain 缺少值\n' >&2; return 2; }
+                        domain=${2:-}; shift 2 ;;
+                    --out)
+                        (($# >= 2)) && [[ -n ${2:-} ]] || { printf '[FAIL] site export 参数 --out 缺少值\n' >&2; return 2; }
+                        out_dir=${2:-}; shift 2 ;;
+                    --dry-run) DRY_RUN=1; shift ;;
+                    -h|--help) site_usage; return 0 ;;
+                    *) printf '[FAIL] site export 未知参数：%s\n' "$1" >&2; return 2 ;;
+                esac
+            done
+            [[ -n $domain ]] || { printf '[FAIL] site export 需要 --domain\n' >&2; return 2; }
+            vhost_site_export "$domain" "$out_dir" ;;
         remove)
             local domain='' purge=0
             while (($#)); do
