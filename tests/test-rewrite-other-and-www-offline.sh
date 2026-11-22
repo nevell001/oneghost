@@ -107,5 +107,23 @@ else
     ok '当前 bash 未触发该问题（仍保留 -v 写法更稳）'
 fi
 
+echo '== B) 证书必须覆盖跳转目标（www）=='
+# 启用裸域跳转后，用户访问的是 https://www.example.com ——
+# 证书里没有 www 就是主站证书不匹配。所以 www 从「可选」变成「必须」。
+HT=$(cat "$ROOT/lib/https.sh")
+chk "$HT" 'mandatory_www' '区分强制包含 www 的场景'
+chk "$HT" '裸域已配置 301 到 www，www 必须覆盖' '日志说明为何必须签 www'
+chk "$HT" '证书不匹配' 'www 解析不到时明确说明后果'
+chk "$HT" '--no-www 与裸域跳转互斥' '--no-www 与跳转冲突时拒绝'
+chk "$HT" 'vhost-${_fd_key}-www-redirect' '读取跳转状态用的是 fd 键'
+
+echo '== B) 证书强制逻辑的行为 =='
+# 模拟：状态里记录了跳转 → 若 www 解析不到必须 die，而不是「只签主域名」
+_body=$(sed -n '/local fd_www=/,/^    fi$/p' "$ROOT/lib/https.sh")
+chk "$_body" 'die "裸域跳转需要 www.${domain} 可解析' '解析失败直接中止'
+chk "$_body" 'mandatory_www=1' '启用跳转时置 mandatory 标记'
+# 「只签主域名」的分支要保留（非跳转场景仍适用），但必须被 elif 挡住
+chk "$_body" 'elif (( mandatory_www ))' '强制场景优先于只签主域名'
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

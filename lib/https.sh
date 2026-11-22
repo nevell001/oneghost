@@ -207,12 +207,46 @@ https_issue() {
         log_info "泛域名：同时签发 ${domain#\*.} 与 $domain"
     else
         args+=(-d "$domain")
+        # 裸域 301 到 www 时，**www 才是主站**：证书里缺了它，用户访问的
+        # https://www.example.com 就会证书不匹配。所以这种情况 www 不是可选项，
+        # 解析不到必须拦住（而不是像平常那样「只签主域名、以后再补」）。
+        # 状态键用的是 vhost 里的 fd（域名里 * → wildcard）。裸域时两者相同，
+        # 但统一按 fd 计算，避免将来支持泛域名时读到错的键。
+        local fd_www='' _fd_key=${fd:-${domain//\*/wildcard}}
+        fd_www=$(state_get "vhost-${_fd_key}-www-redirect" 2>/dev/null || printf '')
+        local want_www=0 mandatory_www=0
         if [[ ${ACME_INCLUDE_WWW:-yes} == yes && -z ${OPT[no_www]-} && $domain != www.* && $domain != \*.* ]]; then
+            want_www=1
+        fi
+        if [[ $fd_www == yes ]]; then
+            want_www=1
+            mandatory_www=1
+            # --no-www 与「裸域跳转」是矛盾的：跳转的目标主机名正是 www，
+            # 没有它的证书等于主站不可用。这里不静默忽略，而是明确告诉用户
+            # 两个开关冲突，让他先决定要哪一个。
+            if [[ -n ${OPT[no_www]-} ]]; then
+                log_error '站点已配置裸域 301 到 www，与 --no-www 冲突：www 是跳转目标，证书必须包含它'
+                log_error "  二选一：去掉 --no-www 重签，或先关掉跳转："
+                log_error "    sudo bash oneghost vhost --domain ${domain} --no-www-redirect"
+                die '--no-www 与裸域跳转互斥'
+            fi
+        fi
+        if (( want_www )); then
             # www 没解析是签发失败的头号原因：CA 对每个 -d 单独做一次 HTTP-01，
-            # www 解析不到就会让整个订单失败（连带主域名）。先探一次，解析不到就只签主域名。
+            # www 解析不到就会让整个订单失败（连带主域名）。先探一次。
             if https_resolves "www.${domain}"; then
                 args+=(-d "www.${domain}")
-                log_info "同时签发 www.${domain}"
+                if (( mandatory_www )); then
+                    log_info "同时签发 www.${domain}（裸域已配置 301 到 www，www 必须覆盖）"
+                else
+                    log_info "同时签发 www.${domain}"
+                fi
+            elif (( mandatory_www )); then
+                log_error "站点已配置「${domain} → www.${domain}」的 301 跳转，但 www.${domain} 无法解析"
+                log_error '  缺少 www 的证书会让主站（https://www.'"${domain}"'）证书不匹配。'
+                log_error "  请先添加 www.${domain} 的 A/AAAA 记录指向本机，再重跑；"
+                log_error "  或先关掉跳转：sudo bash oneghost vhost --domain ${domain} --no-www-redirect"
+                die "裸域跳转需要 www.${domain} 可解析，本次签发已中止"
             else
                 log_warn "www.${domain} 当前无法解析，本次只签发 ${domain}"
                 log_warn "补好 www 的 A 记录后重跑本命令可一并签发；确定不需要 www 时加 --no-www 可跳过此步询问"
