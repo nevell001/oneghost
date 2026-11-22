@@ -87,6 +87,10 @@ echo '== B) 交互向导会询问 =='
 WZ=$(cat "$ROOT/lib/wizard.sh")
 chk "$WZ" 'wizard_ask_www_redirect' '提供询问函数'
 chk "$WZ" '301 跳转到' '提示说明是 301'
+# 默认值：推荐开启（裸域与 www 并存会被搜索引擎当成重复内容）
+chk "$WZ" "（推荐）\" yes 'yes y 1 no n 2'" '默认值改为 yes'
+chk "$WZ" 'no|n|2)' '显式拒绝时走 no 分支'
+chk "$WZ" '裸域跳转已启用（默认值）' '非交互模式记录日志'
 chk "$WZ" 'www.*|\*.*) return 0' '裸域判断一致'
 # 快速部署与自定义安装都要调用
 _n=$(grep -c 'wizard_ask_www_redirect "' <<<"$WZ")

@@ -173,15 +173,22 @@ wizard_ask_www_redirect() {
             no)  return 0 ;;
         esac
     fi
+    # 默认推荐「跳转」：裸域与 www 同时可访问会被搜索引擎当成两个站点
+    # （重复内容），业界惯例是把其一 301 到另一个。默认值取 yes，用户可直接回车采纳。
     menu_note "裸域跳转：访问 ${d} 时 301 到 ${target}（业务只挂在一个主机名上，避免重复收录）"
     menu_note "需要 ${target} 的 DNS 已指向本机；未解析时只影响跳转的可达性，不影响主站"
-    ans=$(menu_pick "是否把 ${d} 301 跳转到 ${target}？" no 'yes y 1 no n 2')
+    ans=$(menu_pick "是否把 ${d} 301 跳转到 ${target}？（推荐）" yes 'yes y 1 no n 2')
     case $ans in
-        yes|y|1)
-            OPT[www_redirect]=yes
-            menu_note "已启用：${d} → ${target}（301）" ;;
+        no|n|2)
+            OPT[www_redirect]=no
+            menu_note "已跳过裸域跳转：${d} 与 ${target} 将各自独立可访问" ;;
         *)
-            OPT[www_redirect]=no ;;
+            OPT[www_redirect]=yes
+            menu_note "已启用：${d} → ${target}（301）"
+            # -y / 非交互时菜单不显示，用户看不到上面那行；显式记一条日志，
+            # 免得他事后发现「裸域自动跳走了」却不知道是谁改的。
+            (( ASSUME_YES )) && log_info "裸域跳转已启用（默认值）：${d} → ${target}；不需要可加 --no-www-redirect"
+            ;;
     esac
     return 0
 }

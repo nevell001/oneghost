@@ -276,7 +276,8 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
                       other（生成模板供自写）/ none
   --www-redirect      把裸域 example.com 301 跳转到 www.example.com
                       （业务配置挂在 www 上；跳转块单独生成，含 ACME 放行）
-  --no-www-redirect   不跳转（默认）；用于关掉之前开启的跳转
+                      **交互向导默认推荐开启**（裸域与 www 并存会被当成重复内容）
+  --no-www-redirect   不跳转；用于关掉默认值或之前开启的跳转
                       none 表示不做前端控制器回退，只返回真实存在的文件
   --no-php            创建纯静态站点，不生成 PHP-FPM pool / fastcgi 配置
   --php-pool yes|no   是否为站点创建独立 PHP-FPM pool（默认 yes）
