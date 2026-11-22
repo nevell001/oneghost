@@ -602,13 +602,30 @@ db_mariadb_setup_from_mirror() {
         # 先试 downloads（国内通常可达），再试 mariadb.org
         for url in 'https://downloads.mariadb.com/MariaDB/mariadb_release_signing_key.asc' \
                    'https://mariadb.org/mariadb_release_signing_key.asc'; do
-            if curl -fsSL --connect-timeout 8 --max-time 30 "$url" -o "$keytmp" 2>/dev/null && [[ -s $keytmp ]]; then
+            rm -f "$keytmp"
+            curl -fsSL --connect-timeout 8 --max-time 30 "$url" -o "$keytmp" 2>/dev/null || continue
+            # 光看「非空」不够：该域名在部分网络下会返回 HTTP 200 + HTML 页面
+            # （实测拿到 688KB 的 <!DOCTYPE html>），curl -f 认 200 为成功，
+            # 于是把网页当公钥喂给 gpg，指纹读不出来，报「指纹不符：无法读取」。
+            # 必须是 ASCII-armored 公钥（-----BEGIN PGP PUBLIC KEY BLOCK-----）
+            # 或二进制公钥（首字节 0x99/0x98）才算拿到真东西。
+            [[ -s $keytmp ]] || continue
+            if head -c 64 "$keytmp" 2>/dev/null | grep -q 'BEGIN PGP PUBLIC KEY BLOCK' \
+               || [[ $(head -c 1 "$keytmp" 2>/dev/null | od -An -tu1 | tr -d ' ') == 153 || \
+                     $(head -c 1 "$keytmp" 2>/dev/null | od -An -tu1 | tr -d ' ') == 152 ]]; then
                 break
             fi
+            log_warn "公钥地址返回的不是 PGP 公钥（可能被门户/重定向页替换）：$url"
         done
         if [[ -s $keytmp ]] && declare -F verify_key_fingerprint >/dev/null 2>&1; then
             verify_key_fingerprint "$keytmp" "${MARIADB_KEY_FINGERPRINT:-}" 'MariaDB 仓库公钥' \
-                || { rm -f "$keytmp" "$keyring" 2>/dev/null; die 'MariaDB 公钥指纹校验失败，已中止导入'; }
+                || {
+                    rm -f "$keytmp" "$keyring" 2>/dev/null
+                    log_error '两个下载地址都没拿到可用的签名公钥（内容不是 PGP 公钥，或是网络被劫持/门户页替换）'
+                    log_error '  可手工下载后指定：DB_MARIADB_KEYRING=/path/to/key.gpg（已 dearmor）'
+                    log_error '  或临时放行校验：ALLOW_UNVERIFIED_REPO_KEYS=yes（不推荐，等于放弃来源验证）'
+                    die 'MariaDB 公钥校验失败，已中止导入'
+                }
         fi
         if [[ ! -s $keytmp ]] || ! gpg --dearmor -o "$keyring" "$keytmp" >>"$WS_LOG" 2>&1; then
             rm -f "$keytmp" "$keyring" 2>/dev/null || true

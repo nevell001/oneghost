@@ -537,6 +537,40 @@ mac=$(sed -n '/^pkg_makecache()/,/^}/p' "$ROOT/lib/common.sh")
 has 'pkg_makecache 挂心跳（tail 末行）' 'WS_LIVE_KIND=tail' "$mac"
 has 'pkg_makecache 复用输出捕获' '_ws_run_capture' "$mac"
 
+echo '== 公钥下载必须验证内容确实是 PGP 公钥 =='
+# 实测 downloads.mariadb.com 在部分网络下返回 HTTP 200 + HTML 页面（688KB 的
+# <!DOCTYPE html>）。curl -f 认 200 为成功，于是网页被当成公钥喂给 gpg，
+# 指纹读不出来，最终报「指纹不符：无法读取」——报错方向与真实原因完全不符。
+# 直接用 grep -c 在文件里找，不把整个 db.sh（150KB+）塞进变量：
+# 本文件的 has() 把内容当参数展开传给 grep，内容过大会触发
+# 「Argument list too long」并把断言判成失败。
+db_grep() {
+    local pat=$1 name=$2
+    if grep -qF -- "$pat" "$ROOT/lib/db.sh"; then ok "$name"; else bad "$name（未找到：$pat）"; fi
+}
+db_grep 'BEGIN PGP PUBLIC KEY BLOCK' '验证 armored 公钥头'
+db_grep 'od -An -tu1' '验证二进制公钥首字节'
+db_grep '公钥地址返回的不是 PGP 公钥' '内容不是公钥时跳过该地址'
+db_grep '内容不是 PGP 公钥' '明确提示不是 PGP 公钥'
+
+# 抽出来验证判定本身：HTML 必须被拒绝，两种真公钥格式必须被接受
+TMPKEY=$TMP/keys; mkdir -p "$TMPKEY"
+key_ok() {
+    local f=$1 b
+    [[ -s $f ]] || return 1
+    head -c 64 "$f" 2>/dev/null | grep -q 'BEGIN PGP PUBLIC KEY BLOCK' && return 0
+    b=$(head -c 1 "$f" 2>/dev/null | od -An -tu1 | tr -d ' ')
+    [[ $b == 153 || $b == 152 ]]
+}
+printf '<!DOCTYPE html><html><body>portal</body></html>' >"$TMPKEY/html.asc"
+printf -- '-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nmQIN\n' >"$TMPKEY/armored.asc"
+printf '\231\001\015\004' >"$TMPKEY/binary.gpg"
+: >"$TMPKEY/empty.asc"
+if key_ok "$TMPKEY/html.asc"; then bad 'HTML 页面被误判为公钥'; else ok 'HTML 页面被拒绝'; fi
+key_ok "$TMPKEY/armored.asc" && ok 'ASCII armored 公钥被接受' || bad 'ASCII armored 公钥被误拒'
+key_ok "$TMPKEY/binary.gpg" && ok '二进制公钥被接受' || bad '二进制公钥被误拒'
+if key_ok "$TMPKEY/empty.asc"; then bad '空文件被误判为公钥'; else ok '空文件被拒绝'; fi
+
 echo
 printf 'PASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 [[ $FAIL -eq 0 ]]

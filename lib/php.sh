@@ -423,6 +423,8 @@ php_install() {
         _php_core_any_missing=0
         if [[ ${OS_FAMILY:-debian} != debian ]]; then
             for _p in "${mandatory[@]}"; do
+                # 已安装的包不算「缺失」，不该为此去启用 / 改写系统仓库
+                pkg_installed "$_p" 2>/dev/null && continue
                 pkg_available "$_p" || { _php_core_any_missing=1; break; }
             done
         fi
@@ -462,6 +464,14 @@ php_install() {
             (( _enabled_any )) || log_warn '  没有可启用的 remi 仓库'
         fi
         for p in "${mandatory[@]}"; do
+            # 先看「是否已安装」再问「仓库里有没有」——两者是不同的判断。
+            # 实测：PHP 8.4 已经装好并可用，但 remi 元数据一时查不到 php-cli，
+            # 于是脚本在「重装 / 复跑」场景下把已装好的 PHP 判成不可用并中止。
+            # 已安装的包不需要再走仓库查询。
+            if pkg_installed "$p" 2>/dev/null; then
+                core_pkgs+=("$p")
+                continue
+            fi
             if ! pkg_available "$p"; then
                 # 给出可执行的排查动作，而不只是一句「找不到包」：
                 # RHEL 系的 php-cli 依赖 remi 模块流，模块没启用时整组核心包都不可见。
