@@ -121,6 +121,16 @@ php_src=$(cat "$ROOT/lib/php.sh")
 has '缺失时先尝试启用 remi 仓库' "$php_src" '核心包暂不可见：尝试启用 remi 仓库后重试'
 has '补救时刷新缓存' "$php_src" 'dnf makecache'
 has '补救会启用 remi-modular' "$php_src" 'remi-modular'
+# 光启用仓库不够：php 的包是模块化包（版本带 .module_php.X.Y），
+# 必须再 enable 模块流才可见。第一版修复漏了这步，实测补救等于没做。
+has '补救时会再次启用模块流' "$php_src" '再次启用 php:remi-${ver} 模块流'
+has '补救会重判定模块流状态' "$php_src" 'dnf module list --enabled php'
+# config-manager 由 dnf-plugins-core 提供，最小化 Rocky 上可能没有
+has 'config-manager 不可用时改 .repo 文件' "$php_src" 'config-manager 不可用，改为直接修改'
+has '补救后提示无仓库可启用' "$php_src" '没有可启用的 remi 仓库'
+# 失败时打印真实状态，省得用户再猜一轮
+has '失败时打印已启用 remi 仓库' "$php_src" '已启用 remi 仓库'
+has '失败时打印 php 模块流' "$php_src" 'php 模块流：'
 has '报错含 dnf module list 排查' "$php_src" 'dnf module list php'
 has '报错含 repolist 排查' "$php_src" 'dnf repolist --enabled'
 has '报错含 --list-versions' "$php_src" '--list-versions'

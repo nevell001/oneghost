@@ -189,11 +189,27 @@ php_repo_setup() {
                 # enabled=0。不先启用它，dnf module enable php:remi-X 会因「找不到
                 # 模块流」失败，随后报「仓库中找不到核心包 php-cli」——报错位置
                 # 离真正原因隔了一层（实测 Rocky 9.9 上就是这样失败的）。
+                # 注意：dnf config-manager 由 dnf-plugins-core 提供，最小化安装的
+                # Rocky 上可能没有；此时直接改 .repo 文件里的 enabled=1 兜底。
                 if [[ -f /etc/yum.repos.d/remi-modular.repo ]] \
                    && ! dnf repolist --enabled 2>/dev/null | grep -q '^remi-modular'; then
                     log_info '启用 remi-modular 仓库（php 模块流定义所在）'
-                    run_nofail dnf config-manager --set-enabled remi-modular \
-                        || log_warn '启用 remi-modular 失败，模块流可能不可用'
+                    if command -v dnf >/dev/null 2>&1 \
+                       && dnf config-manager --set-enabled remi-modular >>"${WS_LOG:-/dev/null}" 2>&1; then
+                        log_info '  remi-modular 已通过 config-manager 启用'
+                    else
+                        # config-manager 不可用或失败：直接改文件，等价于 --enabled 的效果
+                        log_warn '  config-manager 不可用，改为直接修改 remi-modular.repo'
+                        if sed -i.bak -E 's/^enabled[[:space:]]*=[[:space:]]*0/enabled=1/' \
+                                /etc/yum.repos.d/remi-modular.repo 2>>"${WS_LOG:-/dev/null}"; then
+                            log_info '  remi-modular 已通过改 .repo 启用'
+                        else
+                            log_warn '  启用 remi-modular 失败：模块流可能不可用'
+                        fi
+                    fi
+                    if ! dnf repolist --enabled 2>/dev/null | grep -q '^remi-modular'; then
+                        log_warn '  remi-modular 仍未出现在 repolist，模块流可能仍不可用'
+                    fi
                 fi
                 run_nofail dnf module reset php -y || log_warn 'dnf module reset php 失败（可忽略，继续尝试 enable）'
                 local _mod_out='' _mod_rc=0
@@ -390,14 +406,30 @@ php_install() {
         fi
         if (( _php_core_any_missing )); then
             log_warn "PHP ${ver} 核心包暂不可见：尝试启用 remi 仓库后重试"
-            local _repo
-            for _repo in remi-modular "remi-php${ver/./}" remi-safe; do
+            local _repo _enabled_any=0
+            for _repo in remi-modular "remi-php${ver/./}" remi-safe remi; do
                 [[ -f "/etc/yum.repos.d/${_repo}.repo" ]] || continue
                 dnf repolist --enabled 2>/dev/null | grep -q "^${_repo}" && continue
-                run_nofail dnf config-manager --set-enabled "$_repo" \
-                    || log_warn "启用 ${_repo} 失败"
+                if command -v dnf >/dev/null 2>&1 \
+                   && dnf config-manager --set-enabled "$_repo" >>"${WS_LOG:-/dev/null}" 2>&1; then
+                    _enabled_any=1
+                else
+                    # config-manager 不可用（缺 dnf-plugins-core）时直接改文件
+                    sed -i.bak -E 's/^enabled[[:space:]]*=[[:space:]]*0/enabled=1/' \
+                        "/etc/yum.repos.d/${_repo}.repo" 2>>"${WS_LOG:-/dev/null}" && _enabled_any=1
+                fi
+                log_info "  尝试启用仓库：${_repo}"
             done
-            run_nofail dnf makecache -y || true
+            # 关键：光启用仓库不够，php 的包是**模块化包**（版本带 .module_php.X.Y），
+            # 必须再 enable 一次模块流才可见。之前漏了这步，补救等于没做。
+            if ! dnf module list --enabled php 2>/dev/null | grep -q "remi-${ver}"; then
+                dnf module reset php -y >>"${WS_LOG:-/dev/null}" 2>&1 || true
+                if ! dnf module enable "php:remi-${ver}" -y >>"${WS_LOG:-/dev/null}" 2>&1; then
+                    log_warn "  再次启用 php:remi-${ver} 模块流失败"
+                fi
+            fi
+            dnf makecache -y >>"${WS_LOG:-/dev/null}" 2>&1 || true
+            (( _enabled_any )) || log_warn '  没有可启用的 remi 仓库'
         fi
         for p in "${mandatory[@]}"; do
             if ! pkg_available "$p"; then
@@ -407,6 +439,13 @@ php_install() {
                 log_error "  排查：dnf module list php（确认 remi-${ver} 是否已启用；rocky 9 上模块流由 remi 提供）"
                 log_error "  再查：dnf repolist --enabled | grep remi（remi-modular 与 remi-php${ver/./} 需为启用状态）"
                 log_error "  也可用 --list-versions 查看当前发行版推荐版本，或改用发行版自带 PHP 分支"
+                # 把当时的真实状态打出来，省得再猜一轮：
+                log_error "  --- 当前状态 ---"
+                local _st
+                _st=$(dnf repolist --enabled 2>&1 | grep -i remi | head -n5) || true
+                log_error "  已启用 remi 仓库：${_st:-（无）}"
+                _st=$(dnf module list php 2>&1 | head -n6) || true
+                log_error "  php 模块流：$(printf '%s' "$_st" | tail -n4 | tr '\n' ' ')"
                 die "PHP ${ver} 安装中止"
             fi
             core_pkgs+=("$p")
