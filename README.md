@@ -1,6 +1,9 @@
 # OneGhost
 
-> 品牌名：**OneGhost**。为兼容现有安装，入口仍为 `webstack.sh`，systemd 单元、运行目录、托管标记与配置键仍沿用 `webstack` 命名。
+> 品牌名：**OneGhost**，主命令为 `oneghost`（由 `webstack.sh` 更名）。
+> systemd 单元、运行目录、托管标记与配置键仍沿用 `webstack` 命名——这些是
+> 已部署机器上的实际路径，改名会破坏现有安装，因此保持不动。
+> 旧命令 `webstack.sh` 保留为转发入口，脚本中写死的旧名称无需立即修改。
 
 类 oneinstack 的 Web 运行环境部署脚本。面向全新或半全新的 Linux 服务器，用「配置文件 + 模板」描述目标状态：Nginx + PHP-FPM + MySQL/MariaDB/PostgreSQL、Node.js / JDK / Maven、Redis / Memcached、Composer、站点与 HTTPS、备份 / 健康检查，以及可选的 fail2ban。
 
@@ -20,7 +23,7 @@
 
 设计约束：
 
-- 配置集中在 `config/`，模板在 `templates/`；托管文件首行带 `Managed by webstack.sh` 标记。
+- 配置集中在 `config/`，模板在 `templates/`；托管文件首行带 `Managed by oneghost` 标记。
 - 下载后以 root 执行或编译的组件做固定哈希校验；缺哈希拒绝安装，不使用下载即执行管道。
 - 安装可重入；失败后修好原因重跑同一条命令。卸载默认保留站点目录与数据库数据。
 
@@ -71,8 +74,8 @@
 
 - Debian 11/12/13、Ubuntu 22.04/24.04；RHEL 8/9/10 及 Rocky / AlmaLinux / Fedora 等兼容发行版。
 - systemd；无 systemd 时自动续期改用 cron 兜底。
-- 安装 / 修改类动作需要 root（`sudo bash webstack.sh ...`）；`preflight`、`status`、`health`、`check`、`version-check`、`mirror --mirror-check` 等只读动作无需 root。
-- 必须用 `bash` 执行，不要用 `sh webstack.sh`：脚本使用 `[[ ]]`、数组、进程替换等 bash 特性，并内置 `sh → bash` re-exec 守卫。
+- 安装 / 修改类动作需要 root（`sudo bash oneghost ...`）；`preflight`、`status`、`health`、`check`、`version-check`、`mirror --mirror-check` 等只读动作无需 root。
+- 必须用 `bash` 执行，不要用 `sh oneghost`：脚本使用 `[[ ]]`、数组、进程替换等 bash 特性，并内置 `sh → bash` re-exec 守卫。
 - bash 4.2+、curl、tar、openssl、gpg；能访问上游下载站或配置的国内镜像。
 
 ## 快速开始
@@ -85,42 +88,42 @@ cd /opt/webstack
 bash tools/selfcheck.sh            # --list / --fast / --stop-on-fail
 
 # 2) 只读环境体检 + 配置校验（零变更）
-bash webstack.sh preflight
-bash webstack.sh config check
+bash oneghost preflight
+bash oneghost config check
 
 # 3) 预演：确认会做什么，不落盘
-sudo bash webstack.sh --dry-run install --all
+sudo bash oneghost --dry-run install --all
 
 # 4) 实装：LNMP + 站点 + HTTPS（国内机器加 --mirror cn）
-sudo bash webstack.sh --mirror cn install --all \
+sudo bash oneghost --mirror cn install --all \
     --domain example.com --email you@example.com --https
 
 # 5) 只装运行时组合
-sudo bash webstack.sh install --preset java --jdk-version 21
-sudo bash webstack.sh install --with node --node-version 24
+sudo bash oneghost install --preset java --jdk-version 21
+sudo bash oneghost install --with node --node-version 24
 
 # 6) Nginx 改用官方仓库二进制并锁定到完整补丁版本
-sudo bash webstack.sh install --with nginx --nginx-method repo --nginx-version 1.30.7
+sudo bash oneghost install --with nginx --nginx-method repo --nginx-version 1.30.7
 ```
 
 ## 常用命令
 
 | 目的 | 命令 |
 |---|---|
-| 交互向导 | `sudo bash webstack.sh`（首屏选快速部署或自定义安装） |
-| 只读检查 | `bash webstack.sh preflight`、`config check`、`version-check`、`health` |
-| 安装 LNMP + 站点 + HTTPS | `sudo bash webstack.sh --mirror cn install --all --domain example.com --email you@example.com --https` |
-| 运行时组合 | `sudo bash webstack.sh install --preset java --jdk-version 21`、`install --with node --node-version 24` |
+| 交互向导 | `sudo bash oneghost`（首屏选快速部署或自定义安装） |
+| 只读检查 | `bash oneghost preflight`、`config check`、`version-check`、`health` |
+| 安装 LNMP + 站点 + HTTPS | `sudo bash oneghost --mirror cn install --all --domain example.com --email you@example.com --https` |
+| 运行时组合 | `sudo bash oneghost install --preset java --jdk-version 21`、`install --with node --node-version 24` |
 | 可选组件 | `install --with composer`、`install --with redis`、`install --with memcached`、`install --with postgresql --postgresql-version 16`、`install --with fail2ban` |
 | 只建站 / 只开 HTTPS | `vhost --domain example.com`、`https --domain example.com --email admin@example.com` |
 | 站点管理 | `site list`、`site show --domain example.com`、`site set --domain example.com --php-version 8.3`、`site remove --domain example.com [--purge-dir]` |
-| 补丁升级 | `sudo bash webstack.sh upgrade --dry-run`、`upgrade -y --with nginx,php,db,node,jdk,maven,redis,memcached,postgresql` |
-| 数据库跨大版本 | `sudo bash webstack.sh db-upgrade --db-version 9.7 --dry-run`（确认后去掉 `--dry-run`） |
-| 方案自更新 | `bash webstack.sh self-update`（只读检查）、`sudo bash webstack.sh self-update -y`、`self-update --rollback`、`refresh` |
-| 备份 / 恢复 | `sudo bash webstack.sh backup`、`restore --list`、`restore --latest-backup --only db --dry-run` |
-| 状态 / 健康 | `bash webstack.sh status`、`status --json`、`bash webstack.sh health`、`health --json` |
-| 卸载 | `sudo bash webstack.sh uninstall --with all --dry-run`、`uninstall --all`、`uninstall --purge-all --dry-run` |
-| 完整帮助 | `bash webstack.sh --help`、`--list-versions`、`config show --sources` |
+| 补丁升级 | `sudo bash oneghost upgrade --dry-run`、`upgrade -y --with nginx,php,db,node,jdk,maven,redis,memcached,postgresql` |
+| 数据库跨大版本 | `sudo bash oneghost db-upgrade --db-version 9.7 --dry-run`（确认后去掉 `--dry-run`） |
+| 方案自更新 | `bash oneghost self-update`（只读检查）、`sudo bash oneghost self-update -y`、`self-update --rollback`、`refresh` |
+| 备份 / 恢复 | `sudo bash oneghost backup`、`restore --list`、`restore --latest-backup --only db --dry-run` |
+| 状态 / 健康 | `bash oneghost status`、`status --json`、`bash oneghost health`、`health --json` |
+| 卸载 | `sudo bash oneghost uninstall --with all --dry-run`、`uninstall --all`、`uninstall --purge-all --dry-run` |
+| 完整帮助 | `bash oneghost --help`、`--list-versions`、`config show --sources` |
 
 ## 交互向导与选项关系
 
@@ -143,8 +146,8 @@ sudo bash webstack.sh install --with nginx --nginx-method repo --nginx-version 1
 
 ```bash
 # 生成 600 权限的本地配置副本
-bash webstack.sh config init /etc/webstack-conf
-sudo bash webstack.sh --config /etc/webstack-conf/versions.conf install --all
+bash oneghost config init /etc/webstack-conf
+sudo bash oneghost --config /etc/webstack-conf/versions.conf install --all
 
 # 推荐：在配置目录写只含覆盖键的 local.conf（被 .gitignore 排除，self-update 不会动）
 cat > config/local.conf <<'EOF'
@@ -153,11 +156,11 @@ MIRROR_PROFILE="cn"
 EOF
 
 # 临时覆盖，不落盘
-sudo bash webstack.sh --set PHP_MEMORY_LIMIT=512M install --preset web
+sudo bash oneghost --set PHP_MEMORY_LIMIT=512M install --preset web
 
 # 校验语法 / 枚举 / 路径 / 权限，查看有效配置来源
-bash webstack.sh config check
-bash webstack.sh config show --sources
+bash oneghost config check
+bash oneghost config show --sources
 ```
 
 加载顺序：默认值 → `versions.conf` → `runtimes.conf` → `mirrors.conf` → `notify.conf` → `local.conf` → `--set`。配置文件只允许变量赋值与注释，不要写命令。
@@ -191,18 +194,18 @@ JDK 安全基线：`health` 扫描 `/usr/local/jdk/*`（含 `current` 与历史�
 
 ```bash
 # 普通站点 / 泛域名示例
-sudo bash webstack.sh https --domain example.com --email admin@example.com
-sudo bash webstack.sh https --domain example.com --issue-mode dns \
+sudo bash oneghost https --domain example.com --email admin@example.com
+sudo bash oneghost https --domain example.com --issue-mode dns \
     --dns-plugin dns_ali --wildcard --email admin@example.com
 ```
 
 ## 方案自更新
 
 ```bash
-bash webstack.sh self-update             # 只读检查
-sudo bash webstack.sh self-update -y     # ff-only 合并 + 配置备份 + 代码快照 + refresh
-sudo bash webstack.sh self-update --rollback
-sudo bash webstack.sh refresh            # 只重建托管系统配置
+bash oneghost self-update             # 只读检查
+sudo bash oneghost self-update -y     # ff-only 合并 + 配置备份 + 代码快照 + refresh
+sudo bash oneghost self-update --rollback
+sudo bash oneghost refresh            # 只重建托管系统配置
 ```
 
 - `self-update` 只更新代码 / 模板 / 文档，不改组件版本、不安装组件。
@@ -212,13 +215,13 @@ sudo bash webstack.sh refresh            # 只重建托管系统配置
 ## 卸载与安全边界
 
 ```bash
-sudo bash webstack.sh uninstall --with all --dry-run
-sudo bash webstack.sh uninstall --with nginx,php,db
-sudo bash webstack.sh uninstall --all
-sudo bash webstack.sh uninstall --purge-all --dry-run
+sudo bash oneghost uninstall --with all --dry-run
+sudo bash oneghost uninstall --with nginx,php,db
+sudo bash oneghost uninstall --all
+sudo bash oneghost uninstall --purge-all --dry-run
 ```
 
-- 只删首行含 `Managed by webstack.sh` 的配置；没有托管标记的文件当成用户资产，清单里点名保留。
+- 只删首行含 `Managed by oneghost` 的配置；没有托管标记的文件当成用户资产，清单里点名保留。
 - 路径护栏拒绝 `/`、`/usr/local`、`/etc/nginx`、`/var/lib` 等目录、含 `..`、相对路径和含空白的目标。
 - 删配置与编译目录前先打包到 `$BACKUP_ROOT/run-<时间戳>/uninstall-*.tar.gz`；含数据删除时即使加了 `-y` 也要再输入 `yes`。
 - 默认保留站点目录、数据库数据与 acme.sh 本体；证书属于站点 / `https` 托管范围，随对应范围删除；`--purge-all` 才会连 acme.sh 一起清空，并先还原被镜像加速改写的系统源。
@@ -240,7 +243,7 @@ bash tools/selfcheck.sh --fast     # 跳过长测试
 ## 目录结构
 
 ```text
-webstack.sh                 主入口：参数解析、动作分发、交互向导、config 子命令入口
+oneghost                 主入口：参数解析、动作分发、交互向导、config 子命令入口
 VERSION                     方案版本号
 README.md                   项目说明
 LICENSE                     MIT 许可证
@@ -287,7 +290,7 @@ tests/
 - [启动流程与阶段说明](docs/startup-flow.md)
 - [迭代路线图](docs/roadmap.md)
 - [全项目审计报告](docs/audit-2026-11-11.md)
-- 完整选项：`bash webstack.sh --help`、`bash webstack.sh --list-versions`
+- 完整选项：`bash oneghost --help`、`bash oneghost --list-versions`
 - 自检项：`bash tools/selfcheck.sh --list`
 
 ## 许可证

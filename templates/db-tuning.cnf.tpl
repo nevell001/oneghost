@@ -1,4 +1,4 @@
-# Managed by webstack.sh — DO NOT EDIT
+# Managed by oneghost — DO NOT EDIT
 # 追加式调优片段：不修改发行版自带 my.cnf，去掉本行后脚本不再覆盖。
 [mysqld]
 character-set-server = utf8mb4

@@ -9,7 +9,7 @@
 #   bash tools/selfcheck.sh --stop-on-fail  # 首个失败即停
 #
 # 行为约定：
-#   * 顺序：先对 webstack.sh / lib/*.sh / tools/*.sh / tests/*.sh 做 bash -n，
+#   * 顺序：先对 oneghost / lib/*.sh / tools/*.sh / tests/*.sh 做 bash -n，
 #     再按文件名顺序执行 tests/*.sh（每个用当前 bash，工作目录固定为仓库根）。
 #   * 汇总：每个脚本的 PASS/FAIL 行、解析出的断言数、耗时；全部通过 exit 0，
 #     任一失败 exit 1。
@@ -86,7 +86,7 @@ UNAME_M="$(uname -m 2>/dev/null || printf '?')"
 # 收集待检查文件
 # ---------------------------------------------------------------------------
 SYNTAX_FILES=()
-[[ -f webstack.sh ]] && SYNTAX_FILES+=("webstack.sh")
+[[ -f oneghost ]] && SYNTAX_FILES+=("oneghost")
 for f in lib/*.sh tools/*.sh tests/*.sh; do
     [[ -f $f ]] && SYNTAX_FILES+=("$f")
 done

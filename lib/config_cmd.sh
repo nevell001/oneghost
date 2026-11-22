@@ -20,7 +20,7 @@
 
 # 解释器守卫（POSIX 语法，位于所有 bash 特性之前）：被 sh 误加载时明确报错。
 if [ -z "${BASH_VERSION:-}" ]; then
-    printf '%s\n' '[FAIL] lib/config_cmd.sh 只能在 bash 下加载，请改用 bash 执行 webstack.sh。' >&2
+    printf '%s\n' '[FAIL] lib/config_cmd.sh 只能在 bash 下加载，请改用 bash 执行 oneghost。' >&2
     return 1 2>/dev/null || exit 1
 fi
 
@@ -1212,12 +1212,12 @@ _cc_cmd_init() {
 
     if (( ${#copied[@]} )); then
         printf '\n已初始化 %d 个配置文件到：%s\n' "${#copied[@]}" "$dest"
-        printf '下一步：\n  sudo bash webstack.sh --config %s/versions.conf install --with nginx,php,mariadb\n' "$dest"
+        printf '下一步：\n  sudo bash oneghost --config %s/versions.conf install --with nginx,php,mariadb\n' "$dest"
         printf '   （修改 %s 下的副本后，用上面的 --config 指定即可；仓库文件不会被改动。）\n' "$dest"
         printf '   安全基线 config/security.conf 由方案版本维护，不复制到副本；health 始终读取仓库版本。\n'
     fi
     if ((rc != 0)); then
-        printf '\n提示：目标目录里已有同名文件，确认要覆盖时重跑：bash webstack.sh config init %s --force\n' "$dest"
+        printf '\n提示：目标目录里已有同名文件，确认要覆盖时重跑：bash oneghost config init %s --force\n' "$dest"
     fi
     return $rc
 }
@@ -1296,7 +1296,7 @@ _cc_cmd_path() {
 
 _cc_cmd_help() {
     cat <<'EOF'
-用法：bash webstack.sh config <子命令> [选项]
+用法：bash oneghost config <子命令> [选项]
 
 子命令：
   show                 查看有效配置及各配置项来源（默认子命令）
@@ -1324,18 +1324,18 @@ ACME_INCLUDE_WWW、NGINX_HSTS、NOTIFY_CHANNELS）/ 路径类（必须绝对路�
 notify.conf 权限（宽于 600 告警）。
 
 示例：
-  bash webstack.sh config show
-  bash webstack.sh config show --json
-  bash webstack.sh config show --shell
-  bash webstack.sh config check
-  bash webstack.sh config check /tmp/my-versions.conf
-  bash webstack.sh config init /etc/webstack
-  bash webstack.sh config get NGINX_VERSION_DEFAULT
-  bash webstack.sh config path
+  bash oneghost config show
+  bash oneghost config show --json
+  bash oneghost config show --shell
+  bash oneghost config check
+  bash oneghost config check /tmp/my-versions.conf
+  bash oneghost config init /etc/webstack
+  bash oneghost config get NGINX_VERSION_DEFAULT
+  bash oneghost config path
 EOF
 }
 
-# 入口：Lead 把 `webstack.sh config` 之后的原始参数整体传进来。
+# 入口：Lead 把 `oneghost config` 之后的原始参数整体传进来。
 # 返回 0 成功 / 1 校验或执行失败 / 2 用法错误。
 config_cmd_main() {
     _CC_CFG_OVERRIDE=''

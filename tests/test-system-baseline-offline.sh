@@ -343,7 +343,7 @@ hasnt '用户 sysctl 不进卸载计划' "$(printf '%s\n' "${UN_ITEMS[@]-}")" "$
 
 # ===========================================================================
 echo '== 6) 接线与文档 =='
-WEBSTACK_TEXT=$(cat "$ROOT/webstack.sh" 2>/dev/null || true)
+WEBSTACK_TEXT=$(cat "$ROOT/oneghost" 2>/dev/null || true)
 SELFUPDATE_TEXT=$(cat "$ROOT/lib/selfupdate.sh" 2>/dev/null || true)
 UNINSTALL_TEXT=$(cat "$ROOT/lib/uninstall.sh" 2>/dev/null || true)
 HEALTH_TEXT=$(cat "$ROOT/lib/health.sh" 2>/dev/null || true)

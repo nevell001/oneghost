@@ -1,4 +1,4 @@
-# Managed by webstack.sh — DO NOT EDIT
+# Managed by oneghost — DO NOT EDIT
 # HTTPS 虚拟主机（443）。与 80 跳转块拼接后写入同一 .conf。
 server {
     listen 443 ssl;

@@ -467,7 +467,7 @@ vhost_add() {
        && { [[ $no_php -eq 1 ]] || [[ $prev_phpver != "$phpver" ]]; }; then
         local oldpool oldunit
         oldpool="$(php_pool_dir "$prev_phpver")/${fd}.conf"
-        if [[ -f $oldpool ]] && grep -qF 'Managed by webstack.sh' "$oldpool" 2>/dev/null; then
+        if [[ -f $oldpool ]] && grep -qF 'Managed by oneghost' "$oldpool" 2>/dev/null; then
             if rm -f -- "$oldpool"; then
                 log_info "已移除旧 PHP ${prev_phpver} 的站点 pool：$oldpool"
                 oldunit=$(php_fpm_unit "$prev_phpver" 2>/dev/null || printf '')
@@ -739,7 +739,7 @@ vhost_site_import() {
     if (( no_php == 0 )) && declare -F php_fpm_present >/dev/null 2>&1 \
        && ! php_fpm_present "${phpver:-8.4}"; then
         rm -rf -- "$staging"
-        die "目标机没有 PHP ${phpver:-8.4} 的 FPM：导入会降级为静态站点（源码可被直接下载），已中止。先安装：webstack.sh install --with php --php-version ${phpver:-8.4}"
+        die "目标机没有 PHP ${phpver:-8.4} 的 FPM：导入会降级为静态站点（源码可被直接下载），已中止。先安装：oneghost install --with php --php-version ${phpver:-8.4}"
     fi
     if ! vhost_add "$domain" "$root" "${phpver:-8.4}" "$no_php" "${pool:-yes}" "$rewrite"; then
         rm -rf -- "$staging"
@@ -762,7 +762,7 @@ vhost_site_import() {
         mkdir -p -- "$dst" || log_warn "无法创建证书目录：$dst"
         if cp -a -- "$staging/cert/." "$dst/" 2>/dev/null; then
             chmod 600 -- "$dst/privkey.pem" 2>/dev/null || true
-            log_info "证书已恢复：$dst（确认与域名匹配，或重新签发：webstack.sh https --domain $domain）"
+            log_info "证书已恢复：$dst（确认与域名匹配，或重新签发：oneghost https --domain $domain）"
         else
             log_warn "证书恢复失败：$dst"
         fi
@@ -785,7 +785,7 @@ vhost_site_import() {
     fi
     rm -rf -- "$staging"
     log_info "站点已导入：$domain → $root"
-    log_info "  后续：按需启用 HTTPS（webstack.sh https --domain $domain）；检查应用配置里的数据库连接"
+    log_info "  后续：按需启用 HTTPS（oneghost https --domain $domain）；检查应用配置里的数据库连接"
     return 0
 }
 
@@ -948,7 +948,7 @@ vhost_site_export() {
     log_info "站点已导出：$out"
     log_info "  域名 ${domain}  PHP=${phpver:-静态}  伪静态=${rewrite:-none}  FPM pool=${pool:-?}"
     log_info "  内容：$(tar tzf "$out" 2>/dev/null | wc -l | tr -d ' ') 个条目（站点文件 / 配置 / 证书 / SITE-META）"
-    log_info "  迁移：把该文件拷到目标机后执行 sudo bash webstack.sh site import --from <文件>"
+    log_info "  迁移：把该文件拷到目标机后执行 sudo bash oneghost site import --from <文件>"
     printf '%s\n' "$out"
     return 0
 }
@@ -1186,18 +1186,18 @@ vhost_site_remove() {
 site_usage() {
     cat <<'EOF'
 用法:
-  bash webstack.sh site list
-  bash webstack.sh site show --domain NAME
-  sudo bash webstack.sh site export --domain NAME [--out DIR] [--with-db [NAMES]] [--dry-run]
-  sudo bash webstack.sh site import --from FILE [--domain NEW] [--root PATH]
+  bash oneghost site list
+  bash oneghost site show --domain NAME
+  sudo bash oneghost site export --domain NAME [--out DIR] [--with-db [NAMES]] [--dry-run]
+  sudo bash oneghost site import --from FILE [--domain NEW] [--root PATH]
        [--with-cert] [--force] [--dry-run]
-  sudo bash webstack.sh site set --domain NAME [--php-version VER] [--static]
+  sudo bash oneghost site set --domain NAME [--php-version VER] [--static]
        [--rewrite wordpress|thinkphp|laravel|none] [--root PATH] [--php-pool yes|no]
        [--db NAMES] [--allow-outside-webroot]
-  sudo bash webstack.sh site remove --domain NAME [--purge-dir] [--dry-run] [-y]
+  sudo bash oneghost site remove --domain NAME [--purge-dir] [--dry-run] [-y]
 
 说明:
-  * 只操作首行带 "Managed by webstack.sh" 的托管站点；用户自建 vhost 不会被改动；
+  * 只操作首行带 "Managed by oneghost" 的托管站点；用户自建 vhost 不会被改动；
   * site set 未指定的项沿用站点当前记录；--static 与 --php-version 不能同时给；
   * site remove 删除 vhost / PHP 片段 / FPM pool / 伪静态片段 / 证书与状态记录，
     站点根目录默认保留；--purge-dir 会先打包备份再删除目录（要求输入 yes，-y 不够，

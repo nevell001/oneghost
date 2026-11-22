@@ -1,4 +1,4 @@
-; Managed by webstack.sh — DO NOT EDIT
+; Managed by oneghost — DO NOT EDIT
 ; 站点级通用调优。放在 conf.d 末尾，不修改发行版自带 php.ini。
 memory_limit = {{PHP_MEMORY_LIMIT}}
 upload_max_filesize = {{PHP_UPLOAD_MAX_FILESIZE}}

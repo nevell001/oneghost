@@ -588,7 +588,7 @@ mirror_status() {
     fi
     (( found > 0 )) || printf '    （本次尚未触发下载/仓库择优）\n'
     printf '  最近下载来源: %s\n' "${MIRROR_USED_URL:-（无）}"
-    printf '  恢复命令    : sudo bash webstack.sh mirror --mirror-restore\n'
+    printf '  恢复命令    : sudo bash oneghost mirror --mirror-restore\n'
 }
 
 # --mirror-check 只列当前系统真正会用到的候选：Debian 不探 remi/yum，
@@ -658,5 +658,5 @@ mirror_check() {
     printf '\n  说明：不可达的候选会被自动跳过，最后一个官方地址是必然兜底；\n'
     printf '        「实测速度」为取前 %dKB 的实测值，择优时按它从快到慢排序。\n' \
         "$(( MIRROR_SPEED_WINDOW / 1024 ))"
-    printf '  启用：sudo bash webstack.sh --mirror cn install --all\n\n'
+    printf '  启用：sudo bash oneghost --mirror cn install --all\n\n'
 }

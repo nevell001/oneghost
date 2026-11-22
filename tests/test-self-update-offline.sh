@@ -47,7 +47,7 @@ CONFIG_FILE=$ROOT/config/versions.conf
 WS_LOG=/dev/null
 WS_TPL_DIR=$ROOT/templates
 REWRITE_DEFAULT=wordpress
-MANAGED_MARKER='Managed by webstack.sh'
+MANAGED_MARKER='Managed by oneghost'
 WS_CHANGED_DST=()
 WS_CHANGED_BAK=()
 WS_ENV_USER=$(id -un 2>/dev/null || printf '?')
@@ -84,14 +84,14 @@ cat > "$CFG/local.conf" <<'EOF'
 PHP_VERSION_DEFAULT="8.5"
 NGINX_VERSION_DEFAULT="1.31.8"
 EOF
-bash "$ROOT/webstack.sh" config show --config "$CFG/versions.conf" >"$TMP/show.out" 2>&1
+bash "$ROOT/oneghost" config show --config "$CFG/versions.conf" >"$TMP/show.out" 2>&1
 has 'local.conf 覆盖 PHP 版本' 'PHP_VERSION_DEFAULT' "$TMP/show.out"
 if grep -F 'PHP_VERSION_DEFAULT' "$TMP/show.out" | grep -qF 'local'; then
     ok '覆盖来源标记为 local'
 else
     bad '覆盖来源未标记为 local'
 fi
-bash "$ROOT/webstack.sh" config check --config "$CFG/versions.conf" >"$TMP/check.out" 2>&1
+bash "$ROOT/oneghost" config check --config "$CFG/versions.conf" >"$TMP/check.out" 2>&1
 has 'config check 一并检查 local.conf' "$CFG/local.conf" "$TMP/check.out"
 
 echo '== 2) schema 迁移只跑增量 =='
@@ -271,7 +271,7 @@ privkey=$TMP/certs/privkey.pem
 EOF
 conf=$NGINX_VHOST_DIR/example.com.conf
 cat >"$conf" <<'EOF'
-# Managed by webstack.sh
+# Managed by oneghost
 server {
     listen 443 ssl;
     ssl_certificate /old/cert.pem;
@@ -288,7 +288,7 @@ has '保留 443 监听' 'listen 443 ssl' "$conf"
 has '证书路径更新为元数据路径' "$TMP/certs/fullchain.pem" "$conf"
 has '新 PHP 片段生效' "include $NGINX_SNIPPET_DIR/fastcgi-example.com.conf;" "$conf"
 has '新伪静态生效' '/index.php?$query_string' "$conf"
-has '仍带托管标记' 'Managed by webstack.sh' "$conf"
+has '仍带托管标记' 'Managed by oneghost' "$conf"
 hasnt '旧证书路径已替换' '/old/cert.pem' "$conf"
 
 # 证书文件缺失：已是 HTTPS 的站点不能被 HTTP 配置覆盖
@@ -302,7 +302,7 @@ privkey=$TMP/certs/no-such-key.pem
 EOF
 conf2=$NGINX_VHOST_DIR/missing.example.com.conf
 cat >"$conf2" <<'EOF'
-# Managed by webstack.sh
+# Managed by oneghost
 server { listen 443 ssl; ssl_certificate /keep/cert.pem; }
 EOF
 before2=$(cksum "$conf2")

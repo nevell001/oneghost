@@ -39,7 +39,7 @@ pkg_makecache() { return 0; }
 mirror_enabled() { return 1; }
 apt_update_once() { :; }
 safe_install() { install -D -m "${3:-0644}" -- "$1" "$2"; }
-MANAGED_MARKER='Managed by webstack.sh'
+MANAGED_MARKER='Managed by oneghost'
 OS_MAJOR=8
 PKG_MGR=dnf
 DRY_RUN=0
@@ -68,7 +68,7 @@ has '带 module_hotfixes（RHEL8 模块屏蔽需要）' 'module_hotfixes=true' "
 [[ ${DB_REPO_SOURCE:-} == "$OFFICIAL" ]] && ok "DB_REPO_SOURCE=官方" || bad "DB_REPO_SOURCE=${DB_REPO_SOURCE:-空}"
 
 echo '== 2) 托管文件指向旧版本 → 备份并重写 =='
-printf '# Managed by webstack.sh — DO NOT EDIT\n[mysql-8.0-community]\nbaseurl=%s/mysql-8.0-community/el/8/$basearch/\n' "$MIRROR" > "$REPO"
+printf '# Managed by oneghost — DO NOT EDIT\n[mysql-8.0-community]\nbaseurl=%s/mysql-8.0-community/el/8/$basearch/\n' "$MIRROR" > "$REPO"
 db_mysql_repo_yum 8.4 2>/dev/null
 has '已重写为 8.4' 'mysql-8.4-community' "$(cat "$REPO")"
 if grep -qF 'mysql-8.0-community' "$REPO"; then bad '旧版本配置仍残留'; else ok '旧版本配置已清除'; fi
@@ -92,7 +92,7 @@ mv -f "$REPO" "$TMP/gone.repo" 2>/dev/null || true
 [[ $(db_repo_owner "$REPO") == absent ]] && ok 'absent' || bad 'absent 判定错误'
 printf 'anything\n' > "$REPO"
 [[ $(db_repo_owner "$REPO") == foreign ]] && ok 'foreign' || bad 'foreign 判定错误'
-printf '# Managed by webstack.sh — DO NOT EDIT\n' > "$REPO"
+printf '# Managed by oneghost — DO NOT EDIT\n' > "$REPO"
 [[ $(db_repo_owner "$REPO") == ours ]] && ok 'ours' || bad 'ours 判定错误'
 
 echo '== 5) repodata 探针 =='
@@ -110,7 +110,7 @@ cp "$NGINX_PREFIX/conf/nginx.conf" "$NGINX_PREFIX/conf/nginx.conf.default"
 nginx_conf_is_stock "$NGINX_PREFIX/conf/nginx.conf" && ok '与 .default 一致 → 视为出厂配置' || bad '出厂配置未被识别'
 printf 'user nginx;\nworker_processes 4;   # 我改过\n' > "$NGINX_PREFIX/conf/nginx.conf"
 nginx_conf_is_stock "$NGINX_PREFIX/conf/nginx.conf" && bad '被改过的配置不应视为出厂' || ok '被改过的配置 → 视为用户自定义'
-printf '# Managed by webstack.sh — DO NOT EDIT\nuser www www;\n' > "$NGINX_PREFIX/conf/nginx.conf"
+printf '# Managed by oneghost — DO NOT EDIT\nuser www www;\n' > "$NGINX_PREFIX/conf/nginx.conf"
 nginx_conf_is_stock "$NGINX_PREFIX/conf/nginx.conf" && bad '托管文件不应走出厂分支' || ok '托管文件 → 走 safe_install 增量分支'
 
 echo '== 7) vhost 模板渲染（片段目录可自定义） =='
@@ -139,7 +139,7 @@ printf 'Types: deb\nURIs: https://dlm.mariadb.com/repo/mariadb-server/11.8/repo/
 db_rewrite_mariadb_repo_file "$MARIA_APT" "$USTC"
 has 'dlm 路径改写为镜像路径' "URIs: $USTC/11.8/debian" "$(cat "$MARIA_APT")"
 if grep -qF 'dlm.mariadb.com' "$MARIA_APT"; then bad '仍残留 dlm 域名'; else ok '无 dlm 域名残留'; fi
-if grep -qF 'Managed by webstack.sh' "$MARIA_APT"; then ok '改写后带托管标记'; else bad '缺少托管标记'; fi
+if grep -qF 'Managed by oneghost' "$MARIA_APT"; then ok '改写后带托管标记'; else bad '缺少托管标记'; fi
 printf 'deb https://deb.mariadb.org/11.8/debian trixie main\n' >"$MARIA_APT"
 db_rewrite_mariadb_repo_file "$MARIA_APT" "$USTC"
 has 'deb.mariadb.org 改写' "deb $USTC/11.8/debian trixie main" "$(cat "$MARIA_APT")"

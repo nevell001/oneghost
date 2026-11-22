@@ -1,4 +1,4 @@
-# Managed by webstack.sh — DO NOT EDIT
+# Managed by oneghost — DO NOT EDIT
 [Unit]
 Description=OneGhost TLS certificate renewal
 Documentation=file://{{TOOLS_DIR}}/renew-all.sh

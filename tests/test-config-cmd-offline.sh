@@ -150,7 +150,7 @@ comp_dump() {
 }
 
 # 一级动作补全
-COMP_WORDS=(webstack.sh '')
+COMP_WORDS=(oneghost '')
 COMP_CWORD=1
 COMPREPLY=()
 _webstack_complete
@@ -160,7 +160,7 @@ else
     bad "动作补全结果异常：$(comp_dump)"
 fi
 # config 子命令补全
-COMP_WORDS=(webstack.sh config '')
+COMP_WORDS=(oneghost config '')
 COMP_CWORD=2
 COMPREPLY=()
 _webstack_complete
@@ -170,7 +170,7 @@ else
     bad "config 子命令补全结果异常：$(comp_dump)"
 fi
 # --with 组件补全
-COMP_WORDS=(webstack.sh install --with '')
+COMP_WORDS=(oneghost install --with '')
 COMP_CWORD=3
 COMPREPLY=()
 _webstack_complete
@@ -180,7 +180,7 @@ else
     bad "--with 补全结果异常：$(comp_dump)"
 fi
 # --mirror 档位补全
-COMP_WORDS=(webstack.sh --mirror '')
+COMP_WORDS=(oneghost --mirror '')
 COMP_CWORD=2
 COMPREPLY=()
 _webstack_complete
@@ -190,7 +190,7 @@ else
     bad "--mirror 补全结果异常：$(comp_dump)"
 fi
 # config get <TAB>：从 config/*.conf 提取键名
-COMP_WORDS=(webstack.sh config get 'NGINX')
+COMP_WORDS=(oneghost config get 'NGINX')
 COMP_CWORD=3
 COMPREPLY=()
 _webstack_complete
@@ -425,7 +425,7 @@ for f in versions.conf mirrors.conf notify.conf; do
         eq "init 后 $f 权限为 600" '600' "$(file_mode "$INIT_DIR/$f")"
     fi
 done
-has 'init 输出下一步命令' 'sudo bash webstack.sh --config'
+has 'init 输出下一步命令' 'sudo bash oneghost --config'
 has 'init 输出 --config 目标' "$INIT_DIR/versions.conf"
 run config_cmd_main init "$INIT_DIR"
 expect_rc 'init 二次执行不带 --force 失败' 1

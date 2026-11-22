@@ -98,12 +98,12 @@ mk_site() {
     state_set "vhost-${fd}-rewrite" "$4"
     state_set "vhost-${fd}-phpver" "$2"
     state_set "vhost-${fd}-php-pool" "$5"
-    printf '# Managed by webstack.sh\nserver { listen 80; }\n' >"$NGINX_VHOST_DIR/${fd}.conf"
+    printf '# Managed by oneghost\nserver { listen 80; }\n' >"$NGINX_VHOST_DIR/${fd}.conf"
     printf 'include fastcgi;\n' >"$NGINX_SNIPPET_DIR/php-${fd}.conf"
     printf 'location / { try_files $uri $uri/ /index.php?$args; }\n' >"$NGINX_SNIPPET_DIR/rewrite-${fd}.conf"
     printf '# 只写规则，不删本文件\n' >"$NGINX_SNIPPET_DIR/rewrite-${fd}-custom.conf"
     mkdir -p "$(php_pool_dir "$2")" "$WEB_ROOT_BASE/$fd"
-    printf '; Managed by webstack.sh\n[%s]\n' "$fd" >"$(php_pool_dir "$2")/${fd}.conf"
+    printf '; Managed by oneghost\n[%s]\n' "$fd" >"$(php_pool_dir "$2")/${fd}.conf"
 }
 
 row_of() { printf '%s\n' "$1" | grep -F -- "$2" | head -n1; }
@@ -583,15 +583,15 @@ if grep -q 'CREATE DATABASE' "$PROV_SQL"; then bad '已存在的库仍执行建�
 if grep -q 'ALTER USER' "$PROV_SQL"; then bad '未要求重置却改了密码'; else ok '未要求重置不改密码'; fi
 
 echo '== 9) CLI 集成（只读，无需 root） =='     
-out=$(bash "$ROOT/webstack.sh" site --help 2>&1)
+out=$(bash "$ROOT/oneghost" site --help 2>&1)
 rc=$?
 [[ $rc -eq 0 ]] && ok 'site --help 退出码 0' || bad "site --help 应由主入口正常处理（实际 $rc）"
 has "$out" 'site remove' '帮助里列出 remove 用法'
-out=$(bash "$ROOT/webstack.sh" site list 2>&1)
+out=$(bash "$ROOT/oneghost" site list 2>&1)
 rc=$?
 [[ $rc -eq 0 ]] && ok 'site list 退出码 0' || bad "site list 应以只读方式运行（实际 $rc）"
 has "$out" '域名' '主入口 site list 打印的仍是站点表'
-WEBSTACK_TEXT=$(cat "$ROOT/webstack.sh" 2>/dev/null || true)
+WEBSTACK_TEXT=$(cat "$ROOT/oneghost" 2>/dev/null || true)
 COMPLETION_TEXT=$(cat "$ROOT/tools/webstack-completion.bash" 2>/dev/null || true)
 has "$WEBSTACK_TEXT" 'SITE_ARGS=("$@")' '主入口捕获 SITE_ARGS'
 has "$WEBSTACK_TEXT" 'site_cmd_main "${SITE_ARGS[@]}"' '主入口分发 site_cmd_main'

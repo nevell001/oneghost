@@ -497,8 +497,8 @@ _redis_source_install() {
     # 托管配置（不改发行版 /etc/redis/redis.conf）
     local tmp; tmp=$(mktemp)
     cat > "$tmp" <<CONF
-# ${MANAGED_MARKER:-Managed by webstack.sh} — DO NOT EDIT
-# Redis ${ver}（源码版）；由 webstack.sh 管理，修改请改 versions.conf 后重跑
+# ${MANAGED_MARKER:-Managed by oneghost} — DO NOT EDIT
+# Redis ${ver}（源码版）；由 oneghost 管理，修改请改 versions.conf 后重跑
 bind ${host}
 port ${port}
 protected-mode yes
@@ -520,7 +520,7 @@ CONF
     # 托管 systemd 单元
     tmp=$(mktemp)
     cat > "$tmp" <<UNIT
-# ${MANAGED_MARKER:-Managed by webstack.sh} — DO NOT EDIT
+# ${MANAGED_MARKER:-Managed by oneghost} — DO NOT EDIT
 [Unit]
 Description=Redis ${ver} (OneGhost source build)
 After=network-online.target

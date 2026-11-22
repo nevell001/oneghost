@@ -339,7 +339,7 @@ reset_env
 app_add demo jar "$JAR" 8080 "$APP_DIR" "$JAVA" >/dev/null 2>&1
 app_add api node "$SERVER" 3000 "$APP_DIR" "$NODE" >/dev/null 2>&1
 printf '[Unit]\nDescription=user unit\n' >"$APP_UNIT_DIR/webstack-manual.service"
-printf '# Managed by webstack.sh — DO NOT EDIT\n[Unit]\nDescription=renew\n' >"$APP_UNIT_DIR/webstack-renew.service"
+printf '# Managed by oneghost — DO NOT EDIT\n[Unit]\nDescription=renew\n' >"$APP_UNIT_DIR/webstack-renew.service"
 ACTIVE_RC=0
 app_list >"$OUT" 2>&1
 eq 'app list 返回 0' "$?" 0
@@ -389,13 +389,13 @@ has '保留环境文件提示' "$(cat "$OUT")" '环境文件非本脚本托管�
 [[ -z $(state_get app-demo-unit) ]] && ok '仍然清理状态' || bad '状态残留'
 
 reset_env
-printf '# Managed by webstack.sh — DO NOT EDIT\n# webstack-app-type=jar\n[Unit]\nDescription=orphan\n' >"$UNIT"
+printf '# Managed by oneghost — DO NOT EDIT\n# webstack-app-type=jar\n[Unit]\nDescription=orphan\n' >"$UNIT"
 app_remove demo >/dev/null 2>&1
 eq '无状态但带标记的 unit 可移除' "$?" 0
 [[ ! -e $UNIT ]] && ok '无状态托管 unit 已删除' || bad '无状态托管 unit 残留'
 
 reset_env
-printf '# Managed by webstack.sh — DO NOT EDIT\n[Unit]\nDescription=renew\n' >"$APP_UNIT_DIR/webstack-renew.service"
+printf '# Managed by oneghost — DO NOT EDIT\n[Unit]\nDescription=renew\n' >"$APP_UNIT_DIR/webstack-renew.service"
 app_remove renew >"$OUT" 2>&1
 eq '拒绝删除其它 OneGhost 托管 unit' "$?" 1
 [[ -f $APP_UNIT_DIR/webstack-renew.service ]] && ok '证书续期 unit 保留' || bad '证书续期 unit 被删除'
@@ -445,7 +445,7 @@ has '子命令 dry-run 收尾提示' "$(cat "$OUT")" '本次为 dry-run'
 
 # ===========================================================================
 echo '== 10) 主入口 / 补全 / 模板接线 =='
-WEBSTACK_TEXT=$(cat "$ROOT/webstack.sh" 2>/dev/null || true)
+WEBSTACK_TEXT=$(cat "$ROOT/oneghost" 2>/dev/null || true)
 COMPLETION_TEXT=$(cat "$ROOT/tools/webstack-completion.bash" 2>/dev/null || true)
 has '主入口注册 app 动作' "$WEBSTACK_TEXT" 'ACTION=app'
 has '主入口捕获 APP_ARGS' "$WEBSTACK_TEXT" 'APP_ARGS=("$@")'

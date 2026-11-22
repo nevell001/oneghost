@@ -3,7 +3,7 @@
 # tests/test-option-relations-offline.sh —— 选项关系校验的行为测试
 # ---------------------------------------------------------------------------
 # 审计 P2-11：validate_option_relations 此前没有任何测试引用。
-# 该函数定义在 webstack.sh 内、入口需要 root，这里把函数原文抽出来，
+# 该函数定义在 oneghost 内、入口需要 root，这里把函数原文抽出来，
 # 用最小的 opt/flag/die 桩直接驱动，锁死互斥与依赖关系：
 #   * --wildcard 必须配 DNS-01；
 #   * --dns-plugin 只在 DNS-01 下有效，DNS-01 又必须给插件；
@@ -22,9 +22,9 @@ ok()  { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1"; }
 
 # 抽取真实实现：从函数头到顶格的 }，避免复制一份容易漂移的副本。
-FUNC=$(sed -n '/^validate_option_relations()/,/^}/p' "$ROOT/webstack.sh")
+FUNC=$(sed -n '/^validate_option_relations()/,/^}/p' "$ROOT/oneghost")
 if [[ -z $FUNC ]]; then
-    bad 'webstack.sh 里找不到 validate_option_relations()'
+    bad 'oneghost 里找不到 validate_option_relations()'
     printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
     exit 1
 fi

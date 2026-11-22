@@ -472,22 +472,22 @@ grep -q 'post-secure' "$LOG" && ok '安装流程仍会做安全清理' \
     || bad '安装流程不该被跳过清理'
 
 echo '== 19) 入口接线：动作、帮助、独立脚本都能到达 db-passwd，且先健康检查再问密码 =='
-grep -q 'db-passwd)' "$ROOT/webstack.sh" && ok '解析器接受 db-passwd 动作' \
+grep -q 'db-passwd)' "$ROOT/oneghost" && ok '解析器接受 db-passwd 动作' \
     || bad '解析器缺少 db-passwd 动作'
-grep -q 'do_db_passwd' "$ROOT/webstack.sh" && ok '分发到 do_db_passwd' \
+grep -q 'do_db_passwd' "$ROOT/oneghost" && ok '分发到 do_db_passwd' \
     || bad '缺少 do_db_passwd 分发'
-ln_health=$(awk '/^do_db_passwd\(\) \{/{f=1} f && /db_ensure_ready_for_passwd/{print NR; exit}' "$ROOT/webstack.sh")
-ln_prompt=$(awk '/^do_db_passwd\(\) \{/{f=1} f && /db_reset_target_password/{print NR; exit}' "$ROOT/webstack.sh")
+ln_health=$(awk '/^do_db_passwd\(\) \{/{f=1} f && /db_ensure_ready_for_passwd/{print NR; exit}' "$ROOT/oneghost")
+ln_prompt=$(awk '/^do_db_passwd\(\) \{/{f=1} f && /db_reset_target_password/{print NR; exit}' "$ROOT/oneghost")
 [[ -n $ln_health ]] && ok 'db-passwd 调用了健康检查' || bad 'db-passwd 缺少健康检查'
 [[ -n $ln_health && -n $ln_prompt && $ln_health -lt $ln_prompt ]] \
     && ok '健康检查在输入密码之前' || bad '应先检查数据库健康再问密码'
-grep -q -- '--force-reset' "$ROOT/webstack.sh" && ok '帮助里说明 --force-reset' \
+grep -q -- '--force-reset' "$ROOT/oneghost" && ok '帮助里说明 --force-reset' \
     || bad '帮助缺少 --force-reset'
-grep -q 'db-passwd' "$ROOT/webstack.sh" && ok '用法里列出 db-passwd' \
+grep -q 'db-passwd' "$ROOT/oneghost" && ok '用法里列出 db-passwd' \
     || bad '用法未列出 db-passwd'
 RESET_TOOL=$ROOT/tools/reset-db-password.sh
 [[ -f $RESET_TOOL ]] && ok '独立重置脚本存在' || bad '缺少 tools/reset-db-password.sh'
-grep -q 'webstack.sh" db-passwd' "$RESET_TOOL" 2>/dev/null && ok '独立脚本复用主入口的实现' \
+grep -q 'oneghost" db-passwd' "$RESET_TOOL" 2>/dev/null && ok '独立脚本复用主入口的实现' \
     || bad '独立脚本没有转发到 db-passwd'
 grep -qF '"$@"' "$RESET_TOOL" 2>/dev/null && ok '独立脚本透传全部参数' \
     || bad '独立脚本没有透传参数'
@@ -502,7 +502,7 @@ db_skip_grant_residual_sweep >/dev/null 2>&1
 [[ -f $DB_CONFIG_DIR/zz-webstack-root-reset.cnf ]] && ok '非本脚本的免密配置保留' \
     || bad '误删了非本脚本的免密配置'
 
-printf '# Managed by webstack.sh — 临时\n[mysqld]\nskip-grant-tables\nskip-networking\n' \
+printf '# Managed by oneghost — 临时\n[mysqld]\nskip-grant-tables\nskip-networking\n' \
     >"$DB_CONFIG_DIR/zz-webstack-root-reset.cnf"
 : >"$LOG"
 db_skip_grant_residual_sweep >/dev/null 2>&1
@@ -513,7 +513,7 @@ has '日志说明正在清理' '正在清理'
 has '日志说明重启后恢复校验' '密码校验恢复'
 grep -q '^systemctl:restart' "$LOG" && ok '清理后重启了数据库' || bad '清理后没有重启数据库'
 
-printf '# Managed by webstack.sh — 临时\n[mysqld]\nskip-grant-tables\n' \
+printf '# Managed by oneghost — 临时\n[mysqld]\nskip-grant-tables\n' \
     >"$DB_CONFIG_DIR/zz-webstack-root-reset.cnf"
 : >"$LOG"
 db_skip_grant_residual_sweep --warn-only >/dev/null 2>&1
@@ -539,7 +539,7 @@ reset_db
 : >"$FAKE_DB/skipgrant"     # 实例当前处于免密模式
 : >"$FAKE_DB/socket"        # 免密模式下 socket 看起来也能登录
 : >"$DB_UNIT_DIRS/mysqld.service"
-printf '# Managed by webstack.sh — 临时\n[mysqld]\nskip-grant-tables\n' \
+printf '# Managed by oneghost — 临时\n[mysqld]\nskip-grant-tables\n' \
     >"$DB_CONFIG_DIR/zz-webstack-root-reset.cnf"
 : >"$LOG"
 DB_ROOT_PASSWORD='RootPass-sg01' DB_CRED_FILE=$CRED db_secure_new mysql >/dev/null 2>&1
@@ -559,12 +559,12 @@ fi
 rm -f "$DB_UNIT_DIRS/mysqld.service"
 
 echo '== 22) 入口接线：模块加载后扫描残留，EXIT trap 兜底删除 =='
-awk '/加载功能模块/{f=1} f && /db_skip_grant_residual_sweep/{print; exit}' "$ROOT/webstack.sh" \
+awk '/加载功能模块/{f=1} f && /db_skip_grant_residual_sweep/{print; exit}' "$ROOT/oneghost" \
     | grep -q 'db_skip_grant_residual_sweep' && ok '主入口在模块加载后调用了残留扫描' \
     || bad '主入口缺少残留扫描'
-grep -q 'trap ._ws_on_exit. EXIT' "$ROOT/webstack.sh" && ok 'EXIT trap 指向统一出口' \
+grep -q 'trap ._ws_on_exit. EXIT' "$ROOT/oneghost" && ok 'EXIT trap 指向统一出口' \
     || bad 'EXIT trap 未统一'
-awk '/^_ws_on_exit\(\) \{/{f=1} f && /db_reset_emergency_cleanup/{print; exit}' "$ROOT/webstack.sh" \
+awk '/^_ws_on_exit\(\) \{/{f=1} f && /db_reset_emergency_cleanup/{print; exit}' "$ROOT/oneghost" \
     | grep -q 'db_reset_emergency_cleanup' && ok 'EXIT 出口调用应急清理' \
     || bad 'EXIT 出口缺少应急清理'
 grep -q 'DB_RESET_CNF=\$cnf' "$ROOT/lib/db.sh" && ok '写临时配置前登记路径' \

@@ -57,11 +57,11 @@ eq "$(WS_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_max_children 40)" '
 printf 'MemTotal:       67108864 kB\n' >"$TMP/mem-64g"
 eq "$(WS_MEMINFO_FILE=$TMP/mem-64g PHP_MEMORY_LIMIT=128M vhost_php_max_children 1)" '50' '上限 50 仍生效'
 
-printf '; Managed by webstack.sh\n[managed.example]\npm.max_children = 9\n' >"$POOL_DIR/a.conf"
+printf '; Managed by oneghost\n[managed.example]\npm.max_children = 9\n' >"$POOL_DIR/a.conf"
 printf '; user pool\n[user.example]\npm.max_children = 9\n' >"$POOL_DIR/user.conf"
 eq "$(vhost_php_pool_count 8.4)" '1' '只统计带托管标记的 pool'
 
-printf '; Managed by webstack.sh\n[managed2.example]\npm.max_children = 9\n' >"$POOL_DIR/b.conf"
+printf '; Managed by oneghost\n[managed2.example]\npm.max_children = 9\n' >"$POOL_DIR/b.conf"
 WS_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_rebalance_pools 8.4
 eq "$(awk -F'= *' '/^pm.max_children/{print $2}' "$POOL_DIR/a.conf")" '4' '托管 pool 重算为新预算'
 eq "$(awk -F'= *' '/^pm.max_children/{print $2}' "$POOL_DIR/b.conf")" '4' '新增 pool 同步重算'
@@ -234,7 +234,7 @@ has "$(cat "$renew")" 'bash -c "$cmd"' '汇总后统一执行 reload'
 has "$(cat "$ROOT/lib/https.sh")" '--reloadcmd true' '签发路径同样不逐证书 reload'
 
 echo '== 5) status --json =='
-out=$(bash "$ROOT/webstack.sh" status --json 2>/dev/null)
+out=$(bash "$ROOT/oneghost" status --json 2>/dev/null)
 rc=$?
 eq "$rc" '0' 'status --json 退出码 0'
 has "$out" '"components"' '包含组件段'
@@ -247,7 +247,7 @@ eq "$(printf '%s' "$out" | tail -c1)" '}' '以 } 结尾'
 eq "$(printf '%s' "$out" | wc -l | tr -d ' ')" '0' '单行输出（无裸换行）'
 eq "$(printf '%s' "$out" | tr -cd '{' | wc -c | tr -d ' ')" \
    "$(printf '%s' "$out" | tr -cd '}' | wc -c | tr -d ' ')" '花括号数量平衡'
-has "$(bash "$ROOT/webstack.sh" status 2>/dev/null)" '===== OneGhost 运行状态 =====' '文本模式保持原样'
+has "$(bash "$ROOT/oneghost" status 2>/dev/null)" '===== OneGhost 运行状态 =====' '文本模式保持原样'
 
 echo
 printf 'perf-tuning: %d passed, %d failed\n' "$PASS" "$FAIL"

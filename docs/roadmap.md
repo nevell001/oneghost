@@ -69,7 +69,7 @@ HEALTH_BACKUP_CRIT_HOURS="72"
 
 **验证**
 - 离线：新增 `tests/test-health-offline.sh`（97 项：阈值与退出码 / JSON / 服务缺失与停止 / 证书与备份过期 / 告警节流键 / 只读不建目录 / timer 安装与无 systemd 降级）；`test-config-cmd-offline.sh` 的 JSON 项数更新为 54。全量 **61 个文件 / 33 个脚本 / 1928 项断言全部通过**。
-- 实测（开发机）：`bash webstack.sh health` 输出文本报告、退出码 1（存在未生成备份的告警项）；`--json` 输出合法 JSON，`status=warning` / `exit_code=1`。
+- 实测（开发机）：`bash oneghost health` 输出文本报告、退出码 1（存在未生成备份的告警项）；`--json` 输出合法 JSON，`status=warning` / `exit_code=1`。
 - 未验证：真实 systemd 容器内停服后退出码 2 与 webhook 实投（本机 Docker Hub 拉取超时；离线测试已用桩覆盖停止服务 → 严重 → `notify_send` 的同一路径），`systemctl start webstack-health.service` 的实机触发。
 
 ## 迭代 3：系统基线（已完成）
@@ -102,7 +102,7 @@ AUTO_SECURITY_UPDATES="no"
 - 幂等与归属：已托管且版本 / 哈希吻合直接跳过；用户自装的同版本文件保留、不接管、不写状态；`--force` 覆盖前先备份为 `<bin>.webstack.bak.<时间戳>`。
 - 升级：不自动 `self-update`；`upgrade --with composer` 只按配置把托管文件重钉到 `COMPOSER_VERSION`，非托管 / 已被 self-update 修改的实例跳过。
 - 卸载：`uninstall --with composer` 仅在 `state/composer-bin` 路径一致且哈希或版本仍吻合时删除那一个文件；缓存保留，非托管文件保留并在清单点名。
-- 接线：`webstack.sh` 的 `--with` / `--composer-version` / 帮助 / 模块加载 / 注册 / 状态 / 计划 / `--list-versions`；`upgrade`、`uninstall`（含向导第 8 项与 `all` 范围）、安装完成汇总、`config show|check|path`、Tab 补全。
+- 接线：`oneghost` 的 `--with` / `--composer-version` / 帮助 / 模块加载 / 注册 / 状态 / 计划 / `--list-versions`；`upgrade`、`uninstall`（含向导第 8 项与 `all` 范围）、安装完成汇总、`config show|check|path`、Tab 补全。
 
 **配置**
 ```bash
@@ -116,9 +116,9 @@ COMPOSER_CACHE_SUBDIR="composer"
 
 **验收**
 ```bash
-sudo bash webstack.sh install --with composer
+sudo bash oneghost install --with composer
 composer --version
-sudo bash webstack.sh uninstall --with composer --dry-run
+sudo bash oneghost uninstall --with composer --dry-run
 ```
 
 - 离线：新增 `tests/test-composer-offline.sh`（73 项：固定版本 / SHA256、PHP 缺失中止且不下载、哈希不符中止并清缓存、未配置哈希中止、dry-run 零写入、安装与幂等不重复下载、缓存复用、非托管同版本保留、托管卸载项与状态清理、self-update 后不删除、CLI / 升级 / 卸载 / 补全接线）。`test-config-cmd-offline.sh` 的 JSON 项数随新配置更新为 61。全量 **65 个文件 / 35 个脚本 / 2084 项断言全部通过**。
@@ -135,14 +135,14 @@ sudo bash webstack.sh uninstall --with composer --dry-run
 - 安全：只写托管文件；非托管 unit / env 默认拒绝，`--force` 覆盖前备份；启动失败摘掉 enable 软链并按本次写入回滚；dry-run 零写入。
 - 卸载边界：`app remove` 只 `disable --now` 并删除带托管标记的 unit / env 与状态；应用目录、数据、日志保留；非托管 unit 拒绝删除，手工改过标记的 env 保留。
 - 归属区分：`app list/remove` 用 `# webstack-app-type=` 识别应用 unit，不会误删 `webstack-renew.service` 等其它托管服务。
-- 接线：`webstack.sh` 的 `app` 参数空间 / 只读白名单（`app list` 无需 root）/ 模块加载 / 分发 / 帮助 / `status` 列表；Tab 补全（子命令 / 选项 / 类型）。
+- 接线：`oneghost` 的 `app` 参数空间 / 只读白名单（`app list` 无需 root）/ 模块加载 / 分发 / 帮助 / `status` 列表；Tab 补全（子命令 / 选项 / 类型）。
 
 **验收**
 ```bash
-sudo bash webstack.sh app add --type jar --name demo --jar /opt/demo/app.jar --port 8080
+sudo bash oneghost app add --type jar --name demo --jar /opt/demo/app.jar --port 8080
 systemctl status webstack-demo
 journalctl -u webstack-demo -f
-sudo bash webstack.sh app remove --name demo --dry-run
+sudo bash oneghost app remove --name demo --dry-run
 ```
 
 - 离线：新增 `tests/test-app-service-offline.sh`（154 项：JAR / Node unit 渲染、环境文件与权限、端口冲突（进程 / 已配置应用）与自有服务更新、名称/端口/路径校验、无 systemd、启动失败回滚、dry-run 零写入、list 只列 app、移除边界与状态清理、其它 OneGhost 托管 unit 保护、CLI 与补全接线）。全量 **67 个文件 / 36 个脚本 / 2238 项断言全部通过**。
@@ -161,13 +161,13 @@ sudo bash webstack.sh app remove --name demo --dry-run
 - SSH 保护：读取 `/etc/ssh/sshd_config` 与 `sshd_config.d/*.conf`；检测到 `PasswordAuthentication yes` 或未显式关闭时中止，要求先确认密钥登录可用，或显式 `--force` / 向导内输入 `yes`；dry-run 只告警。
 - 开关：`FAIL2BAN_ENABLE=no` 时装包、写 jail 后停用服务（新装或本脚本托管才停），不碰用户已有服务；`yes` 时启动并开机自启。
 - 归属：状态记录 `fail2ban-pkg` / `fail2ban-jail` / `fail2ban-enabled` / `fail2ban-version`；卸载只停本脚本启用的服务、卸本脚本安装的包、删带托管标记且路径吻合的 jail，用户 `jail.local` 与其它配置保留。
-- 接线：`webstack.sh` 模块加载 / 注册 / 计划 / 状态 / `--list-versions` / 帮助；`uninstall` 新增 `fail2ban` 范围（含 `all` 与向导）；`config show|check` 分组；Tab 补全；安装汇总。
+- 接线：`oneghost` 模块加载 / 注册 / 计划 / 状态 / `--list-versions` / 帮助；`uninstall` 新增 `fail2ban` 范围（含 `all` 与向导）；`config show|check` 分组；Tab 补全；安装汇总。
 
 **验收**
 ```bash
-sudo bash webstack.sh install --with fail2ban
+sudo bash oneghost install --with fail2ban
 sudo fail2ban-client status
-sudo bash webstack.sh uninstall --with fail2ban --dry-run
+sudo bash oneghost uninstall --with fail2ban --dry-run
 ```
 
 **测试**
@@ -189,14 +189,14 @@ sudo bash webstack.sh uninstall --with fail2ban --dry-run
 - drop-in：`/etc/systemd/system/memcached.service.d/99-webstack.conf`（0644，带托管标记）。`ExecStart=` 清空后写 `-m <MB> -p <端口> -l <回环地址> -c <连接数> -U 0`，`Restart=on-failure`；不改写 `/etc/memcached.conf` / `/etc/sysconfig/memcached`。
 - 归属：`memcached-pkg` / `memcached-dropin` / `memcached-unit` / `memcached-version`。重跑只更新托管 drop-in 并重启；本机已有实例只确保服务在跑，不写 drop-in、不接管。端口被其它进程占用时拒绝，占用者就是 memcached 自身时允许 restart 接管。
 - 回滚：drop-in 写入后启动失败，删除本次写入的 drop-in、停用服务、清状态并 `daemon-reload`。
-- 接线：`webstack.sh` 模块加载 / 注册 / 安装计划 / `status` / `--list-versions` / 帮助；`health` 的 `service-memcached`；`upgrade --with memcached`；`uninstall --with memcached`（含 `all` 与向导第 10 项）；`config show|check`（JSON 项数 75）；`preflight` 现状；Tab 补全；安装汇总。
+- 接线：`oneghost` 模块加载 / 注册 / 安装计划 / `status` / `--list-versions` / 帮助；`health` 的 `service-memcached`；`upgrade --with memcached`；`uninstall --with memcached`（含 `all` 与向导第 10 项）；`config show|check`（JSON 项数 75）；`preflight` 现状；Tab 补全；安装汇总。
 
 **验收**
 ```bash
-sudo bash webstack.sh install --with memcached
+sudo bash oneghost install --with memcached
 systemctl status memcached
 ss -lntp | grep 11211
-sudo bash webstack.sh uninstall --with memcached --dry-run
+sudo bash oneghost uninstall --with memcached --dry-run
 ```
 
 - 离线：新增 `tests/test-memcached-offline.sh`（102 项：配置校验、drop-in 渲染、dry-run 零写入、新装与幂等、沿用既有实例、端口冲突、启动失败回滚、卸载归属、接线）。全量 **71 个文件 / 38 个脚本 / 2444 项断言全部通过**。
@@ -223,11 +223,11 @@ sudo bash webstack.sh uninstall --with memcached --dry-run
 
 **验收**
 ```bash
-sudo bash webstack.sh install --with postgresql
+sudo bash oneghost install --with postgresql
 pg_isready -h 127.0.0.1 -p 5432
-sudo bash webstack.sh status
-sudo bash webstack.sh backup
-sudo bash webstack.sh uninstall --with postgresql --dry-run
+sudo bash oneghost status
+sudo bash oneghost backup
+sudo bash oneghost uninstall --with postgresql --dry-run
 ```
 
 - 离线：新增 `tests/test-postgresql-offline.sh`（112 项：配置校验、实际端口探测（配置 / 状态 / 集群 / 回退）、Debian meta unit 回退、dry-run 零写入、假安装与幂等、沿用既有实例、端口冲突、启动失败保留包归属、`pdo_pgsql`、`pg_dumpall` 备份（模板库排除与 bootstrap 角色过滤）、恢复前终止用户库活跃连接、卸载默认保留数据与 `--purge-data`、非托管保护、CLI / 向导 / 健康 / 升级 / 备份 / 补全接线）。全量 **73 个文件 / 39 个脚本 / 2560 项断言全部通过**。
@@ -239,7 +239,7 @@ sudo bash webstack.sh uninstall --with postgresql --dry-run
 ### self-update 在 sudo 下使用仓库属主身份执行 Git（已提交 `5a75725`）
 
 **问题**
-- `sudo bash webstack.sh self-update` 以 root 执行 `git fetch`；SSH 远端 `git@gitee.com:nevell/oneghost.git` 的私钥属于普通用户，root 的 `/root/.ssh` 没有私钥，返回 `Permission denied (publickey)`，升级检查中止。
+- `sudo bash oneghost self-update` 以 root 执行 `git fetch`；SSH 远端 `git@gitee.com:nevell/oneghost.git` 的私钥属于普通用户，root 的 `/root/.ssh` 没有私钥，返回 `Permission denied (publickey)`，升级检查中止。
 - 若由 root 直接执行 `merge` / `reset`，还会把工作区文件改成 root 属主。
 
 **修复**
@@ -248,7 +248,7 @@ sudo bash webstack.sh uninstall --with postgresql --dry-run
 - `fetch` 失败时打印 Git 返回的首行，并提示已尝试的仓库属主。
 
 **验证**
-- `sudo bash webstack.sh self-update` 正常返回「已是最新」，rc=0。
+- `sudo bash oneghost self-update` 正常返回「已是最新」，rc=0。
 - `tests/test-self-update-offline.sh` 44 项通过；全量自检 **73 个文件 / 39 个脚本 / 2581 项断言全部通过**。
 - 文档同步：`README.md` 的方案自更新边界表、`docs/startup-flow.md` 的自更新流程。
 

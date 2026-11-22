@@ -26,7 +26,7 @@ _app_step()  { declare -F progress_step >/dev/null 2>&1 || return 0; progress_st
 
 _app_is_managed() {
     local f=${1:-}
-    [[ -f $f ]] && grep -qF "${MANAGED_MARKER:-Managed by webstack.sh}" "$f" 2>/dev/null
+    [[ -f $f ]] && grep -qF "${MANAGED_MARKER:-Managed by oneghost}" "$f" 2>/dev/null
 }
 
 # app 生成的 unit 一定带类型注释；webstack-renew.service 等其它托管 unit 没有。
@@ -240,7 +240,7 @@ _app_render_unit() {
 _app_render_env() {
     local name=$1 type=$2 port=$3 out=$4
     cat >"$out" <<EOF
-# Managed by webstack.sh — DO NOT EDIT
+# Managed by oneghost — DO NOT EDIT
 # 应用：${name}（${type}）；修改后执行 systemctl restart webstack-${name}
 APP_NAME=${name}
 APP_PORT=${port}
@@ -515,9 +515,9 @@ app_list() {
 app_usage() {
     cat <<'EOF'
 用法:
-  sudo bash webstack.sh app add --type jar|node --name NAME --port PORT <入口> [选项]
-  bash webstack.sh app list
-  sudo bash webstack.sh app remove --name NAME [--dry-run]
+  sudo bash oneghost app add --type jar|node --name NAME --port PORT <入口> [选项]
+  bash oneghost app list
+  sudo bash oneghost app remove --name NAME [--dry-run]
 
 add 选项:
   --type jar|node       应用类型；省略时按 --jar / --node 推断

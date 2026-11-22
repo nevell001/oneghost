@@ -27,8 +27,8 @@ fi
 _slow_usage_text() {
     cat <<'EOF'
 用法:
-  bash webstack.sh slow [--by-site] [--site DOMAIN] [--limit N] [--json]
-  bash webstack.sh slow --fpm [--limit N]
+  bash oneghost slow [--by-site] [--site DOMAIN] [--limit N] [--json]
+  bash oneghost slow --fpm [--limit N]
 
 说明:
   * 只读命令，不改任何系统配置；
@@ -234,7 +234,7 @@ do_slow() {
                 local total
                 total=$(grep -c '^# Query_time:' "$dbfile" 2>/dev/null || printf 0)
                 printf '  慢查询总数：%s\n' "$total"
-                printf '  按站点聚合：bash webstack.sh slow --by-site\n'
+                printf '  按站点聚合：bash oneghost slow --by-site\n'
             fi
         else
             rc=1

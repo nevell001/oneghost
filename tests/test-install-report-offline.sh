@@ -139,7 +139,7 @@ has 'root 密码显示在终端' '密码 Secret!Pass9'
 has '凭据文件路径与权限' "$TMP/cred（600，仅 root 可读）"
 has '本次日志路径' "本次日志 $WS_LOG"
 has '备份清单' "$WS_BACKUP_DIR/MANIFEST.txt"
-has '重置密码命令' 'webstack.sh db-passwd'
+has '重置密码命令' 'oneghost db-passwd'
 has '下一步提示' 'DNS 已指向本机'
 if [[ ! -s $WS_LOG ]]; then ok '汇总不写日志（密码无泄漏路径）'; else bad "日志被写入：$(cat "$WS_LOG")"; fi
 if [[ ! -s $TMP/stdout ]]; then ok '汇总只走 stderr，不污染 stdout'; else bad 'stdout 出现内容'; fi
@@ -156,7 +156,7 @@ has '站点地址切换为 https' 'https://example.com'
 has '证书路径' "$SSL_DIR/example.com/fullchain.pem"
 has '私钥路径与权限' "$SSL_DIR/example.com/privkey.pem（600）"
 has '自动续期说明' 'webstack-renew'
-has '手动续期命令' 'webstack.sh renew'
+has '手动续期命令' 'oneghost renew'
 
 echo '== 3) 密码未生效：不打印不可用密码，给出重跑命令 =='
 setup
@@ -168,7 +168,7 @@ chmod 600 "$TMP/cred"
 run_report
 has '明确提示未生效' 'root 密码未生效'
 hasnt '不把失败的新密码当结果展示' 'NotWorking!9'
-has '给出重跑命令' 'webstack.sh install --with mariadb'
+has '给出重跑命令' 'oneghost install --with mariadb'
 
 echo '== 3b) 沿用既有实例：不误报自动改密失败，也不用目标版本冒充现状 =='
 setup
@@ -184,7 +184,7 @@ chmod 600 "$TMP/cred"
 run_report
 has '沿用实例说明密码未改动' '本脚本未管理 root 密码（沿用既有实例，本次未改动）'
 hasnt '不误报自动改密失败' '自动改密失败'
-hasnt '不提示重跑 install 改密' 'webstack.sh install --with mariadb'
+hasnt '不提示重跑 install 改密' 'oneghost install --with mariadb'
 hasnt '不拿目标版本冒充实际版本' 'MariaDB 10.11'
 
 echo '== 4) 数据库未安装：不能出现 root 账号与重置命令 =='
@@ -226,15 +226,15 @@ write_cred_ok
 unset 'OPT[domain]'
 run_report
 has '明确说明未创建站点' '本次未创建站点'
-has '给出 vhost 创建命令' 'webstack.sh vhost --domain example.com'
+has '给出 vhost 创建命令' 'oneghost vhost --domain example.com'
 
 echo '== 7) 入口接线：安装成功走完整汇总，dry-run 仍走原摘要 =='
-if awk '/^do_install\(\)/,/^}/' "$ROOT/webstack.sh" | grep -q 'ws_install_report'; then
+if awk '/^do_install\(\)/,/^}/' "$ROOT/oneghost" | grep -q 'ws_install_report'; then
     ok 'do_install 调用完整汇总'
 else
     bad 'do_install 未调用 ws_install_report'
 fi
-if awk '/^do_install\(\)/,/^}/' "$ROOT/webstack.sh" | grep -q 'ws_summary'; then
+if awk '/^do_install\(\)/,/^}/' "$ROOT/oneghost" | grep -q 'ws_summary'; then
     ok 'dry-run 分支保留 ws_summary'
 else
     bad 'dry-run 分支丢了 ws_summary'

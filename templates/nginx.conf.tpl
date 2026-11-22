@@ -1,4 +1,4 @@
-# Managed by webstack.sh — DO NOT EDIT
+# Managed by oneghost — DO NOT EDIT
 # 主配置。自定义请放到 conf.d/ 或去掉本行（去掉后本脚本将不再覆盖该文件）。
 user  {{RUN_USER}} {{RUN_GROUP}};
 worker_processes  auto;

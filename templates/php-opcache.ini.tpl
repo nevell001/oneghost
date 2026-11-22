@@ -1,4 +1,4 @@
-; Managed by webstack.sh — DO NOT EDIT
+; Managed by oneghost — DO NOT EDIT
 ; OPcache 调优。仅在选择 opcache 缓存组件时安装。
 opcache.enable = 1
 opcache.enable_cli = 0

@@ -1,7 +1,7 @@
 # 启动阶段校验与交互顺序（分阶段说明）
 
 > 适用版本：2026-11-11 之后（`lib/preflight.sh` + `lib/wizard.sh` 拆分完成；组件注册表与运行时层见 `lib/components.sh` / `lib/runtime.sh`）。
-> 适用入口：`sudo bash webstack.sh`（不带参数 / `menu`）。命令行模式见最后一节。
+> 适用入口：`sudo bash oneghost`（不带参数 / `menu`）。命令行模式见最后一节。
 > 设计目标：**先核对环境，再确认配置，最后选组件**；任一步不满足或取消，都不产生系统变更。
 
 ---
@@ -50,7 +50,7 @@
 - 无提醒项：`按回车继续，输入 q 取消 > `
 - 有提醒项：`存在提醒项（不阻断），继续？[Y/n] `（**回车默认继续**，输入 `n` 才取消）
 - 非交互 `-y` 自动继续；`Ctrl-C` 随时取消。
-- 独立复核入口（无需 root、零变更）：`bash webstack.sh preflight`。
+- 独立复核入口（无需 root、零变更）：`bash oneghost preflight`。
 
 ### 检测项、默认值与判定
 
@@ -107,7 +107,7 @@
       建议：<可直接照做的修复动作>
 
 [FAIL] 未创建任何目录、未写入任何配置、未进入配置确认或组件选择，系统保持原样。
-[FAIL] 可随时运行只读体检复核：bash webstack.sh preflight
+[FAIL] 可随时运行只读体检复核：bash oneghost preflight
 ```
 
 **异常处理**：硬性项用 `exit 3` 立即终止（不是 `die`，避免打印「排查日志 / 修复后可重复执行」这类安装期话术）；提醒项逐条打印「处理」建议，交互模式下**回车默认继续**、输入 `n` 才取消 —— 读报告时顺手一回车不该把整个向导取消，真正的零变更出口在阶段 3。体检阶段不联网、不装包、不改源、不创建目录。
@@ -536,10 +536,10 @@ MySQL 的 root 此时既没有密码、也没有可用的认证插件状态。�
 需要一个**不重装、不碰站点**的独立入口：
 
 ```bash
-sudo bash webstack.sh db-passwd                        # 交互输入新密码（两次）
-sudo bash webstack.sh db-passwd -y                     # 自动生成 24 位随机密码
-sudo bash webstack.sh db-passwd --db-root-password 'Str0ng!Pass9'
-sudo bash webstack.sh db-passwd --force-reset          # 忘记密码、常规方式连不上时
+sudo bash oneghost db-passwd                        # 交互输入新密码（两次）
+sudo bash oneghost db-passwd -y                     # 自动生成 24 位随机密码
+sudo bash oneghost db-passwd --db-root-password 'Str0ng!Pass9'
+sudo bash oneghost db-passwd --force-reset          # 忘记密码、常规方式连不上时
 sudo bash tools/reset-db-password.sh                   # 等价入口
 ```
 
@@ -751,7 +751,7 @@ self-update -y / --apply
 
 边界：`refresh` **不安装组件、不改软件源、不重写站点 vhost、不覆盖用户手写文件**；没有检测到任何托管组件时只告警。代码更新成功但 `refresh` 失败时，终端直接给出重跑 `refresh` 或 `--rollback` 的命令。
 
-Git 身份：以 root 运行（`sudo bash webstack.sh self-update`）时，`fetch` / `merge` / `reset` 自动通过 `runuser`（或 `sudo -u`）切换到仓库属主身份，使用该用户的 SSH key 与 git 配置；避免 root 没有私钥导致 fetch 失败，也避免工作区文件变成 root 属主。`git archive` 仍在 root 身份下写入备份目录。
+Git 身份：以 root 运行（`sudo bash oneghost self-update`）时，`fetch` / `merge` / `reset` 自动通过 `runuser`（或 `sudo -u`）切换到仓库属主身份，使用该用户的 SSH key 与 git 配置；避免 root 没有私钥导致 fetch 失败，也避免工作区文件变成 root 属主。`git archive` 仍在 root 身份下写入备份目录。
 
 `self-update --rollback` 只对**本命令执行过**的更新有效：要求状态目录里记录了 `self-update-prev`、工作区干净、目标提交仍存在；`git reset --hard` 到该提交后再用回退后的代码执行 `refresh`。
 
@@ -775,7 +775,7 @@ Git 身份：以 root 运行（`sudo bash webstack.sh self-update`）时，`fetc
 
 | 对象 | 判据 | 未命中时 |
 |---|---|---|
-| 配置文件 | 首行含 `Managed by webstack.sh` | 视为用户资产，进「将保留」并说明原因 |
+| 配置文件 | 首行含 `Managed by oneghost` | 视为用户资产，进「将保留」并说明原因 |
 | Nginx 编译目录 | `$NGINX_PREFIX` 下存在 `sbin/nginx` 或 `conf/` | 不动 |
 | Nginx 二进制 | `$NGINX_BIN` 存在且不被任何软件包拥有（`dpkg -S` / `rpm -qf`） | 软件包提供时保留并说明；源码编译到 `--sbin-path` 的一并删除 |
 | 站点根目录 | 状态文件 `vhost-<fd>-root`；且不等于 `WEB_ROOT_BASE` / `ACME_WEBROOT` | 默认保留；`--purge-sites` 才删 |
@@ -816,7 +816,7 @@ Git 身份：以 root 运行（`sudo bash webstack.sh self-update`）时，`fetc
 
 ### 卸载也是「先探测再用」：`PKG_MGR` 必须就位
 
-线上（2026-11-10，Anolis 8.10）执行 `sudo bash webstack.sh uninstall --with all --purge-sites --purge-data`，
+线上（2026-11-10，Anolis 8.10）执行 `sudo bash oneghost uninstall --with all --purge-sites --purge-data`，
 刚打出启动信息就退出：
 
 ```
@@ -849,7 +849,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 > 2026-11-13 晚重构心跳为单行阶段化显示，并给生成文件的中文注释补 vim 编码提示。
 
 - 全量 `bash -n`（主入口 + 全部 `lib/*.sh` + `tools/*.sh`）、`--help`、`--list-versions` 通过。
-- `bash webstack.sh preflight` 在 Windows 开发机上按预期阻断（缺 `/etc/os-release` 与包管理器），退出码 3，输出原因/影响/建议。
+- `bash oneghost preflight` 在 Windows 开发机上按预期阻断（缺 `/etc/os-release` 与包管理器），退出码 3，输出原因/影响/建议。
 - 离线驱动模拟合规 Debian 12 / x86_64 主机，覆盖：阶段 0 阻断（i686 → 不进入阶段 1）、完整全套选择、数据库灰显拒绝 + `7` 解锁改选、`u` 撤销 / `c` 清空、阶段 1 逐项改路径、`q`/`n` 取消（各阶段均零安装）、阶段 3 `e` 返回修改后重新出清单、`-y` 非交互默认组合。
 - 依赖层用桩程序模拟 RHEL（`dnf` + `rpm`）验证（`tests/test-deps-offline.sh`，22 项断言）：`pkgconfig` 经 `--whatprovides` 判为已装、`pcre2-devel` 缺失自动回落 `pcre-devel`、必需依赖失败带真实输出中止（exit 1）、可选依赖失败仅 WARN（exit 0）、`pkg_install` 严格失败回显报错；逗号分隔的组件清单（向导写入的 `OPT[components]` 与 `--with nginx,php`）同样会触发编译档，装齐 `pcre-devel` / `zlib-devel` / `ssl-devel`。
 - MySQL/MariaDB 仓库层（`tests/test-db-repo-offline.sh`，97 项断言）：镜像有目录但缺该版本 repodata → 回落官方；脚本托管文件指向旧版本 → 备份重写；用户自建 repo → 不覆盖且 `DB_REPO_SOURCE` 标记为用户自建；MariaDB 新版 `dlm.mariadb.com/repo/mariadb-server/<ver>/repo/<dist>` 与两种旧写法都改写成 `<mirror>/<ver>/<dist>` 且带托管标记；RHEL 的 `dlm.../<ver>/yum/rhel/<el>/<arch>` 改写成 `<mirror>/mariadb/yum/<ver>/rhel/<el>/<arch>`（真实踩坑：旧代码只替换 yum.mariadb.org，12.3 repo_setup 仍走官方 dlm，dnf 卡 10 分钟以上）；**发行版归类**：deb 系按 `debian` / `ubuntu` 分别拼 `<ver>/<distro> <codename> main`（Ubuntu 衍生版用 `UBUNTU_CODENAME`），RHEL 系把发行版版本映射成 EL 主版本（openEuler 22.03 → EL8、Anolis 23 / openEuler 24.03 → EL9 并留 EL8 兜底；RHEL 7 / Fedora 40 不猜，openEuler 不会拼出 `rhel/22`）；**RHEL 系（Anolis / OpenEuler 等）不再运行 `mariadb_repo_setup`，改为探测 repodata 后直接写 yum 源**（镜像优先、`dlm` 官方兜底、带 `module_hotfixes=1` 与本地公钥）；RHEL 失败提示按 EL/架构列出可用版本且不再出现 `Debian n/a`；dnf 下包名优先 `MariaDB-server`；MySQL yum 源在配置时自动校验本地公钥是否过期 / 是否 MySQL 签名密钥，失效时从镜像或官方目录索引按年份选最新的有效公钥（索引不可读时按年份探测），存成不带年份的本地文件并用 `file://` 引用；导入前清掉 rpmdb 旧条目，避免续期自签名被当成「已安装」；公钥全不可达时回落官方地址并告警；已有 MariaDB 源在重跑时也会补一次镜像改写；官方仓库不支持当前发行版时点名版本并列出本系统可用版本与 apt 候选；MySQL apt 源组件为 `mysql-<ver>-lts`（不是 `-community`）；arm64 上官方 apt 源无包 → 提前拦截并建议 MariaDB，用户自建源不拦不改；出厂 `nginx.conf`（与 `.default` 一致）→ 走替换分支；vhost 模板按自定义片段目录渲染且无残留占位符。
@@ -869,7 +869,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 安装完成汇总（`tests/test-install-report-offline.sh`，51 项断言）：组件版本与真实二进制一致、程序 / 主配置 / PHP pool / 数据库调优配置与监听地址、站点地址与 Nginx 配置、HTTPS 证书与私钥、自动续期、root 账号与凭据路径、日志与备份清单、常用命令与下一步；汇总不写日志（密码无泄漏路径）、只走 stderr；密码未生效时不展示不可用密码并给重跑命令；数据库未安装时不出现 root 账号与 `db-passwd`；沿用本机已有组件不冒充本次安装；沿用既有数据库时不误报自动改密失败、密码标注未改动，且不用目标版本冒充实际版本；未建站点给创建命令；`do_install` 成功走汇总、dry-run 仍走原摘要。
 - 阶段 0 组件现状（`tests/test-preflight-db-offline.sh`，68 项断言）：MariaDB 客户端文本取 `Distrib` 而不是 `Ver 15.1`、apt epoch / 补丁后缀只留 major.minor；数据库类型按「状态记录 → 服务端包 → 服务单元 → 客户端提示」探测，手装 MySQL 的版本取 `mysqld --version` 而不是发行版旧客户端、datadir 读 `my.cnf`，只有客户端时不算服务端；服务端存在必须有包或二进制，只有残留单元不算；残留非空数据目录单独告警并提示不要用低版本覆盖；运行 / 自启状态只认 systemctl 白名单输出，其余归 `unknown`；清单处置动作区分「新装 / 只有客户端的新装 / 跳过沿用 / 已就绪 / 冲突」；报告写出类型、版本、来源、服务单元、运行、自启、数据目录与包名，未运行的已有实例给出保护既有密码的 WARN。
 - 真实编译成功路径：Debian 13 arm64 容器内用新包装跑通 Nginx 1.28.3 `configure → make -j2 → make install`，产物 `nginx -v` 正常。
-- deb822 仓库识别：在 Debian 13 容器内运行 `bash webstack.sh preflight`，`repo_count=2`（系统默认 `*.sources` 被正确统计，不再误报「未检测到启用的软件仓库」）。
+- deb822 仓库识别：在 Debian 13 容器内运行 `bash oneghost preflight`，`repo_count=2`（系统默认 `*.sources` 被正确统计，不再误报「未检测到启用的软件仓库」）。
 - 手装 MySQL 布局（`/usr/local/mysql` + `/etc/my.cnf` 自定义 socket）在容器内模拟通过：客户端从手装目录解析、就绪探测实际带上 `--socket=/usr/local/mysql/data/mysql.sock`；服务 active 且连不上时 5 秒内带诊断中止、全程没有 `systemctl restart`。
 - 2026-11-10 在 Debian 13 / bash 5.2 容器（`--network none`）中跑通全部 15 个离线测试脚本、共 630 项断言；`--dry-run install --all --domain example.com --email … --https` 全流程 RC=0，快速部署与自定义安装的脚本化输入均走到阶段 3 并正常确认。
 
@@ -958,7 +958,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 
 - 背景：用户反馈 `rewrite-<域名>.conf` / `rewrite-<域名>-custom.conf` 用 vim 打开中文乱码。四个伪静态模板与 `php-custom.ini.tpl` 均为合法 UTF-8，生成后落盘字节也未被改写；根因是 Debian 最小安装默认不设置 `LANG`，vim 的 `encoding` 落到 `latin1`，按单字节解释 UTF-8 中文。
 - 边界：只查看或只改 ASCII 规则再保存，字节不变；但 `:e ++enc=utf-8` 或 `fileencoding` modeline 在 `encoding=latin1` 下会把中文写坏（前者替换成 `¿`，后者二次编码），因此不采用这两种方案。
-- 方案：模板首行加 ASCII 提示（`# UTF-8 file. If Chinese looks garbled in vim: LANG=C.UTF-8 vim <this file>`；PHP ini 用 `;`），乱码时这行仍可读；托管预设的提示放在 `Managed by webstack.sh` 之后，保持卸载识别的首行标记不变。
+- 方案：模板首行加 ASCII 提示（`# UTF-8 file. If Chinese looks garbled in vim: LANG=C.UTF-8 vim <this file>`；PHP ini 用 `;`），乱码时这行仍可读；托管预设的提示放在 `Managed by oneghost` 之后，保持卸载识别的首行标记不变。
 - 安装提示：`common.sh` 新增 `warn_non_utf8_locale`，按 `LC_ALL` → `LC_CTYPE` → `LANG` 判定，非 UTF-8 时提示用 `LANG=C.UTF-8 vim` 打开；只告警，不修改系统 locale。
 - 文档：README「站点伪静态（rewrite）写在哪」补充 locale 说明与两种会写坏文件的错误做法。
 - 回归：`tests/test-rewrite-offline.sh` 增至 **69 项断言**（模板 / 生成文件编码提示、C locale 告警、UTF-8 locale 静默、安装流程接线），`test-php-ini-offline.sh` 增至 **14 项断言**；全量自检 49 个文件 / 26 个脚本 / **1525 项断言全部通过**。
@@ -975,7 +975,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 ### 2026-11-14 增补：主菜单加入「卸载全部组件」与「组件升级」
 
 - 背景：卸载与升级原先只能在命令行执行（`uninstall --with all` / `upgrade`），交互入口没有对应菜单项。
-- 方案：`webstack.sh` 在无参数 / `menu` 时先调用 `menu_choose_action`（`lib/wizard.sh`），在阶段 0 体检之前给出三选一：`1` 安装 / 修改组件、`2` 卸载全部组件、`3` 升级已安装组件。
+- 方案：`oneghost` 在无参数 / `menu` 时先调用 `menu_choose_action`（`lib/wizard.sh`），在阶段 0 体检之前给出三选一：`1` 安装 / 修改组件、`2` 卸载全部组件、`3` 升级已安装组件。
 - 路由：选 `1` 保持 `ACTION=menu`，后续阶段 0 与部署向导不变；选 `2` 设 `ACTION=uninstall` + `OPT[components]=all`，等价 `uninstall --with all`（全部范围，数据默认保留，清单确认需输入 `yes`）；选 `3` 设 `ACTION=upgrade`，先打印升级计划再确认。
 - 顺序：卸载不跑安装向导体检，避免环境残缺（缺包 / 端口占用 / 组件缺失）时反而卸不掉；安装与升级仍走阶段 0。阶段 0 的暂停提示改为中性文案（`按回车继续，输入 q 取消`）。
 - 回归：`tests/test-menu-flow-offline.sh` 增至 **48 项断言**（三条路由 + 主菜单先于体检 + 帮助文本）；全量自检 49 个文件 / 26 个脚本 / **1541 项断言全部通过**。
@@ -1056,23 +1056,23 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 
 ### 2026-11-17 增补：健康检查与告警（迭代 2）
 
-- 新增只读动作：`bash webstack.sh health`（文本）/ `health --json`（`status` / `exit_code` / `checks[]`）。检查项：Nginx / PHP-FPM / 数据库 / Redis 服务、80/443、根分区、内存、证书剩余天数、最近一次完整备份、待重启标记；退出码 `0` 正常 / `1` 告警 / `2` 严重。
+- 新增只读动作：`bash oneghost health`（文本）/ `health --json`（`status` / `exit_code` / `checks[]`）。检查项：Nginx / PHP-FPM / 数据库 / Redis 服务、80/443、根分区、内存、证书剩余天数、最近一次完整备份、待重启标记；退出码 `0` 正常 / `1` 告警 / `2` 严重。
 - 只读边界：`health` 与 `status` 一样走临时日志、跳过 root 前置检查、不创建日志 / 备份 / 状态目录；未安装的组件记 SKIP，已安装但未运行记严重，unit 缺失记告警。
 - 告警：告警 / 严重项复用 `notify_send`，按 `health-<检查项>` 作节流键，同一问题 12 小时（`NOTIFY_THROTTLE_SECONDS`）内不重复推送；未配置通道时只提示，不写节流状态。
 - 定时任务：`HEALTH_SCHEDULE=yes`（默认）时 `install` / `refresh` 维护 `webstack-health.service` + `webstack-health.timer`（`OnCalendar` 取 `HEALTH_TIME`，`RandomizedDelaySec=HEALTH_RANDOM_DELAY`，`Persistent=true`）；无 systemd 时告警并跳过。卸载的 `webstack` 范围会清除这两个单元。
 - 配置：`config/versions.conf` 新增 `HEALTH_SCHEDULE` / `HEALTH_TIME` / `HEALTH_RANDOM_DELAY` / `HEALTH_CHECK_PORTS` / `HEALTH_DISK_WARN|CRIT` / `HEALTH_MEM_WARN|CRIT` / `HEALTH_CERT_WARN_DAYS|CRIT_DAYS` / `HEALTH_BACKUP_WARN_HOURS|CRIT_HOURS`；`config show` 归入「健康检查」分组，`config check` 校验开关与阈值。
-- 接线：`webstack.sh` 的动作清单 / 帮助 / 只读白名单 / 模块加载 / 分发 / install 后定时任务；`lib/selfupdate.sh` 的 `refresh` 同步重建 timer；`tools/webstack-completion.bash` 补全 `health` 与 `--json`。
+- 接线：`oneghost` 的动作清单 / 帮助 / 只读白名单 / 模块加载 / 分发 / install 后定时任务；`lib/selfupdate.sh` 的 `refresh` 同步重建 timer；`tools/webstack-completion.bash` 补全 `health` 与 `--json`。
 - 回归：新增 `tests/test-health-offline.sh`（97 项：阈值与退出码、JSON、服务缺失与停止、证书 / 备份过期、告警节流键、只读不建目录、timer 安装与无 systemd 降级）；`test-config-cmd-offline.sh` 的 JSON 项数随新配置更新为 54。全量自检 **61 个文件 / 33 个脚本 / 1928 项断言全部通过**。
-- 实测（开发机，非容器）：`bash webstack.sh health` 正常输出文本报告并以退出码 1 结束（未生成过备份，符合告警定义）；`--json` 输出合法 JSON 且 `status=warning` / `exit_code=1`。**未验证**：真实 systemd 容器中停服后退出码 2 与 webhook 实投（本机 Docker Hub 拉取超时，离线测试已用桩覆盖同一路径）。
+- 实测（开发机，非容器）：`bash oneghost health` 正常输出文本报告并以退出码 1 结束（未生成过备份，符合告警定义）；`--json` 输出合法 JSON 且 `status=warning` / `exit_code=1`。**未验证**：真实 systemd 容器中停服后退出码 2 与 webhook 实投（本机 Docker Hub 拉取超时，离线测试已用桩覆盖同一路径）。
 
 ### 2026-11-17 增补：系统基线（迭代 3）
 
 - sysctl：`SYSCTL_TUNE=yes`（默认）时写托管 `/etc/sysctl.d/99-webstack.conf` 并 `sysctl -p`，内容为 `vm.overcommit_memory=1`、`net.core.somaxconn=65535`、`fs.file-max=1048576`、`vm.swappiness=10`。用户已有同名文件且无托管标记时只写 `.webstack.dist`，不覆盖、不应用；`SYSCTL_TUNE=no` 只删除脚本托管文件。
 - swap：`SWAP_SIZE` 非空（如 `2G`）时创建 `/swapfile.webstack`（`fallocate`，失败退回 `dd`）→ `chmod 600` → `mkswap` → `swapon`，并在 `/etc/fstab` 写一条带托管标记的记录。重复执行不重复写；同一托管条目重复时先去重再写；用户自己的 swap 条目与 swapfile 不动。`SWAP_SIZE` 留空或 `0` 跳过。
 - 自动安全更新：`AUTO_SECURITY_UPDATES=yes` 时安装 `unattended-upgrades`（Debian）或 `dnf-automatic`（RHEL），只做安全更新、不自动重启。Debian 写托管 `/etc/apt/apt.conf.d/99-webstack-security`（显式只保留 Debian/Ubuntu security 源）；RHEL 写托管配置 `/etc/dnf/automatic.conf.webstack` + `dnf-automatic.service` drop-in，不改发行版 `/etc/dnf/automatic.conf`。脚本启用的 timer 记录为 `owned`，原本已启用的记录为 `preexisting`，关闭时只停前者。
-- 接线：`webstack.sh` 模块加载与 install 流程、`selfupdate` 的 `refresh`、`uninstall` 的 `un_plan_baseline`（新 kind `baseline` / `baseline-security`）、`health_check_updates`。卸载只清托管 sysctl 文件、托管 fstab 条目 / swapfile 与托管安全更新配置。
+- 接线：`oneghost` 模块加载与 install 流程、`selfupdate` 的 `refresh`、`uninstall` 的 `un_plan_baseline`（新 kind `baseline` / `baseline-security`）、`health_check_updates`。卸载只清托管 sysctl 文件、托管 fstab 条目 / swapfile 与托管安全更新配置。
 - 回归：新增 `tests/test-system-baseline-offline.sh`（83 项：sysctl 渲染与幂等 / 用户文件不覆盖 / swap 创建与 fstab 去重 / dry-run 零写入 / 安全更新托管配置与 owned/preexisting / health 提示 / 卸载计划）。`test-config-cmd-offline.sh` 的 JSON 项数随新配置更新为 57；`test-health-offline.sh` 的模块加载断言同步。全量自检 **63 个文件 / 34 个脚本 / 2011 项断言全部通过**。
-- 实测（开发机）：`bash webstack.sh config show` 出现「系统基线」分组，`config check` 通过 30 / 失败 0；`health --json` 新增 `updates` 检查（默认 `AUTO_SECURITY_UPDATES=no`，结果为 skip）。**未验证**：真实 systemd 容器内 `sysctl -p` / `swapon --show` 无重复项、Redis 启动 overcommit 警告消失（本机 Docker Hub 拉取超时；离线测试覆盖幂等与 fstab 去重）。
+- 实测（开发机）：`bash oneghost config show` 出现「系统基线」分组，`config check` 通过 30 / 失败 0；`health --json` 新增 `updates` 检查（默认 `AUTO_SECURITY_UPDATES=no`，结果为 skip）。**未验证**：真实 systemd 容器内 `sysctl -p` / `swapon --show` 无重复项、Redis 启动 overcommit 警告消失（本机 Docker Hub 拉取超时；离线测试覆盖幂等与 fstab 去重）。
 
 ### 2026-11-17 增补：Composer（迭代 4）
 
@@ -1081,7 +1081,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 安装顺序：临时文件（目标同目录）→ 执行 `--version` 自检 → `mv -f` 原子替换 `/usr/local/bin/composer`；任一步失败都不动已有文件，不留下半成品。
 - 幂等与归属：已托管且版本 / 哈希一致直接跳过；非托管的同版本文件保留、不接管、不写状态；版本不同则需要 `--force`，覆盖前备份为 `<bin>.webstack.bak.<时间戳>`。
 - 升级 / 卸载：不自动 `self-update`；`upgrade --with composer` 只把托管文件重钉到配置版本。`uninstall --with composer` 仅在 `state/composer-bin` 路径一致且哈希或版本仍吻合时删除那一个文件，缓存与用户自装文件保留。
-- 接线：`webstack.sh` 的 `--composer-version` / 模块加载 / 注册 / 状态 / 计划 / `--list-versions` / 安装汇总；`upgrade` 的 `composer` 分支；`uninstall` 的 `composer` 范围（含 `all` 与向导第 8 项）；`config show|check|path` 的 Composer 分组；Tab 补全。
+- 接线：`oneghost` 的 `--composer-version` / 模块加载 / 注册 / 状态 / 计划 / `--list-versions` / 安装汇总；`upgrade` 的 `composer` 分支；`uninstall` 的 `composer` 范围（含 `all` 与向导第 8 项）；`config show|check|path` 的 Composer 分组；Tab 补全。
 - 回归：新增 `tests/test-composer-offline.sh`（73 项：固定版本与 SHA256、PHP 缺失中止且不下载、哈希不符中止并清缓存、未配置哈希中止、dry-run 零写入、安装 / 幂等 / 缓存复用、非托管同版本保留、托管卸载项、self-update 后不删除、接线）。`test-config-cmd-offline.sh` 的 JSON 项数更新为 61。全量自检 **65 个文件 / 35 个脚本 / 2084 项断言全部通过**。
 - 实测（开发机）：`config show` 出现「Composer」分组；`config check` 校验版本格式 / 64 位 SHA256 / HTTPS 下载源。**未验证**：真实 `getcomposer.org` 下载与哈希（开发机下载超时；离线测试用可执行假 phar 覆盖同一路径）、目标机上的真实 `composer --version` 与 `uninstall --with composer --dry-run`。
 
@@ -1093,18 +1093,18 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 校验：名称 `^[a-z0-9][a-z0-9_-]{0,31}$`；端口 1-65535；入口 / 工作目录 / 解释器必须是存在的绝对路径，路径不得含空白、`.` / `..` 段；名称与系统组件冲突（如 `nginx`）直接拒绝。所有检查都在写盘前完成。
 - 幂等与安全：重复 `add` 内容不变则 `safe_install` 跳过；非托管 unit / env 默认拒绝，`--force` 覆盖前备份；启动失败先摘掉 enable 软链，再按本次写入回滚（含恢复旧 unit 并重新启动）；dry-run 只打印计划，零写入。
 - 移除边界：`remove` 只 `disable --now` 并删除带托管标记的 unit / env 与 `app-<name>-*` 状态；应用目录、数据、日志一律保留。非托管 unit 拒绝删除；env 被手工改掉托管标记时保留并提示。`app` unit 通过 `# webstack-app-type=` 与 `webstack-renew.service` 等其它托管服务区分，避免误删。
-- 接线：`webstack.sh` 的 `app` 独立参数空间（`APP_ARGS`）、只读 / root 白名单（`app list`）、模块加载、`status` 列表、帮助与示例；`tools/webstack-completion.bash` 增加子命令、选项与 `--type` 值补全。
+- 接线：`oneghost` 的 `app` 独立参数空间（`APP_ARGS`）、只读 / root 白名单（`app list`）、模块加载、`status` 列表、帮助与示例；`tools/webstack-completion.bash` 增加子命令、选项与 `--type` 值补全。
 - 回归：新增 `tests/test-app-service-offline.sh`（154 项：unit / env 渲染与权限、JAR / Node ExecStart、端口冲突（进程 / 已配置应用）与自有服务更新、名称/端口/路径校验、无 systemd、启动失败回滚、dry-run 零写入、list 过滤、移除边界与状态清理、其它托管 unit 保护、CLI 与补全接线）。`test-health-offline.sh` 的模块循环断言同步。全量自检 **67 个文件 / 36 个脚本 / 2238 项断言全部通过**。
 - 未验证：真实 systemd 主机上的 `systemctl status` / journald 落盘 / `ss` 端口占用探测；离线测试用可控桩覆盖同一路径。
 
 ### 2026-11-17 增补：fail2ban（迭代 6）
 
 - 组件：`fail2ban` 注册为 service，与 LNMP / 运行时同级；`--with fail2ban` 或向导第 13 项选择。默认 `FAIL2BAN_ENABLE=no`：安装发行版包并写托管 jail，但停用服务，避免发行版 postinst 自动启动。
-- 托管 jail：`/etc/fail2ban/jail.d/99-webstack.local`（0644，带 `Managed by webstack.sh` 标记）。`[DEFAULT]` 写 `ignoreip` / `bantime` / `findtime` / `maxretry`；默认 `sshd` / `nginx-http-auth` / `nginx-limit-req` 三个 jail，各自 `enabled = true`。未检测到 sshd / Nginx 时对应 jail 写 `enabled = false`，覆盖发行版默认配置并避免缺日志启动失败。
+- 托管 jail：`/etc/fail2ban/jail.d/99-webstack.local`（0644，带 `Managed by oneghost` 标记）。`[DEFAULT]` 写 `ignoreip` / `bantime` / `findtime` / `maxretry`；默认 `sshd` / `nginx-http-auth` / `nginx-limit-req` 三个 jail，各自 `enabled = true`。未检测到 sshd / Nginx 时对应 jail 写 `enabled = false`，覆盖发行版默认配置并避免缺日志启动失败。
 - 配置：`FAIL2BAN_ENABLE` / `FAIL2BAN_IGNOREIP` / `FAIL2BAN_BANTIME` / `FAIL2BAN_FINDITIME` / `FAIL2BAN_MAXRETRY` / `FAIL2BAN_JAILS` / `FAIL2BAN_JAIL_FILE`；`config check` 拒绝非法开关、空 / 注入型 `ignoreip`、非法时间、越界 `maxretry`、未知 jail 与相对路径。
 - SSH 保护：开启前读取 `/etc/ssh/sshd_config` 与 `sshd_config.d/*.conf`。检测到 `PasswordAuthentication yes` 或未显式关闭时中止，要求先确认密钥登录可用，或显式 `--force` / 向导内输入 `yes`。dry-run 只打印告警，不写系统。
 - 开关与归属：`FAIL2BAN_ENABLE=yes` 时启动并开机自启；`no` 时只停新装或本脚本托管的服务，不碰用户已有服务。状态记录 `fail2ban-pkg` / `fail2ban-jail` / `fail2ban-enabled` / `fail2ban-version`；卸载只停本脚本启用的服务、卸本脚本装的包、删路径吻合且带托管标记的 jail，用户 `jail.local` 与其它配置保留。
-- 接线：`webstack.sh` 模块加载 / 注册 / 安装计划 / `status` / `--list-versions` / 帮助；`uninstall` 新增 `fail2ban` 范围（含 `all` 与向导第 9 项）；`config show|check` 分组；Tab 补全；安装汇总；`health` 仍只检查既有服务，不额外启停 fail2ban。
+- 接线：`oneghost` 模块加载 / 注册 / 安装计划 / `status` / `--list-versions` / 帮助；`uninstall` 新增 `fail2ban` 范围（含 `all` 与向导第 9 项）；`config show|check` 分组；Tab 补全；安装汇总；`health` 仍只检查既有服务，不额外启停 fail2ban。
 - 回归：新增 `tests/test-fail2ban-offline.sh`（105 项：配置默认值与校验、jail 渲染与 ignoreip、缺服务跳过、dry-run 零写入、关闭 / 启用、SSH 密码登录拦截与 `--force`、幂等、卸载只删托管配置、CLI / 向导 / 补全接线）。`test-config-cmd-offline.sh` 的 JSON 项数更新为 68，`test-composer-offline.sh` 的 `uninstall all` 范围同步。全量自检 **69 个文件 / 37 个脚本 / 2343 项断言全部通过**。
 - 已实测（开发机 WSL2 Debian 13）：`apt` 安装 fail2ban 1.1.0、开启后 systemd active / enabled、`fail2ban-client status` 正常（本机无 sshd / Nginx，jail 数为 0）、卸载预演与实际卸载均只处理脚本托管内容。
 - 未验证：Rocky / EPEL 安装路径与真实 sshd / Nginx 日志下的 jail 过滤 / 封禁动作；离线测试用包管理器 / 服务 / SSH 探测桩覆盖同一路径。
@@ -1112,12 +1112,12 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 ### 2026-11-17 增补：Memcached（迭代 7 第一部分）
 
 - 组件：`memcached` 注册为 service，与 LNMP / 运行时同级；`--with memcached` 或向导第 14 项选择。`status` / 阶段 0 报告会显示版本、运行状态与是否脚本托管。
-- 托管 drop-in：`/etc/systemd/system/memcached.service.d/99-webstack.conf`（0644，带 `Managed by webstack.sh` 标记）。先 `ExecStart=` 清空发行版命令行，再写 `memcached -m <MB> -p <端口> -l <回环地址> -c <连接数> -U 0`；`User/Group` 按本机实际账号解析（Debian 包创建 `memcache`，RHEL 系为 `memcached`，解析不到时回退 `memcached`）；`Restart=on-failure`。
+- 托管 drop-in：`/etc/systemd/system/memcached.service.d/99-webstack.conf`（0644，带 `Managed by oneghost` 标记）。先 `ExecStart=` 清空发行版命令行，再写 `memcached -m <MB> -p <端口> -l <回环地址> -c <连接数> -U 0`；`User/Group` 按本机实际账号解析（Debian 包创建 `memcache`，RHEL 系为 `memcached`，解析不到时回退 `memcached`）；`Restart=on-failure`。
 - 配置：`MEMCACHED_PKG` / `MEMCACHED_UNIT` / `MEMCACHED_DROPIN` / `MEMCACHED_BIND_ADDRESS` / `MEMCACHED_PORT` / `MEMCACHED_MEMORY_MB` / `MEMCACHED_MAX_CONNECTIONS`。绑定地址只接受 `127.*` / `::1`，端口 1-65535，内存 1-65536 MB，最大连接 1-100000；drop-in 必须是绝对路径、无空白且位于 `<unit>.service.d/` 下。
 - 安全：Memcached 无认证，默认只监听 `127.0.0.1:11211` 并关闭 UDP（`-U 0`）；不改写发行版 `/etc/memcached.conf` / `/etc/sysconfig/memcached`，也不接管用户自建 drop-in。
 - 归属与幂等：本脚本装过的实例记录 `memcached-pkg` / `memcached-dropin` / `memcached-unit` / `memcached-version`；重跑只更新托管 drop-in 并重启。检测到本机已有实例但没有托管记录时只 `service_start_soft`，不写 drop-in、不接管。端口被其它进程占用时拒绝；占用者就是 memcached 自己时允许 restart 接管。
 - 失败回滚：drop-in 写入后服务启动失败，会删除本次写入的 drop-in、停用服务、清掉对应状态并 `daemon-reload`，不留下已知起不来的覆盖配置。
-- 接线：`webstack.sh` 模块加载 / 注册 / 安装计划 / `status` / `--list-versions` / 帮助；`health` 增加 `service-memcached` 检查；`upgrade --with memcached` 只升级脚本装过的包并重启；`uninstall` 新增 `memcached` 范围（含 `all` 与向导第 10 项）；`config show|check` 分组与校验；`preflight` 阶段 0 现状；Tab 补全；安装汇总。
+- 接线：`oneghost` 模块加载 / 注册 / 安装计划 / `status` / `--list-versions` / 帮助；`health` 增加 `service-memcached` 检查；`upgrade --with memcached` 只升级脚本装过的包并重启；`uninstall` 新增 `memcached` 范围（含 `all` 与向导第 10 项）；`config show|check` 分组与校验；`preflight` 阶段 0 现状；Tab 补全；安装汇总。
 - 回归：新增 `tests/test-memcached-offline.sh`（102 项：配置默认值与校验、drop-in 渲染、dry-run 零写入、新装与幂等、沿用既有实例、端口冲突、启动失败回滚、卸载归属、CLI / 健康 / 升级 / 补全接线）。`test-config-cmd-offline.sh` 的 JSON 项数更新为 75。全量自检 **71 个文件 / 38 个脚本 / 2444 项断言全部通过**。
 - 已实测（开发机 WSL2 Debian 13）：`apt` 安装 Memcached 1.6.38，systemd `active` / `enabled`，仅监听 `127.0.0.1:11211` TCP（UDP 11211 未监听），进程以 `memcache:memcache` 运行；协议探测返回 `VERSION 1.6.38`，`health` 的 `service-memcached` 为 ok，`status` 标注脚本托管；重复安装幂等；卸载预演与实际卸载均只处理托管 drop-in / 包 / 状态，保留 `/etc/memcached.conf` 与用户 drop-in。
 - 未验证：Rocky / EPEL 上的包与账号差异（离线测试用两种账号桩覆盖同一渲染路径）。PostgreSQL 作为迭代 7 后续部分已实现，见下一条。
@@ -1135,7 +1135,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 升级：`upgrade --with postgresql` 只升级本脚本装过的包并重启；执行前若配置要求数据库备份，会先跑 `pg_dumpall`。跨大版本不做原地 `pg_upgrade`，只能 dump/restore 到新实例。
 - 健康：`health` 增加 `service-postgresql`：优先 `pg_isready`，非 systemd 环境按告警处理；集群显示 online 但连接失败、unit 缺失分别告警 / 严重。
 - 卸载：只对本脚本安装的实例停服务、卸包与 `pdo_pgsql` 扩展、清状态。Debian 按集群登记 `postgresql@<ver>-<cluster>`；数据目录默认保留，`--purge-data` 也只删有安装记录且含 `PG_VERSION` 的目录；`postgresql.conf` / `pg_hba.conf` / `postgresql.auto.conf` 一律保留。`all` 范围与向导第 11 项已包含 `postgresql`。
-- 接线：`webstack.sh` 模块加载 / 注册 / 安装计划 / `status` / `--list-versions` / 帮助；`config show|check` 分组（JSON 项数 80）；`preflight` 现状；`health`；`upgrade`；`backup` / `restore`；`uninstall`；Tab 补全；安装汇总。
+- 接线：`oneghost` 模块加载 / 注册 / 安装计划 / `status` / `--list-versions` / 帮助；`config show|check` 分组（JSON 项数 80）；`preflight` 现状；`health`；`upgrade`；`backup` / `restore`；`uninstall`；Tab 补全；安装汇总。
 - 回归：新增 `tests/test-postgresql-offline.sh`（112 项：配置校验、实际端口探测（配置 / 状态 / 集群 / 回退）、Debian meta unit 回退、dry-run 零写入、假安装与幂等、沿用既有实例、端口冲突、启动失败保留包归属、`pdo_pgsql`、`pg_dumpall` 备份（模板库排除与 bootstrap 角色过滤）、恢复前终止用户库活跃连接、卸载默认保留数据与 `--purge-data`、非托管保护、CLI / 向导 / 健康 / 升级 / 备份 / 补全接线）。全量自检 **73 个文件 / 39 个脚本 / 2593 项断言全部通过**。
 - 已实测（开发机 WSL2 Debian 13 + Rocky Linux 10 systemd 容器）：`apt` 安装 PostgreSQL 17.12；集群 `17/main` online，`pg_isready` 通过；`ALTER SYSTEM` 写入 `postgresql.auto.conf`，端口在 5432 ↔ 5433 间切换后 `SHOW` / 监听端口一致；`backup` 生成 600 的 `pg-all-*.sql.gz` 并进入 `SHA256SUMS`；删库后 `restore --from ... --only db -y --force` 恢复出测试库与全部行；`health` / `status` 按实际端口报告 ok。补充验证：（1）临时安装 PHP 8.4 后脚本自动装 `php8.4-pgsql`，CLI / FPM 均加载 `pdo_pgsql`，PDO 经 unix socket 与 TCP 查询成功，验证后清理 PHP；（2）新建独立 PG17 集群（55432）后用 `restore --only db` 导入备份并读回数据；（3）把 17.12 备份导入临时 PG18.7 实例（PGDG 官方包解压运行，未改系统包）并读回数据，验证 17→18 跨大版本恢复；（4）Rocky 10 容器真实安装 PostgreSQL 16.15，`postgresql-setup --initdb`、systemd active/enabled、`ALTER SYSTEM` 落盘均通过；（5）多角色库（属主 / 只读授权 / TCP 登录）备份恢复后属主、授权与口令登录均保持；（6）保持 `pg_sleep` 活跃连接时恢复，导入前自动终止非 `postgres` / 模板库会话，恢复成功且数据回到备份点；（7）100 万行 / 95 MB 表备份为 22 MB gzip，备份与恢复各约 3 秒，恢复后行数、`sum(id)` 与逐行 MD5 校验和一致；（8）备份 `SHA256SUMS` 全量校验通过，`restore --list` / `--dry-run` / 非法来源拒绝符合预期；（9）Rocky 10 容器中完成真实卸载：默认保留 `/var/lib/pgsql/data` 与 `postgresql.auto.conf`，重装后数据可读回；`--purge-data` 删除数据目录且删除前自动打包；Debian 开发机卸载 dry-run 正确选择 `postgresql@17-main`。实测同时修复：`pg_lsclusters` 不反映 `auto.conf` 的端口误判、`pg_dumpall --clean` 的模板库 / `postgres` 角色恢复冲突、恢复预检仍用配置端口、活跃连接阻塞 `DROP DATABASE`。
 - 未验证：SELinux Enforcing 主机。开发机 WSL 内核虽加载 SELinux LSM，但策略处于 permissive（`enforce=0`）且无 refpolicy，无法在不影响整机的前提下验证 Enforcing 行为；离线测试用服务、SQL、包管理与二进制桩覆盖其余失败路径。
@@ -1162,11 +1162,11 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 
 ### 2026-11-18 增补：站点管理（site）
 
-- 新动作：`site list|show|set|remove`。只接管首行带 `Managed by webstack.sh` 的 vhost；`list` / `show` 只读，普通用户即可执行，`set` / `remove` 需要 root。
+- 新动作：`site list|show|set|remove`。只接管首行带 `Managed by oneghost` 的 vhost；`list` / `show` 只读，普通用户即可执行，`set` / `remove` 需要 root。
 - `set`：未给出的项沿用站点状态记录（根目录 / PHP 版本 / 静态 / 伪静态 / pool），最终仍走 `vhost_add`，因此保留 PHP 降级拒绝、HTTPS 重建与旧 pool 清理等既有校验；`--static` 与 `--php-version` 互斥。
 - `remove`：删除 vhost / PHP 片段 / 伪静态片段 / FPM pool / 证书目录（先打包到备份目录）与 `vhost-*` / `cert-*` 状态；站点根目录默认保留，`--purge-dir` 先打包再删，且要求现场输入 `yes`（`-y` 不足，自动化可加 `--force`），路径必须位于 `WEB_ROOT_BASE` 下且不能是 ACME 验证目录。已填写规则的自定义伪静态保留。acme.sh 里的续期记录不自动删除，日志提示用 `uninstall --with https --domain` 清理。
 - 回滚：删除后 `nginx -t` 失败时，按删除前备份恢复本次删掉的配置文件，避免留下半删状态。
-- 接线：`webstack.sh` 的 `site` 独立参数空间（`SITE_ARGS`）、只读 / root 白名单（`site list|show`）、帮助与示例；`tools/webstack-completion.bash` 增加子命令与选项补全；README 命令表。
+- 接线：`oneghost` 的 `site` 独立参数空间（`SITE_ARGS`）、只读 / root 白名单（`site list|show`）、帮助与示例；`tools/webstack-completion.bash` 增加子命令与选项补全；README 命令表。
 - 回归：新增 `tests/test-site-cli-offline.sh`（87 项：list/show 输出、set 参数沿用与冲突、非托管拒绝、remove 默认保留目录与状态清理、自定义伪静态保留、nginx 校验失败还原、`--purge-dir` 输入 yes / `--force` / 越界拒绝、CLI 与补全接线）。全量自检 **79 个文件 / 45 个脚本 / 2935 项断言全部通过**。
 
 ### 2026-11-19 增补：PostgreSQL 大版本选择
@@ -1185,7 +1185,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 版本解析（2026-11-20 修正）：分支取「第一个数字段」（21.0.13+9 → 21），不再用 `${v%%.*}`——那样 21.0.13+9 会变成键 `JDK_SECURITY_MIN_21.0.13+9` 而整段跳过。基线比较先剥离 Adoptium 构建号（`+9` / `+LTS`）再补到四段用 `sort -V`：`21.0.13+9` 判为 `21.0.13.0.0`，**不**视为等效于公告的 `21.0.13.1`（公告写 .1 就要求真的到 .1，否则继续告警）；基线只给主版本（如 `"21"`）时该分支任何版本都达标。
 - 判定：低于基线且当前为受影响架构 / CPU 时为 `warn`；`JDK_SECURITY_ALERT_LEVEL=crit` 时升级为 `crit`。ARM64 或缺少 AVX-512 指令集时为 `ok`，detail 说明“当前硬件不受该 CVE 影响，仍建议升级”；无法读取 cpuinfo 时按受影响处理并注明。未安装 JDK 或关闭检查时只记 `skip`。
 - 告警：复用 `health_notify` 与 12 小时节流，key 为 `security-jdk-<branch>`；detail 带 CVE、当前最低版本、基线与托管目录。只读，不自动升级、不修改 JVM 参数；升级仍需管理员执行 `upgrade --with jdk` 并重启 Java 服务。
-- 接线：`webstack.sh` 模块加载 `jdk_security`、`health` 调用基线检查、`ws_init` 与 `config` 子命令加载 `security.conf`；`config show` 新增「JDK 安全基线」分组，`config check` 校验开关、级别与版本格式；README 与帮助同步。
+- 接线：`oneghost` 模块加载 `jdk_security`、`health` 调用基线检查、`ws_init` 与 `config` 子命令加载 `security.conf`；`config show` 新增「JDK 安全基线」分组，`config check` 校验开关、级别与版本格式；README 与帮助同步。
 - 回归：新增 `tests/test-jdk-security-offline.sh`（45 项：基线数据、架构 / 指令集判定、版本读取与历史目录、warn / ok / crit / skip、JSON、告警键、接线）。`test-health-offline.sh` 97 项、`test-config-cmd-offline.sh` 142 项通过。全量自检 83 个文件 / 48 个脚本 / 3291 项断言；唯一失败为既有 `test-supply-chain-offline.sh`（aarch64 容器环境，已在改动前复现），本次相关项均通过。
 - 未覆盖：非本脚本托管的 Java 进程及其自带 JDK、容器内应用自带运行时；这些需要后续扫描进程 / app 配置，不在 P1 范围。
 
@@ -1208,7 +1208,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - PHP：`PHP_VERSION_POLICY=pin` 要求完整补丁号（如 `8.4.14`）。核心包 `cli/fpm/common/mysql` 逐包解析到同一上游补丁并精确安装，随后写多包 apt preferences / dnf versionlock；PECL/扩展包不跟随 PHP 补丁锁定。`branch` 模式保留原有行为；完整版本在 branch 下只做本次精确安装、不写持久锁。
 - 运行时：Node.js / Maven 完整版本直接按版本目录安装；JDK 完整版本使用 Adoptium 当前可解析的构建，下载仍走 feature 主版本的 API，安装目录与状态记录完整版本。历史 JDK 构建若 Adoptium API 已不再暴露会失败并提示改用主版本，不伪造 URL。
 - 升级：PHP 或运行时状态记录 `version-<component>-policy=pin` / `runtime-<id>-policy=pin` 时，`upgrade` 显示“已锁定，跳过”；修改配置并重跑 install 才会换版本。PHP 从 pin 改回 branch 会释放旧锁定。
-- 接线：`webstack.sh` 的 PHP 计划保留完整版本、vhost 仍使用 `major.minor`；PHP 安装接受完整版本并按分支使用包名；runtime 安装记录策略状态；README 与帮助同步。
+- 接线：`oneghost` 的 PHP 计划保留完整版本、vhost 仍使用 `major.minor`；PHP 安装接受完整版本并按分支使用包名；runtime 安装记录策略状态；README 与帮助同步。
 - 回归：新增 `tests/test-php-pin-offline.sh`（6 项：核心包精确安装、多包锁定、状态与策略）；`test-runtime-offline.sh` 增至 212 项；`test-config-cmd-offline.sh` 142 项通过。全量自检 86 个文件 / 50 个脚本 / 3356 项断言；唯一失败为既有 `test-supply-chain-offline.sh`（aarch64 容器环境）。
 - 已实测：sury 仓库 `php8.4-cli/fpm/common/mysql` 均可解析到 `8.4.28-2+0~deb.sury.org.1+debian13`，多包 `.pref` 写入后 `apt-cache policy` 优先级为 1001；Node.js `v24.11.0` 与 Maven `3.9.16` 的完整版本下载 URL 可达；Adoptium 当前 latest 接口返回 `21.0.13+9`（不是历史 `.1` 构建）。
 - 未验证：真实 PHP 8.4.x 核心包完整安装、Node/JDK/Maven 完整版本安装、JDK 历史构建；Adoptium feature/latest API 不暴露的历史构建会按设计失败，RHEL versionlock 全链路仍需目标机验证。
@@ -1220,6 +1220,6 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 数据：`config/security.conf` 增加 `PHP_SECURITY_MIN_82..85` 与 `PHP_SECURITY_ADVISORY`；`versions.conf` 增加 `PHP_SECURITY_CHECK`（默认 yes）和 `PHP_SECURITY_ALERT_LEVEL`（warn | crit）。
 - 检查：`health` 扫描 `/etc/php/<branch>/fpm` 及 `php` CLI，优先 `php<branch> -v` / `php-fpm<branch> -v`；同一分支只报一项。低于基线默认 warn，`PHP_SECURITY_ALERT_LEVEL=crit` 时升级为 crit；版本无法识别或没有基线数据分别给出 warn / skip。
 - 告警：复用 `health_notify` 与 12 小时节流，key 为 `security-php-<branch>`；detail 指明当前版本、最低修复版本和升级命令。只读，不自动升级；PHP 升级后需重启对应 FPM。
-- 接线：`webstack.sh` 加载 `php_security`、`health` 调用检查、`config show|check` 增加 PHP 安全基线分组与校验；README 同步。
+- 接线：`oneghost` 加载 `php_security`、`health` 调用检查、`config show|check` 增加 PHP 安全基线分组与校验；README 同步。
 - 回归：新增 `tests/test-php-security-offline.sh`（27 项：基线、分支边界、未知版本、严格模式、JSON、告警键、接线）；`test-jdk-security-offline.sh` 45 项、`test-config-cmd-offline.sh` 142 项通过。全量自检 88 个文件 / 51 个脚本 / 3387 项断言全部通过；`test-supply-chain-offline.sh` 已改为自带 `file://` curl 桩，不再依赖宿主机安装 curl。
 - 未覆盖：容器内独立 PHP / 应用自带运行时；不自动修改 `session.*`、`memory_limit` 等缓解参数。

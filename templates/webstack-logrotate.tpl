@@ -1,4 +1,4 @@
-# Managed by webstack.sh — DO NOT EDIT
+# Managed by oneghost — DO NOT EDIT
 # 脚本日志：按天保留 30 份
 {{LOG_DIR}}/webstack-*.log {
     daily

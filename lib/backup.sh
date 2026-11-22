@@ -296,7 +296,7 @@ backup_install_schedule() {
         fi
         tmp=$(mktemp) || return 1
         cat >"$tmp" <<EOF
-# Managed by webstack.sh — DO NOT EDIT
+# Managed by oneghost — DO NOT EDIT
 [Unit]
 Description=OneGhost scheduled backup
 After=network-online.target
@@ -304,14 +304,14 @@ After=network-online.target
 [Service]
 Type=oneshot
 Environment=BACKUP_KIND=scheduled
-ExecStart=/bin/bash ${WS_ROOT}/webstack.sh backup --config ${cfg} --no-progress
+ExecStart=/bin/bash ${WS_ROOT}/oneghost backup --config ${cfg} --no-progress
 EOF
         safe_install "$tmp" "$unitd/webstack-backup.service" 0644 || { rm -f "$tmp"; return 1; }
         rm -f "$tmp"
 
         tmp=$(mktemp) || return 1
         cat >"$tmp" <<EOF
-# Managed by webstack.sh — DO NOT EDIT
+# Managed by oneghost — DO NOT EDIT
 [Unit]
 Description=Schedule OneGhost backup
 
@@ -347,7 +347,7 @@ EOF
         rh=$((10#${BASH_REMATCH[1]})); rmin=$((10#${BASH_REMATCH[2]}))
     fi
     tmp=$(mktemp) || return 1
-    printf '# Managed by webstack.sh — DO NOT EDIT\n%d %d * * * root env BACKUP_KIND=scheduled /bin/bash %s/webstack.sh backup --config %s --no-progress\n' \
+    printf '# Managed by oneghost — DO NOT EDIT\n%d %d * * * root env BACKUP_KIND=scheduled /bin/bash %s/oneghost backup --config %s --no-progress\n' \
         "$rmin" "$rh" "${WS_ROOT}" "$cfg" >"$tmp"
     safe_install "$tmp" "$cronf" 0644 || { rm -f "$tmp"; return 1; }
     rm -f "$tmp"
@@ -739,7 +739,7 @@ _do_restore_locked() {
             else
                 log_warn '该备份不含数据库 root 凭据；若 dump 覆盖了 mysql 系统库，当前凭据可能与库内密码不一致'
             fi
-            log_warn '数据库已恢复：若 dump 含 mysql 系统库，root 密码与授权已回到备份时的状态；登录失败可用 webstack.sh db-passwd 重设'
+            log_warn '数据库已恢复：若 dump 含 mysql 系统库，root 密码与授权已回到备份时的状态；登录失败可用 oneghost db-passwd 重设'
         fi
     fi
     if ((only_sites)); then

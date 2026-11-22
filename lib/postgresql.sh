@@ -628,7 +628,7 @@ _postgresql_rpm_arch() {
 
 _postgresql_apt_repo_setup() {
     local base=$1 suite=$2 keytmp src want
-    local marker='# Managed by webstack.sh — DO NOT EDIT'
+    local marker='# Managed by oneghost — DO NOT EDIT'
     [[ -n $OS_CODENAME ]] || {
         _postgresql_die '无法识别 Debian/Ubuntu 版本代号（/etc/os-release 缺少 VERSION_CODENAME），无法配置 PGDG 源'
         return 1
@@ -687,7 +687,7 @@ _postgresql_apt_repo_setup() {
 
 _postgresql_yum_repo_setup() {
     local req=$1 base arch osmajor keytmp src marker
-    marker='# Managed by webstack.sh — DO NOT EDIT'
+    marker='# Managed by oneghost — DO NOT EDIT'
     base=$(_postgresql_rpm_base)
     base=${base%/}
     arch=$(_postgresql_rpm_arch)

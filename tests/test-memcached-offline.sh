@@ -202,7 +202,7 @@ RENDER="$TMP/render.conf"
 memcached_render_dropin "$RENDER"
 eq "$?" '0' '渲染返回 0'
 CONTENT=$(cat "$RENDER")
-has "$CONTENT" 'Managed by webstack.sh' '包含托管标记'
+has "$CONTENT" 'Managed by oneghost' '包含托管标记'
 has "$CONTENT" '[Service]' '包含 Service 段'
 has "$CONTENT" 'User=memcached' '默认以 memcached 用户运行'
 has "$CONTENT" 'Group=memcached' '默认使用 memcached 组'
@@ -241,7 +241,7 @@ out=$(memcached_install memcached 2>&1); rc=$?
 eq "$rc" '0' '新装成功'
 has "$(cat "$PKG_LOG")" 'install memcached' '安装发行版包'
 yes_path '写入托管 drop-in' "$MEMCACHED_DROPIN"
-has "$(cat "$MEMCACHED_DROPIN")" 'Managed by webstack.sh' 'drop-in 带托管标记'
+has "$(cat "$MEMCACHED_DROPIN")" 'Managed by oneghost' 'drop-in 带托管标记'
 has "$(cat "$SVC_LOG")" 'start memcached' '启动 Memcached 服务'
 eq "$(cat "$STATE_DIR/state/memcached-pkg" 2>/dev/null)" 'memcached' '记录包名'
 eq "$(cat "$STATE_DIR/state/memcached-unit" 2>/dev/null)" 'memcached' '记录 unit'
@@ -354,7 +354,7 @@ has "${UN_STATES[*]-}" 'memcached-dropin' '仍清理本脚本状态'
 # 10) 接线检查
 # ===========================================================================
 echo '== 10) 接线检查 =='
-SW=$(cat "$ROOT/webstack.sh" 2>/dev/null || true)
+SW=$(cat "$ROOT/oneghost" 2>/dev/null || true)
 CFG=$(cat "$ROOT/config/versions.conf" 2>/dev/null || true)
 UN=$(cat "$ROOT/lib/uninstall.sh" 2>/dev/null || true)
 CM=$(cat "$ROOT/lib/common.sh" 2>/dev/null || true)

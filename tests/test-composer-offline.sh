@@ -244,7 +244,7 @@ eq "${#UN_ITEMS[@]}" '0' 'self-update 后卸载不删除文件'
 # 7) 接线检查
 # ===========================================================================
 echo '== 7) 接线检查 =='
-SW=$(cat "$ROOT/webstack.sh" 2>/dev/null || true)
+SW=$(cat "$ROOT/oneghost" 2>/dev/null || true)
 CFG=$(cat "$ROOT/config/versions.conf" 2>/dev/null || true)
 UN=$(cat "$ROOT/lib/uninstall.sh" 2>/dev/null || true)
 UP=$(cat "$ROOT/lib/upgrade.sh" 2>/dev/null || true)

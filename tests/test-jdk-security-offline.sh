@@ -211,7 +211,7 @@ health_notify 1
 has '告警节流键带 security-jdk' "${NOTIFY_CALLS[0]:-}" '|health-security-jdk-21'
 
 echo '== 8) 接线 =='
-SW=$(cat "$ROOT/webstack.sh")
+SW=$(cat "$ROOT/oneghost")
 CM=$(cat "$ROOT/lib/common.sh")
 HE=$(cat "$ROOT/lib/health.sh")
 CC=$(cat "$ROOT/lib/config_cmd.sh")

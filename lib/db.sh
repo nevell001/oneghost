@@ -621,7 +621,7 @@ db_mariadb_setup_from_mirror() {
     fi
     src="${DB_REPO_APT_DIR:-/etc/apt/sources.list.d}/mariadb.list"
     tmp=$(mktemp)
-    printf '# Managed by webstack.sh — DO NOT EDIT\ndeb [signed-by=%s] %s/%s/%s %s main\n' \
+    printf '# Managed by oneghost — DO NOT EDIT\ndeb [signed-by=%s] %s/%s/%s %s main\n' \
         "$keyring" "${base%/}" "$ver" "$distro" "$codename" > "$tmp"
     safe_install "$tmp" "$src" 0644
     rm -f "$tmp"
@@ -948,7 +948,7 @@ db_repo_setup() {
                     [[ $(db_repo_owner "$repo_file") == ours ]] && \
                         log_info "MySQL 仓库由本脚本托管，按当前版本 ${ver} 校验并同步：$repo_file"
                     tmp=$(mktemp)
-                    { printf '# Managed by webstack.sh — DO NOT EDIT\n'
+                    { printf '# Managed by oneghost — DO NOT EDIT\n'
                       db_mysql_apt_repo_line "$keyring" "$mysql_base" "${OS_CODENAME}" "$ver"; } > "$tmp"
                     safe_install "$tmp" "$repo_file" 0644
                     rm -f "$tmp"
@@ -1161,7 +1161,7 @@ db_mysql_repo_write() {
     local gpgkey=${4:-${MIRROR_MYSQL_KEY_OFFICIAL:-https://repo.mysql.com/RPM-GPG-KEY-mysql-2025}}
     tmp=$(mktemp)
     cat > "$tmp" <<EOF
-# Managed by webstack.sh — DO NOT EDIT
+# Managed by oneghost — DO NOT EDIT
 [mysql-${ver}-lts-community]
 name=MySQL ${ver} LTS Community Server
 baseurl=${base%/}/mysql-${ver}-community/el/${OS_MAJOR}/\$basearch/
@@ -2242,7 +2242,7 @@ db_reset_cleanup() {
 }
 
 # 本脚本写过的临时免密配置：路径登记在这里，进程被 Ctrl-C / kill 打断时
-# webstack.sh 的 EXIT trap 会据此兜底删除，避免实例长期不校验密码。
+# oneghost 的 EXIT trap 会据此兜底删除，避免实例长期不校验密码。
 DB_RESET_CNF=''
 DB_RESET_UNIT=''
 
@@ -2264,7 +2264,7 @@ db_skip_grant_residual_files() {
         [[ -n $d ]] || continue
         f=$d/zz-webstack-root-reset.cnf
         [[ -f $f ]] || continue
-        grep -qF 'Managed by webstack.sh' "$f" 2>/dev/null && printf '%s\n' "$f"
+        grep -qF 'Managed by oneghost' "$f" 2>/dev/null && printf '%s\n' "$f"
     done < <(db_skip_grant_candidates)
 }
 
@@ -2348,7 +2348,7 @@ db_reset_root_by_skip_grant() {
     log_warn '改用 skip-grant-tables 临时重启来重置 root 密码（仅本次新装实例；期间不接受网络连接）'
     tmp=$(mktemp)
     cat > "$tmp" <<'EOF'
-# Managed by webstack.sh — 临时用于重置 root 密码，重置完成后自动删除
+# Managed by oneghost — 临时用于重置 root 密码，重置完成后自动删除
 [mysqld]
 skip-grant-tables
 skip-networking
@@ -2994,12 +2994,12 @@ db_upgrade_plan() {
     if [[ -n $pass ]]; then
         if ! db_root_login_ok "$pass"; then
             log_error '凭据文件里的 root 密码无法登录：升级前的逻辑备份会失败，已中止'
-            log_error "  先修复密码：sudo bash ${SCRIPT_DIR:-.}/webstack.sh db-passwd"
+            log_error "  先修复密码：sudo bash ${SCRIPT_DIR:-.}/oneghost db-passwd"
             return 1
         fi
     elif ! db_root_socket_ok; then
         log_error '既没有可用凭据、socket 免密也登录不了：无法保证升级前备份，已中止'
-        log_error "  先修复密码：sudo bash ${SCRIPT_DIR:-.}/webstack.sh db-passwd"
+        log_error "  先修复密码：sudo bash ${SCRIPT_DIR:-.}/oneghost db-passwd"
         return 1
     fi
 

@@ -1,4 +1,4 @@
-# Managed by webstack.sh — DO NOT EDIT
+# Managed by oneghost — DO NOT EDIT
 {{NGINX_LOG_DIR}}/*.log {
     daily
     rotate 14

@@ -75,7 +75,7 @@ has 'Laravel 模板：前端控制器回退' 'try_files $uri $uri/ /index.php?$q
 has 'ThinkPHP 模板：rewrite 到 index.php?s=' 'rewrite ^(.*)$ /index.php?s=$1 last;' \
     "$WS_TPL_DIR/rewrite-thinkphp.conf.tpl"
 for t in wordpress thinkphp laravel; do
-    has "$t 模板带托管标记" 'Managed by webstack.sh' "$WS_TPL_DIR/rewrite-${t}.conf.tpl"
+    has "$t 模板带托管标记" 'Managed by oneghost' "$WS_TPL_DIR/rewrite-${t}.conf.tpl"
     has "$t 模板带 ASCII 编码提示" 'LANG=C.UTF-8 vim' "$WS_TPL_DIR/rewrite-${t}.conf.tpl"
 done
 has '自定义模板带 ASCII 编码提示' 'LANG=C.UTF-8 vim' "$WS_TPL_DIR/rewrite-custom.conf.tpl"
@@ -89,7 +89,7 @@ out=$(LC_ALL=C.UTF-8 LANG=C.UTF-8 warn_non_utf8_locale 2>&1)
 [[ -z $out ]] && ok 'UTF-8 locale 不提示' || bad "不应提示：$out"
 out=$(LC_ALL= LANG=C.UTF-8 warn_non_utf8_locale 2>&1)
 [[ -z $out ]] && ok 'LC_ALL 为空时回退到 UTF-8 LANG' || bad "不应提示：$out"
-grep -q 'warn_non_utf8_locale' "$ROOT/webstack.sh" \
+grep -q 'warn_non_utf8_locale' "$ROOT/oneghost" \
     && ok '安装流程调用 locale 提示' || bad '安装流程未调用 locale 提示'
 
 echo '== 3) 片段生成 =='
@@ -212,9 +212,9 @@ grep -qF '伪静态' <<<"$out" && bad '纯静态站点不应预告伪静态' || 
 DRY_RUN=0
 
 echo '== 8) 接线检查 =='
-has 'CLI 解析 --rewrite' 'OPT[rewrite]=${2:-}' "$ROOT/webstack.sh"
-has 'CLI 校验伪静态取值' 'vhost_rewrite_choices' "$ROOT/webstack.sh"
-has 'CLI 建站传入伪静态' '"$(opt rewrite)"' "$ROOT/webstack.sh"
+has 'CLI 解析 --rewrite' 'OPT[rewrite]=${2:-}' "$ROOT/oneghost"
+has 'CLI 校验伪静态取值' 'vhost_rewrite_choices' "$ROOT/oneghost"
+has 'CLI 建站传入伪静态' '"$(opt rewrite)"' "$ROOT/oneghost"
 has '向导询问伪静态' 'OPT[rewrite]=$rw' "$ROOT/lib/wizard.sh"
 has '向导清理旧选择' "'OPT[rewrite]'" "$ROOT/lib/wizard.sh"
 has '卸载清理伪静态片段' 'vhost_rewrite_snippet_path' "$ROOT/lib/uninstall.sh"

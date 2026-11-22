@@ -182,18 +182,18 @@ ws_self_update_check() {
     if ! command -v git >/dev/null 2>&1; then
         printf '  更新方式   当前环境未安装 git，无法自动检查更新\n'
         printf '\n  请先安装 git（apt install git / dnf install git），或下载新版本解压覆盖后执行：\n'
-        printf '    sudo bash %s/webstack.sh refresh\n' "$WS_ROOT"
+        printf '    sudo bash %s/oneghost refresh\n' "$WS_ROOT"
         return 0
     fi
     if ! ws_su_git_ok; then
         printf '  更新方式   非 git 目录（离线包）\n'
         printf '\n  离线包无法自动比较版本：请下载新版本解压覆盖，再执行：\n'
-        printf '    sudo bash %s/webstack.sh refresh\n' "$WS_ROOT"
+        printf '    sudo bash %s/oneghost refresh\n' "$WS_ROOT"
         return 0
     fi
     if ! ws_su_git rev-parse HEAD >/dev/null 2>&1; then
         printf '  检查失败   当前用户无法读取 git 仓库（常见原因：仓库属主为 root）\n'
-        printf '  处理建议   sudo bash %s/webstack.sh self-update\n' "$WS_ROOT"
+        printf '  处理建议   sudo bash %s/oneghost self-update\n' "$WS_ROOT"
         return 1
     fi
 
@@ -246,7 +246,7 @@ ws_self_update_check() {
     printf '\n  更新方式   git merge --ff-only + refresh（重建 Nginx/PHP 托管配置）\n'
     printf '  不会做     安装/升级组件、重写站点 vhost、修改软件源\n'
     if (( ! WS_SU_APPLYING )); then
-        printf '\n  执行更新：sudo bash %s/webstack.sh self-update -y\n' "$WS_ROOT"
+        printf '\n  执行更新：sudo bash %s/oneghost self-update -y\n' "$WS_ROOT"
     fi
     return 0
 }
@@ -310,7 +310,7 @@ ws_su_run_refresh() {
             args=(--set "$kv" "${args[@]}")
         done
     fi
-    bash "$WS_ROOT/webstack.sh" "${args[@]}"
+    bash "$WS_ROOT/oneghost" "${args[@]}"
 }
 
 ws_self_update_apply() {
@@ -372,8 +372,8 @@ ws_self_update_apply() {
     log_step '用新代码重建脚本托管的系统配置（refresh）'
     if ! ws_su_run_refresh; then
         log_error '代码已更新，但 refresh 失败；系统可能处于「新代码 + 旧托管配置」状态'
-        log_error "排查后重跑：sudo bash $WS_ROOT/webstack.sh refresh"
-        log_error "或回退代码：sudo bash $WS_ROOT/webstack.sh self-update --rollback"
+        log_error "排查后重跑：sudo bash $WS_ROOT/oneghost refresh"
+        log_error "或回退代码：sudo bash $WS_ROOT/oneghost self-update --rollback"
         return 1
     fi
     log_info '方案更新完成（组件版本、站点 vhost、用户自定义配置均未改动）'

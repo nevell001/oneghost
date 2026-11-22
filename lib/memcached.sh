@@ -79,7 +79,7 @@ _memcached_state_del() {
 }
 _memcached_managed_file() {
     local f=${1:-}
-    [[ -f $f ]] && grep -qF "${MANAGED_MARKER:-Managed by webstack.sh}" "$f" 2>/dev/null
+    [[ -f $f ]] && grep -qF "${MANAGED_MARKER:-Managed by oneghost}" "$f" 2>/dev/null
 }
 
 memcached_pkg() { printf '%s' "${MEMCACHED_PKG:-memcached}"; }
@@ -225,8 +225,8 @@ memcached_render_dropin() {
     user=$(_memcached_service_user)
     group=$(_memcached_service_group)
     {
-        printf '# %s\n' "${MANAGED_MARKER:-Managed by webstack.sh}"
-        printf '# Memcached 本地缓存：由 webstack.sh 生成，重跑 install / refresh 会覆盖。\n'
+        printf '# %s\n' "${MANAGED_MARKER:-Managed by oneghost}"
+        printf '# Memcached 本地缓存：由 oneghost 生成，重跑 install / refresh 会覆盖。\n'
         printf '# 用户自己的配置请写 /etc/memcached.conf、/etc/sysconfig/memcached\n'
         printf '# 或其它 drop-in，不要改本文件。\n\n'
         printf '[Service]\n'

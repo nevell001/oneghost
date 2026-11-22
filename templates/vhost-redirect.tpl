@@ -1,4 +1,4 @@
-# Managed by webstack.sh — DO NOT EDIT
+# Managed by oneghost — DO NOT EDIT
 # 80 → 443 跳转。ACME 验证片段优先级更高，所以续期不会被 301 打断。
 server {
     listen 80;

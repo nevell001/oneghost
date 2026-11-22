@@ -916,7 +916,7 @@ _rt_render_profile() {
             "HOME=$home" \
             "BIN_DIR=$home/bin" \
             "ENV_VAR=$envvar" \
-            "MANAGED_MARKER=${MANAGED_MARKER:-Managed by webstack.sh}"; then
+            "MANAGED_MARKER=${MANAGED_MARKER:-Managed by oneghost}"; then
         rm -f -- "$tmp" 2>/dev/null || true
         return 1
     fi
@@ -932,7 +932,7 @@ _rt_render_profile() {
     rm -f -- "$tmp" 2>/dev/null || true
     # safe_install 对「无托管标记的用户文件」只写 .webstack.dist、不覆盖：此时
     # 运行时装好了但 PATH/JAVA_HOME 不会生效。必须明确告警，不能假装成功。
-    if [[ -f $profile ]] && ! grep -qF "${MANAGED_MARKER:-Managed by webstack.sh}" "$profile" 2>/dev/null; then
+    if [[ -f $profile ]] && ! grep -qF "${MANAGED_MARKER:-Managed by oneghost}" "$profile" 2>/dev/null; then
         _rt_log_warn "环境脚本未被接管（已存在且无托管标记）：$profile"
         _rt_log_warn "  参考模板在 ${profile}.webstack.dist；手工合并后重新登录，或加 --force 覆盖用户文件"
         return 0
@@ -949,7 +949,7 @@ _rt_repair_install() {
     if [[ ! -f $profile ]]; then
         _rt_render_profile "$id" "$home" "$profile" \
             || _rt_log_warn "环境脚本仍缺失：$profile（检查 ${RUNTIME_PROFILE_DIR} 是否可写后重跑）"
-    elif ! grep -qF "${MANAGED_MARKER:-Managed by webstack.sh}" "$profile" 2>/dev/null; then
+    elif ! grep -qF "${MANAGED_MARKER:-Managed by oneghost}" "$profile" 2>/dev/null; then
         _rt_log_warn "环境脚本 $profile 是用户文件（无托管标记）：未覆盖，PATH / JAVA_HOME 需手工配置"
     fi
     if declare -F state_set >/dev/null 2>&1; then
@@ -1222,7 +1222,7 @@ runtime_install() {
         state_set "runtime-${id}-policy" "$policy"
         state_set "runtime-${id}-profile" "$profile"
     fi
-    if [[ -f $profile ]] && ! grep -qF "${MANAGED_MARKER:-Managed by webstack.sh}" "$profile" 2>/dev/null; then
+    if [[ -f $profile ]] && ! grep -qF "${MANAGED_MARKER:-Managed by oneghost}" "$profile" 2>/dev/null; then
         log_warn "${label} ${install_ver} 已安装：$home（但环境脚本未接管，PATH / JAVA_HOME 需手工配置）"
     else
         log_info "${label} ${install_ver} 安装完成：$home"
@@ -1273,7 +1273,7 @@ runtime_uninstall_items() {
     printf 'dir|%s|%s 运行时安装目录（含 current 软链与已安装版本）\n' "$dir" "$label"
     profile=$(runtime_configured_profile "$id")
     # 只登记本脚本托管的环境脚本：同名用户文件（无托管标记）绝不进入删除清单
-    if [[ ! -f $profile ]] || grep -qF "${MANAGED_MARKER:-Managed by webstack.sh}" "$profile" 2>/dev/null; then
+    if [[ ! -f $profile ]] || grep -qF "${MANAGED_MARKER:-Managed by oneghost}" "$profile" 2>/dev/null; then
         printf 'file|%s|%s 登录环境脚本（脚本托管）\n' "$profile" "$label"
     fi
     var=$(_rt_links_var "$id")

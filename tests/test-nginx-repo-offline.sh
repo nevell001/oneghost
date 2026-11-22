@@ -83,7 +83,7 @@ echo '== 3) apt 锁定与释放 =='
 pin_apply_pkg nginx nginx 1.30.7-2~trixie
 file=$VERSION_PIN_APT_DIR/webstack-nginx.pref
 [[ -f $file ]] && ok '写入托管 pin 文件' || bad '未写入 pin 文件'
-has 'pin 文件带托管标记' "$(cat "$file" 2>/dev/null)" '# Managed by webstack.sh'
+has 'pin 文件带托管标记' "$(cat "$file" 2>/dev/null)" '# Managed by oneghost'
 has 'pin 指定完整版本' "$(cat "$file" 2>/dev/null)" 'Pin: version 1.30.7-2~trixie'
 eq '状态记录 pin' "$(state_get version-nginx-policy)" 'pin'
 eq '状态记录包版本' "$(state_get version-nginx-pin-version)" '1.30.7-2~trixie'
@@ -181,7 +181,7 @@ nginx_install 1.30.7
 has 'source 分发' "$(cat "$LOG")" 'source:1.30.7'
 
 echo '== 7) 接线 =='
-SW=$(cat "$ROOT/webstack.sh")
+SW=$(cat "$ROOT/oneghost")
 CC=$(cat "$ROOT/lib/config_cmd.sh")
 CP=$(cat "$ROOT/tools/webstack-completion.bash")
 CFG=$(cat "$ROOT/config/versions.conf")
@@ -216,7 +216,7 @@ gpg() {
     return 0
 }
 nginx_repo_setup 1.30.7
-has 'Debian 写入托管源' "$(cat "$NGINX_APT_LIST" 2>/dev/null)" '# Managed by webstack.sh'
+has 'Debian 写入托管源' "$(cat "$NGINX_APT_LIST" 2>/dev/null)" '# Managed by oneghost'
 has 'Debian 源使用 trixie/nginx' "$(cat "$NGINX_APT_LIST" 2>/dev/null)" 'trixie nginx'
 [[ -f $NGINX_APT_KEYRING ]] && ok 'Debian 生成 keyring' || bad '未生成 keyring'
 OS_FAMILY=rhel

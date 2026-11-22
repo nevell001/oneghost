@@ -67,7 +67,7 @@ echo '== 3) 模板与安装 / refresh 接线 =='
 has 'DB 模板显式慢日志路径' 'slow_query_log_file = {{DB_SLOW_LOG_FILE}}' \
     "$(cat "$ROOT/templates/db-tuning.cnf.tpl")"
 has 'db_configure 渲染慢日志路径' 'DB_SLOW_LOG_FILE=$slow_log' "$(cat "$ROOT/lib/db.sh")"
-has '安装流程写入轮转规则' 'ws_logrotate_install' "$(cat "$ROOT/webstack.sh")"
+has '安装流程写入轮转规则' 'ws_logrotate_install' "$(cat "$ROOT/oneghost")"
 has 'refresh 写入轮转规则' 'ws_logrotate_install' "$(cat "$ROOT/lib/selfupdate.sh")"
 has '卸载清理轮转规则' '/etc/logrotate.d/webstack-core' "$(cat "$ROOT/lib/uninstall.sh")"
 

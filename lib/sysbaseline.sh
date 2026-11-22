@@ -34,7 +34,7 @@ _sysbase_dnf_bin() {
 }
 
 _sysbase_managed_file() {
-    [[ -f ${1:-} ]] && grep -qF "${MANAGED_MARKER:-Managed by webstack.sh}" "$1" 2>/dev/null
+    [[ -f ${1:-} ]] && grep -qF "${MANAGED_MARKER:-Managed by oneghost}" "$1" 2>/dev/null
 }
 
 # 只删除带托管标记的文件；用户自己的同名文件原样保留。
@@ -79,7 +79,7 @@ _sysbase_wants_overcommit() {
 }
 
 _sysbase_sysctl_content() {
-    printf '# %s — DO NOT EDIT\n' "${MANAGED_MARKER:-Managed by webstack.sh}"
+    printf '# %s — DO NOT EDIT\n' "${MANAGED_MARKER:-Managed by oneghost}"
     printf '# 系统基线：Nginx 高并发与文件句柄（Redis 相关的 overcommit 按需追加）\n'
     if _sysbase_wants_overcommit; then
         printf 'vm.overcommit_memory = 1\n'
@@ -148,7 +148,7 @@ _sysbase_swap_active() {
 }
 
 _sysbase_fstab_swap_line() {
-    printf '%s none swap sw 0 0 # %s\n' "$1" "${MANAGED_MARKER:-Managed by webstack.sh}"
+    printf '%s none swap sw 0 0 # %s\n' "$1" "${MANAGED_MARKER:-Managed by oneghost}"
 }
 
 # 追加托管 swap 条目；已有同文件的托管条目时先去掉再写，保证只有一条。
@@ -157,7 +157,7 @@ _sysbase_fstab_ensure() {
     fstab=$(_sysbase_fstab_file)
     line=$(_sysbase_fstab_swap_line "$swap")
     [[ -f $fstab ]] || { log_warn "未找到 $fstab，swap 条目未持久化"; return 1; }
-    count=$(awk -v f="$swap" -v m="${MANAGED_MARKER:-Managed by webstack.sh}" \
+    count=$(awk -v f="$swap" -v m="${MANAGED_MARKER:-Managed by oneghost}" \
         'index($0, f) && index($0, m) { n++ } END { print n + 0 }' "$fstab")
     if [[ $count == 1 ]] && grep -Fxq -- "$line" "$fstab"; then
         return 0
@@ -175,7 +175,7 @@ _sysbase_fstab_ensure() {
     fi
     backup_path "$fstab" >/dev/null || return 1
     tmp=$(mktemp) || return 1
-    if ! awk -v f="$swap" -v m="${MANAGED_MARKER:-Managed by webstack.sh}" \
+    if ! awk -v f="$swap" -v m="${MANAGED_MARKER:-Managed by oneghost}" \
         '!(index($0, f) && index($0, m))' "$fstab" >"$tmp"; then
         rm -f -- "$tmp"
         return 1
@@ -197,7 +197,7 @@ _sysbase_fstab_remove() {
     local swap=$1 fstab tmp
     fstab=$(_sysbase_fstab_file)
     [[ -f $fstab ]] || return 0
-    awk -v f="$swap" -v m="${MANAGED_MARKER:-Managed by webstack.sh}" \
+    awk -v f="$swap" -v m="${MANAGED_MARKER:-Managed by oneghost}" \
         'index($0, f) && index($0, m) { found = 1 } END { exit !found }' "$fstab" || return 0
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
         log_info "[dry-run] 将从 $fstab 移除托管 swap 条目：$swap"
@@ -205,7 +205,7 @@ _sysbase_fstab_remove() {
     fi
     backup_path "$fstab" >/dev/null || return 1
     tmp=$(mktemp) || return 1
-    if ! awk -v f="$swap" -v m="${MANAGED_MARKER:-Managed by webstack.sh}" \
+    if ! awk -v f="$swap" -v m="${MANAGED_MARKER:-Managed by oneghost}" \
         '!(index($0, f) && index($0, m))' "$fstab" >"$tmp"; then
         rm -f -- "$tmp"
         return 1
@@ -285,7 +285,7 @@ sysbase_swap_managed() {
     fi
     fstab=$(_sysbase_fstab_file)
     [[ -f $fstab ]] || return 1
-    awk -v f="$file" -v m="${MANAGED_MARKER:-Managed by webstack.sh}" \
+    awk -v f="$file" -v m="${MANAGED_MARKER:-Managed by oneghost}" \
         'index($0, f) && index($0, m) { found = 1 } END { exit !found }' "$fstab"
 }
 
@@ -324,7 +324,7 @@ sysbase_remove_swap() {
 # 自动安全更新
 # ---------------------------------------------------------------------------
 _sysbase_security_apt_content() {
-    printf '# %s — DO NOT EDIT\n' "${MANAGED_MARKER:-Managed by webstack.sh}"
+    printf '# %s — DO NOT EDIT\n' "${MANAGED_MARKER:-Managed by oneghost}"
     printf 'APT::Periodic::Update-Package-Lists "1";\n'
     printf 'APT::Periodic::Unattended-Upgrade "1";\n'
     printf 'Unattended-Upgrade::Automatic-Reboot "false";\n'
@@ -336,7 +336,7 @@ _sysbase_security_apt_content() {
 }
 
 _sysbase_security_dnf_content() {
-    printf '# %s — DO NOT EDIT\n' "${MANAGED_MARKER:-Managed by webstack.sh}"
+    printf '# %s — DO NOT EDIT\n' "${MANAGED_MARKER:-Managed by oneghost}"
     printf '[commands]\n'
     printf 'upgrade_type = security\n'
     printf 'apply_updates = yes\n'
@@ -344,7 +344,7 @@ _sysbase_security_dnf_content() {
 }
 
 _sysbase_security_dnf_dropin() {
-    printf '# %s — DO NOT EDIT\n' "${MANAGED_MARKER:-Managed by webstack.sh}"
+    printf '# %s — DO NOT EDIT\n' "${MANAGED_MARKER:-Managed by oneghost}"
     printf '[Service]\n'
     printf 'ExecStart=\n'
     printf 'ExecStart=%s %s --timer\n' "$(_sysbase_dnf_bin)" "$(_sysbase_dnf_conf)"

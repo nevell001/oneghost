@@ -1,5 +1,5 @@
 # {{MANAGED_MARKER}} — DO NOT EDIT
-# {{LABEL}} 登录环境变量（由 webstack.sh 生成，重新安装/升级时会整文件覆盖）。
+# {{LABEL}} 登录环境变量（由 oneghost 生成，重新安装/升级时会整文件覆盖）。
 # 卸载会删除本文件；需要自定义请另建 /etc/profile.d/*.local.sh，不要改这里。
 if [ -d "{{HOME}}" ]; then
     export {{ENV_VAR}}="{{HOME}}"

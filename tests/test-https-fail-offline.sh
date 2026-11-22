@@ -40,7 +40,7 @@ trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
 LOG=$TMP/log; : >"$LOG"
 WS_LOG=$TMP/ws.log; : >"$WS_LOG"
 DRY_RUN=0
-MANAGED_MARKER='Managed by webstack.sh'
+MANAGED_MARKER='Managed by oneghost'
 declare -A OPT=()
 declare -a WS_CHANGED_DST=()
 SSL_DIR=$TMP/ssl

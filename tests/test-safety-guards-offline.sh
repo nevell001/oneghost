@@ -28,7 +28,7 @@ eq()  { if [[ $2 == "$3" ]]; then ok "$1"; else bad "$1（期望 '$3'，实际 '
 echo '== 1) 选项漏写参数：快速失败，不能死循环 =='
 run_cli() {
     # 10s 超时：死循环会被 timeout 杀掉（rc=124），护栏生效应返回 2
-    timeout 10 bash "$ROOT/webstack.sh" "$@" >"$TMP/out" 2>&1
+    timeout 10 bash "$ROOT/oneghost" "$@" >"$TMP/out" 2>&1
     printf '%s' "$?"
 }
 for opt in --domain --config --with --components --nginx-version --php-version \
@@ -127,7 +127,7 @@ eq '接受正常站点目录'          "$(guard_rc /data/wwwroot/example.com)" '
 eq '默认拒绝基址外目录'        "$(guard_rc /srv/web/example.com)" '1'
 eq '显式放行基址外目录'        "$(guard_rc /srv/web/example.com /data/wwwroot 1)" '0'
 eq '放行但层级过浅仍拒绝'      "$(guard_rc /srv/other /data/wwwroot 1)" '1'
-grep -qF -- '--allow-outside-webroot' "$ROOT/webstack.sh" \
+grep -qF -- '--allow-outside-webroot' "$ROOT/oneghost" \
     && ok '主入口帮助列出 --allow-outside-webroot' \
     || bad '主入口未暴露 --allow-outside-webroot'
 grep -qF -- '--allow-outside-webroot' "$ROOT/lib/vhost.sh" \
@@ -174,8 +174,8 @@ else
     # 非 root 时入口会先因权限中止，走不到 --root 检查；护栏单元行为已在第 2 节覆盖，
     # 这里再静态确认入口确实接线，避免 root / 非 root 两条路径都漏测。
     [[ $rc == 1 ]] && ok '非 root：安装动作在清单前中止' || bad "非 root 未中止（rc=$rc）"
-    if grep -qF 'ws_guard_site_root' "$ROOT/webstack.sh" && \
-       grep -qF '站点根目录不安全' "$ROOT/webstack.sh"; then
+    if grep -qF 'ws_guard_site_root' "$ROOT/oneghost" && \
+       grep -qF '站点根目录不安全' "$ROOT/oneghost"; then
         ok '非 root：入口的站点根目录护栏接线完整'
     else
         bad '入口缺少站点根目录护栏接线'
@@ -257,7 +257,7 @@ cat >"$INJ" <<EOF
 OK_KEY="value"
 BAD_KEY="x"; touch $MARK
 EOF
-bash "$ROOT/webstack.sh" config check "$INJ" >"$TMP/cc.out" 2>&1
+bash "$ROOT/oneghost" config check "$INJ" >"$TMP/cc.out" 2>&1
 [[ $? -eq 1 ]] && ok '夹带命令的配置校验失败（rc=1）' || bad '夹带命令的配置未被拒绝'
 grep -qF '疑似夹带命令' "$TMP/cc.out" && ok '点名疑似命令注入的行' || bad '缺少命令注入提示'
 [[ ! -e $MARK ]] && ok '校验过程没有执行配置里的命令' || bad 'config check 执行了配置文件里的命令'
@@ -266,22 +266,22 @@ cat >"$TMP/good.conf" <<EOF
 A="1"   # 注释里可以有 ; 和括号
 B='semi;colon'
 EOF
-bash "$ROOT/webstack.sh" config check "$TMP/good.conf" >/dev/null 2>&1
+bash "$ROOT/oneghost" config check "$TMP/good.conf" >/dev/null 2>&1
 [[ $? -eq 0 ]] && ok '正常注释/单引号内容不误报' || bad '正常配置被误报'
 
 echo '== 8) --set 只允许覆盖配置文件里定义过的键 =='
-bash "$ROOT/webstack.sh" --set PATH=/nonexistent status >"$TMP/set.out" 2>&1
+bash "$ROOT/oneghost" --set PATH=/nonexistent status >"$TMP/set.out" 2>&1
 [[ $? -eq 0 ]] && ok '--set PATH 被忽略后命令仍能运行' || bad '--set PATH 破坏了运行环境'
 grep -qF '不是配置文件里定义的键' "$TMP/set.out" && ok '明确告警并忽略非法 --set 键' || bad '缺少非法 --set 告警'
-bash "$ROOT/webstack.sh" --dry-run -y --no-progress --set PHP_MEMORY_LIMIT=512M install --with php >"$TMP/set2.out" 2>&1
+bash "$ROOT/oneghost" --dry-run -y --no-progress --set PHP_MEMORY_LIMIT=512M install --with php >"$TMP/set2.out" 2>&1
 grep -qF 'PHP_MEMORY_LIMIT=512M' "$TMP/set2.out" && ok '合法 --set 仍生效' || bad '合法 --set 未生效'
 
 echo '== 9) config show/get 的 --config 位置参数生效 =='
 CUSTOM=$TMP/custom.conf
 printf 'PHP_MEMORY_LIMIT="512M"\n' >"$CUSTOM"
-out=$(bash "$ROOT/webstack.sh" config show --shell --config "$CUSTOM" 2>/dev/null | grep '^PHP_MEMORY_LIMIT=')
+out=$(bash "$ROOT/oneghost" config show --shell --config "$CUSTOM" 2>/dev/null | grep '^PHP_MEMORY_LIMIT=')
 [[ $out == *512M* ]] && ok 'config show --config（子命令后置）读到自定义值' || bad "config show --config 值错误：$out"
-out=$(bash "$ROOT/webstack.sh" config get PHP_MEMORY_LIMIT --config "$CUSTOM" 2>/dev/null)
+out=$(bash "$ROOT/oneghost" config get PHP_MEMORY_LIMIT --config "$CUSTOM" 2>/dev/null)
 [[ $out == '512M' ]] && ok 'config get --config 读到自定义值' || bad "config get --config 值错误：$out"
 
 echo '== 10) status / check 是严格只读：不建日志 / 备份 / 状态目录 =='

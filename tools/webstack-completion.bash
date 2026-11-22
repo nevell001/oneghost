@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bash completion for webstack.sh（OneGhost 一键 Linux Web 栈部署脚本）
+# bash completion for oneghost（OneGhost 一键 Linux Web 栈部署脚本）
 # ---------------------------------------------------------------------------
 # 用法（二选一）：
 #   1) 临时启用：
@@ -9,14 +9,14 @@
 #        # 仅 bash：一般需要 /etc/bash_completion 或 bash-completion 包已启用
 #
 # 支持的补全：
-#   webstack.sh <TAB>                     一级动作
-#   webstack.sh install --with <TAB>     组件（WEBSTACK_COMPONENTS 或默认清单）
-#   webstack.sh --mirror <TAB>           镜像档位 off/cn/auto
-#   webstack.sh config <TAB>             config 子命令
-#   webstack.sh config show <TAB>        config 选项
-#   webstack.sh app <TAB>                app 子命令（add / list / remove）
-#   webstack.sh app add --type <TAB>     jar / node
-#   webstack.sh --config <TAB>           文件路径
+#   oneghost <TAB>                     一级动作
+#   oneghost install --with <TAB>     组件（WEBSTACK_COMPONENTS 或默认清单）
+#   oneghost --mirror <TAB>           镜像档位 off/cn/auto
+#   oneghost config <TAB>             config 子命令
+#   oneghost config show <TAB>        config 选项
+#   oneghost app <TAB>                app 子命令（add / list / remove）
+#   oneghost app add --type <TAB>     jar / node
+#   oneghost --config <TAB>           文件路径
 #
 # 本文件只定义函数并注册 complete，source 时不产生任何其它副作用。
 # ---------------------------------------------------------------------------
@@ -27,7 +27,7 @@ if [ -z "${BASH_VERSION:-}" ]; then
     return 1 2>/dev/null || exit 1
 fi
 
-# 一级动作与常用选项（与 webstack.sh 的参数解析保持一致）
+# 一级动作与常用选项（与 oneghost 的参数解析保持一致）
 _WEBSTACK_ACTIONS="install vhost site app https renew uninstall db-passwd db-upgrade status health backup check mirror preflight config version-check upgrade self-update refresh menu --help --list-versions"
 _WEBSTACK_GLOBAL_OPTS="--config --force --dry-run -y --no-progress --debug --trace --set --mirror --no-mirror --mirror-provider --mirror-os-repos --mirror-check --mirror-restore -V --version --list-versions --latest"
 _WEBSTACK_INSTALL_OPTS="--with --nginx-version --nginx-method --php-version --db --db-version --php-cache --php-ext --domain --root --allow-outside-webroot --rewrite --no-php --php-pool --email --issue-mode --dns-plugin --wildcard --no-www --hsts --https --all --node-version --jdk-version --maven-version --composer-version --postgresql-version --preset --set"
@@ -365,8 +365,12 @@ _webstack_complete() {
     return 0
 }
 
-# 注册常见触发方式。`bash webstack.sh` 这个“命令名”在部分环境不会触发，
-# 但注册本身无副作用；直接执行 ./webstack.sh 与 webstack.sh 均可用。
+# 注册常见触发方式。`bash oneghost` 这个“命令名”在部分环境不会触发，
+# 但注册本身无副作用；直接执行 ./oneghost 与 oneghost 均可用。
+complete -F _webstack_complete -o bashdefault -o default oneghost 2>/dev/null
+complete -F _webstack_complete -o bashdefault -o default ./oneghost 2>/dev/null
+complete -F _webstack_complete -o bashdefault -o default 'bash oneghost' 2>/dev/null
+# 兼容入口：旧命令 webstack.sh 仍可补全，方便尚未改脚本的用户
 complete -F _webstack_complete -o bashdefault -o default webstack.sh 2>/dev/null
 complete -F _webstack_complete -o bashdefault -o default ./webstack.sh 2>/dev/null
 complete -F _webstack_complete -o bashdefault -o default 'bash webstack.sh' 2>/dev/null

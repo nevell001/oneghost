@@ -4,7 +4,7 @@
 # 卸载是唯一会删东西的动作，这里锁死四条底线：
 #   1) 路径护栏：/、/usr/local、/etc/nginx、/var/lib 这类目录一律拒绝递归删除，
 #      含 .. 的路径、相对路径、带空白的路径也拒绝；
-#   2) 只删托管内容：首行没有 "Managed by webstack.sh" 的配置判为用户资产，只登记为保留；
+#   2) 只删托管内容：首行没有 "Managed by oneghost" 的配置判为用户资产，只登记为保留；
 #   3) 数据默认保留：站点目录与数据库 datadir 不带 --purge-* 时绝不会进「删除」清单；
 #   4) 计划不重复：同一个文件被多个 scope 命中（主配置在安装前缀里）只出现一次。
 #
@@ -32,7 +32,7 @@ log_error() { printf '[ERR] %s\n' "$*" >&2; }
 log_step()  { :; }
 log_debug() { :; }
 
-MANAGED_MARKER='Managed by webstack.sh'
+MANAGED_MARKER='Managed by oneghost'
 DRY_RUN=0
 FORCE=0
 ASSUME_YES=0
@@ -82,7 +82,7 @@ mkdir -p "$UN_UNIT_DIR" "$UN_CRON_DIR" "$(dirname "$NGINX_CONF")" "$NGINX_VHOST_
          "$NGINX_SNIPPET_DIR" "$STATE_DIR/state" "$WEB_ROOT_BASE" "$SSL_DIR" \
          "$UN_APT_SOURCES_D" "$UN_YUM_REPOS_D" "$(dirname "$UN_PHP_KEYRING")"
 
-write_managed() { printf '# Managed by webstack.sh — DO NOT EDIT\n%s\n' "${2:-body}" > "$1"; }
+write_managed() { printf '# Managed by oneghost — DO NOT EDIT\n%s\n' "${2:-body}" > "$1"; }
 write_plain()   { printf '%s\n' "${2:-user content}" > "$1"; }
 
 reset_plan() { UN_ITEMS=(); UN_KEEP=(); UN_ACME=(); UN_STATES=(); UN_CERT_FDS=(); UN_SEEN='|'; }

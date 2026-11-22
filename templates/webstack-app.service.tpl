@@ -1,4 +1,4 @@
-# Managed by webstack.sh — DO NOT EDIT
+# Managed by oneghost — DO NOT EDIT
 # webstack-app-type={{APP_TYPE}}
 [Unit]
 Description=OneGhost app {{APP_NAME}} ({{APP_TYPE}})

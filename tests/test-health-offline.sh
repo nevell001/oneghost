@@ -37,7 +37,7 @@ WS_LOG=$TMP/ws.log
 WS_ROOT=$TMP/root
 CONFIG_FILE=$TMP/versions.conf
 mkdir -p "$WS_ROOT/tools" "$TMP/units"
-printf '#!/bin/sh\n' >"$WS_ROOT/webstack.sh"
+printf '#!/bin/sh\n' >"$WS_ROOT/oneghost"
 printf 'HEALTH_SCHEDULE="yes"\n' >"$CONFIG_FILE"
 OS_FAMILY=debian
 STATE_DIR=$TMP/state
@@ -321,9 +321,9 @@ eq 'timer 安装返回 0' "$?" '0'
 [[ -f $SAFE_DIR/webstack-health.timer ]] && ok '生成 health timer' || bad '缺少 health timer'
 SVC=$(cat "$SAFE_DIR/webstack-health.service" 2>/dev/null || true)
 TMR=$(cat "$SAFE_DIR/webstack-health.timer" 2>/dev/null || true)
-has 'service 调用 health 动作' "$SVC" 'webstack.sh health'
+has 'service 调用 health 动作' "$SVC" 'oneghost health'
 has 'service 固定配置路径' "$SVC" '--config '
-has 'service 标记托管' "$SVC" 'Managed by webstack.sh'
+has 'service 标记托管' "$SVC" 'Managed by oneghost'
 has 'timer 按配置时间执行' "$TMR" 'OnCalendar=*-*-* 07:00:00'
 has 'timer 指定 service' "$TMR" 'Unit=webstack-health.service'
 has '已启用 timer' "$(cat "$TMP/systemctl.log" 2>/dev/null || true)" 'enable --now webstack-health.timer'
@@ -341,7 +341,7 @@ eq '无 systemd 时降级返回 0' "$?" '0'
 [[ ! -e $SAFE_DIR/webstack-health.timer ]] && ok '无 systemd 时不写 timer' || bad '无 systemd 时写了 timer'
 
 echo '== 11) 接线检查 =='
-SW=$(cat "$ROOT/webstack.sh" 2>/dev/null || true)
+SW=$(cat "$ROOT/oneghost" 2>/dev/null || true)
 SU=$(cat "$ROOT/lib/selfupdate.sh" 2>/dev/null || true)
 UN=$(cat "$ROOT/lib/uninstall.sh" 2>/dev/null || true)
 CP=$(cat "$ROOT/tools/webstack-completion.bash" 2>/dev/null || true)
@@ -357,7 +357,7 @@ has '卸载清理 health timer' "$UN" 'webstack-health'
 has '补全包含 health' "$CP" 'health) opts='
 has '配置含 HEALTH_SCHEDULE' "$VC" 'HEALTH_SCHEDULE="yes"'
 has '配置含证书阈值' "$VC" 'HEALTH_CERT_WARN_DAYS="14"'
-has 'README 提及 health' "$(cat "$ROOT/README.md" 2>/dev/null || true)" 'webstack.sh health'
+has 'README 提及 health' "$(cat "$ROOT/README.md" 2>/dev/null || true)" 'oneghost health'
 
 printf '\nPASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

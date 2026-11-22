@@ -741,28 +741,28 @@ health_install_schedule() {
         return 0
     fi
     if ! has_systemd; then
-        log_warn '未检测到 systemd：健康检查未安装定时任务（仍可手动 bash webstack.sh health）'
+        log_warn '未检测到 systemd：健康检查未安装定时任务（仍可手动 bash oneghost health）'
         return 0
     fi
 
     unitd=$(_health_unit_dir)
     tmp=$(mktemp) || return 1
     cat >"$tmp" <<EOF
-# Managed by webstack.sh — DO NOT EDIT
+# Managed by oneghost — DO NOT EDIT
 [Unit]
 Description=OneGhost health check
 After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/bin/bash ${WS_ROOT}/webstack.sh health --config ${cfg} --no-progress
+ExecStart=/bin/bash ${WS_ROOT}/oneghost health --config ${cfg} --no-progress
 EOF
     safe_install "$tmp" "$unitd/webstack-health.service" 0644 || { rm -f "$tmp"; return 1; }
     rm -f "$tmp"
 
     tmp=$(mktemp) || return 1
     cat >"$tmp" <<EOF
-# Managed by webstack.sh — DO NOT EDIT
+# Managed by oneghost — DO NOT EDIT
 [Unit]
 Description=Schedule OneGhost health check
 

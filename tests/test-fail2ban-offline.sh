@@ -179,7 +179,7 @@ RENDER="$TMP/render.conf"
 fail2ban_render_jail "$RENDER"
 eq "$?" '0' '渲染返回 0'
 CONTENT=$(cat "$RENDER")
-has "$CONTENT" 'Managed by webstack.sh' '包含托管标记'
+has "$CONTENT" 'Managed by oneghost' '包含托管标记'
 has "$CONTENT" '[DEFAULT]' '包含 DEFAULT 段'
 has "$CONTENT" 'ignoreip = 127.0.0.1/8 ::1' '写入 ignoreip'
 has "$CONTENT" 'bantime = 1h' '写入 bantime'
@@ -249,7 +249,7 @@ out=$(fail2ban_install fail2ban 2>&1); rc=$?
 eq "$rc" '0' '关闭状态下安装成功'
 has "$(cat "$PKG_LOG")" 'install fail2ban' '安装 fail2ban 包'
 yes_path '写入托管 jail' "$FAIL2BAN_JAIL_FILE"
-has "$(cat "$FAIL2BAN_JAIL_FILE")" 'Managed by webstack.sh' 'jail 带托管标记'
+has "$(cat "$FAIL2BAN_JAIL_FILE")" 'Managed by oneghost' 'jail 带托管标记'
 has "$out" '未启用' '明确提示未启用服务'
 has "$(cat "$SVC_LOG")" 'stop-disable fail2ban' '新装后停用发行版自动启动的服务'
 hasnt "$(cat "$SVC_LOG")" 'start fail2ban' '关闭状态不启动服务'
@@ -330,7 +330,7 @@ has "$(printf '%s\n' "${UN_ITEMS[@]-}")" "file|fail2ban|$FAIL2BAN_JAIL_FILE|" 'u
 reset_env
 : >"$PKG_FLAG"
 mkdir -p "$(dirname "$FAIL2BAN_JAIL_FILE")"
-printf '# Managed by webstack.sh\n[DEFAULT]\n' >"$FAIL2BAN_JAIL_FILE"
+printf '# Managed by oneghost\n[DEFAULT]\n' >"$FAIL2BAN_JAIL_FILE"
 UN_ITEMS=(); UN_KEEP=(); UN_STATES=(); UN_SEEN='|'; UN_KEEP_PKGS=0
 un_plan_fail2ban >/dev/null 2>&1
 eq "${#UN_ITEMS[@]}" '0' '非托管 fail2ban 不产生删除项'
@@ -354,7 +354,7 @@ has "${UN_STATES[*]-}" 'fail2ban-jail' '仍清理本脚本状态'
 # 8) 接线检查
 # ===========================================================================
 echo '== 8) 接线检查 =='
-SW=$(cat "$ROOT/webstack.sh" 2>/dev/null || true)
+SW=$(cat "$ROOT/oneghost" 2>/dev/null || true)
 CFG=$(cat "$ROOT/config/versions.conf" 2>/dev/null || true)
 UN=$(cat "$ROOT/lib/uninstall.sh" 2>/dev/null || true)
 CM=$(cat "$ROOT/lib/common.sh" 2>/dev/null || true)

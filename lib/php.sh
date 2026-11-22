@@ -147,7 +147,7 @@ php_repo_setup() {
                 else
                     [[ -n $OS_CODENAME ]] || die '无法识别 Debian/Ubuntu 版本代号（/etc/os-release 缺少 VERSION_CODENAME）'
                     tmp=$(mktemp)
-                    printf '# Managed by webstack.sh — DO NOT EDIT\ndeb [signed-by=%s] %s %s main\n' \
+                    printf '# Managed by oneghost — DO NOT EDIT\ndeb [signed-by=%s] %s %s main\n' \
                         "$keyring" "$sury_base" "$OS_CODENAME" > "$tmp"
                     safe_install "$tmp" "$src" 0644
                     rm -f "$tmp"

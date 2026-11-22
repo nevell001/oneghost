@@ -27,7 +27,7 @@ WS_TPL_DIR="$WS_ROOT/templates"
 WS_CONFIG_DIR="$WS_ROOT/config"
 WS_TOOLS_DIR="$WS_ROOT/tools"
 
-MANAGED_MARKER="Managed by webstack.sh"
+MANAGED_MARKER="Managed by oneghost"
 WS_TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
 WS_LOG=""
 WS_BACKUP_DIR=""
@@ -785,7 +785,7 @@ check_prerequisites() {
     fi
     if (( EUID != 0 )); then
         if [[ ${WS_ALLOW_READONLY_CHECK:-0} -ne 1 ]]; then
-            die "需要 root 权限：sudo bash $WS_ROOT/webstack.sh <动作> [选项]（备份、systemd、软件源操作需要 root）"
+            die "需要 root 权限：sudo bash $WS_ROOT/oneghost <动作> [选项]（备份、systemd、软件源操作需要 root）"
         fi
         WS_READONLY_CHECK=1
     fi
@@ -1807,12 +1807,12 @@ ws_install_report() {
                 printf '    HTTPS 已请求，但证书文件未找到：请检查日志定位签发失败原因\n' >&2
             fi
         else
-            printf '    HTTPS 未启用：sudo bash %s/webstack.sh https --domain %s --email 你的邮箱\n' \
+            printf '    HTTPS 未启用：sudo bash %s/oneghost https --domain %s --email 你的邮箱\n' \
                 "$script" "$domain" >&2
         fi
     else
         printf '    本次未创建站点\n' >&2
-        printf '    创建站点：sudo bash %s/webstack.sh vhost --domain example.com\n' "$script" >&2
+        printf '    创建站点：sudo bash %s/oneghost vhost --domain example.com\n' "$script" >&2
     fi
 
     # root 账号：密码只在这里打印，绝不进日志文件
@@ -1837,7 +1837,7 @@ ws_install_report() {
             else
                 printf '    root 密码未生效（自动改密失败，日志末尾有手工修复步骤）\n' >&2
                 printf '    凭据文件 %s（600）\n' "$cred" >&2
-                printf '    修复后重跑：sudo bash %s/webstack.sh install --with %s\n' \
+                printf '    修复后重跑：sudo bash %s/oneghost install --with %s\n' \
                     "$script" "$db_type" >&2
             fi
         else
@@ -1856,12 +1856,12 @@ ws_install_report() {
     printf '    状态目录   %s   SSL %s\n' "${STATE_DIR:-}" "${SSL_DIR:-}" >&2
 
     printf '  常用命令\n' >&2
-    printf '    查看状态   sudo bash %s/webstack.sh status\n' "$script" >&2
+    printf '    查看状态   sudo bash %s/oneghost status\n' "$script" >&2
     printf '    校验 Nginx %s -t\n' "$NGINX_BIN" >&2
     (( db_present )) && \
-        printf '    重置密码   sudo bash %s/webstack.sh db-passwd\n' "$script" >&2
+        printf '    重置密码   sudo bash %s/oneghost db-passwd\n' "$script" >&2
     flag https && \
-        printf '    手动续期   sudo bash %s/webstack.sh renew\n' "$script" >&2
+        printf '    手动续期   sudo bash %s/oneghost renew\n' "$script" >&2
 
     printf '  下一步\n' >&2
     if [[ -n $domain ]]; then

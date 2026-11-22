@@ -1,6 +1,6 @@
 # vendor/：第三方上游固定副本
 
-本目录只存放**从上游官方仓库按 tag 固定**的第三方文件，供 `webstack.sh` 在
+本目录只存放**从上游官方仓库按 tag 固定**的第三方文件，供 `oneghost` 在
 GitHub 不可达时从项目自己的 Gitee 仓库下载。文件内容保持上游原样，不做修改。
 当前固定的 tag、commit、哈希与同步日期以 [`acme.sh.version`](acme.sh.version) 为准。
 

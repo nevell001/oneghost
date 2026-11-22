@@ -2,7 +2,7 @@
 # 离线回归：卸载命令从入口到计划渲染全流程不得因「未初始化的全局变量」崩掉
 #
 # 线上事故（2026-11-10，CentOS/Anolis 8.10，手工装在一台干净机器上）：
-#   $ sudo bash webstack.sh uninstall --with all --purge-sites --purge-data
+#   $ sudo bash oneghost uninstall --with all --purge-sites --purge-data
 #   [ OK ] 日志：/var/log/webstack/webstack-20261110.log   备份：/var/backups/webstack/run-...
 #   [ >> ] OneGhost 启动（PID 100154，代码版本 760ed6b，配置 .../config/versions.conf）
 #   /home/nevell/oneghost/lib/common.sh: line 371: PKG_MGR: unbound variable
@@ -68,7 +68,7 @@ mkdir -p "$UN_UNIT_DIR" "$UN_CRON_DIR" "$NGINX_PREFIX/sbin" "$NGINX_VHOST_DIR" \
          "$NGINX_SNIPPET_DIR" "$SSL_DIR" "$ACME_HOME" "$STATE_DIR/state" \
          "$WEB_ROOT_BASE" "$LOG_DIR" "$BACKUP_ROOT" "$(dirname "$NGINX_CONF")"
 : >"$NGINX_BIN"
-MANAGED_MARKER='Managed by webstack.sh'
+MANAGED_MARKER='Managed by oneghost'
 
 declare -A OPT=()
 opt()  { printf '%s' "${OPT[$1]-${2-}}"; }
@@ -235,7 +235,7 @@ out=$( (
 ) 2>&1 )
 rc=$?
 [[ $rc == 1 ]] && ok '失败清单非空时返回 1' || bad "失败清单非空时返回 $rc"
-grep -qF 'exit "$_ws_menu_rc"' "$ROOT/webstack.sh" \
+grep -qF 'exit "$_ws_menu_rc"' "$ROOT/oneghost" \
     && ok '主入口把动作退出码交给调用方' \
     || bad '主入口仍会吞掉动作退出码'
 
@@ -319,11 +319,11 @@ unset MIRROR_RESTORE_FAILED
 
 printf '\n== 4) 静态护栏 ==\n'
 
-grep -q '^ensure_os$' "$ROOT/webstack.sh" \
-    && ok 'webstack.sh 在任何动作分发前统一调用 ensure_os' \
-    || bad 'webstack.sh 缺少分发前的 ensure_os'
+grep -q '^ensure_os$' "$ROOT/oneghost" \
+    && ok 'oneghost 在任何动作分发前统一调用 ensure_os' \
+    || bad 'oneghost 缺少分发前的 ensure_os'
 # 只查代码行：注释里出现 `$PKG_MGR` 是在讲这个坑，不算违规
-if grep -vE '^[[:space:]]*#' "$ROOT/lib/"*.sh "$ROOT/webstack.sh" 2>/dev/null \
+if grep -vE '^[[:space:]]*#' "$ROOT/lib/"*.sh "$ROOT/oneghost" 2>/dev/null \
    | grep -vE '^[^:]*:[0-9]+:[[:space:]]*#' \
    | grep -qE '(^|[^:{])[$]PKG_MGR([^}]|$)|[$]\{PKG_MGR\}'; then
     bad '仍有裸 $PKG_MGR（set -u 下随时会崩）'

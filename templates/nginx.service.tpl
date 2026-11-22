@@ -1,4 +1,4 @@
-# Managed by webstack.sh — DO NOT EDIT
+# Managed by oneghost — DO NOT EDIT
 [Unit]
 Description=OneGhost Nginx ({{NGINX_METHOD_LABEL}})
 Documentation=https://nginx.org/en/docs/

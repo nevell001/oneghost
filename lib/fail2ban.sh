@@ -74,7 +74,7 @@ _fail2ban_state_has() {
 }
 _fail2ban_is_managed_file() {
     local f=${1:-}
-    [[ -f $f ]] && grep -qF "${MANAGED_MARKER:-Managed by webstack.sh}" "$f" 2>/dev/null
+    [[ -f $f ]] && grep -qF "${MANAGED_MARKER:-Managed by oneghost}" "$f" 2>/dev/null
 }
 
 fail2ban_jail_file() { printf '%s' "${FAIL2BAN_JAIL_FILE:-/etc/fail2ban/jail.d/99-webstack.local}"; }
@@ -240,8 +240,8 @@ fail2ban_render_jail() {
         [[ -n $j ]] && active+="$j "
     done < <(fail2ban_active_jails)
     {
-        printf '# %s\n' "${MANAGED_MARKER:-Managed by webstack.sh}"
-        printf '# fail2ban 本地 jail：由 webstack.sh 生成，重跑 install / refresh 会覆盖。\n'
+        printf '# %s\n' "${MANAGED_MARKER:-Managed by oneghost}"
+        printf '# fail2ban 本地 jail：由 oneghost 生成，重跑 install / refresh 会覆盖。\n'
         printf '# 用户自己的 jail 请写在 jail.local 或其它 jail.d/*.conf，不要改本文件。\n'
         printf '# 注意：nginx-http-auth 只覆盖 HTTP Basic Auth；PHP / WordPress 等表单登录\n'
         printf '# 失败不会写进 nginx 错误日志，需要应用侧插件或自定义访问日志过滤器。\n\n'

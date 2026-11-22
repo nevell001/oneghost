@@ -333,7 +333,7 @@ if grep -q 'vhost_refresh_site_pool' "$ROOT/lib/https.sh"; then
 else
     bad 'https.sh 未在启用 HTTPS 后刷新 pool'
 fi
-if grep -q 'ws_acquire_lock install' "$ROOT/webstack.sh"; then
+if grep -q 'ws_acquire_lock install' "$ROOT/oneghost"; then
     ok 'do_install 获取安装锁'
 else
     bad 'do_install 未获取安装锁'

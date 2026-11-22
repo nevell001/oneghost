@@ -74,7 +74,7 @@ NOTIFY_CALLS=()
 notify_send(){ NOTIFY_CALLS+=("$1|$2|${4:-}"); return 0; }
 health_notify 1
 has '告警节流键' "${NOTIFY_CALLS[0]:-}" 'health-security-php-8.4'
-SW=$(cat "$ROOT/webstack.sh"); HE=$(cat "$ROOT/lib/health.sh"); CC=$(cat "$ROOT/lib/config_cmd.sh")
+SW=$(cat "$ROOT/oneghost"); HE=$(cat "$ROOT/lib/health.sh"); CC=$(cat "$ROOT/lib/config_cmd.sh")
 has '模块加载 php_security' "$SW" 'jdk_security php_security'
 has 'health 调用 PHP 检查' "$HE" 'health_check_php_security'
 has 'config 分组 PHP 基线' "$CC" 'PHP_SECURITY_MIN_84'

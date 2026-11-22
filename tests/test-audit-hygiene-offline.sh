@@ -17,13 +17,13 @@
 #             - tests/*.sh 缺少 PASS/FAIL 汇总或退出码判定（测试有效性底线）
 #
 # 检查项（对应审计报告 docs/audit-2026-11-11.md 的清单）：
-#   1) lib/*.sh、tools/*.sh 的 bash 解释器守卫；webstack.sh 的 re-exec 守卫
+#   1) lib/*.sh、tools/*.sh 的 bash 解释器守卫；oneghost 的 re-exec 守卫
 #   2) 禁止 curl/wget 管道执行
 #   3) 禁止把密码/secret 拼进命令行参数（取证 ps 泄漏；白名单已注释）
 #   4) rm -rf 必须走护栏/变量目标，禁止裸 / 与 $HOME 展开；打印豁免清单
 #   5) 禁止 set -e / set -o errexit
 #   6) 禁止 bash 4.3+ 特性（mapfile 本身可用）
-#   7) webstack.sh 的 usage() 覆盖全部 ACTION，且每个 ACTION 都有分发分支
+#   7) oneghost 的 usage() 覆盖全部 ACTION，且每个 ACTION 都有分发分支
 #   8) README 目录结构列出的文件都存在；lib/config/templates 数量与声明一致
 #   9) config/*.conf 只含变量赋值/注释（会被 source，不能有副作用）
 #  10) tests/*.sh 都带 PASS/FAIL 汇总或退出码判定
@@ -53,7 +53,7 @@ section() { printf '\n== %s ==\n' "$*"; }
 # 本测试脚本自身不参与扫描（里面大量规则字符串会自我误报）
 # ---------------------------------------------------------------------------
 SCAN_FILES=()
-for f in webstack.sh lib/*.sh tools/*.sh; do
+for f in oneghost lib/*.sh tools/*.sh; do
     [[ -f $f ]] && SCAN_FILES+=("$f")
 done
 
@@ -88,10 +88,10 @@ for f in tools/*.sh; do
         bad "tools/${f##*/} 缺少 BASH_VERSION 解释器守卫（可独立执行，被 sh 调用会语法炸）"
     fi
 done
-if grep -q 'BASH_VERSION' webstack.sh 2>/dev/null && grep -q 'WEBSTACK_REEXEC' webstack.sh 2>/dev/null; then
-    ok 'webstack.sh 有 sh→bash re-exec 守卫'
+if grep -q 'BASH_VERSION' oneghost 2>/dev/null && grep -q 'WEBSTACK_REEXEC' oneghost 2>/dev/null; then
+    ok 'oneghost 有 sh→bash re-exec 守卫'
 else
-    bad 'webstack.sh 缺少 re-exec 守卫（BASH_VERSION / WEBSTACK_REEXEC）'
+    bad 'oneghost 缺少 re-exec 守卫（BASH_VERSION / WEBSTACK_REEXEC）'
 fi
 MISS_LIB=()
 for f in lib/*.sh; do
@@ -264,18 +264,18 @@ fi
 # 7) usage() 覆盖全部 ACTION
 # ===========================================================================
 section '7) usage() 覆盖全部 ACTION'
-ACTION_LINE=$(grep -nE '^[[:space:]]*install\|vhost\|' webstack.sh 2>/dev/null | head -n1)
+ACTION_LINE=$(grep -nE '^[[:space:]]*install\|vhost\|' oneghost 2>/dev/null | head -n1)
 if [[ -z $ACTION_LINE ]]; then
-    bad '无法从 webstack.sh 解析 ACTION 列表（参数解析 case 分支结构变了？）'
+    bad '无法从 oneghost 解析 ACTION 列表（参数解析 case 分支结构变了？）'
 else
     ACTIONS=$(printf '%s' "$ACTION_LINE" | sed -E 's/^[^:]+:[[:space:]]*//; s/[][()|[:space:]]+$//; s/\|/ /g')
-    USAGE_TXT=$(sed -n '/^usage()/,/^}/p' webstack.sh)
+    USAGE_TXT=$(sed -n '/^usage()/,/^}/p' oneghost)
     MISS_USAGE=()
     MISS_DISPATCH=()
     for a in $ACTIONS; do
         [[ -n $a ]] || continue
         printf '%s' "$USAGE_TXT" | grep -qE "(^|[^A-Za-z-])${a}([^A-Za-z-]|$)" || MISS_USAGE+=("$a")
-        grep -qE "^[[:space:]]*${a}\)" webstack.sh || MISS_DISPATCH+=("$a")
+        grep -qE "^[[:space:]]*${a}\)" oneghost || MISS_DISPATCH+=("$a")
     done
     if ((${#MISS_USAGE[@]} == 0)); then
         ACT_N=0
@@ -477,6 +477,44 @@ else
 fi
 
 # ===========================================================================
+# ---------------------------------------------------------------------------
+# 8) 入口命名：主命令 oneghost，旧名 webstack.sh 仅作转发
+# ---------------------------------------------------------------------------
+section '8) 入口命名与兼容转发'
+ROOTDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+if [[ -f $ROOTDIR/oneghost ]]; then
+    ok '主入口为 oneghost'
+else
+    bad '缺少主入口 oneghost'
+fi
+if [[ -f $ROOTDIR/webstack.sh ]]; then
+    # 兼容入口必须是薄转发：不允许复制一份实现进来，否则两份代码必然走偏
+    compat=$(cat "$ROOTDIR/webstack.sh")
+    case $compat in
+        *'exec bash'*'oneghost'*) ok 'webstack.sh 转发到 oneghost' ;;
+        *) bad 'webstack.sh 没有转发到 oneghost' ;;
+    esac
+    # 实现只应在 oneghost 里出现一次
+    if grep -q '^usage()' "$ROOTDIR/webstack.sh" 2>/dev/null; then
+        bad 'webstack.sh 内含实现（应为纯转发）'
+    else
+        ok 'webstack.sh 不含实现'
+    fi
+    case $compat in
+        *'[[ -t 1 ]]'*) ok '兼容入口提示只写 stderr（不污染 JSON 输出）' ;;
+        *) warn '兼容入口提示未限定 stderr，可能污染 --json 输出' ;;
+    esac
+else
+    warn '已移除兼容入口 webstack.sh（确认无旧脚本调用后可接受）'
+fi
+# 补全要同时登记新旧名字
+compf="$ROOTDIR/tools/webstack-completion.bash"
+if [[ -f $compf ]]; then
+    c=$(cat "$compf")
+    case $c in *'default oneghost'*) ok '补全注册 oneghost' ;; *) bad '补全未注册 oneghost' ;; esac
+    case $c in *'default webstack.sh'*) ok '补全保留旧命令' ;; *) warn '补全未保留旧命令' ;; esac
+fi
+
 # 汇总
 # ===========================================================================
 printf '\n===== 卫生回归汇总：PASS=%d  WARN=%d  FAIL=%d =====\n' "$PASS" "$WARN" "$FAIL"

@@ -185,11 +185,11 @@ out=$(bash -c '
 [[ $out == '8.4|12.3|11.8||' ]] && ok '补丁号被截断，分支号原样保留' || bad "实际输出：$out"
 dbg=$(bash -c '. "$1/lib/common.sh"; LOG_LEVEL=DEBUG; version_branch 12.3.3' _ "$ROOT" 2>&1)
 has "$dbg" '版本号只取分支：12.3.3 → 12.3' 'DEBUG 下记录一次截断'
-grep -qF 'OPT[php_version]=$(version_branch' "$ROOT/webstack.sh" \
+grep -qF 'OPT[php_version]=$(version_branch' "$ROOT/oneghost" \
     && ok '--php-version 入口截断' || bad '--php-version 未走 version_branch'
-grep -qF 'WS_PLAN_DBVER=$(version_branch' "$ROOT/webstack.sh" \
+grep -qF 'WS_PLAN_DBVER=$(version_branch' "$ROOT/oneghost" \
     && ok '数据库版本默认值兜底截断' || bad '数据库默认值未兜底'
-grep -qF -- '--nginx-version)  OPT[nginx_version]=${2:-}' "$ROOT/webstack.sh" \
+grep -qF -- '--nginx-version)  OPT[nginx_version]=${2:-}' "$ROOT/oneghost" \
     && ok 'Nginx 保留完整补丁号' || bad 'Nginx 版本被误截断'
 
 echo '== 7) 版本号即时校验（不再拖到阶段 3 才报错） =='
@@ -274,18 +274,18 @@ for pick in 1 2 3 4; do
     esac
 done
 unset -f menu_pick
-menu_line=$(grep -n 'menu_choose_action$' "$ROOT/webstack.sh" | cut -d: -f1)
-preflight_line=$(grep -n 'WS_PREFLIGHT_INTERACTIVE=1' "$ROOT/webstack.sh" | cut -d: -f1)
+menu_line=$(grep -n 'menu_choose_action$' "$ROOT/oneghost" | cut -d: -f1)
+preflight_line=$(grep -n 'WS_PREFLIGHT_INTERACTIVE=1' "$ROOT/oneghost" | cut -d: -f1)
 if [[ -n $menu_line && -n $preflight_line ]] && (( menu_line < preflight_line )); then
     ok '主菜单在阶段 0 体检之前执行（卸载不被安装向导体检挡住）'
 else
     bad "主菜单应在体检之前（menu=$menu_line preflight=$preflight_line）"
 fi
-grep -qF '2 卸载全部组件' "$ROOT/webstack.sh" \
+grep -qF '2 卸载全部组件' "$ROOT/oneghost" \
     && ok '帮助文本列出卸载全部组件' || bad '帮助文本未列出卸载全部组件'
-grep -qF '3 升级已安装组件' "$ROOT/webstack.sh" \
+grep -qF '3 升级已安装组件' "$ROOT/oneghost" \
     && ok '帮助文本列出升级' || bad '帮助文本未列出升级'
-grep -qF '4 数据库跨大版本升级' "$ROOT/webstack.sh" \
+grep -qF '4 数据库跨大版本升级' "$ROOT/oneghost" \
     && ok '帮助文本列出数据库跨大版本升级' || bad '帮助文本未列出数据库跨大版本升级'
 
 echo '== 11) 阶段 2 菜单分组与序号 =='
@@ -341,12 +341,12 @@ menu_should_exit_after_action install 1 && bad '交互式安装失败不应退�
 for act in upgrade uninstall db-upgrade self-update backup restore health; do
     menu_should_exit_after_action "$act" 0 && bad "$act 不应自动退出" || ok "$act 成功 → 保留菜单"
 done
-grep -qF 'menu_should_exit_after_action "$ACTION" "$_ws_menu_rc"' "$ROOT/webstack.sh" \
+grep -qF 'menu_should_exit_after_action "$ACTION" "$_ws_menu_rc"' "$ROOT/oneghost" \
     && ok '主入口按动作类型判断是否退出' || bad '主入口未接退出判断'
-grep -qF '安装完成，已退出主菜单' "$ROOT/webstack.sh" \
+grep -qF '安装完成，已退出主菜单' "$ROOT/oneghost" \
     && ok '安装成功给出退出提示' || bad '安装成功缺少退出提示'
-exit_line=$(grep -n 'exec bash "$SCRIPT_DIR/webstack.sh"' "$ROOT/webstack.sh" | tail -n1 | cut -d: -f1)
-exit_guard_line=$(grep -n '安装完成，已退出主菜单' "$ROOT/webstack.sh" | cut -d: -f1)
+exit_line=$(grep -n 'exec bash "$SCRIPT_DIR/oneghost"' "$ROOT/oneghost" | tail -n1 | cut -d: -f1)
+exit_guard_line=$(grep -n '安装完成，已退出主菜单' "$ROOT/oneghost" | cut -d: -f1)
 if [[ -n $exit_line && -n $exit_guard_line ]] && (( exit_guard_line < exit_line )); then
     ok '退出判断发生在菜单重入之前'
 else

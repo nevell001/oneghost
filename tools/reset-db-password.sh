@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ===========================================================================
-# 重置已安装 MySQL / MariaDB 的 root 密码（等价于 webstack.sh db-passwd）
+# 重置已安装 MySQL / MariaDB 的 root 密码（等价于 oneghost db-passwd）
 #   sudo bash tools/reset-db-password.sh                    交互输入新密码
 #   sudo bash tools/reset-db-password.sh -y                 自动生成 24 位随机密码
 #   sudo bash tools/reset-db-password.sh --db-root-password 'Str0ng!Pass'
@@ -25,4 +25,4 @@ set -uo pipefail
 TOOLS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WS_ROOT="$(cd "$TOOLS_DIR/.." && pwd)"
 # 统一走主入口，密码策略、日志、凭据文件与 --dry-run 行为保持一处实现
-exec bash "$WS_ROOT/webstack.sh" db-passwd "$@"
+exec bash "$WS_ROOT/oneghost" db-passwd "$@"

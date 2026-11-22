@@ -630,7 +630,7 @@ preflight_check() {
     if (( EUID != 0 )); then
         if [[ ${WS_PREFLIGHT_NEED_ROOT:-1} -eq 1 && $mode != report-only ]]; then
             pf_fail '用户与权限' "$identity —— 当前动作需要 root 权限" \
-                "请改用 root 运行：sudo bash ${WS_ROOT}/webstack.sh <动作> [选项]（status / check / preflight 只读动作除外）。"
+                "请改用 root 运行：sudo bash ${WS_ROOT}/oneghost <动作> [选项]（status / check / preflight 只读动作除外）。"
         else
             pf_warn '用户与权限' "$identity —— 只读体检无需 root" \
                 '执行安装 / 修改类动作时必须切换到 root；脚本会在权限检查处直接中止。'
@@ -898,7 +898,7 @@ preflight_check() {
                 "$((i+1))" "${PF_FAIL_ITEM[$i]}" "${PF_FAIL_REASON[$i]}" "${PF_FAIL_FIX[$i]}" >&2
         done
         printf '\n[FAIL] 未创建任何目录、未写入任何配置、未进入配置确认或组件选择，系统保持原样。\n' >&2
-        printf '[FAIL] 可随时运行只读体检复核：bash webstack.sh preflight\n' >&2
+        printf '[FAIL] 可随时运行只读体检复核：bash oneghost preflight\n' >&2
         exit 3
     fi
 

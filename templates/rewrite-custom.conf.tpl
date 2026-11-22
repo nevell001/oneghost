@@ -1,5 +1,5 @@
 # UTF-8 file. If Chinese looks garbled in vim: LANG=C.UTF-8 vim <this file>
-# webstack.sh 站点自定义伪静态（本文件只生成一次，之后不会被脚本覆盖）
+# oneghost 站点自定义伪静态（本文件只生成一次，之后不会被脚本覆盖）
 #
 # 位置：<片段目录>/rewrite-<域名>-custom.conf，被 vhost 的 server { } 直接 include。
 # 执行顺序：server 级 rewrite/return 先于 location 匹配执行，因此这里的规则优先于

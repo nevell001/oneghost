@@ -97,7 +97,7 @@ health_check_php_security() {
             detail="当前 ${ver}，基线 ${min}（${advisory}）"
         else
             if (( strict )); then status=crit; else status=warn; fi
-            detail="当前 ${ver:-未知}，基线 ${min}（${advisory}）；升级：webstack.sh upgrade --with php，并重启 PHP-FPM"
+            detail="当前 ${ver:-未知}，基线 ${min}（${advisory}）；升级：oneghost upgrade --with php，并重启 PHP-FPM"
         fi
         health_add "security-php-$branch" "$status" "PHP $branch 安全基线" "$detail"
     done < <(php_security_installed_versions 2>/dev/null || true)

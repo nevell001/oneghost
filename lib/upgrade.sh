@@ -657,7 +657,7 @@ do_upgrade() {
     upgrade_apply || rc=$?
     if (( rc == 0 )); then
         log_info '升级完成：补丁已更新，数据目录与服务配置未改动'
-        log_info '如需退回本次升级前的版本：webstack.sh upgrade --rollback'
+        log_info '如需退回本次升级前的版本：oneghost upgrade --rollback'
         return 0
     fi
     log_error "升级过程中有 ${rc} 个步骤失败"
@@ -670,6 +670,6 @@ do_upgrade() {
         log_error '自动回滚失败，需人工介入'
         return 1
     fi
-    log_warn '未自动回滚。当前可能处于部分升级状态；退回升级前版本请执行：webstack.sh upgrade --rollback'
+    log_warn '未自动回滚。当前可能处于部分升级状态；退回升级前版本请执行：oneghost upgrade --rollback'
     return 1
 }

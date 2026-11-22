@@ -42,7 +42,7 @@ BACKUP_UNIT_DIR=$TMP/units
 BACKUP_CRON_FILE=$TMP/cron/webstack-backup
 BACKUP_LOCK_FILE=$TMP/backup.lock
 mkdir -p "$WS_ROOT/tools" "$NGINX_VHOST_DIR" "$NGINX_SNIPPET_DIR" "$BACKUP_UNIT_DIR" "$(dirname "$BACKUP_CRON_FILE")"
-printf '#!/bin/sh\n' >"$WS_ROOT/webstack.sh"
+printf '#!/bin/sh\n' >"$WS_ROOT/oneghost"
 DRY_RUN=0; ASSUME_YES=1; FORCE=1
 RESTORE_FROM=''; RESTORE_ONLY=all
 DB_BACKUP_RC=0; IMPORT_CAPTURE=$TMP/import.sql
@@ -274,7 +274,7 @@ has 'systemd 写 timer' "$BACKUP_UNIT_DIR/webstack-backup.timer" "$(cat "$SAFE_I
 [[ ! -f $BACKUP_CRON_FILE ]] && ok '启用 timer 时清理旧 cron' || bad '旧 cron 残留会双跑'
 svc_src=$(awk -F'\t' -v p="$BACKUP_UNIT_DIR/webstack-backup.service" '$2==p{print $1; exit}' "$SAFE_INSTALL_LOG")
 timer_src=$(awk -F'\t' -v p="$BACKUP_UNIT_DIR/webstack-backup.timer" '$2==p{print $1; exit}' "$SAFE_INSTALL_LOG")
-has 'service 调用 backup' 'webstack.sh backup' "$(cat "$svc_src" 2>/dev/null)"
+has 'service 调用 backup' 'oneghost backup' "$(cat "$svc_src" 2>/dev/null)"
 has 'timer 使用 OnCalendar' 'OnCalendar=*-*-* 03:25:00' "$(cat "$timer_src" 2>/dev/null)"
 
 # 切到 cron 前先放旧 timer/service：必须被清掉

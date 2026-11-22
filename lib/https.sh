@@ -151,7 +151,7 @@ https_precheck() {
     # 没有 server 块就没有 HTTP-01 验证入口，必须要求站点先存在
     if [[ ! -f $(vhost_conf_path "$fd") ]] && \
        ! grep -rql "server_name.*${domain#\*.}" "$NGINX_VHOST_DIR" 2>/dev/null; then
-        die "找不到 $domain 的虚拟主机配置，请先执行：sudo bash webstack.sh vhost --domain ${domain#\*.}"
+        die "找不到 $domain 的虚拟主机配置，请先执行：sudo bash oneghost vhost --domain ${domain#\*.}"
     fi
 
     # DNS 检查只提示，不阻断（内网/泛域名/多 IP 场景很常见）
@@ -510,7 +510,7 @@ https_install_renew_schedule() {
 
         tmp=$(mktemp)
         cat > "$tmp" <<EOF
-# Managed by webstack.sh — DO NOT EDIT
+# Managed by oneghost — DO NOT EDIT
 [Unit]
 Description=Daily OneGhost certificate renewal
 
@@ -536,7 +536,7 @@ EOF
             rh=$((10#${BASH_REMATCH[1]})); rmin=$((10#${BASH_REMATCH[2]}))
         fi
         tmp=$(mktemp)
-        printf '# Managed by webstack.sh — DO NOT EDIT\n%d %d * * * root /bin/bash %s/renew-all.sh --config %s --quiet\n' \
+        printf '# Managed by oneghost — DO NOT EDIT\n%d %d * * * root /bin/bash %s/renew-all.sh --config %s --quiet\n' \
             "$rmin" "$rh" "$WS_TOOLS_DIR" "$cfg" > "$tmp"
         safe_install "$tmp" /etc/cron.d/webstack-renew 0644
         rm -f "$tmp"

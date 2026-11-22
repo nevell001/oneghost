@@ -1,4 +1,4 @@
-; Managed by webstack.sh — DO NOT EDIT
+; Managed by oneghost — DO NOT EDIT
 ; 每个站点独立 pool：进程、日志、open_basedir 相互隔离，避免跨站读取。
 [{{POOL_NAME}}]
 user = {{RUN_USER}}
@@ -33,6 +33,6 @@ php_admin_value[open_basedir] = {{WEB_ROOT}}:/tmp/:/var/tmp/
 {{SESSION_SECURE_LINE}}
 
 ; 站点标识：PHP 进程继承到环境里，应用 / 中间件可用它标记自己产生的慢查询，
-; 从而把全局慢日志按站点聚合（webstack.sh slow --by-site）。
+; 从而把全局慢日志按站点聚合（oneghost slow --by-site）。
 ; 不是安全边界（同池进程互相可见），只用于可观测性分组。
 env[WEBSTACK_SITE] = {{POOL_NAME_SHORT}}

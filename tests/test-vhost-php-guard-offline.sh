@@ -97,7 +97,7 @@ state_set 'vhost-old.example.com-php' "$NGINX_SNIPPET_DIR/php-old.example.com.co
 state_set 'vhost-old.example.com-static' 0
 oldconf=$NGINX_VHOST_DIR/old.example.com.conf
 cat >"$oldconf" <<'EOF'
-# Managed by webstack.sh
+# Managed by oneghost
 server { listen 80; }
 EOF
 state_set 'vhost-old.example.com-rewrite' wordpress
@@ -117,7 +117,7 @@ eq_after=$(cksum "$oldconf")
 echo '== 3) 无状态但现有 vhost 引用 PHP 片段：同样识别为 PHP 站点 =='
 refconf=$NGINX_VHOST_DIR/ref.example.com.conf
 cat >"$refconf" <<'EOF'
-# Managed by webstack.sh
+# Managed by oneghost
 server {
     listen 80;
     include /x/php-ref.example.com.conf;
@@ -148,7 +148,7 @@ has '确实执行了回滚' 'rollback:'
 echo '== 5) 切换 PHP 版本：清掉旧版本里脚本托管的同名 pool =='
 mkdir -p "$TMP/pools/8.3"
 oldpool=$TMP/pools/8.3/switch.example.com.conf
-printf '; Managed by webstack.sh — DO NOT EDIT\n[switch]\n' >"$oldpool"
+printf '; Managed by oneghost — DO NOT EDIT\n[switch]\n' >"$oldpool"
 state_set 'vhost-switch.example.com-php' "$NGINX_SNIPPET_DIR/php-switch.example.com.conf"
 state_set 'vhost-switch.example.com-static' 0
 state_set 'vhost-switch.example.com-phpver' 8.3

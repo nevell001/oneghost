@@ -1,4 +1,4 @@
-# Managed by webstack.sh — DO NOT EDIT
+# Managed by oneghost — DO NOT EDIT
 # HTTP 虚拟主机。手工定制后请删掉首行托管标记，脚本便不会再覆盖它。
 server {
     listen 80;
