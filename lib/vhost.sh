@@ -778,7 +778,10 @@ vhost_site_import() {
             [[ -f $dbfile ]] || continue
             cp -a -- "$dbfile" "${WS_BACKUP_DIR:-${BACKUP_ROOT:-/var/backups/webstack}}/site-import-${fd}/" 2>/dev/null || true
         done
-        log_info "归档内含数据库：${meta_dbs}"
+        # 把库名登记回本站点记录：否则导入后再导出就丢了库关联，
+        # 只能靠人工重新 --with-db 指定
+        state_set "vhost-${fd}-db" "$meta_dbs"
+        log_info "归档内含数据库：${meta_dbs}（已登记到站点记录）"
         log_info "  已解出到：${WS_BACKUP_DIR:-${BACKUP_ROOT:-/var/backups/webstack}}/site-import-${fd}/"
         log_info "  恢复方式（先确认目标库不需要保留现有数据）："
         log_info "    zcat site-import-${fd}/<库名>.sql.gz | mariadb -uroot -p   # 脚本里带 CREATE DATABASE"

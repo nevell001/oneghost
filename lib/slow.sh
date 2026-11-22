@@ -24,6 +24,43 @@ if [ -z "${BASH_VERSION:-}" ]; then
     exit 1
 fi
 
+# 按「显示宽度」计算：ASCII 记 1，UTF-8 多字节字符记 2。
+# 不能用 ${#s} 逐字符遍历：在 LC_ALL=C 下 bash 按字节切分，一个中文被拆成
+# 3 个字节（实测「（未标记）」被算成 15），列就歪了。这里按总字节数与
+# 非 ASCII 字节数换算：宽 = 字节数 - 非ASCII字节数 + 非ASCII字符数*2
+_slow_disp_width() {
+    local s=${1:-} bytes nonascii
+    bytes=$(printf '%s' "$s" | wc -c | tr -d ' ')
+    # 统计多字节字符：UTF-8 的续字节形如 10xxxxxx，用 LC_ALL=C 下的正则剔除 ASCII 后
+    # 按 3 字节一组计（CJK 与全角标点在 UTF-8 下均为 3 字节）
+    nonascii=$(( bytes - $(printf '%s' "$s" | LC_ALL=C tr -d '\200-\377' | wc -c | tr -d ' ') ))
+    printf '%s' "$(( bytes - nonascii + (nonascii / 3) * 2 ))"
+}
+
+# 输出「站点  数量」表，按显示宽度对齐
+_slow_pad_col() {
+    local data=${1:-} width=${2:-32} first second pad w
+    while IFS=$'\t' read -r first second; do
+        [[ -n $first ]] || continue
+        w=$(_slow_disp_width "$first")
+        pad=$((width - w))
+        (( pad < 1 )) && pad=1
+        printf '  %s%*s %s\n' "$first" "$pad" '' "$second"
+    done <<<"$data"
+}
+
+# 输出「耗时  站点  语句」表，站点列按显示宽度对齐
+_slow_pad_top() {
+    local data=${1:-} first second third pad w
+    while IFS=$'\t' read -r first second third; do
+        [[ -n $first ]] || continue
+        w=$(_slow_disp_width "$second")
+        pad=$((24 - w))
+        (( pad < 1 )) && pad=1
+        printf '  %8ss  %s%*s %s\n' "$first" "$second" "$pad" '' "$third"
+    done <<<"$data"
+}
+
 _slow_usage_text() {
     cat <<'EOF'
 用法:
@@ -220,7 +257,7 @@ do_slow() {
                 if [[ -z $agg ]]; then
                     printf '  （日志里没有 Query_time 记录）\n'
                 else
-                    printf '%s\n' "$agg" | awk -F'\t' '{ printf "  %-32s %s\n", $1, $2 }'
+                    _slow_pad_col "$agg" 32
                 fi
                 printf '\n  最慢的 %d 条：\n' "$limit"
                 local top
@@ -228,7 +265,7 @@ do_slow() {
                 if [[ -z $top ]]; then
                     printf '  （无）\n'
                 else
-                    printf '%s\n' "$top" | awk -F'\t' '{ printf "  %8ss  %-24s %s\n", $1, $2, $3 }'
+                    _slow_pad_top "$top"
                 fi
             else
                 local total

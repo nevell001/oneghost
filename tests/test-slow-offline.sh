@@ -203,6 +203,29 @@ hasnt "$js3" 'blog.example.com' '过滤生效：不含其它站点'
 esc=$(_slow_json_esc 'a"b\c')
 eq "$esc" 'a\"b\\c' 'JSON 转义引号与反斜杠'
 
+echo '== 6e) 显示宽度对齐（中文列） =='
+# printf 的 %-Ns 按字节补齐，中文会把列挤歪；这里校验宽度函数本身
+eq "$(_slow_disp_width 'abc')" '3' 'ASCII 宽度按字符数'
+eq "$(_slow_disp_width '（未标记）')" '10' '中文按双宽计算'
+eq "$(_slow_disp_width 'shop.example.com')" '16' '域名宽度正确'
+# 对齐的正确定义是「显示宽度到数字列相等」，不是字节数相等：
+# 域名 16 宽 + 16 空格 = 32；「（未标记）」10 宽 + 22 空格 = 32。
+out=$(_slow_pad_col "$(printf 'shop.example.com\t2\n（未标记）\t1')" 32)
+w1=$(printf '%s\n' "$out" | sed -n '1p' | awk '{print length($1)}')
+p1=$(printf '%s\n' "$out" | sed -n '1p' | sed 's/[[:space:]]*2$//' | awk '{print length($0)}')
+line2=$(printf '%s\n' "$out" | sed -n '2p')
+# 第二行用显示宽度核对：去掉尾部的 " 1" 后，整行显示宽度应为 32 + 2(缩进)
+if [[ $line2 == *'（未标记）'* ]]; then
+    tail_pad=${line2%"1"}
+    tw=$(_slow_disp_width "${tail_pad#"  "}")
+    eq "$tw" '33' '中文行补齐到 32 显示宽 + 1 空格'
+else
+    bad '中文行输出异常'
+fi
+has "$out" 'shop.example.com' '英文行已输出'
+
+echo '== 7) CLI 注册与只读 =='
+
 echo '== 7) CLI 注册与只读 =='
 
 echo '== 7) CLI 注册与只读 =='

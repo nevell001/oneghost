@@ -400,6 +400,10 @@ _up_snapshot_write() {
             local p v
             for p in "${pkgs[@]}"; do
                 v=$(_up_installed_pkg_ver "$p")
+                if [[ -z $v ]]; then
+                    # 查不到版本 = 回滚时无法降级这个包。当场提示，别等到真要回滚才发现。
+                    log_warn "无法读取 ${p} 的已装版本，回滚时将跳过它"
+                fi
                 printf 'PKG=%s|%s\n' "$p" "$v"
             done
         fi

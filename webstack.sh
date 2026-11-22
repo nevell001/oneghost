@@ -12,8 +12,10 @@ set -uo pipefail
 
 _self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# 打印一次改名提示（只在交互终端打印，避免污染 cron / 脚本的 stdout 与 JSON 输出）
-if [[ -t 1 ]]; then
+# 打印一次改名提示：只写到 stderr，且仅当 stderr 是终端时才打。
+# 判断 -t 2 而不是 -t 1：提示写往 stderr，就用 stderr 是否交互来决定，
+# 否则「stdout 重定向到文件、stderr 仍是终端」的场景会把提示吞掉。
+if [[ -t 2 ]]; then
     printf '%s\n' \
         '[NOTE] 主命令已更名为 oneghost：请将 webstack.sh 改为 oneghost' \
         '       （本兼容入口仍可正常使用，后续版本会移除）' >&2

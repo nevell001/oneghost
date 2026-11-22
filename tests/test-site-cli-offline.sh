@@ -582,6 +582,28 @@ has "$out" 'site_autodb2_test|autodb2_user|' '已存在时仍返回凭据信息'
 if grep -q 'CREATE DATABASE' "$PROV_SQL"; then bad '已存在的库仍执行建库'; else ok '已存在的库不重复创建'; fi
 if grep -q 'ALTER USER' "$PROV_SQL"; then bad '未要求重置却改了密码'; else ok '未要求重置不改密码'; fi
 
+echo '== 8h) 导入后恢复库名记录 =='
+# 导入含库的归档后，站点记录必须带上库名，否则再导出就丢了关联
+mk_site dbimp.test 8.4 0 wordpress yes
+printf '<?php\n' >"$WEB_ROOT_BASE/dbimp.test/index.php"
+db_server_present() { return 0; }
+db_cred_password() { printf ''; }
+db_socket_opt() { printf ''; }
+_dbs_site_user_db_list() { printf 'dbimp_db\n'; }
+db_dump_bin() { printf '%s/bin/stub-dump' "$TMP"; }
+vhost_add dbimp.test "$WEB_ROOT_BASE/dbimp.test" 8.4 0 yes wordpress 'dbimp_db' >/dev/null 2>&1
+imp2=$(vhost_site_export dbimp.test "$TMP/dbimp-out" 'dbimp_db' 2>/dev/null | tail -n1)
+[[ -s $imp2 ]] && ok '准备：含库归档已生成' || bad '准备：含库归档生成失败'
+rm -rf "$WEB_ROOT_BASE/dbimp.test" "$NGINX_VHOST_DIR/dbimp.test.conf"
+rm -f "$STATE_DIR/state/"vhost-dbimp.test-*
+( vhost_site_import "$imp2" 'dbmoved.test' 0 '' ) >/dev/null 2>&1
+eq "$(state_get "vhost-$(vhost_file_domain dbmoved.test)-db" 2>/dev/null)" 'dbimp_db' '导入后恢复库名记录'
+# 恢复后可直接 --with-db 自动带出
+auto2=$(vhost_site_export dbmoved.test "$TMP/dbmoved-out" AUTO 2>/dev/null | tail -n1)
+[[ -s $auto2 ]] && ok '导入后可自动带出库' || bad '导入后无法自动带出库'
+
+echo '== 9) CLI 集成（只读，无需 root） =='
+
 echo '== 9) CLI 集成（只读，无需 root） =='     
 out=$(bash "$ROOT/oneghost" site --help 2>&1)
 rc=$?
