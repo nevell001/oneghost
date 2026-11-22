@@ -80,5 +80,18 @@ has 'health 调用 PHP 检查' "$HE" 'health_check_php_security'
 has 'config 分组 PHP 基线' "$CC" 'PHP_SECURITY_MIN_84'
 has 'README 提及 PHP 安全基线' "$(cat "$ROOT/README.md")" 'PHP 安全基线'
 
+echo '== 5) PHP 8.6 分支 =='
+# 8.6 于 2026-11-19 首发，晚于 PHP2Shell 修复批次；首发版本即应达标。
+eq '8.6 基线' "$(php_security_min 86)" '8.6.0'
+eq '8.6.0 达标' "$(php_security_version_ge 8.6.0 "$(php_security_min 86)"; echo $?)" '0'
+eq '8.6.1 达标' "$(php_security_version_ge 8.6.1 "$(php_security_min 86)"; echo $?)" '0'
+set_installed $'8.6\t8.6.0\t/etc/php/8.6/fpm'
+reset_h; health_check_php_security
+eq '8.6 安装后产生检查项' "${HEALTH_KEYS[0]:-}" 'security-php-8.6'
+eq '8.6.0 为 ok' "${HEALTH_STATUS[0]:-}" 'ok'
+# 版本矩阵里必须含 8.6，且分支列表由配置驱动（向导 / version-check 自动跟上）
+has '8.6 已列入可选版本' "$(cat "$ROOT/config/versions.conf")" '8.6'
+eq '分支归一 php8.6' "$(. "$ROOT/lib/common.sh" 2>/dev/null; version_branch 8.6.0 2>/dev/null)" '8.6'
+
 printf '\nphp 安全基线离线测试：PASS=%s FAIL=%s\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

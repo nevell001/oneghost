@@ -860,7 +860,8 @@ configure_php() {
             menu_add php
             MENU_LAST_KEY=php
             case $ver in
-                8.2|8.1) log_warn "PHP $ver 已接近或超过 EOL（2026-12-31 后 8.2 不再支持）：生产建议 8.4 / 8.5" ;;
+                8.2|8.1) log_warn "PHP $ver 已接近或超过 EOL（2026-12-31 后 8.2 不再支持）：生产建议 8.4 / 8.5 / 8.6" ;;
+                8.6) log_warn "PHP 8.6 为 2026-11-19 新发布的分支：语言与扩展兼容性需自行验证，保守场景建议 8.4 / 8.5" ;;
             esac
             log_info "PHP $ver 已加入清单（缓存=${cache:-无}，扩展=${ext:-无}）" ;;
         2)
