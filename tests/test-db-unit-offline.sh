@@ -685,6 +685,21 @@ else
     bad "顺序异常（distro_check=${_p1:-?} repo_yum=${_p2:-?}）"
 fi
 
+echo '== el10：MySQL 包「找到了也装不上」的识别 =='
+# 实测 Rocky 10 aarch64：mysql8.4-server 的依赖会拉入 MariaDB-server/client
+# （兼容层），与 mysql8.4-* 抢 /usr/sbin/mysqld、/usr/bin/mysql 等文件，
+# dnf 事务测试阶段必然失败。必须识别这个依赖矛盾，而不是当成「包可用」。
+has_src2() { if grep -qF -- "$2" <<<"$dbsrc"; then ok "$1"; else bad "$1（源码里没有：$2）"; fi; }
+has_src2 '检测依赖是否引入 MariaDB' 'db_mysql_distro_pkg_conflicts_mariadb'
+has_src2 '用 dnf dry-run 看依赖' '--assumeno install'
+has_src2 '命中 MariaDB 依赖即判不可用' 'MariaDB-(client|server|common|shared)'
+has_src2 '不可用时给出改用 MariaDB 的建议' 'install --with mariadb --db-version'
+has_src2 '说明是 el10 打包缺陷' 'el${OS_MAJOR} 打包缺陷'
+wz=$(cat "$ROOT/lib/wizard.sh")
+has_wz() { if grep -qF -- "$2" <<<"$wz"; then ok "$1"; else bad "$1（wizard 里没有：$2）"; fi; }
+has_wz '向导中 el10 直接锁死 MySQL 选项' 'MySQL 包与 MariaDB 兼容层文件互斥'
+has_wz '向导提示改选 MariaDB' '请选 4) MariaDB'
+
 echo
 printf ' 结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

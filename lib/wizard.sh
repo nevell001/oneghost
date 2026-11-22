@@ -739,6 +739,13 @@ draw_component_catalog() {
         state=locked
         note="本机 Debian/Ubuntu arm64 无官方 MySQL apt 包；请选 4) MariaDB（官方源覆盖 arm64）"
     fi
+    # RHEL 10 系同理：不是「没包」，而是「装不上」——
+    # appstream 的 mysql8.4-server 依赖 MariaDB 兼容层，与 mysql 自身文件互斥。
+    # 让用户在这里就看到原因，而不是走到安装阶段才失败。
+    if [[ $state != active && ${OS_FAMILY:-} == rhel ]] && (( ${OS_MAJOR:-0} >= 10 )); then
+        state=locked
+        note="本机 RHEL/Rocky ${OS_MAJOR} 的 MySQL 包与 MariaDB 兼容层文件互斥，装不上；请选 4) MariaDB"
+    fi
     menu_item 5 'MySQL LTS' "$state" "$note"
     menu_item 6 'PostgreSQL（本地数据库）' \
         "$(list_contains "${MENU_COMPS[*]-}" postgresql && printf active || printf normal)" \

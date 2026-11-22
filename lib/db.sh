@@ -1216,11 +1216,33 @@ db_mysql_distro_pkg_available() {
     [[ -n $branch ]] || return 1
     [[ ${PKG_MGR:-} == dnf || ${PKG_MGR:-} == yum ]] || return 1
     for p in "mysql${branch}-server"; do
-        if pkg_available "$p" 2>/dev/null; then
-            log_debug "发行版仓库可用：${p}"
-            return 0
+        pkg_available "$p" 2>/dev/null || continue
+        # 「仓库里有这个包」不等于「装得上」。实测 Rocky 10 aarch64：
+        #   dnf install mysql8.4-server
+        # 会把 MariaDB-server / MariaDB-client 作为依赖一起拉进来，
+        # 而两者与 mysql8.4-* 抢 /usr/sbin/mysqld、/usr/bin/mysql 等文件，
+        # 事务必然失败。这是 el10 打包本身的缺陷，脚本绕不过去。
+        # 所以这里再确认一次：依赖里不能出现 MariaDB。
+        if db_mysql_distro_pkg_conflicts_mariadb "$p"; then
+            log_warn "发行版包 ${p} 的依赖会引入 MariaDB，与 MySQL 文件冲突：该版本在当前发行版不可用"
+            log_warn "  el10 上 mysql8.4-server 依赖 MariaDB-client/server 作兼容层，两者互斥"
+            return 1
         fi
+        log_debug "发行版仓库可用：${p}"
+        return 0
     done
+    return 1
+}
+
+# 该包的依赖解析结果里是否含 MariaDB（dnf 的 dry-run 输出）
+db_mysql_distro_pkg_conflicts_mariadb() {
+    local pkg=${1:-} out=''
+    [[ -n $pkg ]] || return 1
+    command -v dnf >/dev/null 2>&1 || return 1
+    out=$(LC_ALL=C dnf -q --assumeno install "$pkg" 2>&1 || true)
+    # 「安装依赖关系」段里出现 MariaDB- 即视为冲突。
+    # 只看依赖段，避免把事务测试里那句「试图安装 ... 冲突」误当成依赖名字。
+    printf '%s' "$out" | grep -qiE '^[[:space:]]*MariaDB-(client|server|common|shared)' && return 0
     return 1
 }
 
@@ -2860,6 +2882,18 @@ db_install() {
 
     pkg=$(db_pick_package "$type") || {
         db_diag_missing_pkg "$type" "$ver"
+        # el10 上 MySQL 的失败不是「找不到包」，而是「找到了也装不上」：
+        #   appstream 的 mysql8.4-server 依赖 MariaDB-server/client（兼容层），
+        #   与 mysql8.4-* 抢同一批文件；Oracle 官方包又和 appstream 冲突。
+        # 实测两者都会在事务测试阶段失败，所以这里直接给出可执行建议，
+        # 而不是只丢一句「仓库中找不到」。
+        if [[ $type == mysql && ${OS_MAJOR:-} -ge 10 ]] 2>/dev/null; then
+            log_error "RHEL/Rocky ${OS_MAJOR} 上 MySQL ${ver} 暂不可用：appstream 的 mysql${ver}-server"
+            log_error '  依赖 MariaDB-server/client 作兼容层，与 mysql 自身文件互斥；Oracle 官方包又与 appstream 冲突。'
+            log_error "  建议改用 MariaDB（同机不冲突，且随系统安全更新）："
+            log_error "    sudo bash oneghost install --with mariadb --db-version 12.3"
+            die "MySQL ${ver} 在当前发行版不可用（el${OS_MAJOR} 打包缺陷），请改用 MariaDB"
+        fi
         die "仓库中找不到 ${type} ${ver} 的服务端包（诊断见上）。版本 / 发行版兼容性见 --list-versions。"
     }
     log_info "安装服务端包：$pkg"
