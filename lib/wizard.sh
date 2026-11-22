@@ -731,6 +731,14 @@ draw_component_catalog() {
     note="可选版本 $MYSQL_VERSION_CHOICES"
     [[ $s2 == locked ]] && note="已锁定：本次已选 MariaDB $(opt db_version "$MARIADB_VERSION_DEFAULT")，输入 x 清除数据库选择后解锁"
     [[ $db == mysql ]] && { state=active; note="已选版本 $(opt db_version "$MYSQL_VERSION_DEFAULT")；root 密码=$(db_pw_short)"; } || state=$s2
+    # arm64 上 Debian/Ubuntu 的 MySQL 官方 apt 源没有包：直接在清单里标为不可选，
+    # 而不是等用户选中后报错再退回清单——那种「选了没反应、只能自己猜」的体验很差
+    # （实测用户会反复输入 5，因为看不出该改选哪个）。
+    if [[ $state != active ]] && declare -F db_mysql_apt_arch_blocked >/dev/null 2>&1 \
+       && db_mysql_apt_arch_blocked; then
+        state=locked
+        note="本机 Debian/Ubuntu arm64 无官方 MySQL apt 包；请选 4) MariaDB（官方源覆盖 arm64）"
+    fi
     menu_item 5 'MySQL LTS' "$state" "$note"
     menu_item 6 'PostgreSQL（本地数据库）' \
         "$(list_contains "${MENU_COMPS[*]-}" postgresql && printf active || printf normal)" \
@@ -991,6 +999,12 @@ configure_db() {
        && db_mysql_apt_arch_blocked; then
         log_error "本机是 Debian/Ubuntu arm64：MySQL 官方 apt 源没有 arm64 包，脚本的 mysql 安装会失败。"
         log_info '请返回组件清单选择 4) MariaDB LTS（官方 apt 源覆盖 arm64），或自备 MySQL arm64 tar / 自建源。'
+        # 暂停一下再退回清单：否则用户只看到菜单重新打印，会以为「刚才那次输入丢了」，
+        # 于是反复输入 5（实测连续 12 次）。这里让提示停留，并明确下一步按什么。
+        if menu_tty && (( ! ASSUME_YES )); then
+            printf '\n  按回车返回组件清单，然后输入 4 选 MariaDB > ' >&2
+            read -r _ || true
+        fi
         return 0
     fi
     if [[ $(opt db none) == "$other" ]]; then

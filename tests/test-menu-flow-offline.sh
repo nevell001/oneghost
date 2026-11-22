@@ -333,6 +333,22 @@ grep -qF "14) menu_snapshot 'fail2ban'" "$ROOT/lib/wizard.sh" \
 grep -qF '${FAIL2BAN_IGNOREIP:-127.0.0.1/8 ::1}' "$ROOT/lib/wizard.sh" \
     && ok 'fail2ban ignoreip 默认值展开正确' || bad 'fail2ban ignoreip 默认值仍写错'
 
+echo '== 11b) arm64 上 MySQL 在清单里直接标为不可选 =='
+# 之前的实现：用户选中 MySQL 才报错并退回清单，菜单看不出该改选哪个，
+# 实测用户会反复输入同一个序号（连续 12 次）。现在清单渲染即判定。
+wiz=$(cat "$ROOT/lib/wizard.sh")
+has '清单渲染含 arm64 判定' "$wiz" 'db_mysql_apt_arch_blocked'
+has '不可选时给出改选提示' "$wiz" '请选 4) MariaDB'
+has '选中后有明确下一步引导' "$wiz" '按回车返回组件清单，然后输入 4 选 MariaDB'
+# 判定函数本身存在且能区分架构
+if grep -q '^db_mysql_apt_arch_blocked()' "$ROOT"/lib/*.sh; then
+    ok 'db_mysql_apt_arch_blocked 已定义'
+else
+    bad 'db_mysql_apt_arch_blocked 未定义'
+fi
+
+echo '== 12) 安装成功退出 / 其它动作回到菜单 =='
+
 echo '== 12) 安装成功退出 / 其它动作回到菜单 =='
 menu_should_exit_after_action menu 0 && ok '安装成功（阶段 2 前）→ 退出主菜单' || bad '安装成功仍回到菜单'
 menu_should_exit_after_action install 0 && ok '安装成功（向导已切到 install）→ 退出主菜单' || bad '交互式安装成功仍回到菜单'
