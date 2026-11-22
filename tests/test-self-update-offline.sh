@@ -69,11 +69,19 @@ else
 fi
 
 echo '== 1) VERSION 与 local.conf 覆盖层 =='
-eq "$(ws_version_value)" '1.0.0' 'VERSION 读取成功'
+# 不写死版本号：升版本时测试不该跟着改。这里校验「读到的值 == VERSION 文件内容」
+WANT_VER=$(sed -n '1{s/[[:space:]]//g;p;q;}' "$ROOT/VERSION" 2>/dev/null)
+eq "$(ws_version_value)" "$WANT_VER" 'VERSION 读取成功'
 case $(ws_code_version) in
-    1.0.0*) ok '版本指纹包含 VERSION' ;;
-    *) bad "版本指纹异常：$(ws_code_version)" ;;
+    "$WANT_VER"*) ok '版本指纹包含 VERSION' ;;
+    *) bad "版本指纹异常：$(ws_code_version)（期望以 $WANT_VER 开头）" ;;
 esac
+# VERSION 必须是 x.y.z 语义化版本
+if [[ $WANT_VER =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    ok "VERSION 格式合法（$WANT_VER）"
+else
+    bad "VERSION 不是 x.y.z：$WANT_VER"
+fi
 
 CFG=$TMP/cfg
 mkdir -p "$CFG"
