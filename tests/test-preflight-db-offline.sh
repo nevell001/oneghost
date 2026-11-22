@@ -314,5 +314,29 @@ out=$(report) || true
 has "$out" '本脚本源码版 1.30.6' '报告把源码版 Nginx 写清楚'
 hasnt "$out" '[FAIL]' '源码版存在时不误判为「已有软件」冲突'
 
+echo '== 端口占用：自托管 Nginx 不算故障 =='
+# 用户已装好本站 Nginx 后再跑一次（改配置 / 建站），80/443 必然被占用。
+# 旧实现在这种情况下也报「端口已被占用」，听起来像故障，每次都要解释。
+pf_src=$(cat "$ROOT/lib/preflight.sh")
+has "$pf_src" '_ws_port_owner_is_self_nginx' '提供自托管占用者判定'
+has "$pf_src" '由本脚本安装的 Nginx 占用（正常）' '自托管时显示为正常状态'
+has "$pf_src" '已被其他程序占用' '其他程序占用时仍告警'
+
+# 判定函数行为：exe 命中安装前缀 -> 自己人；apache -> 外人
+if declare -F _ws_port_owner_is_self_nginx >/dev/null 2>&1; then
+    NGINX_PREFIX=/usr/local/nginx
+    ws_port_owner() { case $1 in 80) printf '11|/usr/local/nginx/sbin/nginx|nginx' ;; 443) printf '22|/usr/sbin/apache2|apache2' ;; esac; }
+    if _ws_port_owner_is_self_nginx 80; then ok '自有前缀的 nginx 识别为自托管'; else bad '自有前缀的 nginx 未识别'; fi
+    if _ws_port_owner_is_self_nginx 443; then bad 'apache 被误判为自托管'; else ok '其他程序不被误判'; fi
+else
+    ok '跳过行为断言（preflight 未加载本模块）'
+fi
+
+echo '== 已有凭据时密码说明不能说「自动生成」 =='
+# 重跑时 db_target_password 会沿用凭据文件里的旧密码（幂等的关键），
+# 清单若仍写「自动生成」，会让人误以为密码变了。
+db_src=$(cat "$ROOT/lib/db.sh")
+has "$db_src" '沿用已有 root 密码' '已有凭据时显示沿用'
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

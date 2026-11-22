@@ -1552,9 +1552,22 @@ db_password_apply_opt() {
 
 # 清单里显示的一行说明（不回显明文密码）
 db_password_label() {
-    local n
+    local n have_cred=''
+    # 已有凭据文件时，auto 并不会重新生成——db_target_password 会优先沿用
+    # 文件里的旧密码（这是幂等的关键：重跑不能把线上在用的密码换掉）。
+    # 清单里若仍写「自动生成」，会让人以为密码变了，实际没变。
+    if [[ -f $(db_cred_file 2>/dev/null) ]] \
+       && [[ -n $(db_cred_password "$(db_cred_file)" 2>/dev/null || printf '') ]]; then
+        have_cred=1
+    fi
     case ${OPT[db_pw_mode]-} in
-        auto)   printf '自动生成 24 位随机密码（自带大小写/数字/特殊字符；写入 0600 凭据文件，安装结束显示一次）' ; return 0 ;;
+        auto)
+            if [[ -n $have_cred ]]; then
+                printf '沿用已有 root 密码（凭据文件 /root/.webstack_db_credentials 已存在；重跑不会换密码）'
+            else
+                printf '自动生成 24 位随机密码（自带大小写/数字/特殊字符；写入 0600 凭据文件，安装结束显示一次）'
+            fi
+            return 0 ;;
         manual)
             n=${#DB_ROOT_PASSWORD}
             printf '手动指定（%s 位；安装结束显示一次并写入 0600 凭据文件）' "$n"

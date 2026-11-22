@@ -59,6 +59,35 @@ _ws_port_desc() {
     fi
 }
 
+# 端口占用者是不是「本脚本安装的 Nginx」。
+# 判据（任一成立即可）：
+#   1) 可执行文件路径等于脚本的安装前缀（源码版 /usr/local/nginx/sbin/nginx）
+#   2) 进程名是 nginx（系统版 /usr/sbin/nginx），且本机确有本脚本托管的 Nginx
+# 只有确认是自己人，才把「端口被占用」降级成正常状态。
+_ws_port_owner_is_self_nginx() {
+    local p=$1 owner pid comm exe prefix
+    declare -F ws_port_owner >/dev/null 2>&1 || return 1
+    owner=$(ws_port_owner "$p" 2>/dev/null) || return 1
+    [[ -n $owner ]] || return 1
+    # ws_port_owner 的输出格式是 "pid|exe|comm"
+    pid=${owner%%|*}
+    local rest=${owner#*|}
+    exe=${rest%%|*}
+    comm=${rest#*|}
+    [[ -n $exe && $exe != 未知 ]] || exe=$(readlink -f "/proc/${pid}/exe" 2>/dev/null || printf '')
+    prefix=${NGINX_PREFIX:-/usr/local/nginx}
+    if [[ -n $exe && $exe == "${prefix%/}/sbin/nginx" ]]; then
+        return 0
+    fi
+    # 系统版：/usr/sbin/nginx 或任意路径下 comm=nginx，且本机有本脚本的 Nginx
+    if [[ ${comm:-} == nginx || ${exe##*/} == nginx ]]; then
+        if [[ -x "${prefix%/}/sbin/nginx" ]] || [[ -x /usr/sbin/nginx ]]; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
 _ws_pkg_installed() {
     local p=$1
     if command -v dpkg-query >/dev/null 2>&1; then
@@ -699,9 +728,26 @@ preflight_check() {
     fi
 
     # 8) 端口占用
-    if [[ -n $WS_ENV_BUSY_PORTS ]]; then
-        pf_warn '端口 80/443' "已被占用：$WS_ENV_BUSY_PORTS" \
-            "占用者若是本脚本安装的 Nginx（${NGINX_PREFIX:-/usr/local/nginx}/sbin/nginx）可忽略；否则先停用（systemctl stop <服务> 或 kill <PID>）。HTTP-01 证书验证必须使用 80 端口。"
+    # 若占用者就是本脚本安装的 Nginx（源码版 /usr/local/nginx 或系统版），
+    # 那是正常状态——用户本来就装好了、现在来改配置或建站。此时不该报
+    # 「端口被占用」这种听起来像故障的告警，否则每次重跑都要解释一遍。
+    local _busy_foreign='' _busy_self='' _port _desc
+    for _port in 80 443; do
+        _ws_port_busy "$_port" || continue
+        _desc=$(_ws_port_desc "$_port")
+        if _ws_port_owner_is_self_nginx "$_port"; then
+            _busy_self="$_busy_self $_desc"
+        else
+            _busy_foreign="$_busy_foreign $_desc"
+        fi
+    done
+    _busy_self=${_busy_self# }
+    _busy_foreign=${_busy_foreign# }
+    if [[ -n $_busy_foreign ]]; then
+        pf_warn '端口 80/443' "已被其他程序占用：${_busy_foreign}${_busy_self:+（另有本脚本 Nginx：$_busy_self）}" \
+            '先停用占用者（systemctl stop <服务> 或 kill <PID>）再安装。HTTP-01 证书验证必须使用 80 端口。'
+    elif [[ -n $_busy_self ]]; then
+        pf_ok '端口 80/443' "由本脚本安装的 Nginx 占用（正常）：${_busy_self}"
     else
         pf_ok '端口 80/443' '空闲（或无法探测，安装时仍会复查）'
     fi
