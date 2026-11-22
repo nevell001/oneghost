@@ -14,7 +14,7 @@
 
 | 模块 | 能力 |
 |---|---|
-| Web | Nginx 源码编译（1.30.7 stable / 1.31.9 mainline，SHA256 校验）或 `--nginx-method repo` 使用 nginx.org 官方仓库二进制并按补丁版本锁定；PHP-FPM 8.2–8.5（可选核心包精确锁定）；MariaDB / MySQL 分支安装；vhost、独立 PHP-FPM pool、伪静态 |
+| Web | Nginx 源码编译（1.30.7 stable / 1.31.9 mainline，SHA256 校验）或 `--nginx-method repo` 使用 nginx.org 官方仓库二进制并按补丁版本锁定；PHP-FPM 8.2–8.6（可选核心包精确锁定）；MariaDB / MySQL 分支安装；vhost、独立 PHP-FPM pool、伪静态 |
 | 运行时 | Node.js 22/24/26、Adoptium JDK 17/21/25、Maven 3.9.x / 3.10.x；支持完整版本 + pin 策略；预编译包安装到 `/usr/local/<id>/<ver>`，维护 `current` 与 `/usr/local/bin` 命令软链 |
 | 站点 / HTTPS | acme.sh webroot / standalone / DNS-01、泛域名、自动续期、失败告警；HTTP→HTTPS、HSTS、纯静态与 PHP 站点 |
 | 数据与缓存 | Redis（发行版或源码 8/7）、Memcached、PostgreSQL；数据库全库备份与跨大版本 `db-upgrade` |
@@ -67,7 +67,7 @@
 | Maven | [archive.apache.org/dist](https://archive.apache.org/dist/) | `MAVEN_DOWNLOAD_BASES` | 官方二进制 + `.sha512` |
 | Composer | [getcomposer.org/download](https://getcomposer.org/download/) | `COMPOSER_DOWNLOAD_BASE` | 固定版本 phar + 固定 SHA256；不自动 self-update |
 | Redis（源码 8/7） | [download.redis.io/releases](https://download.redis.io/releases/) | `REDIS_SOURCE_BASES` | 固定源码包 SHA256；独立 `redis-webstack` 服务 |
-| acme.sh | [GitHub v3.1.6](https://github.com/acmesh-official/acme.sh/releases/tag/v3.1.6) | `ACME_TARBALL_URL` / `MIRROR_ACME_*` | `vendor/` 固定副本 + SHA256；Gitee 镜像兜底；不使用下载即执行管道 |
+| acme.sh | [GitHub v3.1.7](https://github.com/acmesh-official/acme.sh/releases/tag/v3.1.7) | `ACME_TARBALL_URL` / `MIRROR_ACME_*` | `vendor/` 固定副本 + SHA256；Gitee 镜像兜底；不使用下载即执行管道 |
 | 版本 / EOL | [endoflife.date](https://endoflife.date/) | `lib/version_check.sh` | 只读查询；无 jq 依赖 |
 | PostgreSQL（显式大版本） | [apt.postgresql.org](https://apt.postgresql.org/)、[yum.postgresql.org](https://download.postgresql.org/pub/repos/yum/) | `POSTGRESQL_VERSION` / `PGDG_*` / `MIRROR_PGDG_*` | 发行版仓库没有版本化包时才启用 PGDG；apt / RPM 公钥导入前按固定指纹校验 |
 | 系统包 | 发行版仓库 | apt / dnf | fail2ban、Memcached 与编译依赖都走发行版仓库；PostgreSQL 默认仍用发行版包 |
@@ -120,6 +120,8 @@ sudo bash oneghost install --with nginx --nginx-method repo --nginx-version 1.30
 | 运行时组合 | `sudo bash oneghost install --preset java --jdk-version 21`、`install --with node --node-version 24` |
 | 可选组件 | `install --with composer`、`install --with redis`、`install --with memcached`、`install --with postgresql --postgresql-version 16`、`install --with fail2ban` |
 | 只建站 / 只开 HTTPS | `vhost --domain example.com`、`https --domain example.com --email admin@example.com` |
+| 裸域跳 www | `vhost --domain example.com --www-redirect`（向导里默认推荐开启）；关掉用 `--no-www-redirect` |
+| 自写伪静态 | `vhost --domain example.com --rewrite other`，再编辑生成的 `rewrite-example.com.conf` |
 | 站点管理 | `site list`、`site show --domain example.com`、`site set --domain example.com --php-version 8.3`、`site remove --domain example.com [--purge-dir]` |
 | 建站自动建库 | `vhost --domain example.com --db auto`（建库 + 建用户 + 只授权本库 + 写 600 凭据文件） |
 | 站点迁移 | `site export --domain example.com [--with-db 库名]`、目标机 `site import --from 归档 [--domain 新域名]` |
@@ -179,7 +181,8 @@ bash oneghost config show --sources
 | 项目 | 位置 / 做法 |
 |---|---|
 | PHP ini | 不改编发行版 `php.ini`；只写 `10-webstack-opcache.ini` 与 `99-webstack.ini`。自定义写同目录的 `zz-webstack-custom.ini`，已存在永不覆盖 |
-| 站点伪静态 | 预设规则在 `rewrite-<域名>.conf`（托管，勿改）；用户规则在 `rewrite-<域名>-custom.conf`（只生成一次，永不覆盖） |
+| 站点伪静态 | 预设规则在 `rewrite-<域名>.conf`（托管，勿改）。`--rewrite` 可选 `wordpress` / `thinkphp` / `laravel` / `other` / `none` |
+| 伪静态自写 | `other` 生成带 8 类示例的模板，去掉行首 `#` 即生效；另有一份 `rewrite-<域名>-custom.conf`（只生成一次，永不覆盖）|
 | 站点级限制 | `open_basedir`、`error_log`、慢日志走对应 PHP-FPM pool，不写全局 ini |
 | 凭据 | 数据库密码落 `/root/.webstack_db_credentials`（600）；webhook 地址属于凭据，不要提交到公开仓库；填了真实地址后执行 `chmod 600 config/notify.conf`（`config check` 会对宽松权限告警），发送时 URL 走 600 临时 curl 配置，不出现在 `ps` 命令行 |
 
@@ -223,9 +226,14 @@ limit_req_status 429;                      # 超限返回 429 而非默认 503
 
 ## HTTPS 与续期
 
-- acme.sh 固定为 tag `v3.1.6`，归档与单文件放在 `vendor/`，按固定 SHA256 校验；`--mirror cn` 优先走 Gitee 固定副本，官方 GitHub 同 tag 兜底，失败再退单文件版。单文件版只支持 webroot / standalone，DNS-01 泛域名需要完整 tarball。
+- acme.sh 固定为 tag `v3.1.7`，归档与单文件放在 `vendor/`，按固定 SHA256 校验；`--mirror cn` 优先走 Gitee 固定副本，官方 GitHub 同 tag 兜底，失败再退单文件版。单文件版只支持 webroot / standalone，DNS-01 泛域名需要完整 tarball。
 - 续期统一由 `tools/renew-all.sh` 承担：systemd timer 优先、cron 兜底；同时看 `acme.sh --renew` 退出码和续期后证书剩余天数，能抓到「返回 0 但证书没换上」的假成功。未续到新证书时跳过部署与 reload，多张证书同时续期只 reload 一次。
 - 告警支持企微 / 钉钉 / 飞书 / Slack webhook 与邮件，带 12 小时节流。
+
+**站点启用了「裸域 301 到 www」时，证书必须覆盖 www**：用户实际访问的是
+`https://www.example.com`，缺了它的证书就是主站不匹配。这种情况下 www 从
+「可选」变成「必须」——解析不到会直接中止签发，并提示补 A/AAAA 记录或先
+`--no-www-redirect`。`--no-www` 与该跳转互斥，会明确报冲突而不是静默忽略。
 
 ```bash
 # 普通站点 / 泛域名示例
@@ -316,7 +324,7 @@ templates/
 tools/
   renew-all.sh reset-db-password.sh selfcheck.sh sync-acme.sh webstack-completion.bash
 vendor/
-  acme.sh acme.sh.sha256 acme.sh-v3.1.6.tar.gz acme.sh-v3.1.6.tar.gz.sha256 acme.sh.version LICENSE.acme.sh README.md
+  acme.sh acme.sh.sha256 acme.sh-v3.1.7.tar.gz acme.sh-v3.1.7.tar.gz.sha256 acme.sh.version LICENSE.acme.sh README.md
 tests/
   离线测试，由自检脚本统一调度
 ```

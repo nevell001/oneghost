@@ -910,7 +910,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 ### 2026-11-13 增补：acme.sh 供应链固定版本
 
 - 背景：Gitee 的 `neilpang/acme.sh` 只是原作者账号下的镜像（官方 README 未承诺），且 Gitee 一个仓库只能镜像一个 GitHub 上游，`nevell/oneghost` 无法直接同步 `acmesh-official/acme.sh`；此前默认还跟随 `master`，下载后默认不做哈希校验。
-- 固定副本（`vendor/`）：GitHub tag `v3.1.6`（commit `807da6498377ee5e0cf43a78091f46f12dc59a89`）的源码归档、单文件、`LICENSE.acme.sh`（GPL-3.0）与 `acme.sh.version` 元数据；归档 SHA256 `0d3f9000…efc486`，单文件 SHA256 `c7d68b02…bbc8d7`。
+- 固定副本（`vendor/`）：GitHub tag `v3.1.7`（commit `5567d7fe7298fd37aca53194885ba444c6678669`）的源码归档、单文件、`LICENSE.acme.sh`（GPL-3.0）与 `acme.sh.version` 元数据；归档 SHA256 `1b674f31…081e7`，单文件 SHA256 `35bf6b94…a5692`。
 - 下载链：`--mirror cn` 时优先本仓库 Gitee 的 `vendor/` 固定 tarball → 官方 GitHub 同 tag 归档 → 本仓库 Gitee 单文件 → 官方同 tag 单文件；任何来源都按 `ACME_TARBALL_SHA256` / `ACME_SINGLE_SHA256` 校验，不符立即中止并删除坏缓存（否则按哈希命名的缓存会让每次重跑都读到同一份坏包）。缓存文件按预期哈希命名，版本升级后不会误用旧包。
 - 同步工具：`tools/sync-acme.sh --latest | --tag vX.Y.Z | --tarball FILE | --check | --outdated`，一次更新 `vendor/` 与 `config/mirrors.conf`；tag、commit、两个哈希都没变时只校验并跳过重写，保留原 `SYNCED_AT`，`mirrors.conf` 内容相同也不替换；`--check` 可离线校验三方一致性；`--outdated` 只联网查询上游 tag（0=已最新，1=有新版，2=查询失败），适合每周 cron / CI 告警，升级仍由人工审阅后提交。Gitee 下载地址已随本次提交推送，实测归档与单文件均可下载且 SHA256 与固定值一致。
 - 回归验证（WSL2 / Debian 13 trixie / bash 5.2.37 / x86_64）：本地在 `402aa7d` 上开发，推送前已 rebase 到远端 `d482b35`（伪静态 + MySQL 公钥轮换），因此基线取 `d482b35`。
