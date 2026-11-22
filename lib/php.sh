@@ -186,8 +186,17 @@ php_repo_setup() {
             fi
             if command -v dnf >/dev/null 2>&1; then
                 run_nofail dnf module reset php -y || log_warn 'dnf module reset php 失败（可忽略，继续尝试 enable）'
-                if ! dnf module enable "php:remi-${ver}" -y >>"$WS_LOG" 2>&1; then
+                local _mod_out='' _mod_rc=0
+                _mod_out=$(dnf module enable "php:remi-${ver}" -y 2>&1) || _mod_rc=$?
+                printf '%s\n' "$_mod_out" >>"${WS_LOG:-/dev/null}"
+                if (( _mod_rc != 0 )); then
+                    # 以前这里把输出全丢进日志、只给一句泛化警告，用户和排查都拿不到
+                    # 真实原因（实测 Rocky 9 上 enable 失败后，下一步报的是
+                    # 「仓库中找不到核心包 php-cli」，完全看不到根因）。
                     log_warn "remi 暂无 php:remi-${ver} 模块流，将尝试使用仓库默认 PHP 版本"
+                    local _first
+                    _first=$(printf '%s\n' "$_mod_out" | grep -vE '^\s*$' | tail -n 3 | tr '\n' ' ')
+                    [[ -n $_first ]] && log_warn "  dnf 返回：${_first}"
                 fi
             fi ;;
     esac
@@ -360,7 +369,14 @@ php_install() {
             *)      mandatory=(php-cli php-fpm php-common php-mysqlnd) ;;
         esac
         for p in "${mandatory[@]}"; do
-            pkg_available "$p" || die "仓库中找不到核心包 $p：请确认 PHP ${ver} 在当前发行版可用（--list-versions 查看推荐版本）"
+            if ! pkg_available "$p"; then
+                # 给出可执行的排查动作，而不只是一句「找不到包」：
+                # RHEL 系的 php-cli 依赖 remi 模块流，模块没启用时整组核心包都不可见。
+                log_error "仓库中找不到核心包 ${p}：请确认 PHP ${ver} 在当前发行版可用（--list-versions 查看推荐版本）"
+                log_error "  排查：dnf module list php（确认 remi-${ver} 是否已启用；rocky 9 上模块流由 remi 提供）"
+                log_error "  也可用 --list-versions 查看当前发行版推荐版本，或改用发行版自带 PHP 分支"
+                die "PHP ${ver} 安装中止"
+            fi
             core_pkgs+=("$p")
         done
 
