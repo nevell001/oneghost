@@ -252,6 +252,52 @@ MIRROR_PROFILE=off
 RT_MACHINE=x86_64
 
 # ===========================================================================
+# 2c) JDK 安全基线兜底：候选低于修复构建时抬到基线，并按精确构建下载
+# ===========================================================================
+echo '== 2c) JDK 安全基线兜底 =='
+# 基线数据：Java4Shell 的修复构建是 21.0.13.1+2 / 17.0.21.1+2 / 25.0.5.1+2
+JDK_SECURITY_MIN_17=17.0.21.1
+JDK_SECURITY_MIN_21=21.0.13.1
+JDK_SECURITY_MIN_25=25.0.5.1
+jdk_security_min() { local k="JDK_SECURITY_MIN_${1//[^0-9A-Za-z_]/_}"; printf '%s' "${!k-}"; }
+RT_MACHINE=x86_64
+# 探测用桩：只有 .1+2 存在（与上游一致），其余构建查不到
+_rt_jdk_asset_name() {
+    local ver=${1:-} arch=${2:-} exact=${3:-}
+    [[ -n $exact ]] || return 1
+    case $exact in
+        *.1+2) printf 'OpenJDK%s-jdk_%s_linux_hotspot_%s.tar.gz' 21 "$arch" "${exact//+/.}" ;;
+        *) return 1 ;;
+    esac
+}
+# 候选缺 .1（上游 latest 指回旧构建）→ 必须抬到 .1 并解析出 +2
+eq "$(_rt_jdk_security_floor 21 '21.0.13+9')" '21.0.13.1+2' '候选 21.0.13+9 抬到修复构建'
+eq "$(_rt_jdk_security_floor 17 '17.0.21+9')" '17.0.21.1+2' '候选 17.0.21+9 抬到修复构建'
+eq "$(_rt_jdk_security_floor 25 '25.0.5+2')" '25.0.5.1+2' '候选 25.0.5+2 抬到修复构建'
+# 已达标 → 原样
+eq "$(_rt_jdk_security_floor 21 '21.0.13.1+2')" '21.0.13.1+2' '已达标候选保持不变'
+eq "$(_rt_jdk_security_floor 21 '21.0.14+1')" '21.0.14+1' '更高补丁保持原样'
+# 无基线数据 → 不干预
+eq "$(_rt_jdk_security_floor 30 '30.0.1')" '30.0.1' '无基线分支不干预'
+# 精确查询失败不能回落到 latest（否则任何构建号都会被 latest 证明存在）
+if _rt_jdk_asset_name 21 x86_64 '21.0.13.1+9' >/dev/null 2>&1; then
+    bad '不存在的构建号被误判为可用（精确查询回落了 latest）'
+else
+    ok '不存在的构建号正确失败'
+fi
+# 精确构建会进入镜像 URL 的文件名解析
+MIRROR_PROFILE=cn
+RT_JDK_EXACT='21.0.13.1+2'
+out=$(_rt_urls_for jdk 21 0 | head -n1)
+case $out in
+    *21.0.13.1.2.tar.gz*) ok '按精确构建解析镜像文件名' ;;
+    *) bad "镜像 URL 未使用精确构建：$out" ;;
+esac
+RT_JDK_EXACT=''
+MIRROR_PROFILE=off
+unset -f _rt_jdk_asset_name jdk_security_min
+
+# ===========================================================================
 # 3) dry-run 零写入
 # ===========================================================================
 echo '== 3) dry-run 零写入 =='
@@ -586,6 +632,9 @@ eq "$(_rt_jdk_latest_version 25)" '25.0.5.1' 'JDK 补丁解析优先 release_nam
 unset -f _rt_fetch_text
 
 # 上游补丁变化时不能复用旧的 jdk-21.tar.gz；缓存、标记、状态键都带完整补丁。
+# 本用例只验证补丁命名机制，与安全基线兜底无关：清掉基线变量，避免 21.0.13 被抬到
+# 21.0.13.1（兜底行为由 2c) 单独覆盖）。
+JDK_SECURITY_MIN_21=''
 JDK_VERIFY_CHECKSUM=no
 CURL_SUMS_MODE=good
 FIXTURE_TARBALL="$TMP/jdk21patch.tgz"

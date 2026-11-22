@@ -364,6 +364,61 @@ _rt_bases_resolve() {
     return 0
 }
 
+# 安全基线兜底：把候选补丁版本抬到 config/security.conf 里该分支的最低修复版本。
+# 背景：JDK_VERSION_POLICY=branch 取的是 Adoptium latest，而上游 latest 不一定
+# 就是安全修复构建（Java4Shell 的修复是 21.0.13.1+2，而不是 21.0.13+9）。
+# 只告警不阻止安装，等于把一个已知有漏洞的运行时交给用户。这里在安装前就抬到
+# 基线：拿不到基线版本时明确失败，而不是静默装旧版。
+# 用法：_rt_jdk_security_floor <分支> <候选版本>；输出应安装的版本（可能等于候选）。
+_rt_jdk_security_floor() {
+    local branch=${1:-} cand=${2:-} min=''
+    [[ -n $branch && -n $cand ]] || { printf '%s' "$cand"; return 0; }
+    # 基线变量由 config/security.conf 提供；未加载时视为没有基线数据
+    if declare -F jdk_security_min >/dev/null 2>&1; then
+        min=$(jdk_security_min "$branch" 2>/dev/null || printf '')
+    else
+        local key="JDK_SECURITY_MIN_${branch//[^0-9A-Za-z_]/_}"
+        declare -p "$key" >/dev/null 2>&1 && min=${!key:-}
+    fi
+    [[ -n $min ]] || { printf '%s' "$cand"; return 0; }
+    # 候选已达标则原样返回。先去掉构建号（+2 / +9），再补到四段比较：
+    #   21.0.13.1+2 → 21.0.13.1.0；21.0.13+9 → 21.0.13.0.0
+    # 直接拿带 +2 的字符串去匹配正则会失败，从而误判成「低于基线」。
+    local c=${cand%%+*} m=${min%%+*} cdots mdots
+    if [[ $c =~ ^[0-9]+(\.[0-9]+)*$ ]] && [[ $m =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+        cdots=$(printf '%s' "$c" | tr -cd '.' | wc -c | tr -d ' ')
+        while [[ ${cdots:-0} -lt 3 ]]; do c+=".0"; cdots=$((cdots + 1)); done
+        mdots=$(printf '%s' "$m" | tr -cd '.' | wc -c | tr -d ' ')
+        while [[ ${mdots:-0} -lt 3 ]]; do m+=".0"; mdots=$((mdots + 1)); done
+        if [[ $(printf '%s\n%s\n' "$c" "$m" | sort -V | tail -n1) == "$c" ]]; then
+            printf '%s' "$cand"
+            return 0
+        fi
+    fi
+    log_warn "JDK ${branch} 候选 ${cand} 低于安全基线 ${min}：改为安装基线版本"
+    log_warn "  （低于基线的构建存在已公开漏洞；确认无需修复时可用 --set JDK_SECURITY_MIN_${branch}=\"\" 放行）"
+    # 返回带构建号的完整名，供后续按 release_name 精确下载（Adoptium 的修复构建
+    # 形如 jdk-21.0.13.1+2）。构建号不能用候选的：更新号变了，build 号也随之改变
+    # （21.0.13+9 → 21.0.13.1+2），沿用旧 build 号会查到不存在的构建。
+    # 这里按 1..9 顺序探测真实存在的构建；都查不到时只返回基线版本号，
+    # 由调用方回落到 latest 并在版本不符时明确报错。
+    # min 为空时（基线变量没加载 / 被清空）不能探测：URL 会变成 jdk-+1，
+    # API 会忽略无效构建名直接返回 latest，导致误判「找到了」。
+    [[ -n $min ]] || { printf '%s' "$cand"; return 0; }
+    local b found=''
+    arch=$(rt_arch jdk 2>/dev/null) || arch=''
+    [[ -n $arch ]] || { printf '%s' "$min"; return 0; }
+    for b in 1 2 3 4 5 6 7 8 9; do
+        # 必须接住返回值判断：只重定向 stdout 会让「失败时打印的错误」也混进来
+        found=$(_rt_jdk_asset_name "$branch" "$arch" "${min}+${b}" 2>/dev/null) || found=''
+        if [[ -n $found ]]; then
+            printf '%s+%s' "$min" "$b"
+            return 0
+        fi
+    done
+    printf '%s' "$min"
+}
+
 # Adoptium 某 LTS 主版本当前最新补丁版本，如 21.0.13；API 不可达返回空。
 _rt_jdk_latest_version() {
     local ver=${1:-} arch='' tmp='' url='' rec='' out=''
@@ -391,9 +446,24 @@ _rt_jdk_latest_version() {
 # Adoptium 资产文件名（如 OpenJDK21U-jdk_aarch64_linux_hotspot_21.0.13_9.tar.gz）。
 # 国内镜像按「文件名」组织，必须先从官方 API 解析出来。
 _rt_jdk_asset_name() {
-    local ver=${1:-} arch=${2:-} tmp='' url='' name=''
+    local ver=${1:-} arch=${2:-} tmp='' url='' name='' exact=${3:-}
     [[ -n $ver && -n $arch ]] || return 1
     tmp=$(mktemp "${TMPDIR:-/tmp}/webstack-jdk-asset.XXXXXX" 2>/dev/null) || return 1
+    # exact=完整构建名（如 21.0.13.1+2）时按 release_name 精确查询：安全基线抬版本后
+    # 必须真的下到该构建，不能又回到 latest（latest 不一定是修复版）。
+    if [[ -n $exact ]]; then
+        url="${JDK_ASSETS_BASE%/}/release_name/eclipse/jdk-${exact//+/%2B}?architecture=${arch}&image_type=jdk&os=linux"
+        if _rt_fetch_text "$url" "$tmp"; then
+            name=$(grep -oE 'OpenJDK[^"]*\.tar\.gz' "$tmp" 2>/dev/null | head -n1 || true)
+        fi
+        rm -f -- "$tmp" 2>/dev/null || true
+        # 精确查询是「要么命中、要么失败」：这里绝不能回落到 latest，
+        # 否则探测构建号时任何编号都会被 latest 的资产“证明存在”，
+        # 从而选中一个不存在的构建（线上实测 +1 被误判为有效）。
+        [[ -n $name ]] || return 1
+        printf '%s' "$name"
+        return 0
+    fi
     url="${JDK_ASSETS_BASE%/}/latest/${ver}/hotspot?architecture=${arch}&image_type=jdk&os=linux"
     if _rt_fetch_text "$url" "$tmp"; then
         name=$(grep -oE 'OpenJDK[^"]*\.tar\.gz' "$tmp" 2>/dev/null | head -n1 || true)
@@ -426,8 +496,10 @@ _rt_urls_for() {
     case $id in
         jdk)
             arch=$(rt_arch jdk) || arch=''
+            # RT_JDK_EXACT：安全基线抬版本后要下的精确构建（如 21.0.13.1+2）。
+            # 不指定时按主版本的 latest 解析。
             if (( mirror_pref )) && [[ $no_network != 1 ]] && [[ -n $arch ]]; then
-                name=$(_rt_jdk_asset_name "$ver" "$arch") || name=''
+                name=$(_rt_jdk_asset_name "$ver" "$arch" "${RT_JDK_EXACT:-}") || name=''
                 if [[ -n $name ]]; then
                     for base in ${JDK_MIRROR_BASES:-}; do
                         [[ -n $base ]] || continue
@@ -980,6 +1052,11 @@ runtime_install() {
                 else
                     latest_patch=''
                     log_warn "补丁策略 latest：无法解析 JDK ${ver} 最新补丁（Adoptium API 不可用），按已装版本判断"
+                fi
+                # 安全基线兜底：上游 latest 不一定是安全修复构建（Java4Shell 的修复是
+                # 21.0.13.1+2，而不是 21.0.13+9）。低于基线时抬到基线版本再安装。
+                if [[ -n $latest_patch ]]; then
+                    latest_patch=$(_rt_jdk_security_floor "$ver" "$latest_patch")
                 fi ;;
         esac
     fi
@@ -1038,6 +1115,11 @@ runtime_install() {
         return 1
     fi
 
+    # 安全基线抬版本时按精确构建下载，避免又从 latest 拿回未修复的旧构建
+    RT_JDK_EXACT=''
+    if [[ $id == jdk && -n $latest_patch && $latest_patch == *+* ]]; then
+        RT_JDK_EXACT=$latest_patch
+    fi
     if [[ -s $cache ]]; then
         log_info "使用已缓存的安装包：$cache"
     else
