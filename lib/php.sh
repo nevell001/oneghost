@@ -217,7 +217,17 @@ php_repo_setup() {
                             log_warn '  刷新 dnf 元数据失败，模块流可能不完整'
                     fi
                 fi
-                run_nofail dnf module reset php -y || log_warn 'dnf module reset php 失败（可忽略，继续尝试 enable）'
+                # 不要无条件 reset：reset 会把 php 模块恢复成 Rocky AppStream 的默认流，
+                # 而 remi 的流只有在 remi-modular 元数据完整时才重新出现。实测在
+                # Rocky 9.9 上，reset 之后 enable 会「成功」但 php-cli 仍不可见。
+                # 只在当前已启用流不是目标流时才 reset。
+                local _cur_stream
+                _cur_stream=$(dnf -q module list --enabled php 2>/dev/null \
+                    | awk '$1=="php" {print $2}' | head -n1)
+                if [[ -n $_cur_stream && $_cur_stream != "remi-${ver}" ]]; then
+                    run_nofail dnf module reset php -y \
+                        || log_warn 'dnf module reset php 失败（可忽略，继续尝试 enable）'
+                fi
                 local _mod_out='' _mod_rc=0
                 _mod_out=$(dnf module enable "php:remi-${ver}" -y 2>&1) || _mod_rc=$?
                 printf '%s\n' "$_mod_out" >>"${WS_LOG:-/dev/null}"
@@ -413,7 +423,10 @@ php_install() {
         if (( _php_core_any_missing )); then
             log_warn "PHP ${ver} 核心包暂不可见：尝试启用 remi 仓库后重试"
             local _repo _enabled_any=0
-            for _repo in remi-modular "remi-php${ver/./}" remi-safe remi; do
+            # RHEL 9 上 remi 没有 remi-php84.repo（那是 RHEL 8 的形态）：
+            # php84 的包由 remi-modular 里的 php:remi-8.4 模块流提供。
+            # 列出不存在的仓库只会让「没有可启用的 remi 仓库」变成噪音。
+            for _repo in remi-modular remi-safe remi; do
                 [[ -f "/etc/yum.repos.d/${_repo}.repo" ]] || continue
                 dnf repolist --enabled 2>/dev/null | grep -q "^${_repo}" && continue
                 if command -v dnf >/dev/null 2>&1 \
