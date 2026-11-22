@@ -196,6 +196,14 @@ do_slow() {
     local dbfile=${DB_SLOW_LOG_FILE:-/var/log/webstack/db-slow.log}
     local rc=0
 
+    # JSON 模式：一次输出完整结构并返回，不掺杂任何人类可读文本
+    # （否则调用方 json.loads 会因混入提示行而失败）
+    if [[ $json -eq 1 ]]; then
+        _slow_json_output "${DB_SLOW_LOG_FILE:-/var/log/webstack/db-slow.log}" \
+            "$limit" "$site_filter" "$only_fpm" "$by_site"
+        return 0
+    fi
+
     # 展示当前阈值：判断"没记录"到底是没问题还是阈值太大，否则容易误判
     local _slow_q=${DB_SLOW_TIME:-2} _slow_f=${PHP_FPM_SLOW_TIMEOUT:-5}
     printf '阈值：数据库 long_query_time=%ss，PHP-FPM request_slowlog_timeout=%ss' "$_slow_q" "$_slow_f"
@@ -235,11 +243,7 @@ do_slow() {
 
     printf '\n===== PHP-FPM 慢请求（按站点）=====\n'
     local fpm_rc=0
-    if [[ $json -eq 1 ]]; then
-        _slow_fpm_json
-    else
-        _slow_fpm_by_site "$limit" || fpm_rc=1
-    fi
+    _slow_fpm_by_site "$limit" || fpm_rc=1
 
     if (( ! only_fpm )) && [[ $by_site -eq 1 ]]; then
         printf '\n提示：站点标记来自 PHP-FPM pool 的 env[WEBSTACK_SITE]（建站时自动写入）。\n'
@@ -253,23 +257,93 @@ do_slow() {
 }
 
 # JSON 输出：给监控 / 脚本用
-_slow_fpm_json() {
-    local first=1 f d dirs=('/var/log/php-fpm')
+# JSON 转义：复用 config 模块的实现（不存在时退回最小实现）
+_slow_json_esc() {
+    if declare -F _cc_json_escape >/dev/null 2>&1; then
+        _cc_json_escape "$1"
+        return 0
+    fi
+    local s=${1:-} out='' i c
+    for ((i = 0; i < ${#s}; i++)); do
+        c=${s:i:1}
+        # 注意单引号里 '\\' 是两个字符：JSON 只需要一个反斜杠，多一个就会
+        # 产生 \\" 把字符串提前截断（实测 node JSON.parse 报语法错）。
+        case $c in
+            '\') out+='\\' ;;
+            '"') out+='\"' ;;
+            $'\n') out+='\n' ;;
+            $'\r') out+='\r' ;;
+            $'\t') out+='\t' ;;
+            *) out+=$c ;;
+        esac
+    done
+    printf '%s' "$out"
+}
+
+# 输出完整 JSON：版本 / 阈值 / 数据库慢查询（聚合 + 最慢 N 条）/ PHP-FPM 慢请求。
+# 结构稳定，供监控脚本消费；缺失的日志以空数组给出，不省略键。
+_slow_json_output() {
+    local dbfile=${1:-} limit=${2:-20} site_filter=${3:-} only_fpm=${4:-0} by_site=${5:-0}
+    local first item sep f d site lines size bytes
+    local -a dirs=('/var/log/php-fpm')
     for d in /var/log/php/*/fpm; do [[ -d $d ]] && dirs+=("$d"); done
-    printf '[' 
+
+    printf '{'
+    printf '"schema":1,'
+    printf '"thresholds":{"long_query_time":%s,"request_slowlog_timeout":%s},' \
+        "${DB_SLOW_TIME:-2}" "${PHP_FPM_SLOW_TIMEOUT:-5}"
+    [[ -n $site_filter ]] && printf '"site_filter":"%s",' "$(_slow_json_esc "$site_filter")"
+
+    # ---- 数据库慢查询 ----
+    printf '"database":{'
+    printf '"log":"%s",' "$(_slow_json_esc "$dbfile")"
+    printf '"total":%s,' "$(grep -c '^# Query_time:' "$dbfile" 2>/dev/null || printf 0)"
+    printf '"by_site":['
+    if [[ $only_fpm -eq 0 && -f $dbfile && -r $dbfile ]] && [[ $by_site -eq 1 ]]; then
+        first=1
+        while IFS=$'\t' read -r item sep; do
+            [[ -n $item ]] || continue
+            (( first )) || printf ','
+            first=0
+            printf '{"site":"%s","slow_queries":%s}' "$(_slow_json_esc "$item")" "${sep:-0}"
+        done < <(_slow_agg_by_site "$dbfile" "$limit" "$site_filter")
+    fi
+    printf '],"top":[' 
+    if [[ $only_fpm -eq 0 && -f $dbfile && -r $dbfile ]] && [[ $by_site -eq 1 ]]; then
+        first=1
+        local t dur stmt
+        while IFS=$'\t' read -r dur site stmt; do
+            [[ -n $dur ]] || continue
+            # top 段同样要受 --site 过滤，否则「只看某站点」仍会列出其它站点
+            [[ -n $site_filter && $site != "$site_filter" ]] && continue
+            (( first )) || printf ','
+            first=0
+            # dur 来自 awk 的 %10.2f，带前导空格：先去掉再当 JSON 数字
+            dur=${dur//[[:space:]]/}
+            printf '{"site":"%s","seconds":%s,"query":"%s"}' \
+                "$(_slow_json_esc "$site")" "${dur:-0}" "$(_slow_json_esc "$stmt")"
+        done < <(_slow_top_queries "$dbfile" "$limit")
+    fi
+    printf ']},'
+
+    # ---- PHP-FPM 慢请求 ----
+    printf '"fpm":['
+    first=1
     for d in "${dirs[@]}"; do
         [[ -d $d ]] || continue
         for f in "$d"/*.slow.log; do
             [[ -f $f && -r $f ]] || continue
-            local site lines size
             site=$(basename "$f" .slow.log)
+            # 站点过滤也给 FPM 用上，否则 --site 在 JSON 里不生效
+            [[ -n $site_filter && $site != "$site_filter" ]] && continue
             lines=$(grep -c 'script_filename =' "$f" 2>/dev/null || printf 0)
-            size=$(stat -c %s "$f" 2>/dev/null || printf 0)
+            bytes=$(stat -c %s "$f" 2>/dev/null || printf 0)
             (( first )) || printf ','
             first=0
             printf '{"site":"%s","slow_requests":%s,"bytes":%s,"file":"%s"}' \
-                "$site" "${lines:-0}" "${size:-0}" "$f"
+                "$(_slow_json_esc "$site")" "${lines:-0}" "${bytes:-0}" "$(_slow_json_esc "$f")"
         done
     done
-    printf ']\n'
+    printf ']}'
+    printf '\n'
 }

@@ -179,6 +179,32 @@ agg_all=$(_slow_agg_by_site "$TMP/slow.log" 10)
 has "$agg_all" 'blog.example.com' '不过滤时含其它站点'
 has "$(_slow_usage_text)" '--site' '用法说明含 --site'
 
+echo '== 6d) JSON 输出完整结构 =='
+mk_slowlog
+js=$(_slow_json_output "$TMP/slow.log" 10 '' 0 1)
+has "$js" '"schema":1' 'JSON 含 schema 版本'
+has "$js" '"thresholds":{"long_query_time":2' 'JSON 含阈值'
+has "$js" '"database":{' 'JSON 含 database 段'
+has "$js" '"by_site":[{"site":"' 'JSON 含按站点聚合'
+has "$js" '"top":[' 'JSON 含最慢查询'
+has "$js" '"fpm":[' 'JSON 含 fpm 段'
+# 缺失的日志也要给出空数组，键不能省略（监控脚本按固定结构取字段）
+js2=$(_slow_json_output "$TMP/nosuch.log" 10 '' 0 1)
+has "$js2" '"by_site":[]' '日志缺失时 by_site 为空数组'
+has "$js2" '"top":[]' '日志缺失时 top 为空数组'
+has "$js2" '"total":0' '日志缺失时 total 为 0'
+# seconds 必须是干净数字，不能带 awk 的前导空格
+hasnt "$js" '"seconds": ' 'seconds 无前导空格'
+# 站点过滤对数据库段生效
+js3=$(_slow_json_output "$TMP/slow.log" 10 'shop.example.com' 0 1)
+has "$js3" 'shop.example.com' '过滤生效：含目标站点'
+hasnt "$js3" 'blog.example.com' '过滤生效：不含其它站点'
+# 转义：引号与反斜杠必须产出合法 JSON（曾因多转义一个反斜杠导致解析失败）
+esc=$(_slow_json_esc 'a"b\c')
+eq "$esc" 'a\"b\\c' 'JSON 转义引号与反斜杠'
+
+echo '== 7) CLI 注册与只读 =='
+
 echo '== 7) CLI 注册与只读 =='
 sw=$(cat "$ROOT/webstack.sh")
 has "$sw" 'migrations selfupdate slow' '主入口加载 slow 模块'
