@@ -20,7 +20,8 @@
 | 数据与缓存 | Redis（发行版或源码 8/7）、Memcached、PostgreSQL；数据库全库备份与跨大版本 `db-upgrade` |
 | 运维 | `backup` / `restore`、`health` + JSON、托管 PHP / JDK 安全基线告警、sysctl / swap / 安全更新基线、`upgrade` 同分支补丁 + `--rollback` 升级回滚、`self-update` 代码更新 |
 | 迁移 | `site export` / `site import`：站点文件 + vhost / PHP / 伪静态 / pool 配置 + 证书 + 元数据打成单一归档，支持改名迁移；`--with-db` 连数据库一起带走 |
-| 可观测 | `slow` 慢查询与慢请求按站点聚合（`--by-site` / `--site` / `--fpm` / `--json`）；慢阈值可配置 |
+| 可观测 | `slow` 慢查询与慢请求按站点聚合（`--by-site` / `--site` / `--fpm` / `--json`）；慢阈值可配置；`logs` 统一日志查看 |
+| 定时 | `tasks` 管理用户自定义 cron（只托管带标记的条目，不碰手工任务） |
 | 防护 | fail2ban（默认只写配置不启用，开启前检查 SSH 密码登录）；firewalld / ufw 放行、SELinux 适配 |
 | 交互 | 快速部署 / 自定义安装两个入口；阶段 0 体检 → 阶段 3 清单确认；确认前零变更；`--dry-run` 严格零写入 |
 
@@ -124,6 +125,8 @@ sudo bash oneghost install --with nginx --nginx-method repo --nginx-version 1.30
 | 站点迁移 | `site export --domain example.com [--with-db 库名]`、目标机 `site import --from 归档 [--domain 新域名]` |
 | 升级回滚 | `upgrade --rollback --dry-run`、`upgrade --rollback`（按升级前快照降级软件包） |
 | 慢请求定位 | `slow --by-site`、`slow --by-site --site example.com`、`slow --fpm`、`slow --json` |
+| 日志查看 | `logs`、`logs --site example.com --type nginx`、`logs --site example.com --type php --follow` |
+| 定时任务 | `tasks list`、`tasks add --name wp-cron --schedule "*/10 * * * *" --command "..."`、`tasks run --name X`、`tasks remove --name X` |
 | 补丁升级 | `sudo bash oneghost upgrade --dry-run`、`upgrade -y --with nginx,php,db,node,jdk,maven,redis,memcached,postgresql` |
 | 数据库跨大版本 | `sudo bash oneghost db-upgrade --db-version 9.7 --dry-run`（确认后去掉 `--dry-run`） |
 | 方案自更新 | `bash oneghost self-update`（只读检查）、`sudo bash oneghost self-update -y`、`self-update --rollback`、`refresh` |
@@ -192,6 +195,30 @@ bash oneghost config show --sources
 PHP 安全基线：`health` 按已安装的 PHP-FPM / CLI 分支，对照 `config/security.conf` 的最低修复版本（当前为 8.2.36 / 8.3.37 / 8.4.28 / 8.5.13 / 8.6.0）；低于基线告警，升级后需重启对应 PHP-FPM。
 
 JDK 安全基线：`health` 扫描 `/usr/local/jdk/*`（含 `current` 与历史残留目录），对照 `config/security.conf` 中每个大版本的最低修复版本。低于基线时，x86-64 且具备 AVX-512 VBMI 指令集的机器记告警；ARM64 或缺少对应指令集时降为提示。告警只读、不自动升级，也不改用户 JVM 参数；`JDK_SECURITY_ALERT_LEVEL=crit` 可把受影响场景提升为严重。
+
+## 限流（不做 WAF，给你基础方案）
+
+OneGhost 不提供 WAF / 防 CC 组件（理由见 [roadmap 的「明确不做」](docs/roadmap.md)）。
+下面两段是 Nginx 官方自带能力的示例，可直接放进站点配置的 `server { }` 里；
+`limit_req_zone` / `limit_conn_zone` 必须写在 `http { }` 层，建议放
+`/etc/nginx/conf.d/` 下的独立文件（本脚本不托管该文件，也不会覆盖它）。
+
+```nginx
+# /etc/nginx/conf.d/ratelimit.conf（http 层，全局共享计数）
+limit_req_zone  $binary_remote_addr zone=perip:10m rate=10r/s;
+limit_conn_zone $binary_remote_addr zone=connperip:10m;
+```
+
+```nginx
+# 站点 server { } 内
+limit_req  zone=perip burst=20 nodelay;   # 每秒 10 次，突发 20
+limit_conn connperip 20;                   # 单 IP 并发连接上限
+limit_req_status 429;                      # 超限返回 429 而非默认 503
+```
+
+调参要点：`rate` 按业务正常峰值的 2–3 倍设置；对 API 与静态资源分别设限
+（静态可放宽或只做 `limit_conn`）；改完执行 `nginx -t && systemctl reload nginx`。
+真正的 CC 防护需要识别行为特征，超出 Nginx 自身能力，请交给上游 CDN / 云 WAF。
 
 ## HTTPS 与续期
 
@@ -265,8 +292,9 @@ lib/
   selfupdate.sh migrations.sh config_cmd.sh preflight.sh wizard.sh mirror.sh
   nginx.sh php.sh db.sh backup.sh health.sh jdk_security.sh php_security.sh
   sysbaseline.sh vhost.sh https.sh syssec.sh uninstall.sh notify.sh slow.sh
+  tasks.sh logs.sh
 templates/
-  20 个配置模板：Nginx 主配置、vhost、SSL、ACME、FPM pool、PHP ini、伪静态、
+  22 个配置模板：Nginx 主配置、vhost、SSL、ACME、FPM pool、PHP ini、伪静态、
   systemd unit、日志轮转、数据库调优、登录环境脚本
 tools/
   renew-all.sh reset-db-password.sh selfcheck.sh sync-acme.sh webstack-completion.bash

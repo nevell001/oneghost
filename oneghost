@@ -103,6 +103,8 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
                   → 启动校验；不可逆，需输入 yes（-y 需配合 --force）
   status          查看组件版本、服务状态、站点与证书到期日（只读）；
                   --json 输出机器可读结果（退出码 0 正常 / 1 内部错误）
+  logs            只读日志查看：列出站点日志 / 按类型查看 / --follow 实时跟踪
+  tasks           用户自定义定时任务：list / add / remove / run（只托管带标记的条目）
   slow            只读慢请求聚合：数据库慢查询与 PHP-FPM 慢请求按站点统计
                   --by-site 按站点聚合；--site 只看某站点；--fpm 只看 PHP-FPM；
                   --json 机器可读；输出首行显示当前慢阈值
@@ -489,6 +491,7 @@ declare -a WS_SET_KVS=()    # --set KEY=VALUE（在 ws_init 加载配置后应�
 declare -a CONFIG_ARGS=()   # config 子命令的原始参数（由 lib/config_cmd.sh 解析）
 declare -a APP_ARGS=()      # app 子命令的原始参数（由 lib/app.sh 解析）
 declare -a SITE_ARGS=()     # site 子命令的原始参数（由 lib/vhost.sh 解析）
+declare -a TASKS_ARGS=()    # tasks 子命令的原始参数（由 lib/tasks.sh 解析）
 ACTION=""
 CONFIG_FILE="$WS_CONFIG_DIR/versions.conf"
 WANT_HELP=0
@@ -565,7 +568,9 @@ while (($#)); do
         --site)             OPT[slow_site]=${2:-}; shift 2 ;;
         --fpm)              OPT[slow_fpm]=1; shift ;;
         --mirror-restore)   OPT[mirror_restore]=1; shift ;;
-        install|vhost|https|renew|status|health|slow|backup|restore|check|mirror|menu|preflight|uninstall|db-passwd|db-upgrade|version-check|upgrade|refresh|self-update)
+        # tasks 有独立参数空间，在下面单独分支处理，不能放进这条通用白名单
+        # （放进来会被更早匹配，TASKS_ARGS 永远是空的——实测踩过）
+        install|vhost|https|renew|status|health|slow|logs|backup|restore|check|mirror|menu|preflight|uninstall|db-passwd|db-upgrade|version-check|upgrade|refresh|self-update)
                           ACTION=$1; shift ;;
         --from)           OPT[restore_from]=${2:-}; shift 2 ;;
         --only)           OPT[restore_only]=${2:-}; shift 2 ;;
@@ -590,6 +595,11 @@ while (($#)); do
                           # site 子命令自带参数空间：site set --domain ... --php-version ...
                           ACTION=site; shift
                           SITE_ARGS=("$@")
+                          set -- ;;
+        tasks)
+                          # tasks 子命令自带参数空间：tasks add --name ... --schedule ...
+                          ACTION=tasks; shift
+                          TASKS_ARGS=("$@")
                           set -- ;;
         --with|--components) OPT[components]=${2:-}; shift 2 ;;
         --nginx-version)  OPT[nginx_version]=${2:-}; shift 2 ;;
@@ -847,7 +857,11 @@ fi
 # status / check 是只读动作：连日志/备份/状态目录都不创建（日志写临时文件）。
 # self-update 默认只检查；只有 --apply / -y / --rollback 才写系统。
 case $ACTION in
-    status|health|check|version-check|slow) WS_READONLY_RUN=1 ;;
+    status|health|check|version-check|slow|logs) WS_READONLY_RUN=1 ;;
+    tasks)
+        case ${TASKS_ARGS[0]:-list} in
+            list|-h|--help|help) WS_READONLY_RUN=1 ;;
+        esac ;;
     app)
         _ws_app_readonly && WS_READONLY_RUN=1 ;;
     site)
@@ -970,7 +984,7 @@ fi
 WS_DB_PASSWORD_CONF=${DB_ROOT_PASSWORD:-}
 
 # 加载功能模块（顶层仅定义函数，无副作用）
-for m in components runtime version_pin jdk_security php_security composer redis memcached postgresql fail2ban notify nginx php db backup health sysbaseline app vhost https uninstall upgrade version_check migrations selfupdate slow; do
+for m in components runtime version_pin jdk_security php_security composer redis memcached postgresql fail2ban notify nginx php db backup health sysbaseline app vhost https uninstall upgrade version_check migrations selfupdate slow tasks logs; do
     [[ -f "$WS_LIB_DIR/$m.sh" ]] || die "缺少模块：$WS_LIB_DIR/$m.sh"
     # shellcheck disable=SC1091
     . "$WS_LIB_DIR/$m.sh" || die "加载模块失败：$m.sh"
@@ -2173,6 +2187,20 @@ case $ACTION in
         else
             do_status text
         fi ;;
+    logs)
+        # 只读：统一日志查看；读不到时明确提示权限
+        _logs_rc=0
+        do_logs "$@" || _logs_rc=$?
+        exit "$_logs_rc" ;;
+    tasks)
+        # 子命令：list / add / remove / run
+        _tasks_rc=0
+        if ((${#TASKS_ARGS[@]})); then
+            do_tasks "${TASKS_ARGS[@]}" || _tasks_rc=$?
+        else
+            do_tasks list || _tasks_rc=$?
+        fi
+        exit "$_tasks_rc" ;;
     slow)
         # 只读：按站点聚合慢查询 / 慢请求；权限不足时返回 1。
         # 参数已由全局解析器收进 OPT，$@ 在这里是空的，必须从 OPT 取。

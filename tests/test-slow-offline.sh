@@ -230,9 +230,9 @@ echo '== 7) CLI 注册与只读 =='
 
 echo '== 7) CLI 注册与只读 =='
 sw=$(cat "$ROOT/oneghost")
-has "$sw" 'migrations selfupdate slow' '主入口加载 slow 模块'
-has "$sw" 'status|health|check|version-check|slow) WS_READONLY_RUN=1' 'slow 标记为只读'
-has "$sw" '|status|health|slow|backup|' 'slow 已注册为动作'
+has "$sw" 'migrations selfupdate slow tasks logs' '主入口加载 slow 模块'
+has "$sw" 'status|health|check|version-check|slow|logs) WS_READONLY_RUN=1' 'slow 标记为只读'
+has "$sw" '|status|health|slow|logs|backup|' 'slow 已注册为动作'
 has "$sw" 'do_slow' '主入口分发 do_slow'
 has "$(_slow_usage_text)" '--by-site' '用法说明含 --by-site'
 

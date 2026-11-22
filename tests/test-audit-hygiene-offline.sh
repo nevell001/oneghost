@@ -500,9 +500,12 @@ if [[ -f $ROOTDIR/webstack.sh ]]; then
     else
         ok 'webstack.sh 不含实现'
     fi
+    # 提示写往 stderr，就应当用 -t 2 判断；用 -t 1 会把「stdout 重定向、
+    # stderr 仍是终端」场景下的提示吞掉（本项目已踩过）。
     case $compat in
-        *'[[ -t 1 ]]'*) ok '兼容入口提示只写 stderr（不污染 JSON 输出）' ;;
-        *) warn '兼容入口提示未限定 stderr，可能污染 --json 输出' ;;
+        *'[[ -t 2 ]]'*) ok '兼容入口用 -t 2 判断，提示只走终端 stderr' ;;
+        *'[[ -t 1 ]]'*) bad '兼容入口用 -t 1 判断，与写入 stderr 的目标不一致' ;;
+        *) warn '兼容入口未做终端判断，提示可能进入管道' ;;
     esac
 else
     warn '已移除兼容入口 webstack.sh（确认无旧脚本调用后可接受）'
