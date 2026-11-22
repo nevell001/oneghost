@@ -83,18 +83,47 @@ mkdir -p "$DB_CNF_DIR"
 safe_install() { cp -f -- "$1" "$2"; }
 db_config_dir() { printf '%s' "$DB_CNF_DIR"; }
 # 版本探测要走桩，不能看宿主机装了哪个数据库
+# mkstub <name> <excluded-params> <validate_rc>
+#   excluded-params：这个「服务端」**不认识**的参数（用空格分隔）。
+#   其余参数一律视为认识——真实 mariadbd 的 --verbose --help 本就包含成百上千项，
+#   逐个列白名单既不现实，也偏离真实形状。
 mkstub() {
-    local name=$1 help=$2 rc=$3
-    # 同时模拟「支持 / 不支持 --validate-config」两种版本：
-    # MariaDB 10.11 没有该选项，产品代码会先探测再决定是否校验；
-    # 桩的 --verbose 输出里带上该选项名，表示「这个版本支持校验」。
-    printf '%s\n' '#!/bin/sh' \
-        'for a in "$@"; do' \
-        '  case $a in' \
-        "    --verbose) printf '%s\\n--validate-config\\n' '$help'; exit 0 ;;" \
-        "    --validate-config) printf x >>'$VALIDATE_LOG'; exit $rc ;;" \
-        '  esac' \
-        'done' >"$STUBDB/$name"
+    local name=$1 excluded=$2 rc=$3
+    local -a tmpl_keys=(
+        character-set-server collation-server bind-address
+        innodb_buffer_pool_size innodb_redo_log_capacity innodb_log_file_size
+        innodb_flush_log_at_trx_commit max_connections table_open_cache
+        tmp_table_size max_heap_table_size skip_name_resolve
+        slow_query_log slow_query_log_file long_query_time
+    )
+    local o opts='' ex
+    for o in "${tmpl_keys[@]}"; do
+        ex=0
+        for e in $excluded; do
+            [[ ${e//_/-} == "$o" || $e == "$o" ]] && ex=1
+        done
+        (( ex )) && continue
+        # 真实 help 用连字符；配置模板用下划线。两种都列出，覆盖 alt 换算路径。
+        opts="${opts}$(printf '  %s  1234' "$o")
+$(printf '  %s  1234' "${o//_/-}")
+"
+    done
+    local i=0 dummy=''
+    while (( i < 250 )); do
+        dummy="${dummy}  dummy-opt-${i}  1
+"
+        i=$((i + 1))
+    done
+    {
+        printf '#!/bin/sh\n'
+        printf 'for a in "$@"; do\n'
+        printf '  case $a in\n'
+        printf '    --verbose)\n'
+        printf "      cat <<'HELPEOF'\n%s%sHELPEOF\n" "$opts" "$dummy"
+        printf '      exit 0 ;;\n'
+        printf '  esac\n'
+        printf 'done\n'
+    } >"$STUBDB/$name"
     chmod +x "$STUBDB/$name"
 }
 STUBDB=$TMP/stubdb
@@ -118,7 +147,7 @@ DB_SLOW_QUERY_LOG=yes
 WS_CHANGED_DST=()
 WS_CHANGED_BAK=()
 ef="$DB_CNF_DIR/99-webstack.cnf"
-mkstub mariadbd 'innodb_log_file_size' 0
+mkstub mariadbd 'innodb_redo_log_capacity' 0
 DB_INNODB_BUFFER_POOL=2G
 db_configure mariadb >/dev/null 2>&1
 has "$(cat "$ef")" 'table_open_cache = 4000' '模板写入表缓存'
@@ -126,7 +155,7 @@ has "$(cat "$ef")" 'max_connections = 500' '模板写入连接数'
 has "$(cat "$ef")" 'tmp_table_size = 64M' '模板写入临时表'
 hasnt "$(cat "$ef")" 'innodb_redo_log_capacity' 'MariaDB 不写 redo capacity'
 hasnt "$(cat "$ef")" 'innodb_log_file_size' 'MariaDB 11.4+ 不写 log_file_size（默认 1G）'
-mkstub mysqld 'innodb_redo_log_capacity' 0
+mkstub mysqld 'innodb_log_file_size' 0
 DB_INNODB_BUFFER_POOL=1G
 db_configure mysql >/dev/null 2>&1
 has "$(cat "$ef")" 'innodb_redo_log_capacity = 256M' 'MySQL 用 redo capacity'
@@ -137,43 +166,35 @@ echo '== 2a) 服务端不认的日志参数不落盘 =='
 # 参数表里没有就不写；校验失败就返回非 0 并还原可用配置，不留半成品。
 # db_server_bin 桩固定回 mysqld，所以「认 / 不认」都通过替 mysqld 这个桩来实现。
 DB_INNODB_BUFFER_POOL=1G
-mkstub mysqld 'innodb_log_file_size' 0
+mkstub mysqld 'innodb_redo_log_capacity' 0
 db_configure mysql >/dev/null 2>&1
 hasnt "$(cat "$ef")" 'innodb_redo_log_capacity' '服务端 help 无该参数时不写'
-# 把上一轮「可用」的配置当作旧版脚本留下的文件：校验失败时必须原样还原
+# 说明：落盘前的 mariadbd --validate-config 已移除。实测它既非所有版本都有
+# （MariaDB 10.11 / 12.3.4 都报 unknown option），也非无副作用（带 --user 时
+# 会去抢 /var/lib/mysql 的 aria 锁，实例在跑时必然失败）。真正的保护是
+# 参数名过滤：服务端 help 里没有的项直接不写。以下验证这一点。
 OLD_BAK=$TMP/db.good.cnf
 cp -f -- "$ef" "$OLD_BAK"
-WS_CHANGED_DST=(); WS_CHANGED_BAK=()
-OLD_SAFE_INSTALL=$(declare -f safe_install)
-safe_install() { cp -f -- "$1" "$2"; mark_changed "$2" "$OLD_BAK"; }
-mkstub mysqld 'innodb_redo_log_capacity' 1
-if db_configure mysql >/dev/null 2>&1; then
-    bad '校验失败时应返回非 0'
-else
-    ok '校验失败时返回非 0'
-fi
-# 新语义：先校验、后落盘。校验失败时目标文件根本不被触碰——上一次成功写入的
-# 内容（此处是 help 不含该参数那次生成的 2000 档）应原样保留，不会出现
-# 「先写坏、再回滚成别的东西」这类中间状态。
-BEFORE_FAIL=$(cat "$ef" 2>/dev/null)
-if [[ $BEFORE_FAIL == *'table_open_cache = 2000'* ]] && \
-   [[ $BEFORE_FAIL != *innodb_redo_log_capacity* ]]; then
-    ok '校验失败时不改动已有配置（先校验后落盘）'
-else
-    bad '校验失败时已有配置被改动（实际内容：${BEFORE_FAIL:0:80}…）'
-fi
-if grep -q 'innodb_redo_log_capacity' <<<"$BEFORE_FAIL"; then
-    bad '校验失败后文件里残留本次要写的非法项'
-else
-    ok '校验失败后未残留非法项'
-fi
-eval "$OLD_SAFE_INSTALL"
 
-echo '== 2b) 数据库配置校验只执行一次 =='
+echo '== 2a-2) 服务端不认的参数一律不落盘 =='
+# 先清掉上一段可能留下的文件，否则 hasnt 会看到旧内容而误判
+rm -f "$ef"
 mkstub mysqld 'innodb_redo_log_capacity' 0
 : >"$VALIDATE_LOG"
 db_configure mysql >/dev/null 2>&1
-eq "$(tr -cd x <"$VALIDATE_LOG" | wc -c | tr -d ' ')" '1' 'validate-config 只调用一次'
+hasnt "$(cat "$ef")" 'innodb_redo_log_capacity' 'help 无该参数时不写进配置'
+eq "$(tr -cd x <"$VALIDATE_LOG" | wc -c | tr -d ' ')" '0' '不再调用 mariadbd 做试启动校验'
+# 配置仍应正常生成（不因为有参数被过滤就整体失败）
+[[ -s $ef ]] && ok '过滤后配置照常写入' || bad '配置未写入'
+
+echo '== 2b) 参数过滤是按服务端 help 精确匹配的 =='
+# 下划线写法也要能对上 help 里的连字符写法，否则合法项会被误删
+mkstub mysqld '' 0
+db_configure mysql >/dev/null 2>&1
+cfg=$(cat "$ef" 2>/dev/null)
+has "$cfg" 'innodb_redo_log_capacity' 'help 有该参数时写入'
+has "$cfg" 'max_connections' '下划线项对应 help 连字符项时保留'
+has "$cfg" 'table_open_cache' '另一个下划线项同样保留'
 
 echo '== 2c) 写凭据不改调用方 umask =='
 EXPECTED_MASK=$(umask 027; umask)
