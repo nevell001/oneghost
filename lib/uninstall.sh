@@ -379,8 +379,12 @@ un_db_pkg_candidates() {
         # 只删元包会留下 -core（含 /usr/sbin/mariadbd）与客户端，
         # 下次安装时被误判成「已有实例」（实测 Debian 13 踩过）。
         debian) printf '%s' 'mariadb-server mariadb-server-core mariadb-client mariadb-client-core mariadb-common mysql-server mysql-server-core mysql-client mysql-common mysql-community-server mysql-community-client default-mysql-server' ;;
-        # RHEL 侧 mariadb-server 本身就是完整服务端，无需拆 core
-        *)      printf '%s' 'mariadb-server mariadb mysql-server mysql mysql-community-server mysql-community-client' ;;
+        # RHEL 侧没有 -core 拆分，但**大小写是两种不同的包**：
+        #   MariaDB-server / MariaDB-client / MariaDB-common  ← MariaDB 官方仓库
+        #   mariadb-server / mariadb                          ← 发行版 AppStream
+        # 只列小写会在「用官方仓库装的机器」上什么都匹配不到
+        # （db.sh 里早就是这么区分的：candidates=(MariaDB-server mariadb-server)）。
+        *)      printf '%s' 'MariaDB-server MariaDB-client MariaDB-common MariaDB-shared mariadb-server mariadb mariadb-common mariadb-connector-c mysql-server mysql mysql-community-server mysql-community-client mysql-community-common mysql-community-libs' ;;
     esac
 }
 un_plan_db() {
@@ -1227,15 +1231,38 @@ un_pkg_remove() {
         UN_FAILED+=("pkg:${avail[*]}")
         return 1
     fi
-    # apt 卸载主包后，自动装上的依赖（libmariadb3 / libaio1t64 等）会留在系统里。
-    # 不清掉它们，下次安装检测仍可能看到与数据库相关的库与残留可执行文件；
-    # 用户手工清理时也得自己再跑一遍 autoremove（实测 Debian 13 就是这样收尾的）。
-    if [[ ${PKG_MGR:-} == apt ]] && [[ $verb == purge ]]; then
-        log_info '清理不再需要的依赖（apt-get autoremove）'
-        WS_CMD_LABEL='清理不再需要的依赖'
-        WS_LIVE_KIND=tail
-        _ws_run_capture env DEBIAN_FRONTEND=noninteractive apt-get autoremove -y \
-            || log_warn 'apt-get autoremove 未完全成功（不影响卸载结果，可稍后手工执行）'
+    # 卸载主包后，自动装上的依赖会留在系统里。不清掉它们，下次安装检测
+    # 仍可能看到与数据库相关的库与残留可执行文件（实测 Debian 13 就是这样收尾的）。
+    # 两个发行版的命令不同，都不能省：
+    #   apt  → apt-get autoremove
+    #   dnf  → 没有 autoremove 子命令；dnf4 用 remove --unneeded，
+    #          dnf5（RHEL 10+ / Fedora 41+）改成 `dnf repoquery --unneeded`
+    #          取列表再 remove。两条都试，失败只告警。
+    if [[ $verb == purge ]]; then
+        case ${PKG_MGR:-} in
+            apt)
+                log_info '清理不再需要的依赖（apt-get autoremove）'
+                WS_CMD_LABEL='清理不再需要的依赖'
+                WS_LIVE_KIND=tail
+                _ws_run_capture env DEBIAN_FRONTEND=noninteractive apt-get autoremove -y \
+                    || log_warn 'apt-get autoremove 未完全成功（不影响卸载结果，可稍后手工执行）'
+                ;;
+            dnf)
+                log_info '清理不再需要的依赖（dnf remove --unneeded）'
+                WS_CMD_LABEL='清理不再需要的依赖'
+                WS_LIVE_KIND=tail
+                if ! _ws_run_capture "${PKG_MGR}" remove -y --unneeded 2>/dev/null; then
+                    # dnf5 没有 --unneeded：先查再删
+                    local _unneed=''
+                    _unneed=$("${PKG_MGR}" -q repoquery --unneeded 2>/dev/null | head -100 || true)
+                    if [[ -n $_unneed ]]; then
+                        # shellcheck disable=SC2086
+                        _ws_run_capture "${PKG_MGR}" remove -y $_unneed \
+                            || log_warn 'dnf 清理未使用依赖未完全成功（可稍后手工执行 dnf remove --unneeded）'
+                    fi
+                fi
+                ;;
+        esac
     fi
     return 0
 }

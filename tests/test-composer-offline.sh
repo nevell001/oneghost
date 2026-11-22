@@ -301,6 +301,14 @@ has "$un_src" 'mysql-server-core' 'deb 包列表含 mysql-server-core'
 has "$un_src" 'apt-get autoremove' 'purge 后自动清理依赖'
 has "$un_src" 'db-${type}-${ver}-pkg' '清理 db-*-pkg 状态记录'
 has "$un_src" 'db-mariadb-keyring' '清理 keyring 状态记录'
+# RHEL 侧：官方仓库的包名是大写 MariaDB-server，与发行版 mariadb-server
+# 是**两个不同的包**，只列小写会在官方仓库装的机器上什么都匹配不到。
+has "$un_src" 'MariaDB-server' 'RHEL 包列表含大写 MariaDB-server'
+has "$un_src" 'MariaDB-client' 'RHEL 包列表含大写 MariaDB-client'
+has "$un_src" 'MariaDB-common' 'RHEL 包列表含大写 MariaDB-common'
+# dnf 没有 autoremove 子命令，走 --unneeded / repoquery 两条路径
+has "$un_src" 'remove -y --unneeded' 'RHEL 用 dnf remove --unneeded 清依赖'
+has "$un_src" 'repoquery --unneeded' '兼容 dnf5 的 repoquery 路径'
 
 printf '\nPASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
