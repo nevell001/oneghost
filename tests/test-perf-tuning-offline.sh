@@ -98,11 +98,15 @@ STUBDB=$TMP/stubdb
 VALIDATE_LOG=$TMP/validate.log
 : >"$VALIDATE_LOG"
 mkdir -p "$STUBDB"
-# db_server_bin 的约定是「mysql 类型可能回落到 mysqld」：桩里两者都给
+# 真实 db_server_bin 对 mariadb 类型找的是 mariadbd（带 d），MySQL 找 mysqld。
+# 桩必须沿用同一命名：把类型名当文件名会得到不存在的 $STUBDB/mariadb，
+# 校验命令以 rc=127 失败，被产品代码正确判成「配置不可用」——这是测试桩的问题，
+# 不是产品行为问题（线上 /usr/sbin/mariadbd 是真实存在的）。
 db_server_bin() {
     case $1 in
-        mysql) printf '%s' "$STUBDB/mysqld" ;;
-        *)     printf '%s' "$STUBDB/$1" ;;
+        mysql)  printf '%s' "$STUBDB/mysqld" ;;
+        mariadb) printf '%s' "$STUBDB/mariadbd" ;;
+        *)      printf '%s' "$STUBDB/$1" ;;
     esac
 }
 DB_BIND_ADDRESS=127.0.0.1
@@ -145,11 +149,20 @@ if db_configure mysql >/dev/null 2>&1; then
 else
     ok '校验失败时返回非 0'
 fi
-if [[ $(cat "$ef" 2>/dev/null) == *'table_open_cache = 2000'* ]] && \
-   [[ $(cat "$ef" 2>/dev/null) != *innodb_redo_log_capacity* ]]; then
-    ok '校验失败后还原为上一次可用的旧配置（不留半成品）'
+# 新语义：先校验、后落盘。校验失败时目标文件根本不被触碰——上一次成功写入的
+# 内容（此处是 help 不含该参数那次生成的 2000 档）应原样保留，不会出现
+# 「先写坏、再回滚成别的东西」这类中间状态。
+BEFORE_FAIL=$(cat "$ef" 2>/dev/null)
+if [[ $BEFORE_FAIL == *'table_open_cache = 2000'* ]] && \
+   [[ $BEFORE_FAIL != *innodb_redo_log_capacity* ]]; then
+    ok '校验失败时不改动已有配置（先校验后落盘）'
 else
-    bad '校验失败后应还原为上一次可用的旧配置'
+    bad '校验失败时已有配置被改动（实际内容：${BEFORE_FAIL:0:80}…）'
+fi
+if grep -q 'innodb_redo_log_capacity' <<<"$BEFORE_FAIL"; then
+    bad '校验失败后文件里残留本次要写的非法项'
+else
+    ok '校验失败后未残留非法项'
 fi
 eval "$OLD_SAFE_INSTALL"
 

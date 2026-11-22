@@ -1436,11 +1436,6 @@ db_configure() {
         "DB_TMP_TABLE_SIZE=$tmpsize" \
         "DB_SLOW_QUERY=$slow" \
         "DB_SLOW_LOG_FILE=$slow_log"
-    # 旧文件的备份（可能不存在）：校验失败时据此提示对比位置
-    local prev_bak=''
-    if [[ -e $target && -n ${WS_BACKUP_DIR:-} ]]; then
-        prev_bak="$WS_BACKUP_DIR/$(printf '%s' "${target#/}" | sed 's|/|__|g')"
-    fi
     # 逐项核对服务端是否认识模板里的每个参数（只针对 mysqld 段）。
     # 不认识的行直接剔除并告警：宁可少调一项，也不能留下一份启动即挂的配置。
     if [[ -n $bin ]]; then
@@ -1486,35 +1481,26 @@ db_configure() {
         fi
     fi
 
+    # 先校验、后落盘：校验针对这份新内容的独立副本，失败时目标文件完全不动。
+    # 这样「回滚把坏配置还原回来」这类问题从根上不会发生，也不用判断回滚后
+    # 的旧文件是好是坏——旧文件保持原样，服务行为与配置成功前一致。
     local probe=''
     probe=$(mktemp) && cp -f -- "$tmp" "$probe" 2>/dev/null || probe=''
-    safe_install "$tmp" "$target" 0644
-    rm -f "$tmp"
     if [[ -n $bin ]]; then
         # WS_LOG 可能为空（只读 / 测试调用）：空路径会让重定向直接报错
         if ! "$bin" --user=root --defaults-file="$probe" --validate-config \
                 >>"${WS_LOG:-/dev/null}" 2>&1; then
-            log_error "数据库配置校验失败：本次生成的 99-webstack.cnf 不可用"
-            # 回滚只撤销「本次」新增的记录。旧实现用 rollback_since "$_mark"
-            # 把本次刚写的文件还原成备份，于是旧版本留下的坏配置又被放回原处，
-            # 服务继续起不来（线上真实事故：新代码修好了却自己换回坏文件）。
-            rollback_since "$_mark"
-            # 还原回来的旧文件同样不可用（否则上一轮就不会失败）：删掉它，
-            # 让 MariaDB 用发行版默认配置启动，而不是留一份起不来的文件。
-            if [[ -f $target ]] && grep -qF "$MANAGED_MARKER" "$target" 2>/dev/null; then
-                rm -f -- "$target" \
-                    && log_warn "已移除脚本托管的 $target（旧配置同样不可用，改用发行版默认值）"
-            fi
-            if [[ -n $prev_bak && -f $prev_bak ]]; then
-                log_warn "旧版本备份仍在：$prev_bak"
-            fi
+            log_error "数据库配置校验失败：本次生成的 99-webstack.cnf 不可用，未写入磁盘"
             log_warn "校验输出见 ${WS_LOG:-日志}；修好后重跑即可（其余组件会跳过）"
             if [[ -n $probe ]]; then rm -f -- "$probe"; fi
+            rm -f "$tmp"
             return 1
         fi
         log_debug '数据库配置校验通过'
     fi
     if [[ -n $probe ]]; then rm -f -- "$probe"; fi
+    safe_install "$tmp" "$target" 0644
+    rm -f "$tmp"
     log_info "数据库调优片段：$target（buffer pool=${pool}，max_connections=${maxconn}，table_open_cache=${toc}，redo/log=${setting:-服务端默认}）"
     return 0
 }
