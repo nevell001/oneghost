@@ -31,3 +31,8 @@ php_admin_flag[log_errors] = on
 php_admin_value[open_basedir] = {{WEB_ROOT}}:/tmp/:/var/tmp/
 ; 站点启用 HTTPS 时才注入（见 lib/vhost.sh）；纯 HTTP 站点留空，否则登录态会失效。
 {{SESSION_SECURE_LINE}}
+
+; 站点标识：PHP 进程继承到环境里，应用 / 中间件可用它标记自己产生的慢查询，
+; 从而把全局慢日志按站点聚合（webstack.sh slow --by-site）。
+; 不是安全边界（同池进程互相可见），只用于可观测性分组。
+env[WEBSTACK_SITE] = {{POOL_NAME_SHORT}}

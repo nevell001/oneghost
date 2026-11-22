@@ -103,6 +103,8 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
                   → 启动校验；不可逆，需输入 yes（-y 需配合 --force）
   status          查看组件版本、服务状态、站点与证书到期日（只读）；
                   --json 输出机器可读结果（退出码 0 正常 / 1 内部错误）
+  slow            只读慢请求聚合：数据库慢查询与 PHP-FPM 慢请求按站点统计
+                  --by-site 按站点聚合；--fpm 只看 PHP-FPM；--json 机器可读
   health          只读健康检查：服务 / 80·443 / 磁盘 / 内存 / 证书 / 最近备份 / 待重启；
                   含托管 JDK 的安全基线告警；
                   --json 输出机器可读结果；退出码 0 正常 / 1 告警 / 2 严重
@@ -557,8 +559,11 @@ while (($#)); do
         --mirror-provider)  OPT[mirror_provider]=${2:-}; shift 2 ;;
         --mirror-os-repos)  OPT[mirror_os_repos]=${2:-yes}; shift 2 ;;
         --mirror-check)     OPT[mirror_check]=1; shift ;;
+        --by-site)          OPT[slow_by_site]=1; shift ;;
+        --limit)            OPT[slow_limit]=${2:-}; shift 2 ;;
+        --fpm)              OPT[slow_fpm]=1; shift ;;
         --mirror-restore)   OPT[mirror_restore]=1; shift ;;
-        install|vhost|https|renew|status|health|backup|restore|check|mirror|menu|preflight|uninstall|db-passwd|db-upgrade|version-check|upgrade|refresh|self-update)
+        install|vhost|https|renew|status|health|slow|backup|restore|check|mirror|menu|preflight|uninstall|db-passwd|db-upgrade|version-check|upgrade|refresh|self-update)
                           ACTION=$1; shift ;;
         --from)           OPT[restore_from]=${2:-}; shift 2 ;;
         --only)           OPT[restore_only]=${2:-}; shift 2 ;;
@@ -840,7 +845,7 @@ fi
 # status / check 是只读动作：连日志/备份/状态目录都不创建（日志写临时文件）。
 # self-update 默认只检查；只有 --apply / -y / --rollback 才写系统。
 case $ACTION in
-    status|health|check|version-check) WS_READONLY_RUN=1 ;;
+    status|health|check|version-check|slow) WS_READONLY_RUN=1 ;;
     app)
         _ws_app_readonly && WS_READONLY_RUN=1 ;;
     site)
@@ -963,7 +968,7 @@ fi
 WS_DB_PASSWORD_CONF=${DB_ROOT_PASSWORD:-}
 
 # 加载功能模块（顶层仅定义函数，无副作用）
-for m in components runtime version_pin jdk_security php_security composer redis memcached postgresql fail2ban notify nginx php db backup health sysbaseline app vhost https uninstall upgrade version_check migrations selfupdate; do
+for m in components runtime version_pin jdk_security php_security composer redis memcached postgresql fail2ban notify nginx php db backup health sysbaseline app vhost https uninstall upgrade version_check migrations selfupdate slow; do
     [[ -f "$WS_LIB_DIR/$m.sh" ]] || die "缺少模块：$WS_LIB_DIR/$m.sh"
     # shellcheck disable=SC1091
     . "$WS_LIB_DIR/$m.sh" || die "加载模块失败：$m.sh"
@@ -2166,6 +2171,18 @@ case $ACTION in
         else
             do_status text
         fi ;;
+    slow)
+        # 只读：按站点聚合慢查询 / 慢请求；权限不足时返回 1。
+        # 参数已由全局解析器收进 OPT，$@ 在这里是空的，必须从 OPT 取。
+        # 主分发不在函数体内，不能用 local
+        _slow_rc=0
+        _slow_args=()
+        flag slow_by_site && _slow_args+=(--by-site)
+        flag slow_fpm && _slow_args+=(--fpm)
+        flag json && _slow_args+=(--json)
+        [[ -n $(opt slow_limit '') ]] && _slow_args+=(--limit "$(opt slow_limit)")
+        do_slow "${_slow_args[@]}" || _slow_rc=$?
+        exit "$_slow_rc" ;;
     health)
         # 只读：0 正常 / 1 告警 / 2 严重；交互主菜单里不因非 0 退出整个会话
         _health_rc=0

@@ -274,7 +274,8 @@ vhost_php_setup() {
             "PHP_SOCKET=$socket" \
             "WEB_ROOT=$root" \
             "PM_MAX_CHILDREN=$max_children" \
-            "SESSION_SECURE_LINE=$secure_line"
+            "SESSION_SECURE_LINE=$secure_line" \
+            "POOL_NAME_SHORT=$fd"
         safe_install "$tmp" "$pool_file" 0644
         rm -f "$tmp"
         log_info "独立 PHP-FPM pool：$pool_file（socket=$socket，pm.max_children=$max_children，共 $pools 个托管 pool）"

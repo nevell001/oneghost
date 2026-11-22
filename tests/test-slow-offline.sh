@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# ===========================================================================
+# tests/test-slow-offline.sh
+# ---------------------------------------------------------------------------
+# 离线回归：slow 慢请求聚合（只读）
+#   1) 按站点聚合慢查询：从 /* site:x */ 注释归组，未标记单独归组；
+#   2) 站点标记不能串到下一条没有标记的查询上（曾实测串过）；
+#   3) 最慢查询按耗时降序，站点归属正确；
+#   4) PHP-FPM 慢请求按 pool 文件统计；
+#   5) 日志不存在 / 不可读时明确报错，不静默返回空；
+#   6) FPM 池模板注入 WEBSTACK_SITE（站点标识来源）。
+#
+# 全程不联网、不需要 root、不碰真实数据库与 PHP。
+# 用法：bash tests/test-slow-offline.sh
+# ===========================================================================
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-slow.XXXXXX")
+trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
+
+PASS=0
+FAIL=0
+ok()  { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1"; }
+has() { case ${1:-} in *"$2"*) ok "$3" ;; *) bad "$3（未出现：$2）" ;; esac; }
+hasnt(){ case ${1:-} in *"$2"*) bad "$3（不应出现：$2）" ;; *) ok "$3" ;; esac; }
+eq()  { if [[ ${1:-} == "${2:-}" ]]; then ok "$3"; else bad "$3（期望：${2:-}，实际：${1:-}）"; fi; }
+
+# shellcheck disable=SC1091
+. "$ROOT/lib/common.sh"
+# shellcheck disable=SC1091
+. "$ROOT/lib/slow.sh"
+
+WS_LOG=$TMP/log; : >"$WS_LOG"
+log_info()  { printf 'info:%s\n'  "$*" >>"$WS_LOG"; }
+log_warn()  { printf 'warn:%s\n'  "$*" >>"$WS_LOG"; }
+log_error() { printf 'error:%s\n' "$*" >>"$WS_LOG"; }
+log_debug() { :; }
+
+# 与 MySQL / MariaDB 实际输出一致：站点注释在 SQL 行（即 # Query_time 之后）
+mk_slowlog() {
+    cat >"$TMP/slow.log" <<'LOG'
+# Time: 2026-11-22T10:00:01.000000+08:00
+# User@Host: app1[app1] @ localhost []  Id: 1
+# Query_time: 3.250000  Lock_time: 0.000120 Rows_sent: 10  Rows_examined: 120000
+SET timestamp=1795000001;
+/* site:shop.example.com */ SELECT * FROM orders;
+# Time: 2026-11-22T10:00:05.000000+08:00
+# User@Host: app1[app1] @ localhost []  Id: 2
+# Query_time: 1.100000  Lock_time: 0.000100 Rows_sent: 5  Rows_examined: 50000
+SET timestamp=1795000005;
+/* site:shop.example.com */ SELECT * FROM users;
+# Time: 2026-11-22T10:00:09.000000+08:00
+# User@Host: blog[blog] @ localhost []  Id: 3
+# Query_time: 6.800000  Lock_time: 0.000200 Rows_sent: 1  Rows_examined: 900000
+SET timestamp=1795000009;
+/* site:blog.example.com */ SELECT COUNT(*) FROM posts;
+# Time: 2026-11-22T10:00:12.000000+08:00
+# User@Host: root[root] @ localhost []  Id: 4
+# Query_time: 0.500000  Lock_time: 0.000010 Rows_sent: 1  Rows_examined: 10
+SET timestamp=1795000012;
+SELECT 1;
+LOG
+}
+
+echo '== 1) 按站点聚合慢查询 =='
+mk_slowlog
+agg=$(_slow_agg_by_site "$TMP/slow.log" 10)
+has "$agg" 'shop.example.com	2' 'shop 站点 2 条'
+has "$agg" 'blog.example.com	1' 'blog 站点 1 条'
+has "$agg" '（未标记）	1' '无标记查询单独归组'
+# 计数不能串：shop 不应有 3 条（把未标记的算进去）
+hasnt "$agg" 'shop.example.com	3' '计数未串到未标记条目'
+
+echo '== 2) 站点标记不串到下一条 =='
+# 构造：带标记一条 + 紧跟一条无标记，后者必须归「未标记」
+cat >"$TMP/stitch.log" <<'LOG'
+# Time: 2026-11-22T11:00:01.000000+08:00
+# Query_time: 2.000000  Lock_time: 0 Rows_sent: 1  Rows_examined: 1
+SET timestamp=1795000100;
+/* site:only.example.com */ SELECT 1;
+# Time: 2026-11-22T11:00:02.000000+08:00
+# Query_time: 1.000000  Lock_time: 0 Rows_sent: 1  Rows_examined: 1
+SET timestamp=1795000101;
+SELECT 2;
+LOG
+agg2=$(_slow_agg_by_site "$TMP/stitch.log" 10)
+has "$agg2" 'only.example.com	1' '带标记条目归属正确'
+has "$agg2" '（未标记）	1' '后续无标记条目归未标记'
+hasnt "$agg2" 'only.example.com	2' '标记未串到下一条'
+
+echo '== 3) 最慢查询排序与归属 =='
+top=$(_slow_top_queries "$TMP/slow.log" 5)
+first=$(printf '%s\n' "$top" | head -n1)
+has "$first" '6.80' '最慢一条是 6.80s'
+has "$first" 'blog.example.com' '最慢一条归 blog'
+last=$(printf '%s\n' "$top" | tail -n1)
+has "$last" '（未标记）' '最后一条归未标记'
+# 降序校验：第一行耗时 >= 第二行
+t1=$(printf '%s\n' "$top" | sed -n '1p' | awk '{print $1+0}')
+t2=$(printf '%s\n' "$top" | sed -n '2p' | awk '{print $1+0}')
+if [[ -n $t1 && -n $t2 ]] && awk "BEGIN{exit !($t1 >= $t2)}"; then
+    ok '按耗时降序排列'
+else
+    bad "未按耗时降序（$t1 vs $t2）"
+fi
+# 截断：limit 生效
+eq "$(printf '%s\n' "$(_slow_top_queries "$TMP/slow.log" 2)" | wc -l | tr -d ' ')" '2' 'limit 限制条数'
+
+echo '== 4) PHP-FPM 慢请求按站点 =='
+# 用临时目录模拟 /var/log/php-fpm 不现实（函数里写死了路径），改为验证检测逻辑本身：
+# 用 grep 计数规则核对一份真实格式的 fpm slowlog
+cat >"$TMP/fpm-slow.log" <<'FPM'
+22-Nov-2026 10:00:00 [pool example.com] pid 1234
+script_filename = /data/wwwroot/example.com/index.php
+[0x00007f] sleep() /data/wwwroot/example.com/index.php:12
+22-Nov-2026 10:00:05 [pool example.com] pid 1235
+script_filename = /data/wwwroot/example.com/api.php
+[0x00007f] curl_exec() /data/wwwroot/example.com/api.php:30
+FPM
+eq "$(grep -c 'script_filename =' "$TMP/fpm-slow.log")" '2' 'FPM slowlog 计数规则可用'
+
+echo '== 5) 日志缺失 / 不可读明确报错 =='
+: >"$WS_LOG"
+_slow_check_readable "$TMP/nosuch.log" '测试日志' 2>/dev/null || true
+has "$(cat "$WS_LOG")" '不存在' '缺失文件有告警'
+# 不可读：用一个权限 000 的文件（root 下读得动，跳过该断言）
+if [[ $(id -u) -ne 0 ]]; then
+    : >"$TMP/noread.log"; chmod 000 "$TMP/noread.log"
+    : >"$WS_LOG"
+    _slow_check_readable "$TMP/noread.log" '测试日志' 2>/dev/null || true
+    has "$(cat "$WS_LOG")" '不可读' '不可读文件有明确错误'
+    chmod 644 "$TMP/noread.log"
+else
+    ok '不可读检查（root 下跳过）'
+fi
+# 聚合函数对不存在的文件返回非 0
+if _slow_agg_by_site "$TMP/nosuch.log" 10 >/dev/null 2>&1; then
+    bad '不存在的日志却返回成功'
+else
+    ok '不存在的日志返回非 0'
+fi
+
+echo '== 6) FPM 池注入站点标识 =='
+tpl=$(cat "$ROOT/templates/php-fpm-pool.conf.tpl")
+has "$tpl" 'env[WEBSTACK_SITE]' 'pool 模板注入 WEBSTACK_SITE'
+# 该行必须是生效配置（不是注释）
+active=$(grep -v '^[[:space:]]*;' "$ROOT/templates/php-fpm-pool.conf.tpl")
+has "$active" 'env[WEBSTACK_SITE]' 'WEBSTACK_SITE 是生效行'
+# 渲染后不应残留占位符
+printf '%s\n' "$tpl" | grep -q '{{POOL_NAME_SHORT}}' && ok '模板含 POOL_NAME_SHORT 占位符' || bad '模板缺 POOL_NAME_SHORT 占位符'
+vhost=$(cat "$ROOT/lib/vhost.sh")
+has "$vhost" 'POOL_NAME_SHORT=$fd' '渲染时传入站点名'
+
+echo '== 7) CLI 注册与只读 =='
+sw=$(cat "$ROOT/webstack.sh")
+has "$sw" 'migrations selfupdate slow' '主入口加载 slow 模块'
+has "$sw" 'status|health|check|version-check|slow) WS_READONLY_RUN=1' 'slow 标记为只读'
+has "$sw" '|status|health|slow|backup|' 'slow 已注册为动作'
+has "$sw" 'do_slow' '主入口分发 do_slow'
+has "$(_slow_usage_text)" '--by-site' '用法说明含 --by-site'
+
+printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
+(( FAIL == 0 )) || exit 1

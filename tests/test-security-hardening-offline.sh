@@ -249,7 +249,8 @@ render_pool() {
         "PHP_SOCKET=/run/php/example.sock" \
         "WEB_ROOT=/data/wwwroot/example.com" \
         "PM_MAX_CHILDREN=4" \
-        "SESSION_SECURE_LINE=$secure_line"
+        "SESSION_SECURE_LINE=$secure_line" \
+        "POOL_NAME_SHORT=example.com"
 }
 render_pool "$TMP/pool-https.conf" 'php_admin_flag[session.cookie_secure] = on'
 grep -qF 'php_admin_flag[session.cookie_secure] = on' "$TMP/pool-https.conf" \
