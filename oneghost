@@ -2168,6 +2168,12 @@ do_status() {
         printf '  提示    ：保留着旧的 root 密码凭据 %s（当前未检测到数据库实例）\n' "$cred_file"
     fi
 
+    # 状态一致性：只读核对「记录说装过」与「实际还在」，不自动修复
+    if declare -F health_check_state_drift_scan >/dev/null 2>&1; then
+        health_check_state_drift_scan
+        health_print_state_drift
+    fi
+
     printf '\n-- 已安装 PHP-FPM --\n'; php_fpm_list 2>/dev/null || printf '  （无）\n'
     printf '\n-- 站点 --\n';           vhost_list 2>/dev/null  || printf '  （无）\n'
     printf '\n-- 证书 --\n';           https_list 2>/dev/null  || printf '  （无）\n'

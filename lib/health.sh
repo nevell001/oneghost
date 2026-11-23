@@ -692,6 +692,7 @@ do_health() {
     health_check_backup
     health_check_updates
     health_check_reboot
+    health_check_state_drift
     case $mode in
         json) health_print_json ;;
         *)    health_print_text ;;
@@ -784,5 +785,110 @@ EOF
     else
         log_warn '健康检查 timer 启用失败：请手工 systemctl status webstack-health.timer'
     fi
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# 状态一致性自检
+# ---------------------------------------------------------------------------
+# 状态目录记录「本脚本装过什么」，是重跑时跳过已完成步骤的依据。它一旦与
+# 实际系统脱节，就会出现两种反向故障，而且都很隐蔽：
+#   记录说装了、实际没有 → 重跑以为已完成而跳过，用户永远装不上
+#   记录说没装、实际装了 → 重装/接管逻辑误判，可能改写别人的配置
+# 典型来源：手工 apt purge / dnf remove、从其他机器拷贝状态目录、
+# 脚本在中途被 kill。这些在真机上确实发生过（Debian 13 的 MariaDB 残留）。
+#
+# 这里做只读核对，不自动修复——修复涉及「以哪个为准」，必须人来判断。
+HEALTH_STATE_DRIFT=0
+
+health_check_state_drift_scan() {
+    local sd='' k v out='' n=0
+    sd="${STATE_DIR:-}"
+    [[ -n $sd && -d "$sd/state" ]] || return 0
+
+    # 1) 数据库：记录说装了，但服务端包 / 二进制 / unit 都没有
+    local f base type ver
+    for f in "$sd"/state/db-*; do
+        [[ -f $f ]] || continue
+        base=${f##*/}
+        case $base in
+            db-*-unit|db-*-pkg|db-root-password|db-*-keyring) continue ;;
+        esac
+        [[ $base =~ ^db-(mariadb|mysql)-([0-9]+\.[0-9]+)$ ]] || continue
+        type=${BASH_REMATCH[1]}; ver=${BASH_REMATCH[2]}
+        if ! declare -F db_server_present >/dev/null 2>&1 || ! db_server_present; then
+            out+="  ${type} ${ver}：状态记录存在，但本机找不到数据库服务端（包 / 二进制 / unit 都没了）"$'\n'
+            ((n++))
+        fi
+    done
+
+    # 2) Nginx：记录说源码装过，但二进制不存在
+    local nver binf
+    for f in "$sd"/state/nginx-*; do
+        [[ -f $f ]] || continue
+        base=${f##*/}
+        [[ $base =~ ^nginx-([0-9.]+)$ ]] || continue
+        nver=${BASH_REMATCH[1]}
+        binf="${NGINX_PREFIX:-/usr/local/nginx}/sbin/nginx"
+        if [[ ! -x $binf ]] && ! command -v nginx >/dev/null 2>&1; then
+            out+="  Nginx ${nver}：状态记录存在，但找不到 nginx 二进制（$binf）"$'\n'
+            ((n++))
+        fi
+    done
+
+    # 3) PHP：记录说装了某版本的包，但该版本的 php-fpm 单元不存在
+    local pv unit
+    for f in "$sd"/state/php-*-pkgs; do
+        [[ -f $f ]] || continue
+        base=${f##*/}
+        [[ $base =~ ^php-([0-9]+\.[0-9]+)-pkgs$ ]] || continue
+        pv=${BASH_REMATCH[1]}
+        if declare -F php_fpm_unit >/dev/null 2>&1; then
+            unit=$(php_fpm_unit "$pv" 2>/dev/null || printf '')
+            if [[ -n $unit ]] && ! ws_systemctl_probe list-unit-files --no-legend "$unit" 2>/dev/null \
+                    | grep -q .; then
+                out+="  PHP ${pv}：状态记录存在，但服务单元 ${unit} 未注册"$'\n'
+                ((n++))
+            fi
+        fi
+    done
+
+    # 4) 站点：状态里记录 root 目录，但目录已被删除
+    local root fd
+    for f in "$sd"/state/vhost-*-root; do
+        [[ -f $f ]] || continue
+        root=$(cat "$f" 2>/dev/null || printf '')
+        [[ -n $root ]] || continue
+        base=${f##*/}
+        fd=${base#vhost-}; fd=${fd%-root}
+        if [[ ! -d $root ]]; then
+            out+="  站点 ${fd}：状态记录指向 $root，但该目录已不存在"$'\n'
+            ((n++))
+        fi
+    done
+
+    HEALTH_STATE_DRIFT=$n
+    HEALTH_STATE_DRIFT_TEXT=$out
+    return 0
+}
+
+# status 用：把核对结果直接打印成人能读的一段
+health_print_state_drift() {
+    local n=${HEALTH_STATE_DRIFT:-0}
+    (( n > 0 )) || return 0
+    printf '\n-- 状态一致性（%d 项不一致）--\n' "$n"
+    printf '%s' "${HEALTH_STATE_DRIFT_TEXT:-}"
+    printf '  说明：状态记录与实际系统脱节，重跑时会据此跳过或误判。\n'
+    printf '  处理：确认实际情况后，删除对应状态文件再重跑；或直接用 install 重新接管。\n'
+    printf '  状态目录：%s/state\n' "${STATE_DIR:-}"
+}
+
+# health 用：作为一条告警并入统一报告
+health_check_state_drift() {
+    health_check_state_drift_scan
+    local n=${HEALTH_STATE_DRIFT:-0}
+    (( n > 0 )) || { health_add state-drift ok '状态一致性' '状态记录与实际系统一致'; return 0; }
+    health_add state-drift warn '状态一致性' \
+        "${n} 项记录与实际系统不符（sudo bash oneghost status 查看明细）"
     return 0
 }

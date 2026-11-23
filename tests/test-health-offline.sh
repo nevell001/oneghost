@@ -359,5 +359,45 @@ has '配置含 HEALTH_SCHEDULE' "$VC" 'HEALTH_SCHEDULE="yes"'
 has '配置含证书阈值' "$VC" 'HEALTH_CERT_WARN_DAYS="14"'
 has 'README 提及 health' "$(cat "$ROOT/README.md" 2>/dev/null || true)" 'oneghost health'
 
+echo '== 状态一致性自检 =='
+# 状态记录是「跳过已完成步骤」的依据；一旦与系统脱节，会出现两种隐蔽故障：
+#   记录说装了、实际没有 → 重跑跳过，永远装不上（Debian 13 的 MariaDB 残留）
+#   记录说没装、实际装了 → 误判，可能改写别人的配置
+hs=$(cat "$ROOT/lib/health.sh")
+has '扫描函数存在' "$hs" 'health_check_state_drift_scan()'
+has '报告函数存在' "$hs" 'health_print_state_drift()'
+has 'health 集成' "$hs" 'health_check_state_drift()'
+has '只读、不自动修复' "$hs" '不自动修复'
+has '给出处理建议' "$hs" '删除对应状态文件再重跑'
+has 'status 里调用' "$(cat "$ROOT/oneghost")" 'health_print_state_drift'
+
+# 行为验证：构造三类漂移，看能否全部检出
+_sd=$(mktemp -d); mkdir -p "$_sd/state"
+echo 12.3 >"$_sd/state/db-mariadb-12.3"
+echo 1.30.7 >"$_sd/state/nginx-1.30.7"
+echo /nonexistent/site >"$_sd/state/vhost-gone-root"
+_saved=${STATE_DIR:-}
+STATE_DIR=$_sd
+db_server_present() { return 1; }
+mkdir -p "$_sd/empty"
+NGINX_PREFIX=$_sd/empty
+health_check_state_drift_scan
+if (( HEALTH_STATE_DRIFT >= 3 )); then
+    ok "检出 ${HEALTH_STATE_DRIFT} 项漂移（数据库/nginx/站点）"
+else
+    bad "只检出 ${HEALTH_STATE_DRIFT} 项，期望 >=3"
+fi
+has '报告含数据库项' "$HEALTH_STATE_DRIFT_TEXT" '找不到数据库服务端'
+has '报告含 nginx 项' "$HEALTH_STATE_DRIFT_TEXT" '找不到 nginx 二进制'
+has '报告含站点项' "$HEALTH_STATE_DRIFT_TEXT" '该目录已不存在'
+
+# 反向：正常环境不应误报
+_ok_sd=$(mktemp -d); mkdir -p "$_ok_sd/state"
+STATE_DIR=$_ok_sd
+health_check_state_drift_scan
+if (( HEALTH_STATE_DRIFT == 0 )); then ok '空状态目录不误报'; else bad "误报 ${HEALTH_STATE_DRIFT} 项"; fi
+STATE_DIR=$_saved
+rm -rf "$_sd" "$_ok_sd"
+
 printf '\nPASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
