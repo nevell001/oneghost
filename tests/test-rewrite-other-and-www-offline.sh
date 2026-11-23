@@ -179,5 +179,24 @@ chk "$VH" '[dry-run] 需要修正的条目约' 'dry-run 报告影响条目数'
 _fo=$(sed -n '/^vhost_fix_owner()/,/^}/p' "$ROOT/lib/vhost.sh")
 chk "$_fo" '|/etc|/usr|/var|/root' '硬编码系统目录黑名单'
 
+echo '== 记忆化与会话一致性 =='
+# 阶段 3 按 e 回阶段 2 改域名后，旧的 www_redirect 决定不能沿用
+chk "$WZ" 'WIZARD_WWW_ASKED_FOR' '记录上次询问的域名'
+chk "$WZ" '域名变了：丢弃旧决定' '域名变更时重新询问'
+# el10 的 MySQL 拦截要同时出现在「菜单显示」与「用户强行输入」两处
+chk "$WZ" '本机是 RHEL/Rocky ${OS_MAJOR}：MySQL 当前装不上' 'configure_db 里有运行时拦截'
+chk "$WZ" '按回车返回组件清单，然后输入 4 选 MariaDB' 'el10 拦截也给出下一步'
+
+echo '== 配置校验不硬编码版本列表 =='
+# PHP_SECURITY_MIN_* 的分支列表曾硬编码 82..85，加 8.6 后静默漏校验
+CC=$(cat "$ROOT/lib/config_cmd.sh")
+nchk "$CC" 'for php_branch in 82 83 84 85; do' '不再硬编码 82-85 列表'
+chk "$CC" 'PHP_SECURITY_MIN_([0-9]+)' '按已配置的键动态推导分支'
+
+echo '== 主菜单包含降级入口 =='
+ENTRY2=$(cat "$ROOT/oneghost")
+chk "$(cat "$ROOT/lib/wizard.sh")" '数据库跨大版本降级' '主菜单列出降级'
+chk "$(cat "$ROOT/lib/wizard.sh")" 'ACTION=db-downgrade' '选 6 走 db-downgrade'
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

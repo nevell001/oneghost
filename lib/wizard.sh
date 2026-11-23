@@ -165,14 +165,22 @@ wizard_ask_www_redirect() {
         *)          return 0 ;;   # 没有点（本机名 / IP），跳过
     esac
     target="www.${d}"
-    # 已经明确指定过就不重复问（例如命令行给了 --www-redirect）
+    # 已经明确指定过就不重复问（例如命令行给了 --www-redirect）。
+    # 但要区分「同一个域名」和「换了域名」：阶段 3 按 e 回阶段 2 改了域名后，
+    # 旧的 www_redirect 是针对旧域名做的决定，直接沿用会让人以为新域名也被问过了。
     # set -u 下关联数组的不存在的键用 ${arr[k]:-} 仍会报 unbound，必须先判 -v
     if [[ -v OPT[www_redirect] ]]; then
-        case ${OPT[www_redirect]} in
-            yes) menu_note "已启用裸域跳转：${d} → https?://${target}"; return 0 ;;
-            no)  return 0 ;;
-        esac
+        if [[ ${WIZARD_WWW_ASKED_FOR:-} == "$d" ]]; then
+            case ${OPT[www_redirect]} in
+                yes) menu_note "已启用裸域跳转：${d} → https?://${target}" ;;
+                no)  menu_note "已跳过裸域跳转：${d}" ;;
+            esac
+            return 0
+        fi
+        # 域名变了：丢弃旧决定，重新询问
+        unset 'OPT[www_redirect]'
     fi
+    WIZARD_WWW_ASKED_FOR=$d
     # 默认推荐「跳转」：裸域与 www 同时可访问会被搜索引擎当成两个站点
     # （重复内容），业界惯例是把其一 301 到另一个。默认值取 yes，用户可直接回车采纳。
     menu_note "裸域跳转：访问 ${d} 时 301 到 ${target}（业务只挂在一个主机名上，避免重复收录）"
@@ -1073,6 +1081,21 @@ configure_db() {
         fi
         return 0
     fi
+    # RHEL/Rocky 10：MySQL 的两个包源都装不上（appstream 的 mysql8.4-server
+    # 依赖 MariaDB 兼容层、与 mysql 自身文件互斥；Oracle 官方包又与 appstream 冲突）。
+    # 菜单里已标了不可选，但用户仍可能直接输入 5——这里必须拦住并说清原因，
+    # 否则会一路选下去、到安装阶段才失败。
+    if [[ $type == mysql && ${OS_FAMILY:-} == rhel ]] && (( ${OS_MAJOR:-0} >= 10 )); then
+        log_error "本机是 RHEL/Rocky ${OS_MAJOR}：MySQL 当前装不上（发行版打包缺陷，非本脚本问题）"
+        log_info "  appstream 的 mysql${MYSQL_VERSION_DEFAULT}-server 依赖 MariaDB-server/client 作兼容层，"
+        log_info "  与 mysql 自身抢 /usr/sbin/mysqld、/usr/bin/mysql 等文件，事务测试必然失败。"
+        log_info "请返回组件清单选择 4) MariaDB LTS（同机不冲突，且随系统安全更新）。"
+        if menu_tty && (( ! ASSUME_YES )); then
+            printf '\n  按回车返回组件清单，然后输入 4 选 MariaDB > ' >&2
+            read -r _ || true
+        fi
+        return 0
+    fi
     if [[ $(opt db none) == "$other" ]]; then
         log_warn "本次已选 $other，$type 当前灰显不可选。"
         log_warn "请先输入 x 清除数据库选择（或输入 c 清空全部），再回来选 $type。"
@@ -1683,11 +1706,14 @@ menu_choose_action() {
     menu_item 2 '卸载全部组件' normal '移除本脚本托管的组件与站点配置；数据库数据与站点目录默认保留'
     menu_item 3 '升级已安装组件' normal '只升级已安装且由本脚本托管的组件（同分支补丁）'
     menu_item 4 '数据库跨大版本升级' normal '显式选择目标分支：先全库备份，再停服、切换仓库、升级并校验（不可逆）'
+    # 降级与升级并列：数据字典不可逆，用户误用升级后发现需要回退时，
+    # 这里是唯一的入口。原菜单只列了升级，降级只能靠命令行，容易被忽略。
+    menu_item 6 '数据库跨大版本降级' normal '显式选择更低分支：备份 → 停服 → 卸包 → 移走数据目录（保留）→ 装旧版 → 导入'
     menu_item 5 '更新 OneGhost 方案' normal '先只读检查代码更新；确认后更新并重建托管系统配置（不装组件）'
     menu_item 0 '退出' normal '不执行任何动作，直接退出'
     menu_note '安装成功后退出；其它动作完成后回到此菜单；输入 0 或 q 可退出。'
     local choice
-    choice=$(menu_pick '请选择要执行的动作' 1 '0 1 2 3 4 5')
+    choice=$(menu_pick '请选择要执行的动作' 1 '0 1 2 3 4 5 6')
     case $choice in
         0)
             log_info '已退出 OneGhost'
@@ -1703,6 +1729,9 @@ menu_choose_action() {
         4)
             ACTION=db-upgrade
             log_info '已选择数据库跨大版本升级：先选择目标分支并打印计划，输入 yes 才会执行' ;;
+        6)
+            ACTION=db-downgrade
+            log_info '已选择数据库跨大版本降级：先选择目标分支并打印计划，输入 yes 才会执行' ;;
         5)
             ACTION=self-update
             OPT[self_update_apply]=1

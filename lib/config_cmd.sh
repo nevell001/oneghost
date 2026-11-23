@@ -847,7 +847,20 @@ _cc_check_file() {
     fi
 
     local php_branch phk phv
-    for php_branch in 82 83 84 85; do
+    # 不要硬编码分支列表：新增 PHP 版本时必须同步这里，否则新分支的安全基线
+    # 静默不参与校验（8.6 加进来时就漏过——循环停在 85）。
+    # 改为按「已配置的 PHP_SECURITY_MIN_*」逐个检查，新增配置自动生效。
+    local -a _php_branches=()
+    local _k
+    for _k in "${!vals[@]}"; do
+        [[ $_k =~ ^PHP_SECURITY_MIN_([0-9]+)$ ]] && _php_branches+=("${BASH_REMATCH[1]}")
+    done
+    ((${#_php_branches[@]})) || _php_branches=(82 83 84 85)
+    while IFS= read -r _k; do
+        [[ -n $_k ]] && _php_branches+=("$_k")
+    done < <(grep -oE '^PHP_SECURITY_MIN_[0-9]+' "$ROOT/config/security.conf" 2>/dev/null | sed 's/.*_//')
+    mapfile -t _php_branches < <(printf '%s\n' "${_php_branches[@]}" | sort -uV)
+    for php_branch in "${_php_branches[@]}"; do
         phk="PHP_SECURITY_MIN_$php_branch"
         [[ -n ${vals[$phk]+x} ]] || continue
         phv=${vals[$phk]}
