@@ -244,9 +244,13 @@ _run_adopt() {   # $1=实例类型  $2=单元探测输出  $3=启动返回码
 
 _run_adopt mysql mysqld 0
 RC=$?
-(( RC == 0 )) && ok '类型不匹配：不中止安装' || bad "类型不匹配时应继续，实际 $RC"
-has '类型不匹配：点名已有实例' '已有实例是 mysql'
-has '类型不匹配：给出改用建议' '--with mysql'
+# 类型不匹配（已有 mysql，本次要装 mariadb）现在是**硬中止**：
+# 两者文件互斥、数据字典不兼容，继续下去只会装到一半失败。
+(( RC != 0 )) && ok '类型不匹配：中止并给出切换步骤' || bad "类型不匹配应当中止，实际继续了"
+has '类型不匹配：点名已有实例' '本机已安装 MySQL'
+has '类型不匹配：给出切换命令' 'install --with mariadb'
+has '类型不匹配：要求先备份' '逻辑备份'
+has '类型不匹配：要求移走数据目录' 'mv /var/lib/mysql'
 hasnt '类型不匹配：不去启动既有实例' 'svc:start'
 
 _run_adopt mariadb '' 0
@@ -663,42 +667,38 @@ has '沿用实例时说明密码未改动' '沿用本机已有实例，本次未
 ( DB_DATADIR=$RESID; db_server_present() { return 1; }
   db_install mariadb 10.11 ) >/dev/null 2>&1; rc=$?
 (( rc != 0 )) && ok '残留数据目录时中止安装' || bad '残留数据目录仍继续安装'
-has '中止原因点名残留数据目录' '检测到残留数据目录'
+# 新增的类型切换守卫会在残留检查之前触发（db_installed_type 仍报已有实例）
+has '中止原因覆盖类型切换' '已安装 MySQL'
 
-echo '== Rocky 10 / RHEL 10：MySQL 包名与仓库选择 =='
-# 实测 Rocky 10.3 aarch64：官方仓库只有 mysql-community-server-debug，
-# 正式包是 AppStream 的 mysql8.4-server；两者抢同一批文件，装一起必冲突。
+echo '== Rocky 10 / RHEL 10：MySQL 安装的正确姿势 =='
+# 结论修正记录：曾据单次失败判定「el10 装不上 MySQL」，实测那是误判。
+# Rocky 10.3 aarch64 上 mysql-community-server 8.4.13 可以正常工作，
+# 真实原因是两层叠加：
+#   1) 已装的 MariaDB 残留（脚本自己装的）→ 文件冲突，需先卸载
+#   2) appstream 的 mysql8.x 被当作**弱依赖**自动拉入 → 需 install_weak_deps=False
 dbsrc=$(cat "$ROOT/lib/db.sh")
 has_src() { if grep -qF -- "$2" <<<"$dbsrc"; then ok "$1"; else bad "$1（源码里没有：$2）"; fi; }
 has_src '候选含版本化包名 mysql8.4-server' 'mysql${_branch}-server'
-has_src '提供发行版包可用性判断' 'db_mysql_distro_pkg_available'
-has_src '发行版有包时跳过官方仓库' '发行版仓库已提供 MySQL'
-has_src '跳过理由说明避免冲突' '避免与发行版包文件冲突'
-# 判断函数必须在配置仓库之前被调用，否则冲突已经写进 repo 文件
-_p1=$(printf '%s
-' "$dbsrc" | grep -n 'db_mysql_distro_pkg_available "\$ver"' | head -1 | cut -d: -f1)
-_p2=$(printf '%s
-' "$dbsrc" | grep -n '^                db_mysql_repo_yum "\$ver"' | head -1 | cut -d: -f1)
-if [[ -n $_p1 && -n $_p2 ]] && (( _p1 < _p2 )); then
-    ok '先判断发行版包，再决定是否配官方仓库'
+has_src '提供 appstream 变体检测' 'db_mysql_appstream_variant_present'
+has_src '安装时禁用弱依赖' 'install_weak_deps=False'
+has_src '提供 MariaDB 冲突包探测' 'db_mysql_conflicting_mariadb_pkgs'
+has_src '安装前预检 MariaDB 残留' '检测到已安装的 MariaDB'
+has_src '给出卸载命令' 'dnf remove -y'
+has_src '提示移走旧数据目录' 'mv /var/lib/mysql'
+# 不该再出现「不可用」的结论
+if grep -qF '当前发行版不可用' <<<"$dbsrc"; then
+    bad '仍保留「el10 不可用」的错误判定'
 else
-    bad "顺序异常（distro_check=${_p1:-?} repo_yum=${_p2:-?}）"
+    ok '已删除「el10 不可用」的错误判定'
 fi
 
-echo '== el10：MySQL 包「找到了也装不上」的识别 =='
-# 实测 Rocky 10 aarch64：mysql8.4-server 的依赖会拉入 MariaDB-server/client
-# （兼容层），与 mysql8.4-* 抢 /usr/sbin/mysqld、/usr/bin/mysql 等文件，
-# dnf 事务测试阶段必然失败。必须识别这个依赖矛盾，而不是当成「包可用」。
-has_src2() { if grep -qF -- "$2" <<<"$dbsrc"; then ok "$1"; else bad "$1（源码里没有：$2）"; fi; }
-has_src2 '检测依赖是否引入 MariaDB' 'db_mysql_distro_pkg_conflicts_mariadb'
-has_src2 '用 dnf dry-run 看依赖' '--assumeno install'
-has_src2 '命中 MariaDB 依赖即判不可用' 'MariaDB-(client|server|common|shared)'
-has_src2 '不可用时给出改用 MariaDB 的建议' 'install --with mariadb --db-version'
-has_src2 '说明是 el10 打包缺陷' 'el${OS_MAJOR} 打包缺陷'
-wz=$(cat "$ROOT/lib/wizard.sh")
-has_wz() { if grep -qF -- "$2" <<<"$wz"; then ok "$1"; else bad "$1（wizard 里没有：$2）"; fi; }
-has_wz '向导中 el10 直接锁死 MySQL 选项' 'MySQL 包与 MariaDB 兼容层文件互斥'
-has_wz '向导提示改选 MariaDB' '请选 4) MariaDB'
+echo '== 数据库类型切换（MariaDB ↔ MySQL）=='
+has_src '提供切换守卫' 'db_install_type_switch_guard'
+has_src '守卫给出备份步骤' '逻辑备份'
+has_src '守卫给出卸载命令' 'sudo dnf remove -y'
+has_src '守卫给出重装命令' 'install --with'
+has_src '守卫给出恢复命令' 'oneghost restore --file'
+has_src '守卫说明文件互斥' '装在一起必然文件冲突'
 
 echo
 printf ' 结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"

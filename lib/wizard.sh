@@ -804,13 +804,11 @@ draw_component_catalog() {
         state=locked
         note="本机 Debian/Ubuntu arm64 无官方 MySQL apt 包；请选 4) MariaDB（官方源覆盖 arm64）"
     fi
-    # RHEL 10 系同理：不是「没包」，而是「装不上」——
-    # appstream 的 mysql8.4-server 依赖 MariaDB 兼容层，与 mysql 自身文件互斥。
-    # 让用户在这里就看到原因，而不是走到安装阶段才失败。
-    if [[ $state != active && ${OS_FAMILY:-} == rhel ]] && (( ${OS_MAJOR:-0} >= 10 )); then
-        state=locked
-        note="本机 RHEL/Rocky ${OS_MAJOR} 的 MySQL 包与 MariaDB 兼容层文件互斥，装不上；请选 4) MariaDB"
-    fi
+    # 曾根据单次失败把 el10 的 MySQL 标成不可用，那是误判：
+    # 实测 Rocky 10.3 aarch64 上 mysql-community-server 8.4.13 可以正常工作，
+    # 失败的真实原因是「已装的 MariaDB 残留」+「appstream 的 mysql8.x 被当作
+    # 弱依赖自动拉入」。后者加 --setopt=install_weak_deps=False 即可解决，
+    # 前者在安装前预检并提示卸载。所以这里不再锁定，只在已选 MariaDB 时保持互斥。
     menu_item 5 'MySQL LTS' "$state" "$note"
     menu_item 6 'PostgreSQL（本地数据库）' \
         "$(list_contains "${MENU_COMPS[*]-}" postgresql && printf active || printf normal)" \
@@ -1075,21 +1073,6 @@ configure_db() {
         log_info '本脚本当前不支持 arm64 二进制安装 MySQL（评估结论见 docs/roadmap.md「待评估」一节）。'
         # 暂停一下再退回清单：否则用户只看到菜单重新打印，会以为「刚才那次输入丢了」，
         # 于是反复输入 5（实测连续 12 次）。这里让提示停留，并明确下一步按什么。
-        if menu_tty && (( ! ASSUME_YES )); then
-            printf '\n  按回车返回组件清单，然后输入 4 选 MariaDB > ' >&2
-            read -r _ || true
-        fi
-        return 0
-    fi
-    # RHEL/Rocky 10：MySQL 的两个包源都装不上（appstream 的 mysql8.4-server
-    # 依赖 MariaDB 兼容层、与 mysql 自身文件互斥；Oracle 官方包又与 appstream 冲突）。
-    # 菜单里已标了不可选，但用户仍可能直接输入 5——这里必须拦住并说清原因，
-    # 否则会一路选下去、到安装阶段才失败。
-    if [[ $type == mysql && ${OS_FAMILY:-} == rhel ]] && (( ${OS_MAJOR:-0} >= 10 )); then
-        log_error "本机是 RHEL/Rocky ${OS_MAJOR}：MySQL 当前装不上（发行版打包缺陷，非本脚本问题）"
-        log_info "  appstream 的 mysql${MYSQL_VERSION_DEFAULT}-server 依赖 MariaDB-server/client 作兼容层，"
-        log_info "  与 mysql 自身抢 /usr/sbin/mysqld、/usr/bin/mysql 等文件，事务测试必然失败。"
-        log_info "请返回组件清单选择 4) MariaDB LTS（同机不冲突，且随系统安全更新）。"
         if menu_tty && (( ! ASSUME_YES )); then
             printf '\n  按回车返回组件清单，然后输入 4 选 MariaDB > ' >&2
             read -r _ || true

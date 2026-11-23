@@ -184,8 +184,14 @@ echo '== 记忆化与会话一致性 =='
 chk "$WZ" 'WIZARD_WWW_ASKED_FOR' '记录上次询问的域名'
 chk "$WZ" '域名变了：丢弃旧决定' '域名变更时重新询问'
 # el10 的 MySQL 拦截要同时出现在「菜单显示」与「用户强行输入」两处
-chk "$WZ" '本机是 RHEL/Rocky ${OS_MAJOR}：MySQL 当前装不上' 'configure_db 里有运行时拦截'
-chk "$WZ" '按回车返回组件清单，然后输入 4 选 MariaDB' 'el10 拦截也给出下一步'
+# 曾据单次失败在向导里锁死 el10 的 MySQL，实测是误判（Rocky 10.3 可正常安装），
+# 已移除锁定；改为在安装阶段预检 MariaDB 残留 + 禁用弱依赖。
+if grep -qF 'MySQL 当前装不上' <<<"$WZ"; then
+    bad '向导仍保留 el10「装不上」的错误锁定'
+else
+    ok '已移除 el10 的错误锁定'
+fi
+chk "$(cat "$ROOT/lib/db.sh")" 'db_install_type_switch_guard' '改为安装阶段预检'
 
 echo '== 配置校验不硬编码版本列表 =='
 # PHP_SECURITY_MIN_* 的分支列表曾硬编码 82..85，加 8.6 后静默漏校验

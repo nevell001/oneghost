@@ -983,14 +983,6 @@ db_repo_setup() {
                     apt_update_once force
                 fi
             else
-                # RHEL 10 起，官方仓库在 aarch64 上只提供 mysql-community-server-debug，
-                # 正式包只有 AppStream 的版本化包（mysql8.4-server）。这两个包会抢
-                # /usr/sbin/mysqld、/var/lib/mysql 等同一批文件，装到一起必然冲突。
-                # 所以先问一句：发行版自带的包够不够用？够就完全不碰官方仓库。
-                if db_mysql_distro_pkg_available "$ver"; then
-                    log_info "发行版仓库已提供 MySQL ${ver} 服务端包，跳过配置官方仓库（避免与发行版包文件冲突）"
-                    return 0
-                fi
                 db_mysql_repo_yum "$ver"
             fi ;;
     esac
@@ -1209,41 +1201,43 @@ EOF
     rm -f "$tmp"
 }
 
-# 发行版仓库里是否已有可用的版本化 MySQL 服务端包（RHEL 10 的 mysql8.4-server）。
-# 有则不应再配置第三方官方仓库——两者提供同一批文件，装在一起会文件冲突。
-db_mysql_distro_pkg_available() {
+# RHEL 10 的 appstream 提供了一套版本化的 MySQL（mysql8.4-server 等），
+# 与 Oracle 官方 mysql-community-* 提供同一批文件（/usr/sbin/mysqld、
+# /usr/bin/mysql、mysqld.service、整个 plugin 目录）。
+# 实测关键点：dnf 会把 mysql8.4 系列当作 mysql-community-server 的**弱依赖**
+# 自动拉进来，导致事务测试整批报文件冲突——这不是「装不上」，加
+# --setopt=install_weak_deps=False 就能干净地只装官方包。
+db_mysql_appstream_variant_present() {
     local ver=${1:-} branch=${ver%.*} p
     [[ -n $branch ]] || return 1
     [[ ${PKG_MGR:-} == dnf || ${PKG_MGR:-} == yum ]] || return 1
-    for p in "mysql${branch}-server"; do
-        pkg_available "$p" 2>/dev/null || continue
-        # 「仓库里有这个包」不等于「装得上」。实测 Rocky 10 aarch64：
-        #   dnf install mysql8.4-server
-        # 会把 MariaDB-server / MariaDB-client 作为依赖一起拉进来，
-        # 而两者与 mysql8.4-* 抢 /usr/sbin/mysqld、/usr/bin/mysql 等文件，
-        # 事务必然失败。这是 el10 打包本身的缺陷，脚本绕不过去。
-        # 所以这里再确认一次：依赖里不能出现 MariaDB。
-        if db_mysql_distro_pkg_conflicts_mariadb "$p"; then
-            log_warn "发行版包 ${p} 的依赖会引入 MariaDB，与 MySQL 文件冲突：该版本在当前发行版不可用"
-            log_warn "  el10 上 mysql8.4-server 依赖 MariaDB-client/server 作兼容层，两者互斥"
-            return 1
-        fi
-        log_debug "发行版仓库可用：${p}"
-        return 0
+    for p in "mysql${branch}-server" "mysql${branch}"; do
+        pkg_available "$p" 2>/dev/null && return 0
     done
     return 1
 }
 
-# 该包的依赖解析结果里是否含 MariaDB（dnf 的 dry-run 输出）
-db_mysql_distro_pkg_conflicts_mariadb() {
-    local pkg=${1:-} out=''
-    [[ -n $pkg ]] || return 1
-    command -v dnf >/dev/null 2>&1 || return 1
-    out=$(LC_ALL=C dnf -q --assumeno install "$pkg" 2>&1 || true)
-    # 「安装依赖关系」段里出现 MariaDB- 即视为冲突。
-    # 只看依赖段，避免把事务测试里那句「试图安装 ... 冲突」误当成依赖名字。
-    printf '%s' "$out" | grep -qiE '^[[:space:]]*MariaDB-(client|server|common|shared)' && return 0
-    return 1
+# 已装的 MariaDB 包（与 MySQL 抢同一批文件，必须先卸）。
+# 返回包名列表（空格分隔），无则空。
+db_mysql_conflicting_mariadb_pkgs() {
+    local -a found=()
+    local p
+    case ${PKG_MGR:-} in
+        dnf|yum)
+            command -v rpm >/dev/null 2>&1 || return 0
+            local names
+            names=$(rpm -qa --qf '%{NAME}\n' 2>/dev/null \
+                | grep -iE '^MariaDB-(server|client|common|shared)(-compat)?$|^mariadb(-server|-client|-common|-shared)?$' \
+                | sort -u) || true
+            for p in $names; do found+=("$p"); done ;;
+        apt)
+            local list
+            list=$(dpkg-query -W -f='${Package} ${Status}\n' 2>/dev/null \
+                | awk '$NF=="installed"{print $1}' \
+                | grep -iE '^(mariadb-server|mariadb-client|mariadb-common|mariadb-server-core|mariadb-client-core)$') || true
+            for p in $list; do found+=("$p"); done ;;
+    esac
+    printf '%s' "${found[*]}"
 }
 
 db_mysql_repo_yum() {
@@ -2826,6 +2820,51 @@ db_adopt_existing() {
     return 0
 }
 
+# MariaDB ↔ MySQL 切换防护：检测到另一类型在装就明确中止，并给出可执行步骤。
+db_install_type_switch_guard() {
+    local want=${1:-} other='' others_pkgs='' cur_type=''
+    cur_type=$(db_installed_type 2>/dev/null || printf '')
+    [[ -n $cur_type ]] || return 0            # 没有既有实例：正常新装
+    [[ $cur_type == "$want" ]] && return 0    # 同类型：走既有的接管 / 升级路径
+    other=$cur_type
+
+    case $other in
+        mariadb) others_pkgs=$(db_mysql_conflicting_mariadb_pkgs 2>/dev/null || printf '') ;;
+        mysql)
+            case ${PKG_MGR:-} in
+                dnf|yum) others_pkgs=$(rpm -qa --qf '%{NAME}\n' 2>/dev/null \
+                            | grep -iE '^(mysql-community-server|mysql-server|mysql8[0-9.]*-server)$' | tr '\n' ' ') ;;
+                apt) others_pkgs=$(dpkg-query -W -f='${Package} ${Status}\n' 2>/dev/null \
+                            | awk '$NF=="installed"{print $1}' \
+                            | grep -iE '^(mysql-server|mysql-community-server)' | tr '\n' ' ') ;;
+            esac ;;
+    esac
+
+    local label_want label_other
+    label_want=$([[ $want == mysql ]] && printf 'MySQL' || printf 'MariaDB')
+    label_other=$([[ $other == mysql ]] && printf 'MySQL' || printf 'MariaDB')
+
+    log_error "本机已安装 ${label_other}，不能直接换成 ${label_want}"
+    log_error "  两者提供同一批文件（/usr/sbin/mysqld、/usr/bin/mysql、mysqld.service、"
+    log_error "  /usr/lib64/mysql/plugin/*），装在一起必然文件冲突；数据字典也互不兼容。"
+    [[ -n $others_pkgs ]] && log_error "  当前已装：${others_pkgs}"
+    log_error ''
+    log_error '  切换步骤（数据目录会被重建，务必先备份）：'
+    log_error "    1) 逻辑备份：sudo bash ${SCRIPT_DIR:-.}/oneghost backup"
+    log_error "       或：mysqldump --all-databases --single-transaction --routines --events > /root/pre-switch.sql"
+    log_error "    2) 卸载 ${label_other}："
+    case ${PKG_MGR:-} in
+        dnf|yum) log_error "       sudo dnf remove -y ${others_pkgs:-<${label_other} 相关包>}" ;;
+        apt)     log_error "       sudo apt purge -y ${others_pkgs:-<${label_other} 相关包>}" ;;
+    esac
+    log_error "    3) 移走旧数据目录（不要删）：sudo mv /var/lib/mysql /var/lib/mysql.${other}-bak"
+    log_error "    4) 重新安装即可：sudo bash ${SCRIPT_DIR:-.}/oneghost install --with ${want}"
+    log_error "    5) 导入备份：sudo bash ${SCRIPT_DIR:-.}/oneghost restore --file <备份文件>"
+    log_error ''
+    log_error "  如只是想升级 ${label_other} 的版本，无需切换类型，直接用 install --with ${other} 即可。"
+    die "已安装 ${label_other}，请按上面的步骤先卸载再切换到 ${label_want}"
+}
+
 db_install() {
     local type=$1 ver=$2 pkg residual=''
     progress_step "组件：${type} ${ver}（仓库安装 + 初始化）"
@@ -2837,6 +2876,11 @@ db_install() {
         log_info "[dry-run] 将安装 ${type} ${ver}、启动服务并设置 root 密码（凭据写入 $(db_cred_file) 600）"
         return 0
     fi
+
+    # 数据库类型切换（MariaDB ↔ MySQL）不能就地完成：两者提供同一批文件与会话协议，
+    # 且数据字典互不兼容（MySQL 读不了 MariaDB 的 /var/lib/mysql，反之亦然）。
+    # 只报一句「不支持」等于让用户卡死，这里给出可直接照做的完整路径。
+    db_install_type_switch_guard "$type"
 
     # 只剩数据目录（包 / 二进制 / unit 都没了）时不能直接按目标版本安装：
     # 旧数据字典可能来自更高版本，装低版本会启动失败甚至损坏数据。
@@ -2883,22 +2927,45 @@ db_install() {
     pkg=$(db_pick_package "$type") || {
         db_diag_missing_pkg "$type" "$ver"
         # el10 上 MySQL 的失败不是「找不到包」，而是「找到了也装不上」：
-        #   appstream 的 mysql8.4-server 依赖 MariaDB-server/client（兼容层），
-        #   与 mysql8.4-* 抢同一批文件；Oracle 官方包又和 appstream 冲突。
-        # 实测两者都会在事务测试阶段失败，所以这里直接给出可执行建议，
-        # 而不是只丢一句「仓库中找不到」。
-        if [[ $type == mysql && ${OS_MAJOR:-} -ge 10 ]] 2>/dev/null; then
-            log_error "RHEL/Rocky ${OS_MAJOR} 上 MySQL ${ver} 暂不可用：appstream 的 mysql${ver}-server"
-            log_error '  依赖 MariaDB-server/client 作兼容层，与 mysql 自身文件互斥；Oracle 官方包又与 appstream 冲突。'
-            log_error "  建议改用 MariaDB（同机不冲突，且随系统安全更新）："
-            log_error "    sudo bash oneghost install --with mariadb --db-version 12.3"
-            die "MySQL ${ver} 在当前发行版不可用（el${OS_MAJOR} 打包缺陷），请改用 MariaDB"
-        fi
         die "仓库中找不到 ${type} ${ver} 的服务端包（诊断见上）。版本 / 发行版兼容性见 --list-versions。"
     }
+    # 装 MySQL 前必须确认没有 MariaDB 在装：两者提供同一批文件
+    # （/usr/sbin/mysqld、/usr/bin/mysql、mysqld.service、/usr/lib64/mysql/plugin/*），
+    # dnf 事务测试会整批报 file conflicts。这是「已经装了 MariaDB 又要点 MySQL」
+    # 的典型误区，实测踩过：报错里几十行 conflicts，很难看出根因是残留的 MariaDB。
+    if [[ $type == mysql ]] && declare -F db_mysql_conflicting_mariadb_pkgs >/dev/null 2>&1; then
+        local _mdb
+        _mdb=$(db_mysql_conflicting_mariadb_pkgs)
+        if [[ -n $_mdb ]]; then
+            log_error "检测到已安装的 MariaDB，与 MySQL 文件互斥，无法共存："
+            log_error "  ${_mdb}"
+            case ${PKG_MGR:-} in
+                dnf|yum) log_error "  先卸载：sudo dnf remove -y ${_mdb}" ;;
+                apt)     log_error "  先卸载：sudo apt purge -y ${_mdb}" ;;
+            esac
+            log_error '  数据目录 /var/lib/mysql 若是 MariaDB 的，MySQL 无法直接使用：'
+            log_error '    先备份（mysqldump），卸载后移走数据目录，再装 MySQL 并导入'
+            log_error '  或继续用 MariaDB（与 MySQL 协议兼容，多数场景可直接替换）'
+            die '已安装 MariaDB，请先卸载再安装 MySQL'
+        fi
+    fi
+
     log_info "安装服务端包：$pkg"
     db_stop_running_before_install
-    pkg_install "$pkg"
+    # RHEL 10 的 appstream 另有一套版本化 MySQL（mysql8.4-*），dnf 会把它当作
+    # 弱依赖自动拉入，与 mysql-community-* 抢同一批文件、整批冲突。
+    # 实测：加 install_weak_deps=False 后事务测试一次通过，无需再排除具体包名。
+    if [[ $type == mysql ]] \
+       && { [[ ${PKG_MGR:-} == dnf ]] || [[ ${PKG_MGR:-} == yum ]]; } \
+       && db_mysql_appstream_variant_present "$ver"; then
+        log_info '发行版另有版本化 MySQL（appstream），安装时禁用弱依赖以避免两套包并存冲突'
+        WS_CMD_LABEL="安装服务端包：$pkg"
+        WS_LIVE_KIND=tail
+        _ws_run_capture "${PKG_MGR}" install -y --setopt=install_weak_deps=False "$pkg" \
+            || die "安装 ${pkg} 失败（详见日志）"
+    else
+        pkg_install "$pkg"
+    fi
 
     db_installed || die "${type} 安装后仍找不到客户端，请检查 $WS_LOG"
     state_set "db-${type}-${ver}" "$ver"
