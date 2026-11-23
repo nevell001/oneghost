@@ -26,6 +26,8 @@ UN_SEEN='|'
 UN_SCOPES=()
 UN_PURGE_SITES=0
 UN_PURGE_DATA=0
+# 置 1 时，pkg 卸载结束后额外清理不再需要的依赖（数据库卸载会置位）
+_un_db_cleanup=0
 UN_KEEP_PKGS=0
 UN_PURGE_ACME=0
 UN_PURGE_BACKUP=0
@@ -378,13 +380,17 @@ un_db_pkg_candidates() {
         # 客户端与公共文件在 mariadb-client(-core) / mariadb-common。
         # 只删元包会留下 -core（含 /usr/sbin/mariadbd）与客户端，
         # 下次安装时被误判成「已有实例」（实测 Debian 13 踩过）。
-        debian) printf '%s' 'mariadb-server mariadb-server-core mariadb-client mariadb-client-core mariadb-common mysql-server mysql-server-core mysql-client mysql-common mysql-community-server mysql-community-client default-mysql-server' ;;
+        debian) printf '%s' 'mariadb-server mariadb-server-core mariadb-client mariadb-client-core mariadb-common mysql-server mysql-server-core mysql-client mysql-client-core mysql-common mysql-community-server mysql-community-client mysql-community-common mysql-community-libs mysql-community-client-plugins default-mysql-server default-mysql-client' ;;
         # RHEL 侧没有 -core 拆分，但**大小写是两种不同的包**：
         #   MariaDB-server / MariaDB-client / MariaDB-common  ← MariaDB 官方仓库
         #   mariadb-server / mariadb                          ← 发行版 AppStream
         # 只列小写会在「用官方仓库装的机器」上什么都匹配不到
         # （db.sh 里早就是这么区分的：candidates=(MariaDB-server mariadb-server)）。
-        *)      printf '%s' 'MariaDB-server MariaDB-client MariaDB-common MariaDB-shared mariadb-server mariadb mariadb-common mariadb-connector-c mysql-server mysql mysql-community-server mysql-community-client mysql-community-common mysql-community-libs' ;;
+        # 必须包含 -compat 包：MariaDB 官方仓库在 el10 上把它们作为「兼容层」安装，
+        # 提供 /usr/bin/mysql、/usr/sbin/mysqld 等文件。漏掉它们，卸载后这些文件
+        # 仍在，之后装 MySQL 会报几十行 file conflicts，且看不出根因是残留
+        # （实测 Rocky 10 踩过：手工补卸载才装成功）。
+        *)      printf '%s' 'MariaDB-server MariaDB-server-compat MariaDB-client MariaDB-client-compat MariaDB-common MariaDB-shared MariaDB-backup MariaDB-connector-c mariadb-server mariadb mariadb-common mariadb-connector-c mysql-server mysql mysql-community-server mysql-community-client mysql-community-common mysql-community-libs mysql8.4-server mysql8.4 mysql8.4-common' ;;
     esac
 }
 un_plan_db() {
@@ -443,6 +449,8 @@ un_plan_db() {
                 log_info "数据库：没有安装记录，按已安装包探测到：$pkg"
             fi
         fi
+        # 数据库包会带进 mysql-selinux / perl-DBI 等依赖，卸载时要一并清掉
+        _un_db_cleanup=1
         un_add pkg "$scope" "$pkg" "${type} 服务端软件包"
     else
         un_keep '数据库软件包（--keep-packages：只停服务、删托管配置，不动包）'
@@ -1238,7 +1246,10 @@ un_pkg_remove() {
     #   dnf  → 没有 autoremove 子命令；dnf4 用 remove --unneeded，
     #          dnf5（RHEL 10+ / Fedora 41+）改成 `dnf repoquery --unneeded`
     #          取列表再 remove。两条都试，失败只告警。
-    if [[ $verb == purge ]]; then
+    # 数据库相关卸载也要清依赖：mysql-selinux / perl-DBI 这类是数据库包带进来的，
+    # `remove` 不会自动处理，留着会让下次装另一个数据库时产生额外候选与告警。
+    # 只在 pkg / purge 两种「真卸包」场景跑，file / unit 等不动包管理器。
+    if [[ $verb == purge ]] || [[ $_un_db_cleanup == 1 ]]; then
         case ${PKG_MGR:-} in
             apt)
                 log_info '清理不再需要的依赖（apt-get autoremove）'

@@ -319,6 +319,14 @@ has "$un_src" 'mysql-server-core' 'deb 包列表含 mysql-server-core'
 has "$un_src" 'apt-get autoremove' 'purge 后自动清理依赖'
 has "$un_src" 'db-${type}-${ver}-pkg' '清理 db-*-pkg 状态记录'
 has "$un_src" 'db-mariadb-keyring' '清理 keyring 状态记录'
+# MariaDB 官方仓库在 el10 会装 -compat 兼容层包，它们提供 /usr/bin/mysql
+# 等文件；漏掉的话卸载后文件仍在，之后装 MySQL 报几十行 conflicts
+has "$un_src" 'MariaDB-server-compat' 'RHEL 含 MariaDB-server-compat'
+has "$un_src" 'MariaDB-client-compat' 'RHEL 含 MariaDB-client-compat'
+has "$un_src" 'mysql8.4-server' 'RHEL 含 appstream 的 mysql8.4-*'
+has "$un_src" 'mysql-community-client-plugins' 'Debian 含 mysql-community 全家族'
+# 数据库卸载也要清依赖（mysql-selinux / perl-DBI 这类）
+has "$un_src" '_un_db_cleanup' '数据库卸载触发依赖清理'
 # RHEL 侧：官方仓库的包名是大写 MariaDB-server，与发行版 mariadb-server
 # 是**两个不同的包**，只列小写会在官方仓库装的机器上什么都匹配不到。
 has "$un_src" 'MariaDB-server' 'RHEL 包列表含大写 MariaDB-server'
