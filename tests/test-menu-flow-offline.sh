@@ -387,5 +387,37 @@ else
     bad "退出判断位置不对（guard=$exit_guard_line exec=$exit_line）"
 fi
 
+echo '== 主菜单序号必须连续递增 =='
+# 菜单是给人按序号输入的：出现 1 2 3 4 6 5 这种顺序会让人以为漏了一项或按错。
+# 上一版加「数据库降级」时就插在了 5 前面，渲染出 4 / 6 / 5 / 0。
+_lib=$(cat "$ROOT/lib/wizard.sh")
+_seq=$(printf '%s\n' "$_lib" | awk '/^menu_choose_action\(\)/,/menu_pick/' \
+        | grep -oE "menu_item [0-9] '" | grep -oE '[0-9]' | tr '\n' ' ')
+# 去掉末尾的 0（退出项）
+_seq_main=$(printf '%s' "$_seq" | sed 's/0 $//')
+if [[ ${_seq_main// /} == "123456" ]]; then
+    ok "主菜单序号连续：${_seq_main}"
+else
+    bad "主菜单序号异常：${_seq_main}（期望 1 2 3 4 5 6）"
+fi
+
+# 分发分支必须与序号对应（编号交换后若漏改 case，按 5 会走错动作）
+_dispatch=$(printf '%s\n' "$_lib" | awk '/choice=\$\(menu_pick .请选择要执行的动作/,/esac/')
+if printf '%s' "$_dispatch" | grep -A1 '^        5)' | grep -q 'db-downgrade'; then
+    ok '序号 5 → db-downgrade'
+else
+    bad '序号 5 未对应 db-downgrade'
+fi
+if printf '%s' "$_dispatch" | grep -A1 '^        6)' | grep -q 'self-update'; then
+    ok '序号 6 → self-update'
+else
+    bad '序号 6 未对应 self-update'
+fi
+
+# 帮助文本里的主菜单描述也要一致
+_help=$(cat "$ROOT/oneghost")
+has_h() { if [[ $2 == *"$3"* ]]; then ok "$1"; else bad "$1（未找到：$3）"; fi; }
+has_h '帮助文本含降级序号' "$_help" '5 数据库跨大版本降级、6 更新 OneGhost 方案'
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
