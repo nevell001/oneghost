@@ -423,6 +423,65 @@ vhost_php_site_in_use() {
     return 1
 }
 
+# ---------------------------------------------------------------------------
+# 修正站点目录属主（--fix-owner）
+# ---------------------------------------------------------------------------
+# 建站时把目录 chown 成 www:www 是对的（Nginx / PHP-FPM 都以该身份运行），
+# 但日常两种操作会把它弄坏，而且坏了之后表现为「站点 500 / 上传失败」，
+# 用户很难联想到是属主问题：
+#   1) 用 sudo / root 上传文件 —— 新文件属主是 root:root，PHP 写不进去
+#   2) 用普通账号解压 tar    —— 保持包内属主，同样不对
+# vhost_add 对「已存在的目录」故意不递归改属主（避免悄悄改别人的文件归属），
+# 所以需要一个显式动作来修。
+vhost_fix_owner() {
+    local domain=${1:-} root=${2:-} fd dry=0
+    if [[ -z $domain ]]; then
+        log_error '需要 --domain 指定要修正属主的站点'
+        return 1
+    fi
+    fd=${domain//\*/wildcard}
+    vhost_validate_domain "$domain" >/dev/null 2>&1 || {
+        log_error "域名格式不正确：$domain"; return 1; }
+    [[ -n $root ]] || root=$(state_get "vhost-${fd}-root" 2>/dev/null || printf '')
+    [[ -n $root ]] || root="${WEB_ROOT_BASE}/${fd}"
+    if [[ ! -d $root ]]; then
+        log_error "站点目录不存在：$root（先用 vhost --domain $domain 建站）"
+        return 1
+    fi
+    # 与 vhost_add 相同的红线：绝不接受 / 或系统目录
+    case ${root%/} in
+        ''|/|/etc|/usr|/var|/root|/home|/boot|/bin|/sbin|/lib|/lib64|/opt|/proc|/sys|/dev)
+            log_error "拒绝修正该路径：$root（可能是系统目录）"; return 1 ;;
+    esac
+    [[ $DRY_RUN -eq 1 ]] && dry=1
+
+    log_step "修正站点目录属主：$root → ${RUN_USER}:${RUN_GROUP}"
+    if (( dry )); then
+        # 先列出会被改动的条目数量，让人对影响范围有概念
+        local n
+        n=$(find "$root" \( -user "$RUN_USER" -a -group "$RUN_GROUP" \) -prune -o -print 2>/dev/null | wc -l | tr -d ' ')
+        log_info "[dry-run] 需要修正的条目约 ${n:-?} 个；实际执行会 chown -R ${RUN_USER}:${RUN_GROUP} $root"
+        return 0
+    fi
+
+    local before
+    before=$(find "$root" \( -user "$RUN_USER" -a -group "$RUN_GROUP" \) -prune -o -print 2>/dev/null | wc -l | tr -d ' ')
+    if ! chown -R "$RUN_USER:$RUN_GROUP" "$root" 2>/dev/null; then
+        log_error "chown 失败：$root（可能跨了只读文件系统，或含不可改的文件）"
+        log_error "  可手工执行：sudo chown -R ${RUN_USER}:${RUN_GROUP} ${root}"
+        return 1
+    fi
+    log_info "属主已修正：${before} 个条目改为 ${RUN_USER}:${RUN_GROUP}"
+
+    # 顶层目录补 755：上传时若被改成 700，Nginx worker（同为 www）虽然能进，
+    # 但从上层挂载/备份进程可能进不去。只调顶层，不递归改模式——
+    # 递归改模式会破坏用户设置的 644/600（比如配置文件应保持 600）。
+    chmod 755 "$root" 2>/dev/null || true
+    log_info '顶层目录权限已设为 755（文件权限未动）'
+    log_info "如需让某个上传目录可写：继续用 www:www 上传，或把该目录本身 chown 给 www"
+    return 0
+}
+
 vhost_add() {
     # db_names：该站点用到的数据库（逗号分隔），仅作记录，供 site export --with-db 取默认值。
     # 留空时沿用该站点已记录的库名，重跑 vhost 不会把它清掉。

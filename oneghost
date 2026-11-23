@@ -274,6 +274,9 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   --allow-outside-webroot 显式允许 --root 指向 WEB_ROOT_BASE 之外（默认拒绝）
   --rewrite RULE      PHP 站点伪静态：wordpress（默认）/ thinkphp / laravel /
                       other（生成模板供自写）/ none
+  --fix-owner         只把站点目录属主递归改回运行用户（默认 www:www），不重建配置。
+                      用于「用 sudo 上传文件后属主变 root，PHP 写不进去」的情况；
+                      可配合 --root 指定目录，--dry-run 先看影响范围
   --www-redirect      把裸域 example.com 301 跳转到 www.example.com
                       （业务配置挂在 www 上；跳转块单独生成，含 ACME 放行）
                       **交互向导默认推荐开启**（裸域与 www 并存会被当成重复内容）
@@ -645,6 +648,7 @@ while (($#)); do
         --php-ext)        OPT[php_ext]=${2:-}; shift 2 ;;
         --domain)         OPT[domain]=${2:-}; shift 2 ;;
         --root)           OPT[web_root]=${2:-}; shift 2 ;;
+        --fix-owner)      OPT[fix_owner]=1; shift ;;
         --rewrite)        OPT[rewrite]=${2:-}; shift 2 ;;
         # 裸域 → www 的 301 跳转（仅 vhost / site set 用）
         --www-redirect)   OPT[www_redirect]=yes; shift ;;
@@ -2381,14 +2385,25 @@ case $ACTION in
         check_prerequisites
         [[ -n $(opt domain) ]] || die 'vhost 需要 --domain'
         progress_init 1
-        vhost_phpver=$(version_branch "$(opt php_version "$PHP_VERSION_DEFAULT")")
-        vhost_no_php=0
-        flag no_php && vhost_no_php=1
-        vhost_add "$(opt domain)" "$(opt web_root "${WEB_ROOT_BASE}/$(opt domain)")" \
-            "$vhost_phpver" "$vhost_no_php" "$(opt php_pool yes)" "$(opt rewrite)" \
-            "$(opt db '')"
-        progress_finish
-        ws_summary ;;
+        # --fix-owner：只把站点目录属主递归改回 www:www，不重建 vhost 配置。
+        # 场景：用 sudo/root 上传文件后属主变成 root，PHP 写不进去（表现为 500
+        # 或上传失败），而重跑 vhost 对已存在目录故意不碰属主——需要一个显式入口。
+        if flag fix_owner; then
+            _fo_rc=0
+            vhost_fix_owner "$(opt domain)" "$(opt web_root '')" || _fo_rc=$?
+            progress_finish
+            (( _fo_rc == 0 )) || exit "$_fo_rc"
+            ws_summary
+        else
+            vhost_phpver=$(version_branch "$(opt php_version "$PHP_VERSION_DEFAULT")")
+            vhost_no_php=0
+            flag no_php && vhost_no_php=1
+            vhost_add "$(opt domain)" "$(opt web_root "${WEB_ROOT_BASE}/$(opt domain)")" \
+                "$vhost_phpver" "$vhost_no_php" "$(opt php_pool yes)" "$(opt rewrite)" \
+                "$(opt db '')"
+            progress_finish
+            ws_summary
+        fi ;;
     https)
         check_prerequisites
         [[ -n $(opt domain) ]] || die 'https 需要 --domain'

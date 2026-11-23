@@ -162,5 +162,22 @@ else
     bad "位置异常（check=${_ln_check:-?} server_name=${_ln_sn:-?}）"
 fi
 
+echo '== 站点目录属主修正（--fix-owner）=='
+# 起因：建站时目录 chown 成 www:www(正确)，但用 sudo 上传文件后新文件
+# 属主是 root:root，PHP 写不进去；而重跑 vhost 对已存在目录故意不碰属主，
+# 所以需要一个显式入口。
+chk "$VH" 'vhost_fix_owner()' '提供属主修正函数'
+chk "$VH" 'chown -R "$RUN_USER:$RUN_GROUP" "$root"' '递归改回运行用户'
+chk "$VH" '拒绝修正该路径' '拒绝修正系统目录'
+chk "$VH" '站点目录不存在' '目录不存在时给出建站提示'
+chk "$VH" '顶层目录权限已设为 755' '只调顶层权限'
+chk "$VH" '文件权限未动' '明确说明不递归改文件权限'
+chk "$(cat "$ROOT/oneghost")" '--fix-owner' 'CLI 提供 --fix-owner'
+chk "$VH" '[dry-run] 需要修正的条目约' 'dry-run 报告影响条目数'
+
+# 关键：不能碰系统目录（与 vhost_add 同一条红线）
+_fo=$(sed -n '/^vhost_fix_owner()/,/^}/p' "$ROOT/lib/vhost.sh")
+chk "$_fo" '|/etc|/usr|/var|/root' '硬编码系统目录黑名单'
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

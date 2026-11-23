@@ -122,6 +122,7 @@ sudo bash oneghost install --with nginx --nginx-method repo --nginx-version 1.30
 | 只建站 / 只开 HTTPS | `vhost --domain example.com`、`https --domain example.com --email admin@example.com` |
 | 裸域跳 www | `vhost --domain example.com --www-redirect`（向导里默认推荐开启）；关掉用 `--no-www-redirect` |
 | 自写伪静态 | `vhost --domain example.com --rewrite other`，再编辑生成的 `rewrite-example.com.conf` |
+| 修正目录属主 | `vhost --domain example.com --fix-owner`（sudo 上传后属主变 root、PHP 写不进时用）；先 `--dry-run` 看影响范围 |
 | 站点管理 | `site list`、`site show --domain example.com`、`site set --domain example.com --php-version 8.3`、`site remove --domain example.com [--purge-dir]` |
 | 建站自动建库 | `vhost --domain example.com --db auto`（建库 + 建用户 + 只授权本库 + 写 600 凭据文件） |
 | 站点迁移 | `site export --domain example.com [--with-db 库名]`、目标机 `site import --from 归档 [--domain 新域名]` |
@@ -181,6 +182,7 @@ bash oneghost config show --sources
 | 项目 | 位置 / 做法 |
 |---|---|
 | PHP ini | 不改编发行版 `php.ini`；只写 `10-webstack-opcache.ini` 与 `99-webstack.ini`。自定义写同目录的 `zz-webstack-custom.ini`，已存在永不覆盖 |
+| 站点目录属主 | 站点目录属于 `www:www`（与 Nginx worker、PHP-FPM pool 同一身份，三者一致才不会 403）。用 `sudo` 上传文件会让新文件变成 `root:root`，PHP 随即写不进去；用 `vhost --domain X --fix-owner` 递归改回，`--dry-run` 可先看影响范围 |
 | 站点伪静态 | 预设规则在 `rewrite-<域名>.conf`（托管，勿改）。`--rewrite` 可选 `wordpress` / `thinkphp` / `laravel` / `other` / `none` |
 | 伪静态自写 | `other` 生成带 8 类示例的模板，去掉行首 `#` 即生效；另有一份 `rewrite-<域名>-custom.conf`（只生成一次，永不覆盖）|
 | 站点级限制 | `open_basedir`、`error_log`、慢日志走对应 PHP-FPM pool，不写全局 ini |
