@@ -182,11 +182,48 @@ bash oneghost config show --sources
 | 项目 | 位置 / 做法 |
 |---|---|
 | PHP ini | 不改编发行版 `php.ini`；只写 `10-webstack-opcache.ini` 与 `99-webstack.ini`。自定义写同目录的 `zz-webstack-custom.ini`，已存在永不覆盖 |
-| 站点目录属主 | 站点目录属于 `www:www`（与 Nginx worker、PHP-FPM pool 同一身份，三者一致才不会 403）。用 `sudo` 上传文件会让新文件变成 `root:root`，PHP 随即写不进去；用 `vhost --domain X --fix-owner` 递归改回，`--dry-run` 可先看影响范围 |
+| 站点目录属主 | 站点目录属于 `www:www`。Nginx worker（`nginx.conf` 的 `user`）、PHP-FPM pool（`user`/`group`）、目录属主**三者同身份**才不会 403。用 `sudo` 传文件会让新文件变 `root:root`，PHP 随即写不进去；用 `vhost --domain X --fix-owner` 递归改回（`--dry-run` 先看影响范围）。想改成"属主是你自己"见下节 |
 | 站点伪静态 | 预设规则在 `rewrite-<域名>.conf`（托管，勿改）。`--rewrite` 可选 `wordpress` / `thinkphp` / `laravel` / `other` / `none` |
 | 伪静态自写 | `other` 生成带 8 类示例的模板，去掉行首 `#` 即生效；另有一份 `rewrite-<域名>-custom.conf`（只生成一次，永不覆盖）|
 | 站点级限制 | `open_basedir`、`error_log`、慢日志走对应 PHP-FPM pool，不写全局 ini |
 | 凭据 | 数据库密码落 `/root/.webstack_db_credentials`（600）；webhook 地址属于凭据，不要提交到公开仓库；填了真实地址后执行 `chmod 600 config/notify.conf`（`config check` 会对宽松权限告警），发送时 URL 走 600 临时 curl 配置，不出现在 `ps` 命令行 |
+
+### 站点目录属主与上传方式
+
+默认 `www:www`，Nginx 与 PHP 都是这个身份，目录就归它。
+
+**日常上传文件最省心的做法**是用 `sudo` 传完后跑一次修正：
+
+```bash
+sudo bash oneghost vhost --domain example.com --fix-owner --dry-run   # 先看影响范围
+sudo bash oneghost vhost --domain example.com --fix-owner
+```
+
+它只改属主、不递归改文件权限（不会破坏你设的 `600` 配置/私钥），并拒绝 `/`、`/etc`、`/usr`、`/var`、`/root` 等系统目录。
+
+**如果希望站点目录归你自己**（便于直接编辑、跑 `git pull`），需要**三步齐全**，
+缺任何一步都会静默失败——文件能上传、PHP 却写不进去：
+
+```bash
+sudo chown -R youruser:www /data/wwwroot/example.com
+sudo chmod 2775 /data/wwwroot/example.com        # 2 是 setgid：新子目录自动继承 www 组
+sudo usermod -aG www youruser                    # 之后必须重新登录
+```
+
+实测各步缺失的结果：
+
+| 配置 | 新建目录属主 | PHP 能否写入 |
+|---|---|---|
+| 只 `chown youruser:www` + `775` | `youruser:youruser 755` | 否 |
+| 加 `umask 002` 但未加 www 组 | `youruser:youruser 775` | 否（组不是 www） |
+| 加了组但未重新登录 | `youruser:youruser 755` | 否 |
+| 三步齐全 | `youruser:www 2775` | 是 |
+
+最常见的坑是 `usermod -aG` 之后没重新登录：`id` 里看不到 www 组，配置看着全对却不生效。
+另外 `site export` / `site import` 恢复后属主会回到 `www:www`，自定义属主需重新设置。
+
+本脚本不提供自动化该模式的命令：它的三个前提无法自动保证，配错时表现为
+"上传能用但 PHP 写不进"，排查成本高于直接用 `--fix-owner`。
 
 ## 备份、恢复与健康检查
 

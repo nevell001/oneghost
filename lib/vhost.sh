@@ -478,7 +478,8 @@ vhost_fix_owner() {
     # 递归改模式会破坏用户设置的 644/600（比如配置文件应保持 600）。
     chmod 755 "$root" 2>/dev/null || true
     log_info '顶层目录权限已设为 755（文件权限未动）'
-    log_info "如需让某个上传目录可写：继续用 www:www 上传，或把该目录本身 chown 给 www"
+    log_info "如需让某个上传目录可写：把该目录本身 chown 给 ${RUN_USER}（只影响那一个目录）"
+    log_info "想让站点目录归你自己（便于直接编辑 / git pull）：见 README「站点目录属主与上传方式」"
     return 0
 }
 
