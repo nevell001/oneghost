@@ -580,7 +580,8 @@ ca=${ACME_CA:-letsencrypt}
 issue_mode=$mode
 dns_plugin=${ACME_DNS_PLUGIN:-}
 webroot=$ACME_WEBROOT
-reloadcmd=$NGINX_BIN -c $NGINX_CONF -s reload
+    reloadcmd=$(printf '%q ' "$NGINX_BIN" -c "$NGINX_CONF" -s reload)
+    reloadcmd=${reloadcmd% }
 updated=$(date -Iseconds)
 EOF
     chmod 600 "$meta"
@@ -592,10 +593,28 @@ https_install_renew_schedule() {
     log_step '配置证书自动续期与失败提醒'
     local cfg=${CONFIG_FILE:-$WS_CONFIG_DIR/versions.conf} svc tmp
     if has_systemd; then
+        local oncal=${RENEW_CHECK_TIME:-*-*-* 03:17:00}
+        local rdelay=${RENEW_RANDOM_DELAY:-6h}
+        if [[ $oncal =~ ^[0-9]{1,2}:[0-9]{2}$ ]]; then
+            if [[ $oncal =~ ^([01]?[0-9]|2[0-3]):([0-5][0-9])$ ]]; then
+                oncal="*-*-* ${BASH_REMATCH[1]}:${BASH_REMATCH[2]}:00"
+            else
+                oncal=''
+            fi
+        fi
+        if ! ws_valid_oncalendar "$oncal"; then
+            log_warn "RENEW_CHECK_TIME 不是合法的 OnCalendar / HH:MM：${RENEW_CHECK_TIME:-}，回退为 03:17"
+            oncal='*-*-* 03:17:00'
+        fi
+        if ! ws_valid_timespan "$rdelay"; then
+            log_warn "RENEW_RANDOM_DELAY 不是合法时间跨度：${RENEW_RANDOM_DELAY:-}，回退为 6h"
+            rdelay=6h
+        fi
         tmp=$(mktemp)
         render_tpl "$WS_TPL_DIR/webstack-renew.service.tpl" "$tmp" \
             "TOOLS_DIR=$WS_TOOLS_DIR" \
-            "CONFIG_FILE=$cfg"
+            "TOOLS_EXEC_Q=$(ws_systemd_quote "$WS_TOOLS_DIR/renew-all.sh")" \
+            "CONFIG_Q=$(ws_systemd_quote "$cfg")"
         safe_install "$tmp" /etc/systemd/system/webstack-renew.service 0644
         rm -f "$tmp"
 
@@ -606,8 +625,8 @@ https_install_renew_schedule() {
 Description=Daily OneGhost certificate renewal
 
 [Timer]
-OnCalendar=${RENEW_CHECK_TIME:-*-*-* 03:17:00}
-RandomizedDelaySec=${RENEW_RANDOM_DELAY:-6h}
+OnCalendar=$oncal
+RandomizedDelaySec=$rdelay
 Persistent=true
 Unit=webstack-renew.service
 
@@ -623,12 +642,15 @@ EOF
         # cron 不支持 systemd 的 OnCalendar 表达式：从 RENEW_CHECK_TIME 里取 HH:MM，
         # 解析不到才回落 03:17（以前写死 03:17，用户改了配置也不生效）。
         local rh=3 rmin=17
-        if [[ ${RENEW_CHECK_TIME:-} =~ ([0-9]{1,2}):([0-9]{2}) ]]; then
+        if [[ ${RENEW_CHECK_TIME:-} =~ ^([01]?[0-9]|2[0-3]):([0-5][0-9])$ ]]; then
             rh=$((10#${BASH_REMATCH[1]})); rmin=$((10#${BASH_REMATCH[2]}))
+        elif [[ -n ${RENEW_CHECK_TIME:-} ]]; then
+            # OnCalendar 表达式在 cron 下无法直接使用；这里只取 HH:MM，取不到就回退。
+            log_debug "RENEW_CHECK_TIME 不是 HH:MM（${RENEW_CHECK_TIME}），cron 回退为 03:17"
         fi
         tmp=$(mktemp)
         printf '# Managed by oneghost — DO NOT EDIT\n%d %d * * * root /bin/bash %s/renew-all.sh --config %s --quiet\n' \
-            "$rmin" "$rh" "$WS_TOOLS_DIR" "$cfg" > "$tmp"
+            "$rmin" "$rh" "$(ws_cron_quote "$WS_TOOLS_DIR")" "$(ws_cron_quote "$cfg")" > "$tmp"
         safe_install "$tmp" /etc/cron.d/webstack-renew 0644
         rm -f "$tmp"
         log_info "非 systemd 环境：已写入 /etc/cron.d/webstack-renew（每日 ${rh}:$(printf '%02d' "$rmin")，来自 RENEW_CHECK_TIME）"

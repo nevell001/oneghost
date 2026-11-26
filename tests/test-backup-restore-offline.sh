@@ -274,7 +274,8 @@ has 'systemd 写 timer' "$BACKUP_UNIT_DIR/webstack-backup.timer" "$(cat "$SAFE_I
 [[ ! -f $BACKUP_CRON_FILE ]] && ok '启用 timer 时清理旧 cron' || bad '旧 cron 残留会双跑'
 svc_src=$(awk -F'\t' -v p="$BACKUP_UNIT_DIR/webstack-backup.service" '$2==p{print $1; exit}' "$SAFE_INSTALL_LOG")
 timer_src=$(awk -F'\t' -v p="$BACKUP_UNIT_DIR/webstack-backup.timer" '$2==p{print $1; exit}' "$SAFE_INSTALL_LOG")
-has 'service 调用 backup' 'oneghost backup' "$(cat "$svc_src" 2>/dev/null)"
+has 'service 调用 backup' 'backup --config' "$(cat "$svc_src" 2>/dev/null)"
+has 'ExecStart 对入口路径做 systemd 引用' 'ExecStart=/bin/bash "' "$(cat "$svc_src" 2>/dev/null)"
 has 'timer 使用 OnCalendar' 'OnCalendar=*-*-* 03:25:00' "$(cat "$timer_src" 2>/dev/null)"
 
 # 切到 cron 前先放旧 timer/service：必须被清掉
@@ -292,6 +293,16 @@ has 'cron 标记 scheduled' 'BACKUP_KIND=scheduled' "$(cat "$cron_src" 2>/dev/nu
 eq 'HH:MM 归一化为 OnCalendar' '*-*-* 03:25:00' "$(_backup_oncalendar)"
 BACKUP_TIME='*-*-* 02:40:00'
 eq '完整 OnCalendar 原样保留' '*-*-* 02:40:00' "$(_backup_oncalendar)"
+BACKUP_TIME='03:99'
+eq '非法 HH:MM 回退默认值' "$(_backup_oncalendar)" '*-*-* 02:40:00'
+BACKUP_TIME='*-*-* 02:40:00; rm -rf /'
+eq '含注入字符的 OnCalendar 被拒绝' "$(_backup_oncalendar)" '*-*-* 02:40:00'
+
+: >"$SAFE_INSTALL_LOG"
+FAKE_SYSTEMD_RC=0 BACKUP_SCHEDULE=yes BACKUP_TIME='03:25' BACKUP_RANDOM_DELAY='30m;rm'
+backup_install_schedule >/dev/null 2>&1
+timer_src=$(awk -F'\t' -v p="$BACKUP_UNIT_DIR/webstack-backup.timer" '$2==p{print $1; exit}' "$SAFE_INSTALL_LOG")
+has '非法 RandomizedDelaySec 回退默认值' 'RandomizedDelaySec=30m' "$(cat "$timer_src" 2>/dev/null)"
 
 echo '== 9) 恢复列表与缺失元数据 =='
 reset_backup

@@ -1064,6 +1064,46 @@ render_tpl() {
     log_debug "渲染模板：$(basename "$tpl") → $out"
 }
 
+# systemd 单元里的 ExecStart 参数：双引号包裹，转义反斜杠 / 双引号，并把
+# systemd 的 % 说明符与 $ 环境变量展开写成字面量。路径里有空格也不会被拆开。
+ws_systemd_quote() {
+    local s=${1-}
+    s=${s//\\/\\\\}
+    s=${s//\"/\\\"}
+    s=${s//%/%%}
+    s=${s//\$/\$\$}
+    printf '"%s"' "$s"
+}
+
+# POSIX shell 单引号转义（cron / bash -c 使用）：内部的 ' 写成 '\''。
+ws_sh_single_quote() {
+    local s=${1-}
+    s=${s//\'/\'\\\'\'}
+    printf "'%s'" "$s"
+}
+
+# cron 命令字段：先做 shell 单引号转义，再把 % 转义成 \%（cron 会把裸 % 当换行）。
+ws_cron_quote() {
+    local s
+    s=$(ws_sh_single_quote "${1-}")
+    s=${s//%/\\%}
+    printf '%s' "$s"
+}
+
+# OnCalendar / RandomizedDelaySec 只接受安全字符，拒绝换行、分号、$、引号等
+# 可能破坏单元文件或注入额外指令的内容。
+ws_valid_oncalendar() {
+    local v=${1-}
+    [[ -n $v && ${#v} -le 128 ]] || return 1
+    [[ $v =~ ^[A-Za-z0-9*:.,_/~+-]+([[:space:]]+[A-Za-z0-9*:.,_/~+-]+)*$ ]]
+}
+
+ws_valid_timespan() {
+    local v=${1-}
+    [[ -n $v && ${#v} -le 64 ]] || return 1
+    [[ $v =~ ^[0-9]+(us|ms|s|m|h|d|w|M|y)?([[:space:]]+[0-9]+(us|ms|s|m|h|d|w|M|y)?)*$ ]]
+}
+
 mark_changed() {
     WS_CHANGED_DST+=("$1")
     WS_CHANGED_BAK+=("$2")

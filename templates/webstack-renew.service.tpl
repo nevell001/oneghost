@@ -7,7 +7,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/bin/bash {{TOOLS_DIR}}/renew-all.sh --config {{CONFIG_FILE}} --quiet
+ExecStart=/bin/bash {{TOOLS_EXEC_Q}} --config {{CONFIG_Q}} --quiet
 # 续期脚本内部自行推送告警，这里不额外发邮件
 StandardOutput=null
 StandardError=journal

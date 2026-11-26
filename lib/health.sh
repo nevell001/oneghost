@@ -706,11 +706,22 @@ do_health() {
 # 定时器：systemd timer（与备份 timer 同一套写法）
 # ---------------------------------------------------------------------------
 _health_oncalendar() {
-    case ${HEALTH_TIME:-} in
-        [0-9]*:[0-9][0-9]) printf '*-*-* %s:00' "$HEALTH_TIME" ;;
-        '')                 printf '*-*-* 07:00:00' ;;
-        *)                  printf '%s' "$HEALTH_TIME" ;;
-    esac
+    local v=''
+    if [[ ${HEALTH_TIME:-} =~ ^[0-9]{1,2}:[0-9]{2}$ ]]; then
+        [[ ${HEALTH_TIME} =~ ^([01]?[0-9]|2[0-3]):([0-5][0-9])$ ]] \
+            && v="*-*-* ${BASH_REMATCH[1]}:${BASH_REMATCH[2]}:00"
+    elif [[ -z ${HEALTH_TIME:-} ]]; then
+        v='*-*-* 07:00:00'
+    else
+        v=${HEALTH_TIME}
+    fi
+    [[ -n $v ]] || v='*-*-* 07:00:00'
+    if ws_valid_oncalendar "$v"; then
+        printf '%s' "$v"
+    else
+        log_warn "HEALTH_TIME 不是合法的 OnCalendar / HH:MM：${HEALTH_TIME:-}，回退为 07:00"
+        printf '%s' '*-*-* 07:00:00'
+    fi
 }
 
 health_remove_schedule() {
@@ -747,6 +758,11 @@ health_install_schedule() {
     fi
 
     unitd=$(_health_unit_dir)
+    local rdelay=${HEALTH_RANDOM_DELAY:-15m}
+    if ! ws_valid_timespan "$rdelay"; then
+        log_warn "HEALTH_RANDOM_DELAY 不是合法时间跨度：${HEALTH_RANDOM_DELAY:-}，回退为 15m"
+        rdelay=15m
+    fi
     tmp=$(mktemp) || return 1
     cat >"$tmp" <<EOF
 # Managed by oneghost — DO NOT EDIT
@@ -756,7 +772,7 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/bin/bash ${WS_ROOT}/oneghost health --config ${cfg} --no-progress
+ExecStart=/bin/bash $(ws_systemd_quote "$WS_ROOT/oneghost") health --config $(ws_systemd_quote "$cfg") --no-progress
 EOF
     safe_install "$tmp" "$unitd/webstack-health.service" 0644 || [[ $? -eq 3 ]] || { rm -f "$tmp"; return 1; }
     rm -f "$tmp"
@@ -769,7 +785,7 @@ Description=Schedule OneGhost health check
 
 [Timer]
 OnCalendar=$(_health_oncalendar)
-RandomizedDelaySec=${HEALTH_RANDOM_DELAY:-15m}
+RandomizedDelaySec=$rdelay
 Persistent=true
 Unit=webstack-health.service
 

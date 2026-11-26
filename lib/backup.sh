@@ -252,11 +252,22 @@ backup_prune() {
 # 定时备份：systemd timer 优先，cron 兜底
 # ---------------------------------------------------------------------------
 _backup_oncalendar() {
-    case ${BACKUP_TIME:-} in
-        [0-9]*:[0-9][0-9]) printf '*-*-* %s:00' "$BACKUP_TIME" ;;
-        '')                 printf '*-*-* 02:40:00' ;;
-        *)                  printf '%s' "$BACKUP_TIME" ;;
-    esac
+    local v=''
+    if [[ ${BACKUP_TIME:-} =~ ^[0-9]{1,2}:[0-9]{2}$ ]]; then
+        [[ ${BACKUP_TIME} =~ ^([01]?[0-9]|2[0-3]):([0-5][0-9])$ ]] \
+            && v="*-*-* ${BASH_REMATCH[1]}:${BASH_REMATCH[2]}:00"
+    elif [[ -z ${BACKUP_TIME:-} ]]; then
+        v='*-*-* 02:40:00'
+    else
+        v=${BACKUP_TIME}
+    fi
+    [[ -n $v ]] || v='*-*-* 02:40:00'
+    if ws_valid_oncalendar "$v"; then
+        printf '%s' "$v"
+    else
+        log_warn "BACKUP_TIME 不是合法的 OnCalendar / HH:MM：${BACKUP_TIME:-}，回退为 02:40"
+        printf '%s' '*-*-* 02:40:00'
+    fi
 }
 
 backup_remove_schedule() {
@@ -290,6 +301,11 @@ backup_install_schedule() {
     fi
 
     if has_systemd; then
+        local rdelay=${BACKUP_RANDOM_DELAY:-30m}
+        if ! ws_valid_timespan "$rdelay"; then
+            log_warn "BACKUP_RANDOM_DELAY 不是合法时间跨度：${BACKUP_RANDOM_DELAY:-}，回退为 30m"
+            rdelay=30m
+        fi
         # 同一台机器只能有一种调度：旧的 cron 不删会和 timer 双跑
         if [[ -f $cronf ]]; then
             rm -f -- "$cronf" && log_info "已移除旧的备份 cron 任务：$cronf"
@@ -304,7 +320,7 @@ After=network-online.target
 [Service]
 Type=oneshot
 Environment=BACKUP_KIND=scheduled
-ExecStart=/bin/bash ${WS_ROOT}/oneghost backup --config ${cfg} --no-progress
+ExecStart=/bin/bash $(ws_systemd_quote "$WS_ROOT/oneghost") backup --config $(ws_systemd_quote "$cfg") --no-progress
 EOF
         safe_install "$tmp" "$unitd/webstack-backup.service" 0644 || [[ $? -eq 3 ]] || { rm -f "$tmp"; return 1; }
         rm -f "$tmp"
@@ -317,7 +333,7 @@ Description=Schedule OneGhost backup
 
 [Timer]
 OnCalendar=$(_backup_oncalendar)
-RandomizedDelaySec=${BACKUP_RANDOM_DELAY:-30m}
+RandomizedDelaySec=$rdelay
 Persistent=true
 Unit=webstack-backup.service
 
@@ -343,12 +359,14 @@ EOF
         log_info '已移除旧的备份 systemd timer，改用 cron 调度'
     fi
     # 从 OnCalendar / HH:MM 里取时间
-    if [[ ${BACKUP_TIME:-} =~ ([0-9]{1,2}):([0-9]{2}) ]]; then
+    if [[ ${BACKUP_TIME:-} =~ ^([01]?[0-9]|2[0-3]):([0-5][0-9])$ ]]; then
         rh=$((10#${BASH_REMATCH[1]})); rmin=$((10#${BASH_REMATCH[2]}))
+    elif [[ -n ${BACKUP_TIME:-} ]]; then
+        log_warn "BACKUP_TIME 不是合法的 HH:MM：${BACKUP_TIME}，cron 回退为 02:40"
     fi
     tmp=$(mktemp) || return 1
     printf '# Managed by oneghost — DO NOT EDIT\n%d %d * * * root env BACKUP_KIND=scheduled /bin/bash %s/oneghost backup --config %s --no-progress\n' \
-        "$rmin" "$rh" "${WS_ROOT}" "$cfg" >"$tmp"
+        "$rmin" "$rh" "$(ws_cron_quote "$WS_ROOT")/oneghost" "$(ws_cron_quote "$cfg")" >"$tmp"
     safe_install "$tmp" "$cronf" 0644 || [[ $? -eq 3 ]] || { rm -f "$tmp"; return 1; }
     rm -f "$tmp"
     if command -v crond >/dev/null 2>&1 || command -v cron >/dev/null 2>&1; then
