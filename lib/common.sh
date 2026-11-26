@@ -1879,6 +1879,9 @@ ws_summary() {
     if (( spent > 0 )); then
         log_info "本次运行用时：$(ws_human_time "$spent")"
     fi
+    if [[ ${DB_DEGRADED:-0} -eq 1 ]]; then
+        log_warn '数据库处于 degraded 状态：既有实例未能启动，本次未安装/未接管数据库'
+    fi
     # 数据库 root 密码是本脚本代为设置的产物：结束时必须给一句明确结论，
     # 否则用户只能自己猜「到底设上了没有」。db.sh 未加载时静默跳过。
     if declare -F db_cred_brief >/dev/null 2>&1; then

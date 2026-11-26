@@ -2998,10 +2998,12 @@ db_temp_password() {
 }
 
 # 接管已有实例：只确保它在跑，不改配置、不碰密码。
-# 类型不匹配、找不到单元、启动失败都只告警——这些都是既有实例自己的问题，
-# 不能因为它们让已经装好的 Nginx / PHP / 站点陪葬（线上事故：mysqld 启动失败整轮中止）。
+# 类型不匹配 / 找不到单元只告警并继续；启动失败必须返回非 0，由调用方明确
+# 标记 degraded——继续假装接管成功会让后续站点在「数据库其实没起来」时上线。
+DB_ADOPT_RESULT=''
 db_adopt_existing() {
     local type=$1 found unit actual branch
+    DB_ADOPT_RESULT=''
     # 先确认它真的「可以运行」：有 systemd unit 或 init.d。只剩二进制 / 状态
     # 记录的情况属于卸载残留，既起不来也管不了，不能当作「已有实例」接管——
     # 否则会打一句「检测到已有数据库实例」然后紧接着「启动失败」，
@@ -3019,6 +3021,7 @@ db_adopt_existing() {
     [[ -n $_manageable ]] || [[ -x /etc/init.d/${type} ]] || [[ -x /etc/init.d/mysqld ]] || _manageable=''
     if [[ -z $_manageable ]] && ! db_server_present; then
         log_warn "检测到 ${type} 残留（有二进制 / 状态记录，但没有可用的服务单元）：按全新安装处理，不复用残留数据"
+        DB_ADOPT_RESULT=not_adopted
         return 1
     fi
     DB_ADOPTED=1
@@ -3032,10 +3035,12 @@ db_adopt_existing() {
 
     found=$(db_installed_type 2>/dev/null) || found=''
     if [[ -z $found ]]; then
+        DB_ADOPT_RESULT=adopted
         log_warn '无法从包名 / 服务单元判断已有实例类型：不改动它，安装继续'
         return 0
     fi
     if [[ $found != "$type" ]]; then
+        DB_ADOPT_RESULT=adopted
         log_warn "已有实例是 ${found}，与本次选择的 ${type} 不同：不会启动或改写它（两者共用 3306 与数据目录）"
         log_warn "如需使用 ${found}，请改用 --with ${found}；如确要 ${type}，请先备份并停用现有 ${found} 实例"
         return 0
@@ -3043,22 +3048,26 @@ db_adopt_existing() {
 
     unit=$(db_detect_unit "$type" 2>/dev/null) || unit=''
     if [[ -z $unit ]]; then
+        DB_ADOPT_RESULT=adopted
         log_warn "检测到 ${type} 服务端，但找不到服务单元（候选：$(db_unit_candidates "$type" | tr '\n' ' ')）：跳过启动，安装继续"
         return 0
     fi
 
     # 已经在跑就别重启：这是别人的实例，重启一次就是一次计划外中断
     if has_systemd && ws_systemctl_probe is-active --quiet "$unit"; then
+        DB_ADOPT_RESULT=adopted
         log_info "既有实例已在运行（unit=$unit）"
         return 0
     fi
     if service_start_soft "$unit"; then
+        DB_ADOPT_RESULT=adopted
         log_info "已确保既有实例在运行（unit=$unit）"
         return 0
     fi
-    log_warn "既有实例 $unit 启动失败：不影响其余组件，安装继续"
+    DB_ADOPT_RESULT=start_failed
+    log_error "既有实例 $unit 启动失败：数据库标记为 degraded，不影响其余组件的安装"
     db_show_start_failure "$unit"
-    return 0
+    return 1
 }
 
 # MariaDB ↔ MySQL 切换防护：检测到另一类型在装就明确中止，并给出可执行步骤。
@@ -3143,6 +3152,13 @@ db_install() {
         # 接管失败（例如只有卸载残留、没有可管理的服务单元）时继续走安装流程，
         # 而不是当成「已处理」直接返回——否则用户永远装不上数据库。
         if db_adopt_existing "$type"; then
+            return 0
+        fi
+        if [[ ${DB_ADOPT_RESULT:-} == start_failed ]]; then
+            DB_DEGRADED=1
+            state_set "db-${type}-degraded" "$(date -Iseconds)" 2>/dev/null || true
+            log_error "既有 ${type} 实例未能启动：本次跳过数据库安装，数据库保持 degraded 状态"
+            log_error "  其余组件继续安装；修复数据库后重跑 install 或 systemctl start $(db_detect_unit "$type" 2>/dev/null || printf 'mariadb')"
             return 0
         fi
         log_info '未接管既有实例，继续按新装流程处理'
