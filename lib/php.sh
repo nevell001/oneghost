@@ -726,15 +726,25 @@ php_configure() {
         "PHP_UPLOAD_MAX_FILESIZE=${PHP_UPLOAD_MAX_FILESIZE:-64M}" \
         "PHP_POST_MAX_SIZE=${PHP_POST_MAX_SIZE:-${PHP_UPLOAD_MAX_FILESIZE:-64M}}" \
         "PHP_DATE_TIMEZONE_LINE=$tz_line"
-    safe_install "$tmp" "$cdir/99-webstack.ini" 0644
+    local rc=0
+    safe_install "$tmp" "$cdir/99-webstack.ini" 0644 || rc=$?
     rm -f "$tmp"
+    if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+        log_error "PHP 托管配置未能写入：$cdir/99-webstack.ini（目标可能是用户自定义文件，已保留 .webstack.dist）"
+        return 1
+    fi
 
     if list_contains "${cache_list//,/ }" opcache; then
         tmp=$(mktemp)
         render_tpl "$WS_TPL_DIR/php-opcache.ini.tpl" "$tmp" \
             "PHP_OPCACHE_MEMORY=${PHP_OPCACHE_MEMORY:-128}"
-        safe_install "$tmp" "$cdir/10-webstack-opcache.ini" 0644
+        rc=0
+        safe_install "$tmp" "$cdir/10-webstack-opcache.ini" 0644 || rc=$?
         rm -f "$tmp"
+        if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+            log_error "PHP opcache 配置未能写入：$cdir/10-webstack-opcache.ini（目标可能是用户自定义文件）"
+            return 1
+        fi
     else
         log_debug '未启用 opcache，跳过 opcache 调优片段'
     fi

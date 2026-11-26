@@ -473,9 +473,15 @@ https_render_conf_files() {
     render_tpl "$WS_TPL_DIR/vhost-redirect.tpl" "$tmp_r" "${common_kv[@]}"
     render_tpl "$WS_TPL_DIR/vhost-https.tpl" "$tmp_s" "${common_kv[@]}"
     cat "$tmp_r" "$tmp_s" > "$merged"
-    safe_install "$merged" "$conf" 0644
+    local rc=0
+    safe_install "$merged" "$conf" 0644 || rc=$?
     rm -f "$tmp_r" "$tmp_s" "$merged"
+    if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+        log_error "HTTPS 站点配置未能写入：$conf（目标可能是用户自定义文件，已保留 .webstack.dist）"
+        return 1
+    fi
     log_info "已生成 80 跳转 + 443 站点：$conf"
+    return 0
 }
 
 https_render_vhost() {
@@ -528,13 +534,21 @@ https_render_vhost() {
         render_tpl "$WS_TPL_DIR/vhost-https.tpl" "$tmp_s" "${common_kv[@]}"
         cat "$tmp_s" > "$merged"
         local target="$NGINX_VHOST_DIR/${fd}-ssl.conf"
-        safe_install "$merged" "$target" 0644
+        local rc=0
+        safe_install "$merged" "$target" 0644 || rc=$?
         rm -f "$tmp_s" "$merged"
+        if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+            log_error "独立 443 配置未能写入：$target（目标可能是用户自定义文件）"
+            return 1
+        fi
         log_warn "原 vhost 为用户自定义，未做任何修改：$conf"
         log_warn "已单独生成 443 配置：$target；如需 80→443 跳转，请在原配置里手动加 return 301"
     else
-        https_render_conf_files "$domain" "$fd" "$conf" "$cert" "$key" \
-            "$root" "$php_include" "$index_line" "$try_line"
+        if ! https_render_conf_files "$domain" "$fd" "$conf" "$cert" "$key" \
+                "$root" "$php_include" "$index_line" "$try_line"; then
+            rollback_since "$mark"
+            die "$domain 的 HTTPS 配置未能写入，本次写入已回滚（原配置保持不变）"
+        fi
     fi
 
     if ! nginx_test_and_reload; then

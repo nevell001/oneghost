@@ -56,6 +56,10 @@ PKG_MGR=""
 
 WS_CHANGED_DST=()
 WS_CHANGED_BAK=()
+# safe_install 的显式结果：written / unchanged / skipped / dry-run。
+# 返回码之外再给一个变量，调用方不必靠 `$? -eq 3` 猜「是不是只写了 .dist」；
+# 关键配置（vhost / repo / php.ini）必须据此拒绝把「跳过」当成功。
+SAFE_INSTALL_RESULT=''
 # 本次实际加载的配置文件（透明横幅 / config 子命令 / 汇总里都会展示）。
 WS_LOADED_CONFIGS=()
 # --set KEY=VALUE 的输入与生效记录（由主入口解析，ws_init 里在配置加载后应用）。
@@ -1068,29 +1072,38 @@ rollback() { rollback_since 0; }
 # 已存在但无标记     → 用户配置，默认绝不覆盖，只留 .webstack.dist 供对比
 safe_install() {
     local src=$1 dst=$2 mode=${3:-0644} bak
+    SAFE_INSTALL_RESULT=''
     [[ -f $src ]] || die "待安装的配置不存在：$src"
     # dry-run 判定必须在 mkdir 之前：否则「预演」本身就在建目录
-    [[ $DRY_RUN -eq 1 ]] && { log_info "[dry-run] 将写入配置：$dst"; return 0; }
+    [[ $DRY_RUN -eq 1 ]] && {
+        SAFE_INSTALL_RESULT=dry-run
+        log_info "[dry-run] 将写入配置：$dst"
+        return 0
+    }
     mkdir -p "$(dirname "$dst")" || die "无法创建目录 $(dirname "$dst")"
 
     if [[ -e $dst || -L $dst ]]; then
         if grep -qF "$MANAGED_MARKER" "$dst" 2>/dev/null; then
             if cmp -s "$src" "$dst"; then
+                SAFE_INSTALL_RESULT=unchanged
                 log_info "配置无变化，跳过：$dst"
                 return 0
             fi
             bak=$(backup_path "$dst") || die "备份失败，拒绝覆盖：$dst"
             install -m "$mode" -- "$src" "$dst" || die "写入失败：$dst"
             mark_changed "$dst" "$bak"
+            SAFE_INSTALL_RESULT=written
             log_info "已更新（脚本托管）：$dst"
         else
             bak=$(backup_path "$dst") || die "备份失败，拒绝覆盖：$dst"
             if [[ $FORCE -eq 1 ]]; then
                 install -m "$mode" -- "$src" "$dst" || die "写入失败：$dst"
                 mark_changed "$dst" "$bak"
+                SAFE_INSTALL_RESULT=written
                 log_warn "--force 已覆盖用户配置（原文件在备份目录）：$dst"
             else
                 install -m "$mode" -- "$src" "${dst}.webstack.dist" || die "写入失败：${dst}.webstack.dist"
+                SAFE_INSTALL_RESULT=skipped
                 log_warn "检测到用户自定义配置，未覆盖：$dst"
                 log_warn "新版参考模板已放在 ${dst}.webstack.dist；确认后可手工合并或加 --force"
                 # 明确告知调用方「目标文件没有落盘」：仓库公钥 / repo 文件落到
@@ -1101,6 +1114,7 @@ safe_install() {
     else
         install -m "$mode" -- "$src" "$dst" || die "写入失败：$dst"
         mark_changed "$dst" ""
+        SAFE_INSTALL_RESULT=written
         log_info "已生成：$dst"
     fi
     # 新增/更新软件源后必须让下一次 apt 操作重新 refresh 索引（见 apt_update_once 注释）

@@ -650,8 +650,13 @@ db_mariadb_setup_from_mirror() {
     tmp=$(mktemp)
     printf '# Managed by oneghost — DO NOT EDIT\ndeb [signed-by=%s] %s/%s/%s %s main\n' \
         "$keyring" "${base%/}" "$ver" "$distro" "$codename" > "$tmp"
-    safe_install "$tmp" "$src" 0644
+    local rc=0
+    safe_install "$tmp" "$src" 0644 || rc=$?
     rm -f "$tmp"
+    if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+        log_error "MariaDB 镜像源未能写入：$src（目标可能是用户自定义文件，已保留 .webstack.dist）"
+        return 1
+    fi
     DB_REPO_FILE=$src
     DB_REPO_SOURCE=$base
     APT_UPDATED=0
@@ -772,7 +777,11 @@ db_mariadb_rpm_key_install() {
             fi
             if ! safe_install "$tmp" "$keyfile" 0644; then
                 rm -f "$tmp"
-                log_error "MariaDB 公钥未能写入 $keyfile（目标可能是用户自建文件，已保留 .webstack.dist）；拒绝继续导入"
+                if [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+                    log_error "MariaDB 公钥被跳过（目标 $keyfile 是用户自建文件，已保留 .webstack.dist）；拒绝继续导入"
+                else
+                    log_error "MariaDB 公钥写入失败：$keyfile；拒绝继续导入"
+                fi
                 return 1
             fi
             rm -f "$tmp"
@@ -816,8 +825,13 @@ db_mariadb_setup_from_yum() {
             "$base" "$gpgkey"
         printf 'module_hotfixes=1\nenabled=1\n'
     } > "$tmp"
-    safe_install "$tmp" "$repo_file" 0644
+    local rc=0
+    safe_install "$tmp" "$repo_file" 0644 || rc=$?
     rm -f "$tmp"
+    if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+        log_error "MariaDB 仓库文件未能写入：$repo_file（目标可能是用户自定义文件，已保留 .webstack.dist）"
+        return 1
+    fi
     DB_REPO_FILE=$repo_file
     DB_REPO_SOURCE=$base
     pkg_makecache '刷新 MariaDB 仓库元数据' || \
@@ -992,8 +1006,13 @@ db_repo_setup() {
                     tmp=$(mktemp)
                     { printf '# Managed by oneghost — DO NOT EDIT\n'
                       db_mysql_apt_repo_line "$keyring" "$mysql_base" "${OS_CODENAME}" "$ver"; } > "$tmp"
-                    safe_install "$tmp" "$repo_file" 0644
+                    local rc=0
+                    safe_install "$tmp" "$repo_file" 0644 || rc=$?
                     rm -f "$tmp"
+                    if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+                        log_error "MySQL 仓库文件未能写入：$repo_file（目标可能是用户自定义文件，已保留 .webstack.dist）"
+                        return 1
+                    fi
                     DB_REPO_SOURCE=$mysql_base
                     apt_update_once force
                 fi
@@ -1223,8 +1242,14 @@ gpgcheck=1
 gpgkey=${gpgkey}
 module_hotfixes=true
 EOF
-    safe_install "$tmp" "$file" 0644
+    local rc=0
+    safe_install "$tmp" "$file" 0644 || rc=$?
     rm -f "$tmp"
+    if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+        log_error "MySQL 仓库文件未能写入：$file（目标可能是用户自定义文件，已保留 .webstack.dist）"
+        return 1
+    fi
+    return 0
 }
 
 # RHEL 10 的 appstream 提供了一套版本化的 MySQL（mysql8.4-server 等），

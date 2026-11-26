@@ -621,8 +621,11 @@ vhost_add() {
         https_render_ssl_params
         # 第一个参数是 server_name：启用裸域跳转时它已是 www.域名，
         # 证书仍然覆盖两个主机名（https 签发时会同时申请 www）。
-        https_render_conf_files "$server_name" "$fd" "$conf" "$HTTPS_SITE_CERT" "$HTTPS_SITE_KEY" \
-            "$root" "$php_include" "$index_line" "$try_line"
+        if ! https_render_conf_files "$server_name" "$fd" "$conf" "$HTTPS_SITE_CERT" "$HTTPS_SITE_KEY" \
+                "$root" "$php_include" "$index_line" "$try_line"; then
+            rollback_since "$mark"
+            die "站点 $domain 的 HTTPS 配置未能写入（目标可能是用户自定义文件）：本次动作已回滚"
+        fi
     else
         # 已是 HTTPS 但证书文件缺失：绝不回退成 HTTP 覆盖，否则 443 会被整段删掉。
         if [[ -f $conf ]] && grep -qE 'listen[[:space:]]+443' "$conf"; then
@@ -639,8 +642,13 @@ vhost_add() {
             "PHP_INCLUDE=$php_include" \
             "INDEX_LINE=$index_line" \
             "TRY_FILES_LINE=$try_line"
-        safe_install "$tmp" "$conf" 0644
+        local _rc=0
+        safe_install "$tmp" "$conf" 0644 || _rc=$?
         rm -f "$tmp"
+        if (( _rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+            rollback_since "$mark"
+            die "站点 $domain 的 vhost 未能写入 $conf（目标可能是用户自定义文件，已保留 .webstack.dist）：本次动作已回滚"
+        fi
     fi
 
     # 裸域跳转块要在主配置落盘之后再生成：它需要读取主配置判断是否已开 HTTPS
