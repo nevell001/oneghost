@@ -1057,17 +1057,42 @@ backup_path() {
 render_tpl() {
     local tpl=$1 out=$2; shift 2
     [[ -f $tpl ]] || die "模板不存在：$tpl"
-    local tmp="${out}.tmp.$$" kv key val esc left
-    cp -f -- "$tpl" "$tmp" || die "无法读取模板：$tpl"
+    local dir tmp kv key val esc left
+    dir=$(dirname -- "$out")
+    [[ -d $dir ]] || die "渲染目标目录不存在：$dir"
+    # 临时文件必须与目标同目录，才能保证 mv 是同文件系统内的原子替换；
+    # 用 mktemp 而不是可预测的 .tmp.$$，避免预创建 / 符号链接竞态。
+    tmp=$(mktemp "${out}.tmp.XXXXXX") || die "无法创建渲染临时文件：${out}.tmp.XXXXXX"
+    cp -f -- "$tpl" "$tmp" || { rm -f -- "$tmp"; die "无法读取模板：$tpl"; }
+    chmod 0644 "$tmp" 2>/dev/null || true
     for kv in "$@"; do
         key=${kv%%=*}; val=${kv#*=}
+        # sed 的替换语法无法安全承载裸换行 / 回车：值里带换行会注入额外配置行。
+        case $val in
+            *$'\n'*|*$'\r'*)
+                rm -f -- "$tmp"
+                die "模板变量 ${key} 含换行或回车，拒绝渲染：$tpl" ;;
+        esac
         esc=$(printf '%s' "$val" | sed -e 's/[\\/&|]/\\&/g')
-        sed -i "s|{{${key}}}|${esc}|g" "$tmp" || die "渲染模板失败：$tpl ($key)"
+        sed -i "s|{{${key}}}|${esc}|g" "$tmp" \
+            || { rm -f -- "$tmp"; die "渲染模板失败：$tpl ($key)"; }
     done
     left=$(grep -oE '\{\{[A-Za-z0-9_]+\}\}' "$tmp" 2>/dev/null | sort -u | tr '\n' ' ')
     [[ -n $left ]] && log_warn "模板 $tpl 仍有未替换占位符：$left"
-    mv -f "$tmp" "$out" || die "无法写入渲染结果：$out"
+    mv -f -- "$tmp" "$out" || { rm -f -- "$tmp"; die "无法写入渲染结果：$out"; }
     log_debug "渲染模板：$(basename "$tpl") → $out"
+}
+
+# 托管标记只认文件首行（可带 # / ; 注释前缀）。正文里出现同样的字符串
+# （例如用户配置中的说明文字）不能被当成「本脚本可覆盖」的依据。
+ws_is_managed_file() {
+    local f=${1:-} mark=${MANAGED_MARKER:-Managed by oneghost} first
+    [[ -f $f && ! -L $f ]] || return 1
+    IFS= read -r first <"$f" 2>/dev/null || [[ -n ${first:-} ]] || return 1
+    case $first in
+        "$mark"*|"# $mark"*|"; $mark"*) return 0 ;;
+    esac
+    return 1
 }
 
 # systemd 单元里的 ExecStart 参数：双引号包裹，转义反斜杠 / 双引号，并把
@@ -1152,39 +1177,73 @@ rollback() { rollback_since 0; }
 # safe_install <生成好的文件> <目标路径> [权限]
 # 已存在且带托管标记 → 内容相同则跳过，否则备份后更新
 # 已存在但无标记     → 用户配置，默认绝不覆盖，只留 .webstack.dist 供对比
+
+# 原子写入：临时文件放在目标目录内，install 后核对权限，再用 mv 原子替换。
+# 目标本身是符号链接时调用方必须先拒绝，否则 mv 会替换链接而不是链接指向。
+ws_install_file_atomic() {
+    local src=$1 dst=$2 mode=${3:-0644} dir tmp got want
+    dir=$(dirname -- "$dst")
+    tmp=$(mktemp "${dst}.tmp.XXXXXX") || {
+        log_error "无法创建临时文件：${dst}.tmp.XXXXXX"
+        return 1
+    }
+    if ! install -m "$mode" -- "$src" "$tmp" 2>>"${WS_LOG:-/dev/null}"; then
+        rm -f -- "$tmp"
+        log_error "写入临时文件失败：$tmp"
+        return 1
+    fi
+    got=$(stat -c '%a' -- "$tmp" 2>/dev/null || printf '')
+    want=$(printf '%o' "$((8#${mode:-644}))" 2>/dev/null || printf '%s' "${mode#0}")
+    if [[ -z $got || $got != "$want" ]]; then
+        rm -f -- "$tmp"
+        log_error "临时文件权限不符合预期：$tmp（期望 $want，实际 ${got:-未知}）"
+        return 1
+    fi
+    if ! mv -f -- "$tmp" "$dst"; then
+        rm -f -- "$tmp"
+        log_error "原子替换失败：$dst"
+        return 1
+    fi
+    return 0
+}
+
 safe_install() {
-    local src=$1 dst=$2 mode=${3:-0644} bak
+    local src=$1 dst=$2 mode=${3:-0644} bak dir
     SAFE_INSTALL_RESULT=''
     [[ -f $src ]] || die "待安装的配置不存在：$src"
+    [[ -n $dst ]] || die '待安装的配置目标为空'
     # dry-run 判定必须在 mkdir 之前：否则「预演」本身就在建目录
     [[ $DRY_RUN -eq 1 ]] && {
         SAFE_INSTALL_RESULT=dry-run
         log_info "[dry-run] 将写入配置：$dst"
         return 0
     }
-    mkdir -p "$(dirname "$dst")" || die "无法创建目录 $(dirname "$dst")"
+    [[ -L $dst ]] && die "拒绝写入符号链接目标：$dst（请先删除链接并确认真实路径）"
+    dir=$(dirname -- "$dst")
+    mkdir -p "$dir" || die "无法创建目录 $dir"
 
     if [[ -e $dst || -L $dst ]]; then
-        if grep -qF "$MANAGED_MARKER" "$dst" 2>/dev/null; then
+        if ws_is_managed_file "$dst"; then
             if cmp -s "$src" "$dst"; then
                 SAFE_INSTALL_RESULT=unchanged
                 log_info "配置无变化，跳过：$dst"
                 return 0
             fi
             bak=$(backup_path "$dst") || die "备份失败，拒绝覆盖：$dst"
-            install -m "$mode" -- "$src" "$dst" || die "写入失败：$dst"
+            ws_install_file_atomic "$src" "$dst" "$mode" || die "写入失败：$dst"
             mark_changed "$dst" "$bak"
             SAFE_INSTALL_RESULT=written
             log_info "已更新（脚本托管）：$dst"
         else
             bak=$(backup_path "$dst") || die "备份失败，拒绝覆盖：$dst"
             if [[ $FORCE -eq 1 ]]; then
-                install -m "$mode" -- "$src" "$dst" || die "写入失败：$dst"
+                ws_install_file_atomic "$src" "$dst" "$mode" || die "写入失败：$dst"
                 mark_changed "$dst" "$bak"
                 SAFE_INSTALL_RESULT=written
                 log_warn "--force 已覆盖用户配置（原文件在备份目录）：$dst"
             else
-                install -m "$mode" -- "$src" "${dst}.webstack.dist" || die "写入失败：${dst}.webstack.dist"
+                ws_install_file_atomic "$src" "${dst}.webstack.dist" "$mode" \
+                    || die "写入失败：${dst}.webstack.dist"
                 SAFE_INSTALL_RESULT=skipped
                 log_warn "检测到用户自定义配置，未覆盖：$dst"
                 log_warn "新版参考模板已放在 ${dst}.webstack.dist；确认后可手工合并或加 --force"
@@ -1194,7 +1253,7 @@ safe_install() {
             fi
         fi
     else
-        install -m "$mode" -- "$src" "$dst" || die "写入失败：$dst"
+        ws_install_file_atomic "$src" "$dst" "$mode" || die "写入失败：$dst"
         mark_changed "$dst" ""
         SAFE_INSTALL_RESULT=written
         log_info "已生成：$dst"
@@ -1305,9 +1364,91 @@ ws_guard_acme_webroot() {
     return 1
 }
 
+# Redis / 日志等运行目录要参与 chown / 创建。先把路径规范化，再按专用白名单判断；
+# 绝不允许把 /var/lib、/var/log、/etc 这类父目录当成「服务数据目录」。
+ws_guard_redis_data_dir() {
+    local p=${1:-} real
+    [[ -n $p ]] || { log_error 'Redis 数据目录为空：拒绝 chown'; return 1; }
+    case $p in
+        /*) : ;;
+        *) log_error "Redis 数据目录必须是绝对路径：$p"; return 1 ;;
+    esac
+    [[ $p != *[[:space:]]* ]] || { log_error "Redis 数据目录不能包含空白字符：$p"; return 1; }
+    real=$(realpath -m -- "$p" 2>/dev/null) || real=$p
+    case $real in
+        /var/lib/redis|/var/lib/redis/*|/var/lib/redis-*|\
+        /var/lib/valkey|/var/lib/valkey/*)
+            printf '%s' "$real"; return 0 ;;
+    esac
+    log_error "Redis 数据目录不在白名单内：$p（允许 /var/lib/redis*、/var/lib/valkey*）"
+    return 1
+}
+
+# 数据库慢日志只允许落在 /var/log/webstack/ 下的叶子文件；父目录不参与 chown。
+ws_guard_webstack_log_file() {
+    local p=${1:-} real ld rl
+    [[ -n $p ]] || { log_error '慢日志路径为空'; return 1; }
+    case $p in
+        /*) : ;;
+        *) log_error "慢日志路径必须是绝对路径：$p"; return 1 ;;
+    esac
+    [[ $p != *[[:space:]]* ]] || { log_error "慢日志路径不能包含空白字符：$p"; return 1; }
+    real=$(realpath -m -- "$p" 2>/dev/null) || real=$p
+    case $real in
+        /var/log/webstack/*) : ;;
+        *)
+            # 允许配置的 LOG_DIR 下的日志文件，但 LOG_DIR 本身不能是宽系统目录。
+            ld=${LOG_DIR:-}
+            if [[ -n $ld ]]; then
+                rl=$(realpath -m -- "$ld" 2>/dev/null) || rl=$ld
+                case $rl in
+                    /|/etc|/var|/usr|/home|/root|/tmp|/bin|/sbin|/lib|/lib64|/boot|/dev|/proc|/sys) ;;
+                    *) [[ $real == "$rl"/* ]] && { printf '%s' "$real"; return 0; } ;;
+                esac
+            fi
+            log_error "慢日志路径不在白名单内：$p（只允许 /var/log/webstack/ 或 LOG_DIR 下的文件）"
+            return 1 ;;
+    esac
+    [[ ! -L $p ]] || { log_error "拒绝把符号链接当慢日志文件：$p"; return 1; }
+    printf '%s' "$real"
+}
+
+# 证书目录：要求 SSL_DIR 非空，子目录必须规范化后仍严格位于 SSL_DIR 之下；
+# 拒绝把 /etc、/var 这类宽目录当证书根，也拒绝证书子目录本身是符号链接。
+ws_guard_ssl_cert_dir() {
+    local base=${1:-} dir=${2:-} rb rd
+    [[ -n $base && -n $dir ]] || { log_error 'SSL_DIR 或证书子目录为空：拒绝推导证书路径'; return 1; }
+    case $base in
+        /*) : ;;
+        *) log_error "SSL_DIR 必须是绝对路径：$base"; return 1 ;;
+    esac
+    case $dir in
+        /*) : ;;
+        *) log_error "证书目录必须是绝对路径：$dir"; return 1 ;;
+    esac
+    rb=$(realpath -m -- "$base" 2>/dev/null) || rb=$base
+    rd=$(realpath -m -- "$dir" 2>/dev/null) || rd=$dir
+    case $rb in
+        /|/etc|/var|/usr|/home|/root|/tmp|/bin|/sbin|/lib|/lib64|/boot|/dev|/proc|/sys)
+            log_error "SSL_DIR 不能是系统宽目录：$base"; return 1 ;;
+    esac
+    [[ $rd == "$rb"/* ]] || { log_error "证书目录越出 SSL_DIR：$dir（SSL_DIR=$base）"; return 1; }
+    [[ ! -L $dir ]] || { log_error "拒绝把符号链接当证书目录：$dir"; return 1; }
+    printf '%s' "$rd"
+}
+
 # ---------------------------------------------------------------------------
 # 服务 / nginx 校验
 # ---------------------------------------------------------------------------
+ws_service_active() {
+    local unit=$1
+    has_systemd && { ws_systemctl_probe is-active --quiet "$unit" 2>/dev/null; return $?; }
+    case $unit in
+        nginx) [[ -f /run/nginx.pid ]] ;;
+        *)     service "$unit" status >/dev/null 2>&1 ;;
+    esac
+}
+
 service_ctl() {
     local action=$1 unit=$2
     if [[ $action == "enable-now" ]]; then
@@ -1315,9 +1456,9 @@ service_ctl() {
             run systemctl daemon-reload
             run systemctl enable "$unit"
             if ws_systemctl_probe is-active --quiet "$unit"; then
-                run ws_systemctl_mutate restart "$unit"
+                run_nofail systemctl restart "$unit" || return 1
             else
-                run ws_systemctl_mutate start "$unit"
+                run_nofail systemctl start "$unit" || return 1
             fi
         else
             run_nofail service "$unit" start || log_warn "非 systemd 环境，请自行配置 $unit 开机自启"
@@ -1331,9 +1472,9 @@ service_ctl() {
             run systemctl daemon-reload
             run systemctl enable "$unit"
             if ws_systemctl_probe is-active --quiet "$unit"; then
-                run systemctl reload "$unit"
+                run_nofail systemctl reload "$unit" || return 1
             else
-                run systemctl start "$unit"
+                run_nofail systemctl start "$unit" || return 1
             fi
         else
             run_nofail service "$unit" reload || run_nofail service "$unit" start \

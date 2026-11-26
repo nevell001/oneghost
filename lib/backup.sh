@@ -446,6 +446,58 @@ _restore_latest_dir() {
     printf '%s' "$latest"
 }
 
+# 配置恢复的目标路径白名单：只允许本脚本会备份 / 管理的系统配置位置，
+# 以及当前配置里显式指定的站点 / 状态 / 证书目录。MANIFEST 是外部输入，
+# 不能凭里面的 /etc/shadow 或 ../ 就把文件写到任意位置。
+_restore_path_allowed() {
+    local p=${1:-} real d rd
+    [[ -n $p ]] || return 1
+    case $p in
+        /*) : ;;
+        *) return 1 ;;
+    esac
+    real=$(realpath -m -- "$p" 2>/dev/null) || real=$p
+    case $real in
+        /etc/nginx|/etc/nginx/*|/etc/php|/etc/php/*|/etc/php-fpm.d|/etc/php-fpm.d/*|\
+        /etc/mysql|/etc/mysql/*|/etc/my.cnf|\
+        /etc/postgresql|/etc/postgresql/*|\
+        /var/lib/pgsql/data/pg_hba.conf|/var/lib/pgsql/data/postgresql.conf|\
+        /etc/webstack|/etc/webstack/*|\
+        /etc/systemd/system/nginx.service|/etc/systemd/system/webstack-*.service|\
+        /etc/cron.d/webstack-*|/etc/logrotate.d/webstack-*)
+            return 0 ;;
+    esac
+    for d in "${NGINX_VHOST_DIR:-}" "${NGINX_SNIPPET_DIR:-}" "${STATE_DIR:-}" \
+             "${ACME_HOME:-}" "${SSL_DIR:-}" "${APP_ENV_DIR:-}"; do
+        [[ -n $d ]] || continue
+        rd=$(realpath -m -- "$d" 2>/dev/null) || rd=$d
+        [[ $real == "$rd" || $real == "$rd"/* ]] && return 0
+    done
+    for d in "${NGINX_CONF:-}" "${REDIS_SOURCE_CONF:-}"; do
+        [[ -n $d ]] || continue
+        rd=$(realpath -m -- "$d" 2>/dev/null) || rd=$d
+        [[ $real == "$rd" ]] && return 0
+    done
+    return 1
+}
+
+# 校验一条 MANIFEST 记录：目标在白名单内，来源必须在本次备份目录内且不是符号链接。
+# 成功时把规范化后的目标路径写到 stdout。
+_restore_manifest_entry() {
+    local dir=${1:-} orig=${2:-} bak=${3:-} realdir realorig realbak
+    realdir=$(realpath -m -- "$dir" 2>/dev/null) || realdir=$dir
+    realbak=$(realpath -m -- "$bak" 2>/dev/null) || realbak=$bak
+    case $realbak in
+        "$realdir"/*) : ;;
+        *) log_error "MANIFEST 来源不在备份目录内：$bak"; return 1 ;;
+    esac
+    [[ ! -L $bak ]] || { log_error "MANIFEST 来源是符号链接，拒绝恢复：$bak"; return 1; }
+    realorig=$(realpath -m -- "$orig" 2>/dev/null) || realorig=$orig
+    _restore_path_allowed "$realorig" \
+        || { log_error "MANIFEST 目标不在托管白名单内：$orig"; return 1; }
+    printf '%s' "$realorig"
+}
+
 _restore_validate() {
     local dir=$1 root fmt db_file pg_file sites_file
     root=$(readlink -f -- "$BACKUP_ROOT" 2>/dev/null || printf '%s' "$BACKUP_ROOT")
@@ -459,8 +511,11 @@ _restore_validate() {
     if [[ -f $dir/SHA256SUMS ]]; then
         ( cd "$dir" && sha256sum -c SHA256SUMS >/dev/null 2>&1 ) \
             || { log_error "备份校验失败（SHA256SUMS 不匹配）：$dir"; return 1; }
+    elif [[ ${FORCE:-0} -ne 1 ]]; then
+        log_error "备份缺少 SHA256SUMS，拒绝恢复：$dir（如确认来源可信，可加 --force）"
+        return 1
     else
-        log_warn '备份缺少 SHA256SUMS：继续，但无法校验完整性'
+        log_warn '备份缺少 SHA256SUMS：--force 已放行，但无法校验完整性'
     fi
     db_file=$(_backup_meta_get "$dir/.backup-meta" BACKUP_DB_FILE || printf '')
     if [[ -n $db_file ]]; then
@@ -526,10 +581,12 @@ _restore_copy_path() {
 
 # 从备份目录的 MANIFEST 恢复配置；恢复前的当前文件复制到安全目录，供校验失败回滚。
 _restore_config_apply() {
-    local dir=$1 safety=$2 line orig arrow bak rel
+    local dir=$1 safety=$2 line orig arrow bak rel realorig
     while IFS=$'\t' read -r orig arrow bak; do
         [[ -n $orig && $orig != \#* && $arrow == '->' && -n $bak ]] || continue
         [[ -e $bak ]] || continue
+        realorig=$(_restore_manifest_entry "$dir" "$orig" "$bak") || return 1
+        orig=$realorig
         rel=${orig#/}; rel=${rel//\//__}
         if [[ -e $orig ]]; then
             mkdir -p -- "$safety" || return 1
@@ -540,9 +597,11 @@ _restore_config_apply() {
 }
 
 _restore_config_rollback() {
-    local dir=$1 safety=$2 orig arrow bak rel
+    local dir=$1 safety=$2 orig arrow bak rel realorig
     while IFS=$'\t' read -r orig arrow bak; do
         [[ -n $orig && $orig != \#* && $arrow == '->' && -n $bak ]] || continue
+        realorig=$(_restore_manifest_entry "$dir" "$orig" "$bak") || return 1
+        orig=$realorig
         rel=${orig#/}; rel=${rel//\//__}
         [[ -e $safety/$rel ]] || continue
         _restore_copy_path "$safety/$rel" "$orig" || return 1

@@ -41,6 +41,29 @@ php_fpm_present() {
         *)      [[ -f /etc/php-fpm.conf ]] ;;
     esac
 }
+
+php_fpm_bin() {
+    local ver=${1:-}
+    command -v "php-fpm${ver}" 2>/dev/null \
+        || command -v php-fpm 2>/dev/null \
+        || printf ''
+}
+
+# 写配置后、动服务前必须先跑对应版本的 php-fpm -t。找不到二进制同样视为失败：
+# 不能把「无法校验」当成「校验通过」去 reload 一个可能起不来的 FPM。
+php_fpm_validate() {
+    local ver=${1:-} bin
+    bin=$(php_fpm_bin "$ver")
+    if [[ -z $bin ]]; then
+        log_error "找不到 php-fpm${ver}/php-fpm 二进制，无法执行配置校验"
+        return 1
+    fi
+    if ! "$bin" -t >>"${WS_LOG:-/dev/null}" 2>&1; then
+        log_error "php-fpm -t 校验失败：$bin"
+        return 1
+    fi
+    return 0
+}
 php_fpm_list() {
     local d found=0
     for d in /etc/php/*/fpm; do
@@ -649,10 +672,24 @@ php_install() {
         state_set "php-${ver}-pkgs" "${installed[*]}"
     fi
 
+    local mark=${#WS_CHANGED_DST[@]}
     php_configure "$ver" "$cache_list"
     local unit
+    if ! php_fpm_validate "$ver"; then
+        rollback_since "$mark"
+        log_error 'PHP 配置校验失败：已回滚本次写入，旧 FPM 进程保持运行'
+        return 1
+    fi
     unit=$(php_fpm_unit "$ver")
-    service_ctl enable-now "$unit"
+    # 校验通过后优先 reload：安装/重跑不应打断同版本所有 PHP 站点。
+    if ! service_ctl enable-reload "$unit"; then
+        log_error "PHP-FPM reload/启动失败：$unit"
+        rollback_since "$mark"
+        log_warn '已回滚本次写入的 PHP 配置，尝试用旧配置重新启动服务'
+        service_start_soft "$unit" \
+            || log_error "用旧配置启动 $unit 仍失败；请立即检查 php-fpm 与端口/日志"
+        return 1
+    fi
     # RHEL 系用 alternatives 管理 php 命令指向哪个版本：装上 php85-* 不会让
     # `php` 自动切到 8.5，仍是之前那个（实测装 8.5 后 `php -v` 还是 8.6）。
     # 用户选了哪个版本，命令行就该是哪个版本，否则 composer / 脚本会拿到别的 PHP。

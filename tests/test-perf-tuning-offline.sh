@@ -143,6 +143,7 @@ db_server_bin() {
 }
 DB_BIND_ADDRESS=127.0.0.1
 DB_SLOW_LOG_FILE=$TMP/log/db-slow.log
+LOG_DIR=$TMP/log
 DB_SLOW_QUERY_LOG=yes
 WS_CHANGED_DST=()
 WS_CHANGED_BAK=()

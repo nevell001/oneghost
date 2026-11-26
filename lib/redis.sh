@@ -369,7 +369,7 @@ redis_validate_source_net() {
 
 # 源码编译安装：独占端口；不碰发行版 redis 的包 / 配置 / 数据
 _redis_source_install() {
-    local ver=${1:-} rev='' bin='' service='' port='' host='' build='' src='' jobs='' conf='' unit='' data=''
+    local ver=${1:-} rev='' bin='' service='' port='' host='' build='' src='' jobs='' conf='' unit='' data='' _rp=''
     local archive='' rc=0
     redis_validate_source_net || return 1
     ver=$(redis_resolve_version "$ver")
@@ -380,6 +380,10 @@ _redis_source_install() {
     port=${REDIS_PORT:-6379}
     host=${REDIS_BIND_ADDRESS:-127.0.0.1}
     data=$REDIS_SOURCE_DATA_DIR
+    # 数据目录会参与 chown：先规范化并按 /var/lib/redis*、/var/lib/valkey* 白名单
+    # 校验，绝不把 /var/lib 这类父目录当成 Redis 数据目录。
+    data=$(ws_guard_redis_data_dir "$data") || return 1
+    REDIS_SOURCE_DATA_DIR=$data
 
     # 升级：停旧服务（同一脚本管理的源码服务），保留旧版本目录
     if redis_source_mode; then
@@ -487,7 +491,15 @@ _redis_source_install() {
         fi
     fi
     if id -u "$REDIS_SOURCE_USER" >/dev/null 2>&1; then
-        chown -R "$REDIS_SOURCE_USER:$REDIS_SOURCE_USER" "$data" 2>/dev/null || true
+        # 只设置专用数据目录本身及其中一级条目；一级子目录内部再按需修属主，
+        # 但绝不递归 chown 父目录，也不跟随符号链接。
+        chown -h "$REDIS_SOURCE_USER:$REDIS_SOURCE_USER" "$data" 2>/dev/null || true
+        while IFS= read -r -d '' _rp; do
+            chown -h "$REDIS_SOURCE_USER:$REDIS_SOURCE_USER" "$_rp" 2>/dev/null || true
+            if [[ -d $_rp && ! -L $_rp ]]; then
+                find "$_rp" -xdev -exec chown -h "$REDIS_SOURCE_USER:$REDIS_SOURCE_USER" {} + 2>/dev/null || true
+            fi
+        done < <(find "$data" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
         chmod 750 "$data" 2>/dev/null || true
     fi
 

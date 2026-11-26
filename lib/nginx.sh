@@ -532,6 +532,21 @@ _nginx_validate_and_start() {
         die 'Nginx 需要的 80/443 端口被其他进程占用，未启动服务；释放端口后重跑即可'
     fi
 
+    if ws_service_active nginx; then
+        # 已有进程时只 reload，避免重启打断所有站点；失败先把配置回滚，
+        # 再用旧配置启动，保证「校验通过但 reload 失败」不会把线上服务留在停止状态。
+        if service_ctl enable-reload nginx; then
+            log_info 'Nginx 配置校验通过并已 reload（未重启现有进程）'
+            return 0
+        fi
+        log_warn 'Nginx reload 失败：回滚本次写入并尝试用旧配置恢复服务'
+        rollback_since "$mark"
+        if ! service_start_soft nginx; then
+            nginx_diagnose_start_failure
+            die 'Nginx reload 失败且旧配置也启动失败，请按上面的诊断信息处理'
+        fi
+        die 'Nginx reload 失败：已回滚本次配置并用旧配置恢复服务'
+    fi
     if ! service_start_soft nginx; then
         nginx_diagnose_start_failure
         log_warn '回滚本次写入的 Nginx 配置，服务保持原状'

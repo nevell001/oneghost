@@ -823,7 +823,7 @@ vhost_site_pool_files() {
 
 # 列出服务端上用户创建的库（排除系统库），用于导出前核验与报错提示
 _dbs_site_user_db_list() {
-    local dump pass out
+    local dump pass out rc=0
     dump=$(db_dump_bin 2>/dev/null || printf '')
     [[ -n $dump ]] || return 1
     pass=$(db_cred_password 2>/dev/null || printf '')
@@ -833,10 +833,12 @@ _dbs_site_user_db_list() {
     sock=$(db_socket_opt 2>/dev/null || printf '')
     # shellcheck disable=SC2086
     if [[ -n $pass ]]; then
-        out=$(MYSQL_PWD=$pass "$dump" --protocol=tcp -h127.0.0.1 -P "${DB_PORT:-3306}" -uroot "${args[@]}" 2>/dev/null || printf '')
+        out=$(MYSQL_PWD=$pass "$dump" --protocol=tcp -h127.0.0.1 -P "${DB_PORT:-3306}" \
+            -uroot "${args[@]}" 2>/dev/null) || rc=$?
     else
-        out=$("$dump" $sock --protocol=socket -uroot "${args[@]}" 2>/dev/null || printf '')
+        out=$("$dump" $sock --protocol=socket -uroot "${args[@]}" 2>/dev/null) || rc=$?
     fi
+    (( rc == 0 )) || return 1
     printf '%s' "$out"
 }
 
@@ -867,23 +869,33 @@ _dbs_site_dump_one() {
 vhost_site_export_db() {
     local staging=${1:-} dbs_spec=${2:-}
     [[ -n $staging && -n $dbs_spec ]] || return 1
-    local -a names=()
-    local n
+    local -a names=() given=()
+    local n x found avail
     IFS=',' read -r -a names <<<"$dbs_spec"
     ((${#names[@]})) || return 1
+    for n in "${names[@]}"; do
+        n=${n//[[:space:]]/}
+        [[ -n $n ]] || continue
+        if ! db_ident_ok "$n"; then
+            log_error "数据库名不合法：${n}（只允许字母数字下划线，最长 64）"
+            return 1
+        fi
+        list_contains "${given[*]-}" "$n" || given+=("$n")
+    done
+    ((${#given[@]})) || { log_error '--with-db 里没有有效库名'; return 1; }
+    names=("${given[@]}")
     if ! db_server_present 2>/dev/null; then
         die '指定了 --with-db，但本机没有检测到数据库服务端'
         return 1
     fi
     # 先核验：所有库都必须存在，缺一个就整体中止
-    local avail='' missing=()
-    avail=$(_dbs_site_user_db_list 2>/dev/null || printf '')
+    local missing=()
+    if ! avail=$(_dbs_site_user_db_list 2>/dev/null); then
+        log_error '无法读取服务端数据库列表：拒绝在未核验的情况下导出（避免漏库）'
+        return 1
+    fi
     for n in "${names[@]}"; do
-        n=${n//[[:space:]]/}
-        [[ -n $n ]] || continue
-        if [[ -n $avail ]] && ! grep -qxF "$n" <<<"$avail"; then
-            missing+=("$n")
-        fi
+        grep -qxF -- "$n" <<<"$avail" || missing+=("$n")
     done
     if ((${#missing[@]})); then
         log_error "这些数据库不存在：${missing[*]}"
@@ -897,8 +909,6 @@ vhost_site_export_db() {
     mkdir -p "$staging/db" || return 1
     local ok=0
     for n in "${names[@]}"; do
-        n=${n//[[:space:]]/}
-        [[ -n $n ]] || continue
         if _dbs_site_dump_one "$n" "$staging/db/${n}.sql.gz"; then
             chmod 600 "$staging/db/${n}.sql.gz" 2>/dev/null || true
             log_info "已导出数据库：${n}（$(du -h "$staging/db/${n}.sql.gz" 2>/dev/null | cut -f1)）"
@@ -908,7 +918,7 @@ vhost_site_export_db() {
             return 1
         fi
     done
-    printf 'DATABASES=%s\n' "$(printf '%s' "$dbs_spec" | tr -d ' ')" >>"$staging/SITE-META"
+    printf 'DATABASES=%s\n' "$(IFS=','; printf '%s' "${names[*]}")" >>"$staging/SITE-META"
     (( ok > 0 ))
 }
 
@@ -1101,7 +1111,7 @@ vhost_site_meta_get() {
 # 只导出托管站点；用户自建 vhost 不属于本脚本管辖范围。
 vhost_site_export() {
     local domain=$1 out_dir=${2:-} with_db=${3:-}
-    local fd conf root phpver static rewrite frag pool
+    local fd conf root phpver static rewrite frag pool safe_fd
     local custom certdir stamp out staging
     vhost_validate_domain "$domain"
     fd=$(vhost_file_domain "$domain")
@@ -1116,12 +1126,19 @@ vhost_site_export() {
     frag=$(state_get "vhost-${fd}-php" 2>/dev/null || printf '')
     pool=$(vhost_site_pool_used "$fd")
     custom=$(vhost_rewrite_custom_path "$fd")
-    certdir="${SSL_DIR:-}/$fd"
+    # 证书路径必须显式配置且落在 SSL_DIR 下；SSL_DIR 为空时绝不再拼出 "/<域名>"
+    # 这种根目录路径去 tar/cp。
+    if [[ -z ${SSL_DIR:-} ]]; then
+        die 'SSL_DIR 未配置：拒绝导出证书（请先在 versions.conf 设置 SSL_DIR）'
+    fi
+    certdir=$(ws_guard_ssl_cert_dir "$SSL_DIR" "$SSL_DIR/$fd") \
+        || die "证书目录不安全：${SSL_DIR:-}/$fd"
+    safe_fd=$(printf '%s' "$fd" | tr -c 'A-Za-z0-9._-' '_')
 
     stamp=$(date +%Y%m%d-%H%M%S)
     [[ -n $out_dir ]] || out_dir=${BACKUP_ROOT:-/var/backups/webstack}
     mkdir -p -- "$out_dir" || die "无法创建导出目录：$out_dir"
-    out="$out_dir/site-${fd}-${stamp}.tar.gz"
+    out="$out_dir/site-${safe_fd:-site}-${stamp}.tar.gz"
 
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
         log_info "[dry-run] 将导出站点 $domain 到 $out"
@@ -1373,7 +1390,10 @@ vhost_site_remove() {
     rw=$(vhost_rewrite_snippet_path "$fd")
     custom=$(vhost_rewrite_custom_path "$fd")
     certdir=''
-    [[ -n ${SSL_DIR:-} ]] && certdir="$SSL_DIR/$fd"
+    if [[ -n ${SSL_DIR:-} ]]; then
+        certdir=$(ws_guard_ssl_cert_dir "$SSL_DIR" "$SSL_DIR/$fd") \
+            || die "证书目录不安全，拒绝删除：${SSL_DIR}/$fd"
+    fi
     cert=$(state_get "cert-${fd}" 2>/dev/null || printf '')
 
     log_info "将删除 vhost：$conf"
@@ -1450,8 +1470,15 @@ vhost_site_remove() {
         fi
     fi
 
-    keys=( "vhost-${fd}-root" "vhost-${fd}-php" "vhost-${fd}-static"
-           "vhost-${fd}-rewrite" "vhost-${fd}-phpver" "vhost-${fd}-php-pool" )
+    # 站点状态按 vhost-<文件域>-* 前缀整体清理：除已知的 root/php/static/...
+    # 之外，还要覆盖后来新增的 vhost-<域>-db、vhost-<域>-www-redirect 等键，
+    # 避免删站后残留记录让新站点误用旧库 / 旧跳转设置。
+    local sf
+    for sf in "$STATE_DIR"/state/"vhost-${fd}-"*; do
+        [[ -e $sf || -L $sf ]] || continue
+        rm -f -- "$sf" || log_warn "清理站点状态失败：$sf"
+    done
+    keys=()
     if [[ -n $cert ]]; then
         keys+=( "cert-${fd}" "cert-${fd}-primary" "cert-${fd}-expiry" "cert-${fd}-mode"
                 "cert-${fd}-cert" "cert-${fd}-key" "cert-${fd}-domain" )

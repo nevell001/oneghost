@@ -1175,14 +1175,34 @@ db_mysql_rpm_key_purge() {
     done
 }
 
+db_mysql_rpm_key_present() {
+    command -v rpm >/dev/null 2>&1 || return 0
+    local k
+    for k in $(rpm -qa 'gpg-pubkey*' 2>/dev/null); do
+        [[ $(rpm -q --qf '%{SUMMARY}\n' "$k" 2>/dev/null) == *'MySQL Release Engineering'* ]] \
+            && return 0
+    done
+    # 兼容直接按包名查询的实现；正常 RPM 下 gpg-pubkey 是带 keyid 后缀的包名。
+    rpm -q gpg-pubkey >/dev/null 2>&1
+}
+
+# 导入新 key 并把旧 keyfile 作为失败回退。调用前必须已用
+# db_mysql_rpm_key_check（临时 rpmdb）确认新 key 可导入，避免先删后导。
 db_mysql_rpm_key_import() {
-    local keyfile=$1
+    local keyfile=$1 oldfile=${2:-$1}
     command -v rpm >/dev/null 2>&1 || return 0
     db_mysql_rpm_key_purge
-    rpm --import "$keyfile" >>"${WS_LOG:-/dev/null}" 2>&1 || {
+    if ! rpm --import "$keyfile" >>"${WS_LOG:-/dev/null}" 2>&1 \
+       || ! db_mysql_rpm_key_present; then
         log_warn "rpm 导入 MySQL 公钥失败：$keyfile"
+        if [[ -f $oldfile ]]; then
+            db_mysql_rpm_key_purge
+            rpm --import "$oldfile" >>"${WS_LOG:-/dev/null}" 2>&1 \
+                && log_warn "已恢复 rpmdb 中的旧 MySQL 公钥：$oldfile"
+        fi
         return 1
-    }
+    fi
+    return 0
 }
 
 # 选择 MySQL 时先验本地公钥：有效就直接复用，过期 / 不可用就自动找最新的
@@ -1216,7 +1236,8 @@ db_mysql_rpm_key_install() {
         fi
         log_warn "MySQL 公钥已过期或校验失败，自动更新：$keyfile"
         backup_path "$keyfile" >/dev/null 2>&1 || true
-        rm -f "$keyfile"
+        # 不在这里删除旧 key：新 key 下载、校验、可导入性确认、实际导入都成功
+        # 之后才替换，失败时继续保留旧 key，避免 rpmdb 里一份可用公钥都没有。
     fi
 
     for url in ${MIRROR_MYSQL_KEY_URLS:-}; do candidates+=("$url"); done
@@ -1257,13 +1278,27 @@ db_mysql_rpm_key_install() {
                 verify_key_fingerprint "$tmp" "${MYSQL_KEY_FINGERPRINT:-}" 'MySQL 仓库公钥' \
                     || { rm -f "$tmp"; die "MySQL 公钥指纹校验失败（来源 $url）"; }
             fi
-            if ! safe_install "$tmp" "$keyfile" 0644; then
+            # 先导入临时 key 并验证 rpmdb，成功后才替换本地 keyfile；
+            # 旧 keyfile 作为导入失败时的 rpmdb 回退来源。
+            db_mysql_rpm_key_import "$tmp" "$keyfile" \
+                || { rm -f "$tmp"; log_error "MySQL 公钥导入 rpmdb 失败，已保留旧 key：$keyfile"; return 1; }
+            if [[ -L $keyfile ]]; then
                 rm -f "$tmp"
-                log_error "MySQL 公钥未能写入 $keyfile（目标可能是用户自建文件，已保留 .webstack.dist）；拒绝继续导入"
+                log_error "MySQL 公钥目标是符号链接，拒绝替换：$keyfile"
                 return 1
             fi
-            db_mysql_rpm_key_import "$keyfile" \
-                || { rm -f "$tmp"; log_error "MySQL 公钥导入 rpmdb 失败：$keyfile"; return 1; }
+            if declare -F ws_install_file_atomic >/dev/null 2>&1; then
+                if ! ws_install_file_atomic "$tmp" "$keyfile" 0644; then
+                    rm -f "$tmp"
+                    db_mysql_rpm_key_import "$keyfile" "$keyfile" >/dev/null 2>&1 || true
+                    log_error "MySQL 公钥未能写入 $keyfile；已尝试恢复 rpmdb 旧公钥"
+                    return 1
+                fi
+            elif ! install -m 0644 -- "$tmp" "$keyfile"; then
+                rm -f "$tmp"
+                log_error "MySQL 公钥未能写入 $keyfile"
+                return 1
+            fi
             rm -f "$tmp"
             DB_MYSQL_GPGKEYS="file://$keyfile"
             log_info "MySQL RPM 签名公钥已校验并导入：$keyfile（来源 $url）"
@@ -1271,10 +1306,9 @@ db_mysql_rpm_key_install() {
         fi
         rm -f "$tmp"
     done
-    # 本地没拿到公钥时仓库会指向官方 URL，由 dnf 现场导入；先清掉 rpmdb 里的
-    # 过期旧条目，否则 dnf 同样会把它当成「已安装」而不更新。
-    db_mysql_rpm_key_purge
-    log_warn "MySQL 公钥校验/更新失败；仓库仍指向 $official_key，安装阶段可能报「公钥不可信任」"
+    # 本地没拿到公钥时仓库会指向官方 URL，由 dnf 现场导入。这里不删旧 key：
+    # 导入失败还删掉旧公钥，会让本来可用的仓库也立刻失效。
+    log_warn "MySQL 公钥校验/更新失败；已保留现有 rpmdb 公钥，仓库仍指向 $official_key"
     return 1
 }
 
@@ -1608,10 +1642,13 @@ db_configure() {
     local slow=0 slow_log=${DB_SLOW_LOG_FILE:-/var/log/webstack/db-slow.log}
     if is_true "${DB_SLOW_QUERY_LOG:-yes}"; then slow=1; fi
     # 慢日志显式落盘到固定路径，logrotate 才能覆盖；mysql 运行用户需要可写文件。
-    if [[ -n $slow_log ]]; then
+    if (( slow )); then
+        slow_log=$(ws_guard_webstack_log_file "$slow_log") || return 1
         mkdir -p "$(dirname "$slow_log")" 2>/dev/null || log_warn "无法创建慢日志目录：$(dirname "$slow_log")"
         touch "$slow_log" 2>/dev/null || log_warn "无法创建慢日志文件：$slow_log"
+        [[ ! -L $slow_log ]] || { log_error "慢日志文件是符号链接，拒绝 chown：$slow_log"; return 1; }
         if id -u mysql >/dev/null 2>&1; then
+            # 只改叶子文件，绝不对父目录递归 chown。
             chown mysql:mysql "$slow_log" 2>/dev/null || true
         fi
     fi
@@ -2065,8 +2102,12 @@ db_fetch_pw_policy() {
 #   合规 → 原样返回；不合规 → 先看凭据文件里有没有「已生效」的密码（有就沿用，
 #   避免每次重跑都轮换），否则生成一个满足该策略的新密码。
 # 结果写 DB_PW_EFFECTIVE，不合规原因写 DB_PW_REASON。
+# 第四参数 explicit_rotate=1 表示用户显式指定了一条不同于旧凭据的新密码：
+# 此时绝不能再拿旧凭据「顶上」或自动换成随机密码，否则用户以为已轮换、
+# 实际数据库仍在用旧密码。策略不满足就直接失败，让用户改密码后重跑。
 db_align_root_password() {
-    local auth=${1-} pass=${2-} cred=${3-} policy reasons nxt i cur
+    local auth=${1-} pass=${2-} cred=${3-} explicit_rotate=${4:-0}
+    local policy reasons nxt i cur
     DB_PW_EFFECTIVE=$pass
     DB_PW_REASON=''
     policy=$(db_fetch_pw_policy "$auth" 2>/dev/null) || return 0
@@ -2077,6 +2118,11 @@ db_align_root_password() {
     fi
     DB_PW_REASON=$reasons
     log_warn "root 密码不满足实例密码策略（${policy}）：${reasons}"
+    if [[ $explicit_rotate == 1 ]]; then
+        log_error '显式轮换的新 root 密码不满足实例密码策略：拒绝沿用旧密码或自动替换'
+        log_error '  请换一条满足上述策略的密码后重跑（显式轮换必须使用你指定的值）'
+        return 1
+    fi
     cur=$(db_cred_password "$cred" 2>/dev/null || printf '')
     if [[ -n $cur && $cur != "$pass" ]] && db_root_login_ok "$cur"; then
         log_warn "沿用凭据文件里已生效的密码（不因每次重跑而轮换）"
@@ -2669,7 +2715,7 @@ db_reset_emergency_cleanup() {
 }
 
 db_reset_root_by_skip_grant() {
-    local type=$1 pass=$2 unit dir cnf tmp client rc=1
+    local type=$1 pass=$2 strict=${3:-0} unit dir cnf tmp client rc=1
     unit=$(db_detect_unit "$type" 2>/dev/null) || unit=''
     [[ -n $unit ]] || { log_error "找不到 ${type} 的服务单元，无法用 skip-grant-tables 兜底重启"; return 1; }
     dir=$(db_config_dir)
@@ -2711,6 +2757,13 @@ EOF
     if policy=$(db_fetch_pw_policy socket 2>/dev/null); then
         if reasons=$(db_pw_violations "$pass" "$policy"); then
             log_debug '免密重置前校验：密码满足实例策略'
+        elif [[ $strict == 1 ]]; then
+            # 显式轮换绝不能在免密兜底里悄悄换成随机密码。
+            DB_PW_REASON=$reasons
+            log_error "显式轮换的新 root 密码不满足实例密码策略：${reasons}"
+            log_error '  已拒绝用随机密码替换；请改成满足策略的密码后重跑'
+            db_reset_cleanup "$unit" "$cnf" || true
+            return 1
         else
             DB_PW_REASON=$reasons
             log_warn "root 密码不满足实例密码策略（${policy}）：${reasons}"
@@ -2739,6 +2792,7 @@ EOF
 # 因为密码失败不该把已装好的 Nginx/PHP 一起废掉）
 db_secure_new() {
     local type=$1 cred pass client tmp_pass strategy='' pw_note='' align_auth=''
+    local explicit=0 rotate=0 cred_written_new=0
 
     # 上次兜底被中断留下的免密配置会污染这里的所有登录判定（socket / 临时密码都会
     # 「假成功」），必须先把实例恢复到密码校验状态，再开始改密。
@@ -2769,7 +2823,9 @@ db_secure_new() {
     # 显式指定了新密码：这是在「轮换」，不是幂等补齐，得说清楚后果
     local prev_pass=''
     prev_pass=$(db_cred_password "$cred" 2>/dev/null || printf '')
-    if [[ -n $prev_pass && $prev_pass != "$pass" ]]; then
+    [[ -n ${DB_ROOT_PASSWORD:-} ]] && explicit=1
+    if (( explicit )) && [[ -n $prev_pass && $prev_pass != "$pass" ]]; then
+        rotate=1
         log_warn '本次显式指定了新的 root 密码：生效后旧密码立即失效，请同步更新用到它的应用配置'
     fi
 
@@ -2793,7 +2849,13 @@ db_secure_new() {
         align_auth=$auth
         DB_PW_EFFECTIVE=$pass
         DB_PW_REASON=''
-        db_align_root_password "$auth" "$pass" "$cred" || true
+        if ! db_align_root_password "$auth" "$pass" "$cred" "$rotate"; then
+            # 显式轮换不满足策略：不沿用旧密码、不自动换随机密码，直接失败。
+            if (( rotate )); then
+                log_error '显式轮换失败：请换一条满足实例密码策略的新 root 密码后重跑'
+                return 1
+            fi
+        fi
         if [[ -n ${DB_PW_EFFECTIVE:-} && $DB_PW_EFFECTIVE != "$pass" ]]; then
             pw_note="原定密码不满足实例密码策略（${DB_PW_REASON:-策略要求}），已替换为满足策略的随机密码"
             # 只记录「换了密码」，不把新密码写进日志；密码仍由 db_report_credentials
@@ -2806,7 +2868,10 @@ db_secure_new() {
 
     # 策略 1：本地 socket 免密（MariaDB unix_socket / Debian/Ubuntu auth_socket）
     if db_root_socket_ok; then
-        align_pw socket
+        if ! align_pw socket; then
+            WS_DB_PASSWORD_PENDING=1
+            return 1
+        fi
         if db_apply_root_password "$pass" socket "$type"; then strategy='socket 免密（unix_socket / auth_socket）'; fi
     else
         log_debug 'root 不能免密走 socket 登录，跳过该策略'
@@ -2817,7 +2882,10 @@ db_secure_new() {
         tmp_pass=$(db_temp_password 2>/dev/null || printf '')
         if [[ -n $tmp_pass ]]; then
             log_info '检测到首次安装的临时密码，用它登录并改密'
-            align_pw "$tmp_pass"
+            if ! align_pw "$tmp_pass"; then
+                WS_DB_PASSWORD_PENDING=1
+                return 1
+            fi
             if db_apply_root_password "$pass" "$tmp_pass" "$type"; then strategy='首次安装临时密码'; fi
         else
             log_debug '未在任何候选错误日志中找到 temporary password 行'
@@ -2829,7 +2897,7 @@ db_secure_new() {
     if ! db_root_login_ok "$pass"; then
         if [[ ${DB_ALLOW_ROOT_RESET:-0} -eq 1 ]]; then
             DB_PW_EFFECTIVE=''
-            if db_reset_root_by_skip_grant "$type" "$pass"; then
+            if db_reset_root_by_skip_grant "$type" "$pass" "$rotate"; then
                 strategy='skip-grant-tables 兜底重置'
                 # 兜底里可能按策略换过密码：以它为准，否则下一步登录验证会失败
                 if [[ -n ${DB_PW_EFFECTIVE:-} && $DB_PW_EFFECTIVE != "$pass" ]]; then
@@ -2863,7 +2931,9 @@ db_secure_new() {
     if (( keep_old )); then
         log_warn "新密码未生效：数据库仍在用旧密码，凭据文件 $cred 保持原样（未改动）"
     else
-        db_write_credentials "$type" "$pass" failed "$pw_note"
+        if db_write_credentials "$type" "$pass" failed "$pw_note"; then
+            [[ -z ${prev_pass:-} || $prev_pass != "$pass" ]] && cred_written_new=1
+        fi
     fi
     WS_DB_PASSWORD_PENDING=1
     log_error '数据库 root 密码未能自动设置（已尝试 socket 免密 / 首次临时密码 / 免密重启重置）'
@@ -2876,17 +2946,23 @@ db_secure_new() {
     elif [[ -n ${DB_PW_REASON:-} ]]; then
         log_error "  实例密码策略要求：${DB_PW_REASON}"
     fi
-    log_error "  目标密码已记录在 $cred（600），但数据库里**尚未**生效"
-    log_error '  手工修复（三步，复制即可）：'
-    log_error "    1) 取临时密码：grep -i 'temporary password' /var/log/mysqld.log /var/log/mysql/*.log 2>/dev/null | tail -n1"
-    log_error '    2) 用它登录：mysql -uroot -p --connect-expired-password'
-    # 日志只写「要执行 ALTER USER」的指引，不展开明文；完整可复制命令只打印到终端。
-    log_error '    3) 改密    ：执行 ALTER USER 语句（密码从上面的 600 凭据文件读取，日志不记录明文）'
-    local fixpw
-    fixpw=$(sed -n 's/^DB_ROOT_PASSWORD=//p' "$cred" | head -n1)
-    printf "    （以下命令含明文密码，只显示在终端，未写入日志）\n" >&2
-    printf "    ALTER USER 'root'@'localhost' IDENTIFIED BY '%s';\n" \
-        "$(db_sql_escape "$fixpw")" >&2
+    if (( cred_written_new )); then
+        log_error "  新目标密码已写入 $cred（600），但数据库里**尚未**生效"
+    else
+        log_error "  凭据文件未写入未生效的新密码：$cred（旧的可用凭据保持原样）"
+    fi
+    if (( cred_written_new )); then
+        log_error '  手工修复（三步，复制即可）：'
+        log_error "    1) 取临时密码：grep -i 'temporary password' /var/log/mysqld.log /var/log/mysql/*.log 2>/dev/null | tail -n1"
+        log_error '    2) 用它登录：mysql -uroot -p --connect-expired-password'
+        # 日志只写「要执行 ALTER USER」的指引，不展开明文；完整可复制命令只打印到终端。
+        log_error '    3) 改密    ：执行 ALTER USER 语句（密码从上面的 600 凭据文件读取，日志不记录明文）'
+        local fixpw
+        fixpw=$(sed -n 's/^DB_ROOT_PASSWORD=//p' "$cred" | head -n1)
+        printf "    （以下命令含明文密码，只显示在终端，未写入日志）\n" >&2
+        printf "    ALTER USER 'root'@'localhost' IDENTIFIED BY '%s';\n" \
+            "$(db_sql_escape "$fixpw")" >&2
+    fi
     log_error '  也可以设置 DB_ROOT_PASSWORD 后重跑 install：本脚本只补密码，不会重装组件'
     log_warn '站点创建与数据库使用不依赖这一步（新建站点不会用到 root 账号），但请尽快补齐'
     return 1
