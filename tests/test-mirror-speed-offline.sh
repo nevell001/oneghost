@@ -184,6 +184,31 @@ mirror_register remi_base 'https://slow.example/remi/' 'https://rpms.remirepo.ne
 got=$(mirror_pick remi_base 2>/dev/null)
 eq "$got" 'https://slow.example/remi/' '不测速时沿用原行为'
 
+echo '== 8) 源文件原子写入与登记表 =='
+STATE_DIR=$TMP/mirror-state
+WS_BACKUP_DIR=$TMP/mirror-backup
+mkdir -p "$STATE_DIR" "$WS_BACKUP_DIR"
+repo=$TMP/webstack-test.list
+printf 'deb https://deb.debian.org/debian bookworm main\n' >"$repo"
+chmod 0640 "$repo"
+mirror_rewrite_repo_file "$repo" 'https://deb.debian.org/debian' 'https://mirrors.aliyun.com/debian'
+has "$(cat "$repo")" 'https://mirrors.aliyun.com/debian' '仓库前缀已替换为镜像'
+[[ -f "$repo.webstack-orig" ]] && ok '保留 .webstack-orig' || bad '未保留原始文件'
+eq "$(stat -c '%a' "$repo")" '640' '原子替换后保留权限位'
+reg=$(mirror_registry_file)
+[[ -f $reg ]] && grep -qxF "$repo.webstack-orig" "$reg" \
+    && ok '登记表记录被改写的源文件' || bad '登记表未记录源文件'
+# dry-run 不得改写源文件
+printf 'deb https://deb.debian.org/debian bookworm main\n' >"$repo"
+DRY_RUN=1
+mirror_rewrite_repo_file "$repo" 'https://deb.debian.org/debian' 'https://mirrors.aliyun.com/debian'
+DRY_RUN=0
+hasnt "$(cat "$repo")" 'mirrors.aliyun.com' 'dry-run 不改写源文件'
+grep -qF 'cat "${tmp}.2" > "$f"' "$ROOT/lib/mirror.sh" \
+    && bad '仍存在非原子 cat > 写入' || ok '源文件写入已改为原子替换'
+grep -qF 'done < "$reg"' "$ROOT/lib/mirror.sh" \
+    && ok '恢复只遍历登记表' || bad '恢复仍在扫描 glob'
+
 echo
 printf 'mirror-speed: %d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
