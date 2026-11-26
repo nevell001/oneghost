@@ -1011,6 +1011,12 @@ check_prerequisites() {
             HAS_SYSTEMD=0
             log_warn '未检测到运行中的 systemd（容器？）：降级为 service 启动 + @reboot cron'
         fi
+        # 仍然加载镜像 URL 表（https / renew 下载 acme.sh 需要），但不做 auto 探测、
+        # 不持久化档位：临时按只读方式初始化，避免非安装动作写状态目录。
+        local _ro_save=${WS_READONLY_RUN:-0}
+        WS_READONLY_RUN=1
+        declare -F mirror_init >/dev/null 2>&1 && mirror_init
+        WS_READONLY_RUN=$_ro_save
         ws_check_base_deps_present || die '依赖检查未通过：本次未安装任何包、未修改软件源'
         log_info "依赖存在性检查通过（$OS_ID $OS_VERSION_ID / ${PKG_MGR:-}，未安装任何包）"
         return 0
