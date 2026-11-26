@@ -19,6 +19,10 @@ WS_SU_REMOTE_VER=''
 WS_SU_FETCH_NEEDED=1
 WS_SU_APPLYING=0
 WS_SELF_UPDATE_LOCK_FILE=''
+# 默认不强制签名校验：多数部署没有导入上游维护者公钥，强制会让更新直接不可用。
+# 风险：git merge 走 HTTPS/SSH，首次连接仍是 TOFU；能控制远端的人可推送任意代码。
+# 上游提供签名时建议设 WS_SELF_UPDATE_VERIFY_SIGNATURES=1。
+: "${WS_SELF_UPDATE_VERIFY_SIGNATURES:=0}"
 
 ws_su_git_ok() { [[ -d $WS_ROOT/.git ]] && command -v git >/dev/null 2>&1; }
 
@@ -128,6 +132,23 @@ ws_su_counts() {
 }
 
 ws_su_dirty() { ws_su_git status --porcelain --untracked-files=no 2>/dev/null; }
+
+# 可选：验证目标提交 / 标签签名。开启后校验失败即中止更新（不降级为告警）。
+ws_su_verify_target() {
+    local target=$1 type=''
+    [[ ${WS_SELF_UPDATE_VERIFY_SIGNATURES:-0} == 1 ]] || return 0
+    type=$(ws_su_git cat-file -t "$target" 2>/dev/null) || type=''
+    if [[ $type == tag ]]; then
+        ws_su_git verify-tag "$target" >>"${WS_LOG:-/dev/null}" 2>&1 && return 0
+    else
+        ws_su_git verify-commit "$target" >>"${WS_LOG:-/dev/null}" 2>&1 && return 0
+        # 轻量标签指向提交时 verify-tag 也能覆盖；两条都失败才算失败。
+        ws_su_git verify-tag "$target" >>"${WS_LOG:-/dev/null}" 2>&1 && return 0
+    fi
+    log_error "目标 ${target} 的 Git 签名校验失败（WS_SELF_UPDATE_VERIFY_SIGNATURES=1）"
+    log_error '  请先把上游维护者公钥导入本机 git 信任库，或确认 --to 指向的是已签名的提交/标签'
+    return 1
+}
 
 # 解析目标 ref；WS_SU_FETCH_NEEDED=1 时先 fetch（整个进程只 fetch 一次）。
 ws_su_inspect() {
@@ -245,6 +266,11 @@ ws_self_update_check() {
 
     printf '\n  更新方式   git merge --ff-only + refresh（重建 Nginx/PHP 托管配置）\n'
     printf '  不会做     安装/升级组件、重写站点 vhost、修改软件源\n'
+    if [[ ${WS_SELF_UPDATE_VERIFY_SIGNATURES:-0} == 1 ]]; then
+        printf '  签名校验   已启用（apply 前验证目标提交/标签）\n'
+    else
+        printf '  签名校验   未启用（默认；上游有签名时可设 WS_SELF_UPDATE_VERIFY_SIGNATURES=1）\n'
+    fi
     if (( ! WS_SU_APPLYING )); then
         printf '\n  执行更新：sudo bash %s/oneghost self-update -y\n' "$WS_ROOT"
     fi
@@ -266,8 +292,8 @@ ws_su_lock() {
 
 ws_su_backup_config() {
     local cfgdir=$1 dest f
-    dest="${BACKUP_ROOT}/self-update-config-$(date +%Y%m%d-%H%M%S)"
-    mkdir -p "$dest" 2>/dev/null || { log_error "无法创建配置备份目录：$dest"; return 1; }
+    dest=$(mktemp -d "${BACKUP_ROOT}/self-update-config-$(date +%Y%m%d-%H%M%S)-XXXXXX" 2>/dev/null) \
+        || { log_error "无法创建配置备份目录：${BACKUP_ROOT}"; return 1; }
     chmod 700 "$dest" 2>/dev/null || true
     for f in versions.conf versions.local.conf local.conf \
              runtimes.conf runtimes.local.conf mirrors.conf mirrors.local.conf \
@@ -280,6 +306,37 @@ ws_su_backup_config() {
     done
     log_info "配置已备份：$dest"
     printf '%s' "$dest"
+}
+
+# 回滚配置：先把当前配置另存一份，再用 self-update 前保存的备份覆盖。
+# 只覆盖备份里存在的文件，不删除更新后新增的本地文件。
+ws_su_restore_config() {
+    local src=$1 cfgdir=$2 dest f
+    local -a files=(versions.conf versions.local.conf local.conf
+                    runtimes.conf runtimes.local.conf mirrors.conf mirrors.local.conf
+                    notify.conf notify.local.conf)
+    [[ -d $src ]] || { log_error "配置备份目录不存在：$src"; return 1; }
+    mkdir -p "$cfgdir" 2>/dev/null || { log_error "无法创建配置目录：$cfgdir"; return 1; }
+    dest=$(mktemp -d "${BACKUP_ROOT}/self-update-rollback-config-$(date +%Y%m%d-%H%M%S)-XXXXXX" 2>/dev/null) \
+        || { log_error "无法创建回滚配置备份目录：${BACKUP_ROOT}"; return 1; }
+    chmod 700 "$dest" 2>/dev/null || true
+    for f in "${files[@]}"; do
+        [[ -f "$cfgdir/$f" ]] || continue
+        install -m 600 -- "$cfgdir/$f" "$dest/$f" 2>/dev/null || {
+            log_error "回滚前配置备份失败：$cfgdir/$f"
+            return 1
+        }
+    done
+    log_info "回滚前配置已备份：$dest"
+    for f in "${files[@]}"; do
+        [[ -f "$src/$f" ]] || continue
+        install -m 600 -- "$src/$f" "$cfgdir/$f" 2>/dev/null || {
+            log_error "恢复配置失败：$src/$f → $cfgdir/$f"
+            return 1
+        }
+    done
+    log_info "已恢复更新前配置：$src"
+    return 0
 }
 
 ws_su_snapshot() {
@@ -332,6 +389,7 @@ ws_self_update_apply() {
     if (( WS_SU_AHEAD > 0 )); then
         die "本地与远端分叉（本地领先 $WS_SU_AHEAD 个提交），拒绝自动更新"
     fi
+    ws_su_verify_target "$WS_SU_TARGET" || die '目标提交/标签签名校验失败，已中止更新'
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
         log_info "[dry-run] 将更新 $WS_SU_TARGET（$WS_SU_REMOTE_VER）并执行 refresh；本次不做任何变更"
         return 0
@@ -381,7 +439,7 @@ ws_self_update_apply() {
 }
 
 ws_self_update_rollback() {
-    local prev prevver dirty
+    local prev prevver dirty cfgdir cfg_backup
     ws_su_git_ok || die '当前目录不是 git 仓库，无法回滚'
     prev=$(state_get self-update-prev)
     if [[ -z $prev ]]; then
@@ -410,6 +468,16 @@ ws_self_update_rollback() {
     fi
 
     ws_su_lock
+    # 配置先恢复：代码 reset 之后如果 refresh 立刻读配置，必须读到更新前那一份。
+    cfgdir=$(dirname "$CONFIG_FILE")
+    cfg_backup=$(state_get self-update-config-backup)
+    if [[ -n $cfg_backup ]]; then
+        if ! ws_su_restore_config "$cfg_backup" "$cfgdir"; then
+            die '配置恢复失败，代码未回退（当前配置仍在，可手工处理后重试）'
+        fi
+    else
+        log_warn '未找到更新前的配置备份记录（可能是旧版本执行的更新）：本次只回滚代码'
+    fi
     if ! ws_su_git reset --hard "$prev" >>"${WS_LOG:-/dev/null}" 2>&1; then
         die '回滚失败（git reset --hard）'
     fi
@@ -501,14 +569,22 @@ ws_refresh() {
         ws_refresh_php_branch "$b"
     done < <(ws_refresh_php_versions)
 
-    if declare -F syssec_firewall_open_web >/dev/null 2>&1; then
-        syssec_firewall_open_web || log_warn '防火墙放行检查未通过，请按提示手工处理'
-    fi
-    if declare -F syssec_selinux_apply >/dev/null 2>&1; then
-        syssec_selinux_apply || log_warn 'SELinux 适配检查未通过，请按提示手工处理'
-    fi
-    if declare -F sysbase_apply_all >/dev/null 2>&1; then
-        sysbase_apply_all || log_warn '系统基线配置失败；请检查 SYSCTL_TUNE / SWAP_SIZE / AUTO_SECURITY_UPDATES'
+    # refresh 严格限定在 Nginx / PHP / systemd / 证书配置：防火墙、SELinux、
+    # sysctl、swap 属于系统基线，更新代码时顺带重放会改变正在运行的机器。
+    # 需要时由用户显式设 WS_REFRESH_SYSTEM_BASELINE=1 或重跑 install。
+    if [[ ${WS_REFRESH_SYSTEM_BASELINE:-0} -eq 1 ]]; then
+        log_step 'refresh：按显式开关重建系统基线（防火墙 / SELinux / sysctl / swap）'
+        if declare -F syssec_firewall_open_web >/dev/null 2>&1; then
+            syssec_firewall_open_web || log_warn '防火墙放行检查未通过，请按提示手工处理'
+        fi
+        if declare -F syssec_selinux_apply >/dev/null 2>&1; then
+            syssec_selinux_apply || log_warn 'SELinux 适配检查未通过，请按提示手工处理'
+        fi
+        if declare -F sysbase_apply_all >/dev/null 2>&1; then
+            sysbase_apply_all || log_warn '系统基线配置失败；请检查 SYSCTL_TUNE / SWAP_SIZE / AUTO_SECURITY_UPDATES'
+        fi
+    else
+        log_info 'refresh 不修改防火墙 / SELinux / sysctl / swap（需要时设 WS_REFRESH_SYSTEM_BASELINE=1）'
     fi
 
     if [[ -d $STATE_DIR/certs ]] && compgen -G "$STATE_DIR/certs/*" >/dev/null; then

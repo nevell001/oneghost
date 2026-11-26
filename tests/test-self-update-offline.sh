@@ -139,6 +139,7 @@ GIT_BEHIND=2
 GIT_DIRTY=''
 GIT_FETCH_RC=0
 GIT_MERGE_CALLED=0
+GIT_VERIFY_RC=0
 git() {
     case "$*" in
         *'rev-parse --short HEAD') printf 'abc1234\n' ;;
@@ -153,6 +154,8 @@ git() {
         *'log --oneline --no-decorate -n 25 HEAD..origin/main')
             printf 'aaa111 feat: 新功能\nbbb222 fix: 修复\n' ;;
         *'rev-parse HEAD') printf 'abc1234\n' ;;
+        *'cat-file -t '*) printf 'commit\n' ;;
+        *'verify-commit '*|*'verify-tag '*) return "$GIT_VERIFY_RC" ;;
         *'merge --ff-only origin/main') GIT_MERGE_CALLED=1 ;;
         *'archive --format=tar.gz -o '*)
             local prev=''
@@ -171,6 +174,7 @@ has '检查显示远端版本' '远端版本   1.2.0' <(printf '%s' "$out")
 has '检查显示新提交数' '可更新：2 个新提交' <(printf '%s' "$out")
 has '检查显示待迁移 schema' 'schema 0 → 2' <(printf '%s' "$out")
 has '检查列出提交' 'aaa111 feat' <(printf '%s' "$out")
+has '签名校验默认关闭' '签名校验   未启用' <(printf '%s' "$out")
 
 GIT_AHEAD=0 GIT_BEHIND=0
 out=$(ws_self_update_check 2>&1)
@@ -203,6 +207,16 @@ has 'dry-run 打印将更新' '[dry-run] 将更新' "$TMP/apply-dry.out"
 eq "$rc" '0' 'dry-run 正常退出'
 eq "$GIT_MERGE_CALLED" '0' 'dry-run 没有执行 merge'
 
+GIT_VERIFY_RC=1
+GIT_MERGE_CALLED=0
+( WS_SELF_UPDATE_VERIFY_SIGNATURES=1 DRY_RUN=0 ASSUME_YES=1 ws_self_update_apply ) \
+    </dev/null >"$TMP/apply-verify.out" 2>&1
+rc=$?
+[[ $rc -ne 0 ]] && ok '签名校验失败时 apply 拒绝' || bad '签名校验失败仍继续更新'
+has '拒绝原因含签名校验' '签名校验失败' "$TMP/apply-verify.out"
+eq "$GIT_MERGE_CALLED" '0' '签名校验失败未执行 merge'
+GIT_VERIFY_RC=0
+
 echo '== 4) 配置备份 / 代码快照 =='
 BACKUP_ROOT=$TMP/backup
 mkdir -p "$BACKUP_ROOT"
@@ -214,6 +228,20 @@ backup=$(
     || bad '备份内容不完整'
 mode=$(stat -c '%a' "$backup/local.conf" 2>/dev/null || stat -f '%Lp' "$backup/local.conf" 2>/dev/null || printf '')
 eq "$mode" '600' '备份配置权限 600'
+
+echo '== 4b) 回滚恢复更新前配置 =='
+cfgdir=$TMP/rollback-cfg
+mkdir -p "$cfgdir"
+printf 'old-version\n' >"$cfgdir/versions.conf"
+printf 'old-local\n' >"$cfgdir/local.conf"
+rbbackup=$(ws_su_backup_config "$cfgdir")
+printf 'new-version\n' >"$cfgdir/versions.conf"
+printf 'new-runtimes\n' >"$cfgdir/runtimes.conf"
+ws_su_restore_config "$rbbackup" "$cfgdir" >/dev/null 2>&1
+eq "$(cat "$cfgdir/versions.conf")" 'old-version' '配置已恢复为更新前版本'
+eq "$(cat "$cfgdir/runtimes.conf")" 'new-runtimes' '更新后新增的配置不被删除'
+compgen -G "$BACKUP_ROOT/self-update-rollback-config-*" >/dev/null \
+    && ok '回滚前保存了当前配置' || bad '回滚前未保存当前配置'
 
 snap=$(ws_su_snapshot abc1234)
 [[ -s $snap ]] && ok '代码快照已生成' || bad '代码快照未生成'
@@ -231,15 +259,18 @@ sentinel=$NGINX_VHOST_DIR/example.com.conf
 printf '# user vhost\nserver { listen 80; }\n' >"$sentinel"
 before=$(cksum "$sentinel")
 NGINX_CONFIGURE_CALLED=0
+SYSBASE_CALLED=0
 nginx_configure() { NGINX_CONFIGURE_CALLED=$((NGINX_CONFIGURE_CALLED + 1)); }
 nginx_test_and_reload() { return 0; }
 ws_refresh_php_versions() { :; }
 ws_logrotate_install() { :; }
-syssec_firewall_open_web() { return 0; }
-syssec_selinux_apply() { return 0; }
+syssec_firewall_open_web() { SYSBASE_CALLED=$((SYSBASE_CALLED + 1)); return 0; }
+syssec_selinux_apply() { SYSBASE_CALLED=$((SYSBASE_CALLED + 1)); return 0; }
+sysbase_apply_all() { SYSBASE_CALLED=$((SYSBASE_CALLED + 1)); return 0; }
 detect_os() { :; }
 ws_refresh
 eq "$NGINX_CONFIGURE_CALLED" '1' 'refresh 重建 Nginx 配置'
+eq "$SYSBASE_CALLED" '0' 'refresh 默认不改防火墙 / SELinux / sysctl / swap'
 eq "$(ws_schema_current)" '1' 'refresh 写入 schema 版本'
 after=$(cksum "$sentinel")
 eq "$after" "$before" 'refresh 未改动站点 vhost'
