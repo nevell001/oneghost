@@ -380,6 +380,12 @@ if grep -q 'ws_acquire_lock install' "$ROOT/oneghost"; then
 else
     bad 'do_install 未获取安装锁'
 fi
+if sed -n '/# 所有写系统配置的动作共用 install 的锁文件/,/^esac/p' "$ROOT/oneghost" \
+        | grep -q 'db-passwd|db-upgrade|db-downgrade|vhost|https|renew'; then
+    ok '写操作共用安装互斥锁'
+else
+    bad '写操作未接入全局互斥锁'
+fi
 
 echo
 printf 'security-hardening: %d passed, %d failed\n' "$PASS" "$FAIL"

@@ -2247,6 +2247,20 @@ case $ACTION in
         esac ;;
 esac
 
+# 所有写系统配置的动作共用 install 的锁文件：vhost / https / 数据库升级 / 改密
+# 与安装同时跑会互相覆盖半成品配置。拿不到锁就拒绝执行，不排队干等。
+case $ACTION in
+    db-passwd|db-upgrade|db-downgrade|vhost|https|renew)
+        ws_acquire_lock install WS_MUTATION_LOCK_FD \
+            || die '另一个写操作正在执行，本次未做任何变更（稍后重跑即可）' ;;
+    site)
+        case ${SITE_ARGS[0]:-list} in
+            set|remove)
+                ws_acquire_lock install WS_MUTATION_LOCK_FD \
+                    || die '另一个写操作正在执行，本次未做任何变更（稍后重跑即可）' ;;
+        esac ;;
+esac
+
 case $ACTION in
     db-passwd)
         # 单独动作也给一格进度 + 长命令心跳：改密前的健康检查 / 重启可能静默几十秒
