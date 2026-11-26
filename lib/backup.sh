@@ -107,7 +107,27 @@ BACKUP_DB_FILE="$db_file"
 BACKUP_PG_FILE="$pg_file"
 BACKUP_SITES_FILE="$sites_file"
 BACKUP_INCLUDE_SITES="${BACKUP_INCLUDE_SITES:-no}"
+BACKUP_INCLUDE_CREDS="${BACKUP_INCLUDE_CREDS:-no}"
 EOF
+}
+
+# 可选备份钩子：BACKUP_DIR / BACKUP_ROOT 作为环境变量导出，命令串由 root 配置文件提供。
+# 返回值直接作为备份成败依据，避免离站 / 加密失败被静默忽略。
+_backup_run_hook() {
+    local label=$1 cmd=${2:-} rc=0
+    [[ -n $cmd ]] || return 0
+    log_info "执行备份${label}钩子"
+    (
+        export BACKUP_DIR="$WS_BACKUP_DIR"
+        export BACKUP_ROOT="${BACKUP_ROOT:-}"
+        bash -c "$cmd"
+    ) >>"${WS_LOG:-/dev/null}" 2>&1 || rc=$?
+    if (( rc != 0 )); then
+        log_error "备份${label}钩子失败（退出码 $rc）：请检查配置与 ${WS_LOG:-日志}"
+        return 1
+    fi
+    log_info "备份${label}钩子完成"
+    return 0
 }
 
 _backup_write_checksums() {
@@ -168,7 +188,9 @@ backup_create() {
         db_file=${DB_BACKUP_LAST_FILE:-}
         [[ -n $db_file ]] && db_file=${db_file#"$WS_BACKUP_DIR"/}
         # root 凭据与数据库备份绑定：恢复配置时不会拿别的主机密码覆盖本机凭据。
-        if [[ -n $db_file ]] && declare -F db_cred_file >/dev/null 2>&1; then
+        # 默认不把凭据复制进备份（BACKUP_INCLUDE_CREDS=no）；需要时显式开启。
+        if [[ -n $db_file ]] && is_true "${BACKUP_INCLUDE_CREDS:-no}" \
+           && declare -F db_cred_file >/dev/null 2>&1; then
             local cred=''
             cred=$(db_cred_file 2>/dev/null || printf '')
             if [[ -n $cred && -f $cred ]]; then
@@ -179,6 +201,8 @@ backup_create() {
                 }
                 chmod 600 -- "$WS_BACKUP_DIR/db/root-credentials" 2>/dev/null || true
             fi
+        elif [[ -n $db_file ]]; then
+            log_info '备份未包含数据库 root 凭据（BACKUP_INCLUDE_CREDS=no）'
         fi
         if declare -F postgresql_backup_dump >/dev/null 2>&1; then
             if ! postgresql_backup_dump "$WS_BACKUP_DIR/pg" 'PostgreSQL 备份'; then
@@ -207,6 +231,20 @@ backup_create() {
         return 1
     }
     _backup_harden_perms "$db_file" "$pg_file" "$sites_file"
+    if ! _backup_run_hook '加密' "${BACKUP_ENCRYPT_CMD:-}"; then
+        log_error '本次备份未完成加密钩子；目录保留但不应视为完整离站备份'
+        return 1
+    fi
+    if [[ -n ${BACKUP_ENCRYPT_CMD:-} ]]; then
+        _backup_write_checksums || {
+            log_error '加密钩子后重新生成校验文件失败'
+            return 1
+        }
+    fi
+    if ! _backup_run_hook '离站' "${BACKUP_OFFSITE_CMD:-}"; then
+        log_error '本次备份未完成离站钩子；本地备份保留，请修复后重跑'
+        return 1
+    fi
     return 0
 }
 
