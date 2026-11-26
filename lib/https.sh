@@ -417,16 +417,29 @@ https_detect_php_lines() {
 
 # 全站共用 TLS 参数；HSTS 默认关闭（开了不好回退）
 https_render_ssl_params() {
-    local params
+    local params stapling=on
+    local resolver=${NGINX_OCSP_RESOLVER:-'1.1.1.1 8.8.8.8'}
+    is_true "${NGINX_OCSP_STAPLING:-yes}" || stapling=off
+    # 只接受地址列表，防止把 ; { } 等 Nginx 语法注入 resolver 行。
+    case $resolver in
+        ''|*';'*|*'{'*|*'}'*|*$'\n'*|*$'\r'*)
+            log_warn "NGINX_OCSP_RESOLVER 含非法字符或为空（${resolver}），回退 1.1.1.1 8.8.8.8"
+            resolver='1.1.1.1 8.8.8.8' ;;
+    esac
     params=$(mktemp)
     if is_true "${OPT[hsts]-${NGINX_HSTS:-no}}"; then
         render_tpl "$WS_TPL_DIR/ssl-params.conf" "$params" \
-            'HSTS_LINE=add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;'
+            'HSTS_LINE=add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;' \
+            "SSL_STAPLING=$stapling" \
+            "SSL_OCSP_RESOLVER=$resolver"
         log_warn '已启用 HSTS：浏览器会在 max-age 内强制 HTTPS，请确认全站可正常访问'
     else
         render_tpl "$WS_TPL_DIR/ssl-params.conf" "$params" \
-            'HSTS_LINE=# HSTS 默认关闭；确认全站 HTTPS 稳定后用 --hsts 开启'
+            'HSTS_LINE=# HSTS 默认关闭；确认全站 HTTPS 稳定后用 --hsts 开启' \
+            "SSL_STAPLING=$stapling" \
+            "SSL_OCSP_RESOLVER=$resolver"
     fi
+    [[ $stapling == off ]] && log_info 'OCSP stapling 已关闭（NGINX_OCSP_STAPLING=no）'
     safe_install "$params" "$NGINX_SNIPPET_DIR/ssl-params.conf" 0644
     rm -f "$params"
 }

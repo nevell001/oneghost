@@ -387,6 +387,18 @@ else
     bad '写操作未接入全局互斥锁'
 fi
 
+echo '== 15) OCSP resolver 可配置 / stapling 可关闭 =='
+SSL_OUT=$TMP/ssl-params.conf
+render_tpl "$ROOT/templates/ssl-params.conf" "$SSL_OUT" \
+    'SSL_STAPLING=on' 'SSL_OCSP_RESOLVER=10.0.0.53 10.0.0.54' 'HSTS_LINE=# HSTS off'
+SSL_CFG=$(cat "$SSL_OUT")
+has "$SSL_CFG" 'ssl_stapling on;' '默认开启 stapling'
+has "$SSL_CFG" 'resolver 10.0.0.53 10.0.0.54 valid=300s;' 'resolver 来自配置'
+render_tpl "$ROOT/templates/ssl-params.conf" "$SSL_OUT" \
+    'SSL_STAPLING=off' 'SSL_OCSP_RESOLVER=1.1.1.1 8.8.8.8' 'HSTS_LINE=# HSTS off'
+SSL_CFG=$(cat "$SSL_OUT")
+has "$SSL_CFG" 'ssl_stapling off;' '可显式关闭 stapling'
+
 echo
 printf 'security-hardening: %d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
