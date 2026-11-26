@@ -460,6 +460,10 @@ mirror_rewrite_repo_file() {
 # 恢复本次会话中从 start 下标起被改写的文件
 mirror_restore_from() {
     local start=${1:-0} i f orig
+    if [[ ${DRY_RUN:-0} -eq 1 || ${WS_READONLY_RUN:-0} -eq 1 ]]; then
+        log_info '[dry-run] 将还原本阶段改写的源文件；本次不改写任何文件'
+        return 0
+    fi
     (( start < 0 )) && start=0
     for ((i=start; i<${#WS_MIRROR_ORIG_FILES[@]}; i++)); do
         f=${WS_MIRROR_ORIG_FILES[$i]}
