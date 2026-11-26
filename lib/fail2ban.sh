@@ -215,7 +215,18 @@ fail2ban_active_jails() {
     local j
     for j in ${FAIL2BAN_JAILS:-}; do
         case $j in
-            nginx-http-auth|nginx-limit-req)
+            nginx-limit-req)
+                # limit_req 未启用时 Nginx 不会产生 limit_req 日志，这个 jail
+                # 永远不会触发，属于「假防护」：直接跳过并写 enabled=false。
+                if ! is_true "${NGINX_LIMIT_ENABLE:-no}"; then
+                    _fail2ban_warn "NGINX_LIMIT_ENABLE 未开启：跳过 nginx-limit-req（没有 limit_req 日志可匹配）"
+                    continue
+                fi
+                if ! _fail2ban_nginx_available; then
+                    _fail2ban_warn "未检测到 Nginx：跳过 $j（避免缺少 error.log 导致 fail2ban 起不来）"
+                    continue
+                fi ;;
+            nginx-http-auth)
                 if ! _fail2ban_nginx_available; then
                     _fail2ban_warn "未检测到 Nginx：跳过 $j（避免缺少 error.log 导致 fail2ban 起不来）"
                     continue

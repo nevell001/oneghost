@@ -48,6 +48,7 @@ http {
     # 启用后还需在具体 server/location 里引用才会真正限流，例如：
     #   limit_req zone=oneghost_req burst=40 nodelay;
     #   limit_conn oneghost_conn {{NGINX_LIMIT_CONN}};
+    # fail2ban 的 nginx-limit-req jail 也只在 NGINX_LIMIT_ENABLE=yes 时才会启用。
     {{LIMIT_REQ_ZONE_LINE}}
     {{LIMIT_CONN_ZONE_LINE}}
 

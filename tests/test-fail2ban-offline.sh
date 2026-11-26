@@ -191,6 +191,7 @@ FAIL2BAN_JAIL_FILE="$TMP/etc/fail2ban/jail.d/99-webstack.local"
 # ===========================================================================
 echo '== 3) jail 渲染 =='
 RENDER="$TMP/render.conf"
+NGINX_LIMIT_ENABLE=yes   # 限流关闭时 nginx-limit-req 会被主动跳过，单独在下方验证
 fail2ban_render_jail "$RENDER"
 eq "$?" '0' '渲染返回 0'
 CONTENT=$(cat "$RENDER")
@@ -208,6 +209,14 @@ hasnt "$CONTENT" 'evil' '不写入未请求的 jail'
 has "$CONTENT" 'logpath = /var/log/nginx/*error.log' 'nginx jail 使用显式 logpath'
 eq "$(grep -c '^backend = polling$' "$RENDER")" '2' 'nginx jail 强制文件后端（systemd 机器上 auto 会读 journal）'
 has "$CONTENT" '表单登录' '明确 http-auth 不覆盖表单登录'
+
+NGINX_LIMIT_ENABLE=no
+fail2ban_render_jail "$RENDER"
+eq "$(grep -A1 '^\[nginx-limit-req\]$' "$RENDER" | grep -c '^enabled = false$')" '1' \
+    '未启用限流时显式关闭 limit-req jail（避免假防护）'
+eq "$(grep -c '^enabled = true$' "$RENDER")" '2' '未启用限流时不启用 limit-req'
+NGINX_LIMIT_ENABLE=yes
+FAIL2BAN_JAILS='sshd nginx-http-auth nginx-limit-req'
 
 _fail2ban_nginx_available() { return 1; }
 out=$(fail2ban_render_jail "$RENDER" 2>&1)
