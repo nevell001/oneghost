@@ -132,5 +132,17 @@ echo '== 9) 同分支降级给出可直接执行的命令 =='
 has "$SRC" '--allow-downgrades' 'apt 降级命令含 --allow-downgrades'
 has "$SRC" 'dnf -y downgrade' 'dnf 降级命令正确'
 
+echo '== 10) 失败自动回滚 =='
+has "$SRC" 'DBD_OLD_PKGS=' '记录旧版软件包清单'
+has "$SRC" 'DBD_OLD_SERVICE_ACTIVE=1' '记录旧服务运行状态'
+has "$SRC" '_dbd_restore_env' '回滚时恢复版本变量'
+has "$SRC" '装回旧包' '回滚会装回旧包'
+has "$SRC" '旧数据目录已恢复' '回滚会恢复旧数据目录'
+has "$SRC" '旧服务已启动' '回滚会启动旧服务'
+has "$body" "_dbd_rollback '卸载目标版本软件包失败'" '卸载失败触发回滚'
+has "$body" "_dbd_rollback '移动原数据目录失败'" '移动目录失败触发回滚'
+has "$body" "_dbd_rollback '导入降级前备份失败'" '导入失败触发回滚'
+has "$SRC" '.failed-downgrade-' '目标数据目录改名保留而不是删除'
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

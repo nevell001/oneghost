@@ -3719,6 +3719,13 @@ DBD_PASS=''
 DBD_DATADIR=''
 DBD_BACKUP=''
 DBD_MOVED=''
+DBD_OLD_MARIADB_VERSION=''
+DBD_OLD_MYSQL_VERSION=''
+DBD_OLD_DB_TYPE=''
+DBD_OLD_PKGS=''
+DBD_OLD_SERVICE_ACTIVE=0
+DBD_ROLLBACK_ARMED=0
+DBD_ROLLBACK_DONE=0
 
 # 只读计划：校验版本方向、备份能力、磁盘空间
 db_downgrade_plan() {
@@ -3859,8 +3866,8 @@ _dbd_stop_service() {
     return 1
 }
 
-# 卸载服务端软件包（保留数据目录）
-_dbd_remove_packages() {
+# 当前已安装的服务端包名（降级前记录，失败时按这份清单装回旧版）
+_dbd_installed_server_pkgs() {
     local type=$1
     local -a pkgs=()
     if [[ ${PKG_MGR:-} == apt ]]; then
@@ -3875,10 +3882,19 @@ _dbd_remove_packages() {
         esac
     fi
     local p
-    local -a installed=()
     for p in "${pkgs[@]}"; do
-        pkg_installed "$p" && installed+=("$p")
+        pkg_installed "$p" && printf '%s\n' "$p"
     done
+}
+
+# 卸载服务端软件包（保留数据目录）
+_dbd_remove_packages() {
+    local type=$1 p
+    local -a installed=()
+    local _p
+    while IFS= read -r _p; do
+        [[ -n $_p ]] && installed+=("$_p")
+    done < <(_dbd_installed_server_pkgs "$type")
     if ((${#installed[@]} == 0)); then
         log_warn '未探测到已安装的服务端包，跳过卸载（可能已手工移除）'
         return 0
@@ -3893,6 +3909,84 @@ _dbd_remove_packages() {
             ;;
     esac
     return 0
+}
+
+# 恢复降级前的变量，避免失败后 MARIADB_VERSION / DB_TYPE 仍停在目标版本
+_dbd_restore_env() {
+    MARIADB_VERSION=${DBD_OLD_MARIADB_VERSION:-}
+    MYSQL_VERSION=${DBD_OLD_MYSQL_VERSION:-}
+    DB_TYPE=${DBD_OLD_DB_TYPE:-}
+}
+
+# 降级任一步失败后的自动恢复：装回旧包 → 找回旧数据目录 → 启动旧服务。
+# 只改名不删除新数据目录，尽量保证两条路都留有余地。
+_dbd_rollback() {
+    local reason=${1:-未知步骤失败}
+    local datadir=${DBD_DATADIR:-} kept='' rc=0
+    (( DBD_ROLLBACK_ARMED )) || return 0
+    (( DBD_ROLLBACK_DONE )) && return 0
+    DBD_ROLLBACK_DONE=1
+    log_step "降级失败，自动回滚到 ${DBD_CUR_BRANCH}（${reason}）"
+    log_info "回滚记录：旧服务状态=$([[ ${DBD_OLD_SERVICE_ACTIVE:-0} -eq 1 ]] && printf active || printf inactive)，旧数据目录=${DBD_MOVED:-（未移动）}"
+
+    _dbd_stop_service "${DBD_UNIT:-}" || log_warn '回滚：停止目标版本服务失败，继续尝试恢复'
+    _dbd_remove_packages "$DBD_TYPE" || log_warn '回滚：卸载目标版本软件包失败'
+
+    if [[ -n ${DBD_MOVED:-} && -d ${DBD_MOVED:-} ]]; then
+        if [[ -n $datadir && -e $datadir ]]; then
+            kept="${datadir}.failed-downgrade-$(date +%Y%m%d-%H%M%S)"
+            if mv -- "$datadir" "$kept" 2>/dev/null; then
+                log_warn "回滚：目标版本数据目录保留在 $kept"
+            else
+                log_error "回滚：无法移走目标版本数据目录 $datadir，旧数据目录仍保留在 ${DBD_MOVED}"
+                rc=1
+            fi
+        fi
+        if [[ $rc -eq 0 ]] && [[ -n $datadir ]] && mv -- "$DBD_MOVED" "$datadir" 2>/dev/null; then
+            log_info "回滚：旧数据目录已恢复：$datadir"
+            DBD_MOVED=''
+        elif [[ $rc -eq 0 ]]; then
+            log_error "回滚：旧数据目录恢复失败，请手工执行 mv ${DBD_MOVED} ${datadir}"
+            rc=1
+        fi
+    fi
+
+    _dbd_restore_env
+    DB_REPO_FORCE_VERSION=1
+    if ! ( db_repo_setup "$DBD_TYPE" "$DBD_CUR_BRANCH" ); then
+        log_error "回滚：旧版本仓库配置失败，请手工配置 ${DBD_TYPE} ${DBD_CUR_BRANCH} 源后重装"
+        rc=1
+    fi
+    if [[ -n ${DBD_OLD_PKGS:-} ]]; then
+        local -a old_pkgs=()
+        read -r -a old_pkgs <<< "$DBD_OLD_PKGS"
+        log_info "回滚：重新安装旧版软件包：${old_pkgs[*]}"
+        if ! _ws_run_capture pkg_install_raw "${old_pkgs[@]}"; then
+            log_error "回滚：旧版软件包安装失败（${old_pkgs[*]}），请按上方包管理器输出手工重装"
+            rc=1
+        fi
+    else
+        log_warn '回滚：没有记录到旧版软件包清单，请手工装回原有版本'
+    fi
+    DB_REPO_FORCE_VERSION=0
+
+    if [[ -n ${DBD_UNIT:-} && ${DBD_OLD_SERVICE_ACTIVE:-0} -eq 1 ]]; then
+        if service_start_soft "$DBD_UNIT"; then
+            log_info "回滚：旧服务已启动（unit=$DBD_UNIT）"
+        else
+            log_error "回滚：旧服务启动失败（unit=$DBD_UNIT）"
+            db_show_start_failure "$DBD_UNIT"
+            rc=1
+        fi
+    elif [[ -n ${DBD_UNIT:-} ]]; then
+        log_info "回滚：旧服务原本未运行，保持停止状态（unit=$DBD_UNIT）"
+    fi
+    if (( rc == 0 )); then
+        log_info "回滚完成：已恢复到 ${DBD_TYPE} ${DBD_CUR_BRANCH}"
+    else
+        log_error "回滚未完全成功：请按上方提示手工恢复；备份文件：${DBD_BACKUP:-（无）}"
+    fi
+    return "$rc"
 }
 
 # 把数据目录改名移走；返回新路径到 DBD_MOVED
@@ -3913,7 +4007,7 @@ _dbd_move_datadir() {
 
 db_downgrade_execute() {
     local label=$([[ $DBD_TYPE == mysql ]] && printf 'MySQL' || printf 'MariaDB')
-    local datadir=${DBD_DATADIR:-} moved_back=0
+    local datadir=${DBD_DATADIR:-}
 
     log_step "1/7 逻辑全库备份（${label} ${DBD_CUR_BRANCH} → ${DBD_TARGET} 降级前）"
     if ! db_backup_dump "${WS_BACKUP_DIR:+$WS_BACKUP_DIR/db-pre-downgrade}" '降级前数据库备份'; then
@@ -3931,18 +4025,32 @@ db_downgrade_execute() {
     DBD_BACKUP=$DB_BACKUP_LAST_FILE
     log_info "备份完成：${DBD_BACKUP}（$(du -h "$DBD_BACKUP" 2>/dev/null | awk '{print $1}')）"
 
+    # 记录回滚所需的全部现状：旧版本变量、旧数据目录、旧包清单、旧服务状态。
+    DBD_OLD_MARIADB_VERSION=${MARIADB_VERSION:-}
+    DBD_OLD_MYSQL_VERSION=${MYSQL_VERSION:-}
+    DBD_OLD_DB_TYPE=${DB_TYPE:-}
+    DBD_OLD_PKGS=$(_dbd_installed_server_pkgs "$DBD_TYPE" | tr '\n' ' ')
+    DBD_OLD_SERVICE_ACTIVE=0
+    if [[ -n ${DBD_UNIT:-} ]] && has_systemd \
+       && ws_systemctl_probe is-active --quiet "$DBD_UNIT" 2>/dev/null; then
+        DBD_OLD_SERVICE_ACTIVE=1
+    fi
+    DBD_ROLLBACK_DONE=0
+    DBD_ROLLBACK_ARMED=0
+
     log_step '2/7 停止数据库服务'
     if ! _dbd_stop_service "${DBD_UNIT:-}"; then
         log_error '停服失败，降级中止（未做任何破坏性操作）'
         return 1
     fi
     run_nofail systemctl disable "${DBD_UNIT:-}" >/dev/null 2>&1 || true
+    DBD_ROLLBACK_ARMED=1
 
     log_step "3/7 卸载 ${label} 服务端软件包（不删数据目录）"
     if ! _dbd_remove_packages "$DBD_TYPE"; then
         log_error '卸载软件包失败，降级中止'
         log_error "  数据库服务已停止；原数据目录未动：${datadir:-（未设置）}"
-        log_error "  重新启动原版本：sudo systemctl start ${DBD_UNIT:-mariadb}"
+        _dbd_rollback '卸载目标版本软件包失败'
         return 1
     fi
 
@@ -3950,6 +4058,7 @@ db_downgrade_execute() {
     if ! _dbd_move_datadir "$datadir"; then
         log_error '移动数据目录失败，降级中止'
         log_error "  原数据仍在：${datadir:-（未设置）}"
+        _dbd_rollback '移动原数据目录失败'
         return 1
     fi
     if [[ -n ${DBD_MOVED:-} ]]; then
@@ -3958,7 +4067,6 @@ db_downgrade_execute() {
     fi
 
     log_step "5/7 安装 ${label} ${DBD_TARGET}（空实例）"
-    local save_ver=${MARIADB_VERSION:-} save_type=${DB_TYPE:-}
     if [[ $DBD_TYPE == mariadb ]]; then
         MARIADB_VERSION=$DBD_TARGET
     else
@@ -3969,16 +4077,15 @@ db_downgrade_execute() {
     if ! db_install "$DBD_TYPE" "$DBD_TARGET"; then
         log_error "安装 ${label} ${DBD_TARGET} 失败"
         log_error "  原数据目录（已保留）：${DBD_MOVED:-${datadir:-未移动}}"
-        log_error "  恢复旧版本的步骤：装回旧版软件包 → 把上面的目录改回 ${datadir}"
+        _dbd_rollback "安装 ${label} ${DBD_TARGET} 失败"
         return 1
     fi
-    MARIADB_VERSION=$save_ver
-    DB_TYPE=$save_type
 
     log_step '6/7 导入降级前备份'
     if ! declare -F _restore_db_apply >/dev/null 2>&1; then
         log_error '内部错误：备份恢复模块未加载（_restore_db_apply 不可用）'
         log_error "  备份文件：${DBD_BACKUP}；请手工导入：zcat ${DBD_BACKUP} | mysql -uroot -p"
+        _dbd_rollback '备份恢复模块未加载'
         return 1
     fi
     if ! _restore_db_apply "$DBD_BACKUP"; then
@@ -3986,16 +4093,23 @@ db_downgrade_execute() {
         log_error "  备份文件：${DBD_BACKUP}"
         log_error "  原数据目录：${DBD_MOVED:-（未移动）}"
         log_error "  重试导入：sudo bash oneghost restore --file ${DBD_BACKUP}"
+        _dbd_rollback '导入降级前备份失败'
         return 1
     fi
 
     log_step '7/7 校验并记录状态'
     if ! db_wait_ready 60; then
         log_error '数据库未能正常连接'
+        _dbd_rollback '目标版本数据库未能就绪'
         return 1
     fi
-    _dbd_verify_restore
-    return $?
+    if ! _dbd_verify_restore; then
+        _dbd_rollback '导入后校验失败'
+        return 1
+    fi
+    DBD_ROLLBACK_ARMED=0
+    _dbd_restore_env
+    return 0
 }
 
 # 导入后校验：库数量与若干关键表的行数，防止「导进去了但内容是空的」
