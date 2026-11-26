@@ -66,10 +66,68 @@ syssec_firewall_status_text() {
     esac
 }
 
+# 只读：所有 LISTEN 的 端口|地址（地址去掉 IPv6 方括号）。ss 不可用时返回空。
+syssec_listen_summary() {
+    command -v ss >/dev/null 2>&1 || return 0
+    ss -lntH 2>/dev/null | awk '
+        {
+            addr = $4
+            n = split(addr, a, ":")
+            if (n < 2) next
+            port = a[n]
+            if (port !~ /^[0-9]+$/) next
+            host = addr
+            sub(":" port "$", "", host)
+            gsub(/^\[/, "", host)
+            gsub(/\]$/, "", host)
+            print port "|" host
+        }' | awk '!seen[$0]++'
+}
+
+# 敏感端口绑到非回环地址：放行 80/443 时一并暴露，需要在动作前显著提醒。
+syssec_sensitive_listeners() {
+    syssec_listen_summary | awk -F'|' '
+        $1 == "3306" || $1 == "5432" || $1 == "6379" || $1 == "11211" || $1 == "27017" {
+            host = $2
+            loop = 0
+            if (host ~ /^127\./) loop = 1
+            else if (host == "::1") loop = 1
+            else if (host ~ /^::ffff:127\./) loop = 1
+            if (!loop) print
+        }'
+}
+
+_syssec_warn_exposure() {
+    local rows row port host
+    rows=$(syssec_sensitive_listeners)
+    [[ -n $rows ]] || return 0
+    log_warn '################ 安全警告 ################'
+    log_warn '检测到数据库 / 缓存等敏感服务监听在非回环地址：'
+    while IFS='|' read -r port host; do
+        [[ -n $port ]] || continue
+        log_warn "  - ${host}:${port}（通常是 MySQL/PostgreSQL/Redis/Memcached/MongoDB）"
+    done <<<"$rows"
+    log_warn '放行 80/443 不会关闭这些端口；请先收紧 bind（DB_BIND_ADDRESS / REDIS_BIND_ADDRESS）或限制来源。'
+    log_warn '##########################################'
+    # 交互环境二次确认；非交互安装保持警告后继续，避免无人值守任务被卡死。
+    if [[ -t 0 && ${ASSUME_YES:-0} -ne 1 ]] && declare -F confirm >/dev/null 2>&1; then
+        confirm '仍要继续自动放行 80/443？' || return 1
+    fi
+    return 0
+}
+
+_syssec_firewalld_rollback() {
+    local svc
+    for svc in "$@"; do
+        firewall-cmd --permanent --remove-service="$svc" >/dev/null 2>&1 || true
+    done
+    run_nofail firewall-cmd --reload || true
+}
+
 # 安装/建站/HTTPS 时调用：按需放行 80/443。
 # 返回 0=无需处理或已放行，1=检测到防火墙但放行失败（调用方只告警）。
 syssec_firewall_open_web() {
-    local be missing=0 svc
+    local be svc rows port host out
     be=$(syssec_firewall_backend)
     [[ $be == none ]] && { log_info '未检测到活动的 firewalld / ufw，跳过防火墙放行'; return 0; }
     if ! is_true "${FIREWALL_AUTO_OPEN:-yes}"; then
@@ -80,27 +138,62 @@ syssec_firewall_open_web() {
         log_info "[dry-run] 将放行 $be 的 80/443"
         return 0
     fi
+    rows=$(syssec_listen_summary)
+    if [[ -n $rows ]]; then
+        log_info '放行前监听地址汇总：'
+        while IFS='|' read -r port host; do
+            [[ -n $port ]] || continue
+            log_info "  - ${host}:${port}"
+        done <<<"$rows"
+    fi
+    if ! _syssec_warn_exposure; then
+        log_warn '已取消自动放行 80/443；请先收紧敏感服务监听地址'
+        return 1
+    fi
     case $be in
         firewalld)
+            local -a added=()
             for svc in http https; do
                 firewall-cmd --permanent --query-service="$svc" >/dev/null 2>&1 && continue
                 if firewall-cmd --permanent --add-service="$svc" >/dev/null 2>&1; then
-                    missing=1
+                    added+=("$svc")
                     log_info "firewalld：已永久放行 $svc"
                 else
                     log_warn "firewalld：放行 $svc 失败，请手工执行 firewall-cmd --permanent --add-service=$svc"
+                    if ((${#added[@]})); then
+                        _syssec_firewalld_rollback "${added[@]}"
+                        log_warn "firewalld：已回滚本次新增的 ${added[*]}"
+                    fi
+                    return 1
                 fi
             done
-            if (( missing )); then
-                run_nofail firewall-cmd --reload || log_warn 'firewalld reload 失败，规则可能未即时生效'
+            if ((${#added[@]})); then
+                if ! run_nofail firewall-cmd --reload; then
+                    log_warn 'firewalld reload 失败，正在回滚本次规则'
+                    _syssec_firewalld_rollback "${added[@]}"
+                    return 1
+                fi
             fi ;;
         ufw)
             # ufw allow 是幂等的：重复执行只会提示 Skipping adding existing rule
-            if run_nofail ufw allow 80/tcp && run_nofail ufw allow 443/tcp; then
-                log_info 'ufw：已放行 80/443'
-            else
-                log_warn 'ufw：放行 80/443 失败，请手工执行 ufw allow 80,443/tcp'
-            fi ;;
+            local -a added_ufw=()
+            out=$(ufw status 2>/dev/null || true)
+            for port in 80 443; do
+                if text_has "(^|[[:space:]])${port}(/tcp)?([[:space:]]|$)" "$out"; then
+                    continue
+                fi
+                if run_nofail ufw allow "$port/tcp"; then
+                    added_ufw+=("$port")
+                else
+                    log_warn "ufw：放行 ${port}/tcp 失败，请手工执行 ufw allow 80,443/tcp"
+                    for svc in "${added_ufw[@]}"; do
+                        run_nofail ufw delete allow "$svc/tcp" || true
+                    done
+                    ((${#added_ufw[@]})) && log_warn "ufw：已回滚本次新增的 ${added_ufw[*]}"
+                    return 1
+                fi
+            done
+            log_info 'ufw：已放行 80/443' ;;
     esac
     return 0
 }
