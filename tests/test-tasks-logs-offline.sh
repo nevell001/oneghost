@@ -73,6 +73,14 @@ has "$cron_text" '*/10 * * * *' '含计划表达式'
 has "$cron_text" 'echo hello' '含命令'
 has "$cron_text" 'Managed by oneghost' '任务行带托管标记'
 
+echo '== 1b) cron 命令中的 % 必须转义 =='
+do_tasks add --name pct-task --schedule '0 * * * *' --command 'date +%F && echo 100%' >/dev/null 2>&1
+pct_line=$(grep -A1 'oneghost-task: pct-task' "$CRONFILE" | tail -n1)
+has "$pct_line" 'date +\%F' '未转义的 % 写成 \%'
+has "$pct_line" 'echo 100\%' '行尾 % 也已转义'
+eq "$(state_get 'task-pct-task-command')" 'date +%F && echo 100%' 'state 保留原始命令'
+do_tasks remove --name pct-task >/dev/null 2>&1
+
 echo '== 2) 参数白名单（防注入） =='
 out=$(do_tasks add --name 'bad name' --schedule '* * * * *' --command 'x' 2>&1)
 has "$out" '任务名不合法' '名称含空格被拒绝'

@@ -11,7 +11,8 @@
 #     `# oneghost-task:<名称>`，list/remove/run 只认自己的条目，绝不碰用户
 #     手工写的 cron；
 #  2) 名称做白名单（字母数字下划线连字符，≤32），避免注入换行或注释；
-#  3) 命令允许任意内容但拒绝换行（换行会破坏 crontab 结构，等于逃逸）；
+#  3) 命令允许任意内容但拒绝换行（换行会破坏 crontab 结构）；写入前把 % 转成 \%，
+#     避免 cron 把命令参数当成「命令结束 + stdin」而截断；
 #  4) 改 crontab 前先备份原文件，写入后回读校验，失败自动还原；
 #  5) 执行记录写 state，`tasks list` 能看到上次执行时间与退出码。
 # ===========================================================================
@@ -64,6 +65,26 @@ _tasks_valid_schedule() {
 _tasks_valid_command() {
     local c=${1:-}
     [[ -n $c && $c != *$'\n'* && $c != *$'\r'* ]]
+}
+
+# cron 会把未转义的 % 当成「命令结束 + stdin」分隔符；写入前统一转成 \%。
+# 已经写成 \% 的保持原样，避免重复转义。
+_tasks_escape_command() {
+    local c=${1:-} out='' i ch prev=''
+    for ((i = 0; i < ${#c}; i++)); do
+        ch=${c:i:1}
+        if [[ $ch == '%' && $prev != '\' ]]; then
+            out+='\%'
+        else
+            out+="$ch"
+        fi
+        prev=$ch
+    done
+    printf '%s' "$out"
+}
+
+_tasks_unescape_command() {
+    printf '%s' "${1:-}" | sed 's/\\%/%/g'
 }
 
 # 当前 crontab（没有则空）
@@ -130,6 +151,7 @@ _tasks_add() {
         return 1
     fi
 
+    local cron_command; cron_command=$(_tasks_escape_command "$command")
     mkdir -p "$TASKS_LOG_DIR" 2>/dev/null || true
     local logf="$TASKS_LOG_DIR/${name}.log"
     local tmp; tmp=$(mktemp) || return 1
@@ -137,7 +159,7 @@ _tasks_add() {
         [[ -n $cur ]] && printf '%s\n' "$cur"
         # 标记行放在任务行之前，便于 list / remove 精确定位，也方便人工阅读
         printf '%s: %s\n' "$TASKS_MARK" "$name"
-        printf '%s %s >> %s 2>&1  # %s\n' "$schedule" "$command" "$logf" "$MANAGED_MARKER"
+        printf '%s %s >> %s 2>&1  # %s\n' "$schedule" "$cron_command" "$logf" "$MANAGED_MARKER"
     } >"$tmp"
 
     if ! _tasks_crontab_set "$tmp"; then
@@ -208,6 +230,7 @@ _tasks_list() {
         sched=$(printf '%s' "$line" | awk '{print $1" "$2" "$3" "$4" "$5}')
         local cmd=${line#*"$sched" }
         cmd=${cmd%% >> *}
+        cmd=$(_tasks_unescape_command "$cmd")
         last=$(state_get "$(_tasks_state_prefix "$name")-last_run" 2>/dev/null || printf '从未')
         printf '  %-20s %-18s %-20s %s\n' "$name" "$sched" "${last:-从未}" "${cmd:0:60}"
         name=''
