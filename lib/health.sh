@@ -4,7 +4,8 @@
 # ---------------------------------------------------------------------------
 # 约定：
 #   * 只读：不创建日志 / 备份 / 状态目录，不改任何配置；日志由主入口写临时文件。
-#   * 退出码：0 正常 / 1 告警 / 2 严重；跳过项（未安装 / 非 systemd）不计入。
+#   * 退出码：0 正常或仅有告警 / 2 严重；跳过项（未安装 / 非 systemd）不计入。
+#   * 告警级结果写入 <STATE_DIR>/state/health-last，timer 不会因告警标红。
 #   * 异常复用 notify_send，按检查项 key 节流（health-<key>），默认 12 小时。
 #   * 服务 / 证书 / 备份 / 端口都有可替换的小函数，离线测试直接覆盖这些接缝。
 # ===========================================================================
@@ -49,6 +50,45 @@ health_level() {
         done
     fi
     return "$lvl"
+}
+
+# 对外进程退出码：只有严重项才非 0；告警只记录状态，避免 systemd timer 天天失败。
+_health_process_exit() {
+    local lvl=${1:-0}
+    (( lvl == 2 )) && printf '2' || printf '0'
+}
+
+# 把最近一次级别与异常项写入既有状态目录。health 仍不主动创建 STATE_DIR 本身，
+# 因此只读环境 / 临时测试不会因为一次检查产生完整状态树。
+_health_write_status() {
+    local lvl=${1:-0} level=ok f dir i
+    case $lvl in
+        1) level=warn ;;
+        2) level=crit ;;
+    esac
+    [[ ${DRY_RUN:-0} -eq 1 ]] && return 0
+    [[ -n ${STATE_DIR:-} && -d $STATE_DIR ]] || return 0
+    dir="$STATE_DIR/state"
+    mkdir -p "$dir" 2>/dev/null || return 0
+    f="$dir/health-last"
+    {
+        printf 'HEALTH_LEVEL=%s\n' "$level"
+        printf 'HEALTH_EXIT=%s\n' "$(_health_process_exit "$lvl")"
+        printf 'HEALTH_CHECKED_AT="%s"\n' "$(date -Iseconds)"
+        if ((${#HEALTH_KEYS[@]})); then
+            for i in "${!HEALTH_KEYS[@]}"; do
+                case ${HEALTH_STATUS[$i]} in
+                    warn|crit)
+                        printf 'CHECK=%s|%s|%s|%s\n' "${HEALTH_STATUS[$i]}" \
+                            "${HEALTH_KEYS[$i]}" "${HEALTH_LABELS[$i]//|/ }" \
+                            "${HEALTH_DETAILS[$i]//$'\n'/ }"
+                        ;;
+                esac
+            done
+        fi
+    } >"$f" 2>/dev/null || return 0
+    chmod 600 -- "$f" 2>/dev/null || true
+    return 0
 }
 
 _health_int() {
@@ -594,17 +634,19 @@ health_print_text() {
         done
     fi
     health_level; lvl=$?
+    local pexit; pexit=$(_health_process_exit "$lvl")
     case $lvl in
         0) level_text='正常' ;;
         1) level_text='告警' ;;
         *) level_text='严重' ;;
     esac
-    printf '结论：%s（退出码 %d）\n' "$level_text" "$lvl"
+    printf '结论：%s（退出码 %s）\n' "$level_text" "$pexit"
 }
 
 health_print_json() {
-    local i first=1 lvl status
+    local i first=1 lvl status pexit
     health_level; lvl=$?
+    pexit=$(_health_process_exit "$lvl")
     case $lvl in
         0) status=ok ;;
         1) status=warning ;;
@@ -612,7 +654,8 @@ health_print_json() {
     esac
     printf '{\n'
     printf '  "status": "%s",\n' "$status"
-    printf '  "exit_code": %d,\n' "$lvl"
+    printf '  "exit_code": %s,\n' "$pexit"
+    printf '  "severity": %d,\n' "$lvl"
     printf '  "generated_at": "%s",\n' "$(_health_json_escape "$(date -Iseconds)")"
     printf '  "hostname": "%s",\n' "$(_health_json_escape "$(hostname 2>/dev/null || printf unknown)")"
     printf '  "checks": ['
@@ -699,7 +742,9 @@ do_health() {
     esac
     health_level; lvl=$?
     health_notify "$lvl" || true
-    return "$lvl"
+    _health_write_status "$lvl" || true
+    (( lvl == 2 )) && return 2
+    return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -772,6 +817,9 @@ After=network-online.target
 
 [Service]
 Type=oneshot
+TimeoutStartSec=300
+Nice=10
+IOSchedulingClass=best-effort
 ExecStart=/bin/bash $(ws_systemd_quote "$WS_ROOT/oneghost") health --config $(ws_systemd_quote "$cfg") --no-progress
 EOF
     safe_install "$tmp" "$unitd/webstack-health.service" 0644 || [[ $? -eq 3 ]] || { rm -f "$tmp"; return 1; }

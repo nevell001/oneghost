@@ -3,7 +3,7 @@
 # tests/test-health-offline.sh —— 健康检查阈值 / 退出码 / JSON / 告警 / 定时器
 # ---------------------------------------------------------------------------
 # 锁死几件容易回退的事：
-#   1) 退出码：0 正常 / 1 告警 / 2 严重，跳过项不提升级别；
+#   1) 退出码：0 正常或告警 / 2 严重（告警写状态文件），跳过项不提升级别；
 #   2) 文本与 JSON 的结论一致，JSON 字段可被脚本直接消费；
 #   3) 未安装的服务只跳过，不会误报严重；已安装但停掉必须是严重；
 #   4) 证书 / 备份 / 磁盘 / 内存阈值边界；
@@ -166,20 +166,24 @@ has 'JSON exit_code=0' "$OUT" '"exit_code": 0'
 has 'JSON 含 checks 数组' "$OUT" '"checks": ['
 has 'JSON 含检查项 key' "$OUT" '"key": "service-nginx"'
 
-echo '== 2) 告警：磁盘 90，退出码 1，按检查项通知 =='
+echo '== 2) 告警：磁盘 90，退出码 0，写状态并按检查项通知 =='
 reset_env
 FAKE_DISK=90
 NOTIFY_CHANNELS=webhook
 run_health text
-eq '磁盘告警退出码 1' "$RC" '1'
+eq '磁盘告警退出码 0' "$RC" '0'
 has '文本出现 [WARN]' "$OUT" '[WARN] 磁盘使用'
-has '结论为告警' "$OUT" '结论：告警（退出码 1）'
+has '结论为告警但退出码 0' "$OUT" '结论：告警（退出码 0）'
+has '状态文件记录告警' "$(cat "$STATE_DIR/state/health-last" 2>/dev/null)" 'HEALTH_LEVEL=warn'
+has '状态文件记录退出码 0' "$(cat "$STATE_DIR/state/health-last" 2>/dev/null)" 'HEALTH_EXIT=0'
+has '状态文件记录异常项' "$(cat "$STATE_DIR/state/health-last" 2>/dev/null)" 'CHECK=warn|disk|'
 eq '发出 1 条告警' "${#NOTIFY_CALLS[@]}" '1'
 has '告警级别 WARNING' "${NOTIFY_CALLS[0]:-}" 'WARNING|'
 has '告警节流键 health-disk' "${NOTIFY_CALLS[0]:-}" '|health-disk'
 run_health json
 has 'JSON status=warning' "$OUT" '"status": "warning"'
-has 'JSON exit_code=1' "$OUT" '"exit_code": 1'
+has 'JSON exit_code=0' "$OUT" '"exit_code": 0'
+has 'JSON severity=1' "$OUT" '"severity": 1'
 
 echo '== 3) 严重：已安装服务停掉，退出码 2 =='
 reset_env
@@ -214,7 +218,7 @@ echo '== 5) 证书剩余天数边界 =='
 reset_env
 FAKE_CERT_DAYS=10
 run_health text
-eq '证书 10 天为告警' "$RC" '1'
+eq '证书 10 天为告警' "$RC" '0'
 has '证书告警文案' "$OUT" '剩余 10 天（告警阈值 14 天）'
 FAKE_CERT_DAYS=5
 run_health text
@@ -226,7 +230,7 @@ eq '证书已过期为严重' "$RC" '2'
 has '过期天数如实展示' "$OUT" '剩余 -2 天'
 FAKE_CERT_DAYS=''
 run_health text
-eq '证书不可读只告警' "$RC" '1'
+eq '证书不可读只告警' "$RC" '0'
 has '证书不可读文案' "$OUT" '无法读取证书到期时间'
 
 echo '== 6) 最近备份：过期 / 从未备份 / 未启用 =='
@@ -237,10 +241,10 @@ eq '备份 100 小时前为严重' "$RC" '2'
 has '备份严重文案' "$OUT" '最近一次完整备份在 100 小时前'
 FAKE_BACKUP_EPOCH=$(( $(date +%s) - 40 * 3600 ))
 run_health text
-eq '备份 40 小时前为告警' "$RC" '1'
+eq '备份 40 小时前为告警' "$RC" '0'
 FAKE_BACKUP_EPOCH=''
 run_health text
-eq '从未备份只告警' "$RC" '1'
+eq '从未备份只告警' "$RC" '0'
 has '从未备份文案' "$OUT" '尚未生成任何完整备份'
 BACKUP_SCHEDULE=no
 FAKE_BACKUP_EPOCH=''
@@ -267,7 +271,7 @@ has '内存严重文案' "$OUT" '已用 99%（严重阈值 98%）'
 reset_env
 FAKE_REBOOT=0
 run_health text
-eq '待重启只告警' "$RC" '1'
+eq '待重启只告警' "$RC" '0'
 has '待重启文案' "$OUT" '[WARN] 待重启'
 
 echo '== 8) JSON 转义 / 真实备份时间解析 =='
@@ -325,6 +329,9 @@ has 'service 调用 health 动作' "$SVC" 'health --config'
 has 'ExecStart 对入口路径做 systemd 引用' "$SVC" 'ExecStart=/bin/bash "'
 has 'service 固定配置路径' "$SVC" '--config '
 has 'service 标记托管' "$SVC" 'Managed by oneghost'
+has 'service 限制启动超时' "$SVC" 'TimeoutStartSec=300'
+has 'service 降低优先级' "$SVC" 'Nice=10'
+has 'service 使用 best-effort IO' "$SVC" 'IOSchedulingClass=best-effort'
 has 'timer 按配置时间执行' "$TMR" 'OnCalendar=*-*-* 07:00:00'
 has 'timer 指定 service' "$TMR" 'Unit=webstack-health.service'
 has '已启用 timer' "$(cat "$TMP/systemctl.log" 2>/dev/null || true)" 'enable --now webstack-health.timer'
