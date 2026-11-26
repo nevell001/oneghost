@@ -248,8 +248,15 @@ nginx_configure() {
     log_step "生成 Nginx 主配置 / systemd 单元 / 日志轮转"
     local etc tmp unit logrotate bak
     etc=$(dirname "$NGINX_CONF")
-    mkdir -p "$etc" "$NGINX_VHOST_DIR" "$NGINX_SNIPPET_DIR" "$NGINX_LOG_DIR" "$ACME_WEBROOT"
-    chown -R "$RUN_USER:$RUN_GROUP" "$ACME_WEBROOT" 2>/dev/null || true
+    mkdir -p "$etc" "$NGINX_VHOST_DIR" "$NGINX_SNIPPET_DIR" "$NGINX_LOG_DIR"
+    # 只接管 acme-challenge 子目录，绝不递归 chown ACME_WEBROOT 父目录；
+    # 且 ACME_WEBROOT 必须落在明确的站点目录根下（防止把 /etc 交给 Web 用户）。
+    if ws_guard_acme_webroot "$ACME_WEBROOT"; then
+        mkdir -p "$ACME_WEBROOT/.well-known/acme-challenge"
+        chown -R "$RUN_USER:$RUN_GROUP" "$ACME_WEBROOT/.well-known/acme-challenge" 2>/dev/null || true
+    else
+        log_warn "跳过 ACME 验证目录属主调整：$ACME_WEBROOT 不在白名单内（不递归 chown 父目录）"
+    fi
 
     # 主配置要 include $etc/mime.types：先确保它到位，再写配置。
     # 这一步同时兜住「NGINX_CONF 被指到别的目录」的情况。

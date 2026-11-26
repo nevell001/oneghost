@@ -132,8 +132,12 @@ out=$(ALLOW_UNVERIFIED_REPO_KEYS=yes verify_key_fingerprint "$keyf" '00000000000
 [[ $rc -eq 0 ]] && ok 'override 可放行' || bad "override 应放行（rc=$rc）"
 has "$out" '已放行' 'override 有告警'
 
-out=$(verify_key_fingerprint "$keyf" '' '测试公钥' 2>&1); rc=$?
-[[ $rc -eq 0 ]] && ok '期望值为空时跳过（MySQL 年度轮换）' || bad "空期望应跳过（rc=$rc）"
+out=$(ALLOW_UNVERIFIED_REPO_KEYS=no verify_key_fingerprint "$keyf" '' '测试公钥' 2>&1); rc=$?
+[[ $rc -ne 0 ]] && ok '期望值为空时默认拒绝' || bad "空期望应拒绝（rc=$rc）"
+has "$out" '未配置' '空期望说明需要配置指纹'
+
+out=$(ALLOW_UNVERIFIED_REPO_KEYS=yes verify_key_fingerprint "$keyf" '' '测试公钥' 2>&1); rc=$?
+[[ $rc -eq 0 ]] && ok '显式 override 时允许空期望' || bad "override 时不应拒绝（rc=$rc）"
 unset -f gpg
 
 echo '== 3) 静态资源 location 安全头 =='

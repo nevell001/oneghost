@@ -51,6 +51,32 @@ php_fpm_list() {
     [[ $found -eq 1 ]] || { [[ -f /etc/php-fpm.conf ]] && printf '  php-fpm (remi)\n' || return 1; }
 }
 
+# 判断某个 PHP 分支是否确实已安装：导入站点时 SITE-META 的 PHP_VERSION
+# 必须落在本机已安装分支里，不能拿任意外部版本字符串去生成 pool。
+php_branch_installed() {
+    local ver=${1:-} d b
+    [[ $ver =~ ^[0-9]+\.[0-9]+$ ]] || return 1
+    [[ -d "/etc/php/$ver/fpm" ]] && return 0
+    # remi 多版本布局：/opt/remi/php84/root/etc/php-fpm.d
+    for d in /opt/remi/php*/root/etc/php-fpm.d; do
+        [[ -d $d ]] || continue
+        b=${d#/opt/remi/php}
+        b=${b%%/*}
+        if [[ $b =~ ^([0-9])([0-9])$ ]]; then b="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"; fi
+        [[ $b == "$ver" ]] && return 0
+    done
+    [[ -f ${STATE_DIR:-}/state/php-$ver ]] && return 0
+    # 单版本发行版：以 php 命令的 major.minor 为准，避免 /etc/php-fpm.conf
+    # 存在就无条件接受任意版本（php_fpm_present 在 RHEL 系正是这种语义）。
+    if [[ -f /etc/php-fpm.conf ]]; then
+        b=$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;' 2>/dev/null || printf '')
+        [[ $b == "$ver" ]] && return 0
+        return 1
+    fi
+    # 非常规布局 / 测试桩：交给发行版探测函数做最后判断。
+    declare -F php_fpm_present >/dev/null 2>&1 && php_fpm_present "$ver"
+}
+
 # <扩展名> -> <发行版包名>；返回空表示"内置/由基础包提供"
 php_ext_pkg() {
     local ver=$1 ext=$2
@@ -124,7 +150,14 @@ php_repo_setup() {
                 fi
             else
                 keyring=/usr/share/keyrings/debsuryorg-archive-keyring.gpg
-                if [[ ! -f $keyring ]]; then
+                if [[ -f $keyring ]]; then
+                    # 已存在的 keyring 也要校验：否则攻击者替换该文件后，
+                    # 后续 apt 仍会信任被替换的公钥。
+                    if declare -F verify_key_fingerprint >/dev/null 2>&1; then
+                        verify_key_fingerprint "$keyring" "${SURY_KEY_FINGERPRINT:-}" 'sury 仓库公钥' \
+                            || die "已有 sury 公钥指纹不符，拒绝使用：$keyring（如确认上游轮换，更新 SURY_KEY_FINGERPRINT）"
+                    fi
+                else
                     log_info '导入 sury 签名公钥'
                     tmp=$(mktemp)
                     if ! mirror_download sury_key "$tmp" 'sury 签名公钥'; then

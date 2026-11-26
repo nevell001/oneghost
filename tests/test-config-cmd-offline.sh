@@ -389,7 +389,20 @@ has '提示 40 位十六进制' '40 位十六进制'
 printf '%s\n' 'MARIADB_KEY_FINGERPRINT="177F4010FE56CA3336300305F1656F24C74CD1D8"' \
     'MYSQL_KEY_FINGERPRINT=""' 'ALLOW_UNVERIFIED_REPO_KEYS="no"' >"$TMP/bad/ok-fpr.conf"
 run config_cmd_main check "$TMP/bad/ok-fpr.conf"
-expect_rc '合法指纹 + 空指纹 + no 通过' 0
+expect_rc '合法指纹 + 空 MySQL 指纹 + no 只 WARN，不失败' 0
+has '空 MySQL 指纹被点名' 'MYSQL_KEY_FINGERPRINT'
+has '提示导入时会被拒绝' '导入仓库公钥时会被拒绝'
+
+printf '%s\n' 'MARIADB_KEY_FINGERPRINT="177F4010FE56CA3336300305F1656F24C74CD1D8"' \
+    'MYSQL_KEY_FINGERPRINT="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"' \
+    'ALLOW_UNVERIFIED_REPO_KEYS="no"' >"$TMP/bad/good-fpr.conf"
+run config_cmd_main check "$TMP/bad/good-fpr.conf"
+expect_rc '合法指纹 + 合法 MySQL 指纹 + no 通过' 0
+
+printf '%s\n' 'MYSQL_KEY_FINGERPRINT=""' 'ALLOW_UNVERIFIED_REPO_KEYS="yes"' >"$TMP/bad/empty-fpr-override.conf"
+run config_cmd_main check "$TMP/bad/empty-fpr-override.conf"
+expect_rc '空指纹 + override=yes 只 WARN，不失败' 0
+has '空指纹 override 有告警' '[WARN]'
 
 printf '%s\n' 'ALLOW_UNVERIFIED_REPO_KEYS="maybe"' >"$TMP/bad/bad-override.conf"
 run config_cmd_main check "$TMP/bad/bad-override.conf"

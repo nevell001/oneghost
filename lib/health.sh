@@ -758,7 +758,7 @@ After=network-online.target
 Type=oneshot
 ExecStart=/bin/bash ${WS_ROOT}/oneghost health --config ${cfg} --no-progress
 EOF
-    safe_install "$tmp" "$unitd/webstack-health.service" 0644 || { rm -f "$tmp"; return 1; }
+    safe_install "$tmp" "$unitd/webstack-health.service" 0644 || [[ $? -eq 3 ]] || { rm -f "$tmp"; return 1; }
     rm -f "$tmp"
 
     tmp=$(mktemp) || return 1
@@ -776,7 +776,7 @@ Unit=webstack-health.service
 [Install]
 WantedBy=timers.target
 EOF
-    safe_install "$tmp" "$unitd/webstack-health.timer" 0644 || { rm -f "$tmp"; return 1; }
+    safe_install "$tmp" "$unitd/webstack-health.timer" 0644 || [[ $? -eq 3 ]] || { rm -f "$tmp"; return 1; }
     rm -f "$tmp"
 
     run_nofail systemctl daemon-reload || true

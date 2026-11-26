@@ -109,7 +109,7 @@ mirror_load_table() {
     mirror_register remi_base "${MIRROR_REMI_BASE_URLS:-}" "${MIRROR_REMI_BASE_OFFICIAL:-https://rpms.remirepo.net/}" "${MIRROR_REMI_SPEED_PROBE:-enterprise/%MAJOR%/php84/%ARCH%/repodata/repomd.xml}"
     mirror_register mariadb_setup "${MIRROR_MARIADB_SETUP_URLS:-}" "${MIRROR_MARIADB_SETUP_OFFICIAL:-https://downloads.mariadb.com/MariaDB/mariadb_repo_setup}" ''
     mirror_register mariadb_apt "${MIRROR_MARIADB_APT_URLS:-}" "${MIRROR_MARIADB_APT_OFFICIAL:-https://apt.mariadb.org/mariadb/repo}" ''
-    mirror_register mariadb_yum "${MIRROR_MARIADB_YUM_URLS:-}" "${MIRROR_MARIADB_YUM_OFFICIAL:-http://yum.mariadb.org}" ''
+    mirror_register mariadb_yum "${MIRROR_MARIADB_YUM_URLS:-}" "${MIRROR_MARIADB_YUM_OFFICIAL:-https://yum.mariadb.org}" ''
     mirror_register mysql_apt "${MIRROR_MYSQL_APT_URLS:-}" "${MIRROR_MYSQL_APT_OFFICIAL:-https://repo.mysql.com/apt/%OS%}" "${MIRROR_MYSQL_APT_PROBE:-dists/%CODENAME%/Release}"
     mirror_register mysql_yum "${MIRROR_MYSQL_YUM_URLS:-}" "${MIRROR_MYSQL_YUM_OFFICIAL:-https://repo.mysql.com/yum}" "${MIRROR_MYSQL_YUM_PROBE:-mysql-%VER%-community/el/%OS_MAJOR%/%ARCH%/repodata/repomd.xml}"
     mirror_register mysql_key "${MIRROR_MYSQL_KEY_URLS:-}" "${MIRROR_MYSQL_KEY_OFFICIAL:-https://repo.mysql.com/RPM-GPG-KEY-mysql-2025}" ''

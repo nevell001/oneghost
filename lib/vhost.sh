@@ -215,8 +215,13 @@ EOF
     fi
     # 用户已有目录只接管 Nginx 配置，不递归也不改顶层属主/权限；
     # 否则 --root 指向共享目录时会悄悄改变别人的文件归属。
-    mkdir -p "$ACME_WEBROOT/.well-known/acme-challenge"
-    chown -R "$RUN_USER:$RUN_GROUP" "$ACME_WEBROOT" 2>/dev/null || true
+    # ACME 同理：只改 acme-challenge 子目录，且必须落在允许的站点目录根下。
+    if ws_guard_acme_webroot "$ACME_WEBROOT"; then
+        mkdir -p "$ACME_WEBROOT/.well-known/acme-challenge"
+        chown -R "$RUN_USER:$RUN_GROUP" "$ACME_WEBROOT/.well-known/acme-challenge" 2>/dev/null || true
+    else
+        log_warn "跳过 ACME 验证目录属主调整：$ACME_WEBROOT 不在白名单内（不递归 chown 父目录）"
+    fi
     if (( fresh )); then
         log_info "站点目录：$root（属主 $RUN_USER:$RUN_GROUP）"
     else
@@ -890,12 +895,16 @@ vhost_site_export_db() {
 #   * 复原走 vhost_add，保证 pool / 伪静态 / 角色与目标机现有实现一致。
 vhost_site_import() {
     local archive=$1 new_domain=${2:-} want_cert=${3:-0} root_override=${4:-}
-    local staging meta domain fd root phpver static rewrite pool
+    local staging meta domain fd root phpver static rewrite pool rc
     [[ -f $archive ]] || die "导入包不存在：$archive"
-    tar tzf "$archive" >/dev/null 2>&1 || die "不是有效的 tar.gz：$archive"
+    ws_tar_validate "$archive"; rc=$?
+    if (( rc == 1 )); then
+        die "导入包包含绝对路径、.. 或危险成员类型（链接/设备/FIFO），拒绝解包：$archive"
+    fi
+    (( rc == 2 )) && die "不是有效的 tar.gz：$archive"
 
     staging=$(mktemp -d "${TMPDIR:-/tmp}/ws-site-import.XXXXXX") || die '无法创建临时目录'
-    if ! tar xzf "$archive" -C "$staging" 2>>"${WS_LOG:-/dev/null}"; then
+    if ! tar xzf "$archive" -C "$staging" --no-same-owner --no-same-permissions 2>>"${WS_LOG:-/dev/null}"; then
         rm -rf -- "$staging"; die "解压失败：$archive"
     fi
     meta="$staging/SITE-META"
@@ -916,7 +925,10 @@ vhost_site_import() {
     [[ -n $new_domain ]] && { vhost_validate_domain "$new_domain"; domain=$new_domain; renamed=1; }
     vhost_validate_domain "$domain"
     fd=$(vhost_file_domain "$domain")
-    [[ -n $root_override ]] && root=$root_override
+    if [[ -n $root_override ]]; then
+        # 先规范化再校验：/data/wwwroot/x/../etc 之类必须按最终路径判断
+        root=$(realpath -m -- "$root_override" 2>/dev/null) || root=$root_override
+    fi
     if [[ -z $root_override ]] && (( renamed )); then
         root="${WEB_ROOT_BASE%/}/$fd"
     fi
@@ -927,6 +939,18 @@ vhost_site_import() {
         "${WEB_ROOT_BASE%/}"/*) ;;
         *) root="${WEB_ROOT_BASE%/}/$fd" ;;
     esac
+    ws_guard_site_root "$root" "${WEB_ROOT_BASE:-}" || { rm -rf -- "$staging"; die "站点根目录不安全：$root"; }
+
+    # SITE-META 里是外部输入：PHP 分支必须是本机已安装的版本，不能直接拼进
+    # pool / vhost 路径。纯静态站点不需要 PHP，跳过该白名单。
+    if [[ $static != 1 ]]; then
+        [[ $phpver =~ ^[0-9]+\.[0-9]+$ ]] \
+            || { rm -rf -- "$staging"; die "SITE-META 的 PHP_VERSION 非法：${phpver:-<空>}（必须形如 8.4）"; }
+        if declare -F php_branch_installed >/dev/null 2>&1 && ! php_branch_installed "$phpver"; then
+            rm -rf -- "$staging"
+            die "SITE-META 的 PHP_VERSION=$phpver 不属于本机已安装分支：请先安装该版本，或改用纯静态导入"
+        fi
+    fi
 
     local conf; conf=$(vhost_conf_path "$fd")
     local force_ok=${FORCE:-0}
@@ -951,6 +975,12 @@ vhost_site_import() {
     [[ $static == 1 ]] && no_php=1
     if [[ -f $staging/files/site.tar.gz ]]; then
         local tf="$staging/files-extract"
+        ws_tar_validate "$staging/files/site.tar.gz"; rc=$?
+        if (( rc == 1 )); then
+            rm -rf -- "$staging"; die "站点文件归档包含绝对路径、.. 或危险成员类型，拒绝解压：$archive"
+        elif (( rc == 2 )); then
+            rm -rf -- "$staging"; die "站点文件归档损坏：$archive"
+        fi
         mkdir -p "$tf" || { rm -rf -- "$staging"; die '无法创建解压目录'; }
         if ! tar xzf "$staging/files/site.tar.gz" -C "$tf" --no-same-owner --no-same-permissions 2>>"${WS_LOG:-/dev/null}"; then
             rm -rf -- "$staging"; die "站点文件解压失败：$archive"
@@ -1439,7 +1469,7 @@ site_usage() {
   * 自定义伪静态里已经填写规则时，site remove 会保留该文件；
   * --db 登记该站点用到的数据库（逗号分隔），供 site export --with-db 取默认值；
     --db auto 按域名自动建库（<域名去点>_db）并建用户 / 授权，凭据写到
-    ~/.webstack_site_<库名>.cnf（600，可用 mysql --defaults-file= 直接连）；
+    /root/.webstack/site_<库名>.cnf（目录 700、文件 600，可用 mysql --defaults-file= 直接连）；
   * site export 导出站点文件（排除缓存 / 日志 / 依赖）、托管配置、证书与
     SITE-META 元数据为一个 tar.gz，默认写到 BACKUP_ROOT，可用 --out 指定目录；
     只导出托管站点；--with-db 把指定数据库（逗号分隔）一并打包（系统不记录

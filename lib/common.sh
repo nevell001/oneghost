@@ -1093,7 +1093,9 @@ safe_install() {
                 install -m "$mode" -- "$src" "${dst}.webstack.dist" || die "写入失败：${dst}.webstack.dist"
                 log_warn "检测到用户自定义配置，未覆盖：$dst"
                 log_warn "新版参考模板已放在 ${dst}.webstack.dist；确认后可手工合并或加 --force"
-                return 0
+                # 明确告知调用方「目标文件没有落盘」：仓库公钥 / repo 文件落到
+                # .dist 时绝不能继续 rpm --import 或假装配置已生效。
+                return 3
             fi
         fi
     else
@@ -1178,6 +1180,33 @@ ws_guard_site_root() {
         fi
     fi
     return 0
+}
+
+# ACME_WEBROOT 会参与 chown -R：只允许明确的站点目录根（本身或其子目录），
+# 拒绝 /etc、/var、/usr/local 这类系统目录及其子目录，避免把系统文件交给
+# Web 运行用户。返回 0 = 可信；1 = 拒绝（原因已写入日志）。
+ws_guard_acme_webroot() {
+    local p=${1:-} p2
+    [[ -n $p ]] || { log_error 'ACME_WEBROOT 为空：拒绝递归 chown'; return 1; }
+    case $p in
+        /*) : ;;
+        *) log_error "ACME_WEBROOT 必须是绝对路径：$p"; return 1 ;;
+    esac
+    [[ $p != *[[:space:]]* ]] || { log_error "ACME_WEBROOT 不能包含空白字符：$p"; return 1; }
+    case $p in
+        *'/../'*|*/..|*'/./'*|*/.|*//*) log_error "ACME_WEBROOT 不能包含 . / .. / 连续斜杠：$p"; return 1 ;;
+    esac
+    p2=${p%/}
+    case $p2 in
+        /data/wwwroot|/data/wwwroot/*|/var/www|/var/www/*|\
+        /usr/share/nginx/html|/usr/share/nginx/html/*|\
+        /www/wwwroot|/www/wwwroot/*|/srv/www|/srv/www/*)
+            return 0 ;;
+    esac
+    log_error "ACME_WEBROOT 不在允许的站点目录白名单内：$p"
+    log_error '允许的根目录：/data/wwwroot、/var/www、/usr/share/nginx/html、/www/wwwroot、/srv/www（及其子目录）'
+    log_error '拒绝 /etc、/var、/usr/local 等系统目录：递归 chown 会把系统文件交给 Web 用户'
+    return 1
 }
 
 # ---------------------------------------------------------------------------
@@ -1310,12 +1339,14 @@ nginx_test_and_reload() {
 # 杂项
 # ---------------------------------------------------------------------------
 is_true() { case ${1:-} in 1|yes|YES|y|Y|true|TRUE|on|ON) return 0 ;; *) return 1 ;; esac; }
-# 解包前校验 gzip tar 的成员路径：0=安全，1=含绝对路径或 .. 组件，2=无法读取/损坏。
-# 不依赖 GNU tar 解包时的告警（可被环境变量关闭），所有下载归档都必须先过这一关。
+# 解包前校验 gzip tar：0=安全，1=含绝对路径 / .. 组件或危险成员类型，2=无法读取/损坏。
+# 只允许普通文件与目录：符号链接、硬链接、设备、FIFO、socket 一律拒绝，避免
+# 解包后借链接写到目标目录之外。不依赖 GNU tar 解包时的告警（可被环境变量关闭）。
 ws_tar_validate() {
-    local archive=${1:-} list name
+    local archive=${1:-} list types name line t
     [[ -n $archive && -f $archive && -r $archive ]] || return 2
     list=$(tar --list --gzip --file="$archive" 2>/dev/null) || return 2
+    types=$(LC_ALL=C tar --list --verbose --gzip --file="$archive" 2>/dev/null) || return 2
     while IFS= read -r name; do
         while [[ $name == ./* ]]; do name=${name#./}; done
         [[ -z $name ]] && continue
@@ -1323,6 +1354,14 @@ ws_tar_validate() {
             /*|..|../*|*/..|*/../*) return 1 ;;
         esac
     done <<< "$list"
+    while IFS= read -r line; do
+        [[ -z $line ]] && continue
+        t=${line:0:1}
+        case $t in
+            -|d) ;;
+            *) return 1 ;;
+        esac
+    done <<< "$types"
     return 0
 }
 # 注意：调用方常用 `local IFS=','` 来解析逗号清单，而 bash 的 local 是动态作用域，
@@ -1505,10 +1544,9 @@ ws_release_lock() {
 # 配置文件安全检查
 # ---------------------------------------------------------------------------
 # 配置文件在 root 下 source，等同于以 root 执行其中的任意 shell 代码。
-# 组/其他可写 = 任何本机账户都能改配置，下次安装/刷新就会以 root 执行；
-# 属主不是 root（常见于用户目录里的 git clone + sudo）只告警不阻断，
-# 否则大量「克隆到 /home 再 sudo」的部署会被直接卡死。
-# 确需在共享目录里运行时，可用 WS_ALLOW_UNSAFE_CONFIG=1 放行可写检查。
+# 因此 root 下要求属主为 root 且组/其他不可写；符号链接一律拒绝，避免把
+# 加载目标偷换到任意用户可改的位置。确需在共享目录里运行时，可用
+# WS_ALLOW_UNSAFE_CONFIG=1 显式放行（仅限用户主动选择，默认拒绝）。
 _ws_config_mode() {
     stat -L -c '%a' -- "$1" 2>/dev/null || stat -L -f '%Lp' -- "$1" 2>/dev/null
 }
@@ -1539,8 +1577,42 @@ _ws_config_try_fix_mode() {
     return 0
 }
 
+# 会被 source 的代码文件（lib/*.sh、公共库）与仓库目录：root 下要求属主为
+# root 且组/其他不可写，符号链接一律拒绝；非 root 只确认文件存在（开发/只读
+# 场景）。返回 0 = 可信；1 = 不可信，原因写入 _WS_TRUST_REASON。
+_ws_source_trust_check() {
+    local p=${1:?} mode uid
+    _WS_TRUST_REASON=''
+    [[ -e $p ]] || { _WS_TRUST_REASON='不存在'; return 1; }
+    # 属主/权限只在 root 执行时构成提权边界；非 root 开发场景只保证文件存在。
+    (( EUID == 0 )) || return 0
+    if [[ -L $p ]]; then
+        _WS_TRUST_REASON='是符号链接'
+        return 1
+    fi
+    mode=$(_ws_config_mode "$p") || { _WS_TRUST_REASON='无法读取权限'; return 1; }
+    if [[ $mode =~ ^[0-7]+$ ]] && (( (8#$mode) & 8#022 )); then
+        _WS_TRUST_REASON="权限为 $mode（组/其他可写）"
+        return 1
+    fi
+    uid=$(_ws_config_uid "$p" || printf '')
+    if [[ -z $uid ]] || (( uid != 0 )); then
+        _WS_TRUST_REASON="属主不是 root（UID ${uid:-未知}）"
+        return 1
+    fi
+    return 0
+}
+
+_ws_source_guard() {
+    local p=${1:?} label=${2:-代码文件}
+    _ws_source_trust_check "$p" || die "拒绝加载 $label：$p ${_WS_TRUST_REASON}。以 root 运行时代码必须是 root 属主的普通文件且组/其他不可写，符号链接一律拒绝。"
+    return 0
+}
+
 _ws_config_guard() {
     local f=${1:?} label=${2:-配置文件} mode uid
+    # 符号链接可能被任意用户替换指向，配置只接受实际存在的普通文件。
+    [[ -L $f ]] && die "拒绝加载 $label：$f 是符号链接，配置文件必须是 root 拥有的普通文件"
     [[ -f $f ]] || die "$label 不是普通文件：$f"
     mode=$(_ws_config_mode "$f") || die "无法读取 $label 的权限：$f"
     uid=$(_ws_config_uid "$f" || printf '')
@@ -1557,17 +1629,30 @@ _ws_config_guard() {
             die "拒绝加载 $label：$f 权限为 $mode（组/其他用户可写），本机其他账户可注入以 root 执行的代码；请执行 chmod go-w $f 后重试（确需放行：WS_ALLOW_UNSAFE_CONFIG=1）"
         fi
     fi
-    if (( EUID == 0 )) && [[ -n $uid ]] && (( uid != 0 )); then
-        log_warn "$label 属主不是 root（UID $uid）：$f 可被该用户改写后以 root 执行，建议 chown root:root $f"
+    if (( EUID == 0 )) && { [[ -z $uid ]] || (( uid != 0 )); }; then
+        if [[ ${WS_ALLOW_UNSAFE_CONFIG:-0} == 1 ]]; then
+            log_warn "$label 属主不是 root（UID ${uid:-未知}）：$f；WS_ALLOW_UNSAFE_CONFIG=1 已放行"
+        else
+            die "拒绝加载 $label：$f 属主不是 root（UID ${uid:-未知}），该用户可改写配置后以 root 执行；请 chown root:root $f 后重试（确需放行：WS_ALLOW_UNSAFE_CONFIG=1）"
+        fi
     fi
     return 0
 }
 
-# 校验第三方仓库公钥指纹。expect 为空表示跳过（MySQL 官方公钥按年份轮换）。
-# 指纹必须与上游公布值一致，否则说明下载到的公钥被替换，不能导入 apt / rpm。
+# 校验第三方仓库公钥指纹。expect 为空时默认拒绝（可通过
+# ALLOW_UNVERIFIED_REPO_KEYS=yes 显式放行）；指纹必须与上游公布值一致，
+# 否则说明下载到的公钥被替换，不能导入 apt / rpm。
 verify_key_fingerprint() {
     local f=${1:?} expect=${2:-} label=${3:-仓库公钥} fp
-    [[ -n $expect ]] || return 0
+    if [[ -z $expect ]]; then
+        if [[ ${ALLOW_UNVERIFIED_REPO_KEYS:-no} == yes ]]; then
+            log_warn "未配置 $label 指纹，跳过校验（ALLOW_UNVERIFIED_REPO_KEYS=yes）"
+            return 0
+        fi
+        log_error "未配置 $label 指纹：拒绝导入未校验的公钥"
+        log_error '请在 config/versions.conf 或 local.conf 填写上游公布的 40 位指纹；确需临时放行可设 ALLOW_UNVERIFIED_REPO_KEYS=yes'
+        return 1
+    fi
     expect=${expect//[[:space:]]/}
     expect=${expect^^}
     if ! command -v gpg >/dev/null 2>&1; then

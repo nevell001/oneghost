@@ -512,7 +512,10 @@ save 300 10
 save 60 10000
 appendonly no
 CONF
-    if ! safe_install "$tmp" "$REDIS_SOURCE_CONF" 0644; then
+    # safe_install 返回 3 表示目标已存在且无托管标记，只写了 .webstack.dist；
+    # 这里沿用旧语义继续（由后续托管状态检查提示用户），不算写入失败。
+    safe_install "$tmp" "$REDIS_SOURCE_CONF" 0644; local rc=$?
+    if (( rc != 0 && rc != 3 )); then
         rm -f "$tmp"; return 1
     fi
     rm -f "$tmp"
@@ -540,7 +543,8 @@ RuntimeDirectoryMode=0750
 [Install]
 WantedBy=multi-user.target
 UNIT
-    if ! safe_install "$tmp" "/etc/systemd/system/${service}.service" 0644; then
+    safe_install "$tmp" "/etc/systemd/system/${service}.service" 0644; rc=$?
+    if (( rc != 0 && rc != 3 )); then
         rm -f "$tmp"; return 1
     fi
     rm -f "$tmp"

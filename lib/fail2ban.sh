@@ -431,6 +431,8 @@ fail2ban_install() {
     fi
     if declare -F safe_install >/dev/null 2>&1; then
         safe_install "$tmp" "$jail" 0644 || rc=$?
+        # 3 = 只写了 .webstack.dist（用户自建 jail 未被覆盖），不算写入失败。
+        if (( rc == 3 )); then rc=0; fi
     else
         mkdir -p -- "$(dirname "$jail")" 2>/dev/null || rc=1
         if (( rc == 0 )); then install -m 0644 -- "$tmp" "$jail" || rc=$?; fi

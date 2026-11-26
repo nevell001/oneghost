@@ -977,14 +977,21 @@ _cc_check_file() {
         fi
     fi
 
-    # 4e) 仓库公钥指纹：留空 = 不校验；填写时必须是 40 位十六进制。
-    local fpk fpv fvp
+    # 4e) 仓库公钥指纹：默认必须配置；填写时必须是 40 位十六进制。
+    # 只有显式 ALLOW_UNVERIFIED_REPO_KEYS=yes 才允许留空临时放行。
+    local fpk fpv fvp allow_unverified=${vals[ALLOW_UNVERIFIED_REPO_KEYS]:-no}
     for fpk in MARIADB_KEY_FINGERPRINT MYSQL_KEY_FINGERPRINT SURY_KEY_FINGERPRINT; do
         [[ -n ${vals[$fpk]+x} ]] || continue
         fpv=${vals[$fpk]}
         fvp=${fpv//[[:space:]]/}
         if [[ -z $fvp ]]; then
-            _cc_check_item OK "$fpk=空" '不校验（MySQL 公钥按年份轮换）'
+            if [[ $allow_unverified == yes ]]; then
+                _cc_check_item WARN "$fpk=空" '未配置指纹；已由 ALLOW_UNVERIFIED_REPO_KEYS=yes 临时放行'
+            else
+                # 静态校验只告警：默认配置可以留空，但真正导入仓库公钥时
+                # verify_key_fingerprint 会硬失败，必须填指纹或显式 override。
+                _cc_check_item WARN "$fpk=空" '未配置指纹，导入仓库公钥时会被拒绝；请填写 40 位指纹（或 ALLOW_UNVERIFIED_REPO_KEYS=yes 临时放行）'
+            fi
         elif [[ $fvp =~ ^[0-9A-Fa-f]{40}$ ]]; then
             _cc_check_item OK "$fpk=${fvp^^}" '40 位十六进制指纹'
         else

@@ -921,7 +921,8 @@ _rt_render_profile() {
         return 1
     fi
     if declare -F safe_install >/dev/null 2>&1; then
-        if ! safe_install "$tmp" "$profile" 0644; then
+        safe_install "$tmp" "$profile" 0644; local rc=$?
+        if (( rc != 0 && rc != 3 )); then
             rm -f -- "$tmp" 2>/dev/null || true
             return 1
         fi

@@ -362,6 +362,8 @@ memcached_install() {
     fi
     if declare -F safe_install >/dev/null 2>&1; then
         safe_install "$tmp" "$dropin" 0644 || rc=$?
+        # 3 = 目标是无托管标记的用户文件，只写了 .dist；交给下面的托管检查提示。
+        if (( rc == 3 )); then rc=0; fi
     else
         mkdir -p -- "$(dirname "$dropin")" 2>/dev/null || rc=1
         if (( rc == 0 )); then install -m 0644 -- "$tmp" "$dropin" || rc=$?; fi

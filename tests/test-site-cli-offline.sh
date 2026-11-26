@@ -547,8 +547,11 @@ db_root_socket_ok() { return 0; }
 db_socket_opt() { printf ''; }
 db_run_sql() { printf '%s\n---\n' "$1" >>"$PROV_SQL"; return 0; }
 db_exists() { return 1; }
+db_user_exists() { return 1; }
 db_random_password() { printf 'FixedPass123!'; }
 HOME=$TMP
+# 凭据目录必须固定、忽略 HOME；测试里用可写的临时目录代替 /root/.webstack。
+WEBSTACK_CRED_DIR=$TMP/creds
 
 # 库名生成与白名单
 eq "$(db_site_default_name example.com)" 'example_com_db' '域名生成库名'
@@ -567,20 +570,38 @@ has "$sqltext" "'autodb2_user'@'127.0.0.1'" '同时建 127.0.0.1 用户'
 has "$sqltext" 'GRANT ALL PRIVILEGES ON `site_autodb2_test`.*' '只授权到本库'
 if grep -q 'ON \*\.\*' "$PROV_SQL"; then bad '授予了全局权限'; else ok '未授予全局权限'; fi
 if grep -q "'%'" "$PROV_SQL"; then bad '用户来源包含通配 %'; else ok '用户来源不含通配 %'; fi
-# 凭据文件：600 且含必要字段
-CRED="$TMP/.webstack_site_site_autodb2_test.cnf"
+# 凭据文件：固定目录（700）+ 文件 600，且含必要字段
+CRED="$TMP/creds/site_site_autodb2_test.cnf"
+eq "$(stat -c %a "$TMP/creds" 2>/dev/null)" '700' '凭据目录权限 700'
+[[ ! -e "$TMP/.webstack_site_site_autodb2_test.cnf" ]] && ok '凭据不再写到 HOME' || bad '凭据仍写到 HOME'
 [[ -f $CRED ]] && ok '凭据文件已生成' || bad '凭据文件未生成'
 eq "$(stat -c %a "$CRED" 2>/dev/null)" '600' '凭据文件权限 600'
 has "$(cat "$CRED" 2>/dev/null)" 'database=site_autodb2_test' '凭据含库名'
 has "$(cat "$CRED" 2>/dev/null)" 'user=autodb2_user' '凭据含用户名'
+eq "$(find "$TMP/creds" -name '.cred.*' 2>/dev/null | wc -l | tr -d ' ')" '0' '原子写入不残留临时文件'
 
 # 库已存在：不改密码、不动数据
 : >"$PROV_SQL"
 db_exists() { return 0; }
+db_user_exists() { return 0; }
 out=$(db_site_provision autodb2.test site_autodb2_test autodb2_user 2>/dev/null)
 has "$out" 'site_autodb2_test|autodb2_user|' '已存在时仍返回凭据信息'
 if grep -q 'CREATE DATABASE' "$PROV_SQL"; then bad '已存在的库仍执行建库'; else ok '已存在的库不重复创建'; fi
 if grep -q 'ALTER USER' "$PROV_SQL"; then bad '未要求重置却改了密码'; else ok '未要求重置不改密码'; fi
+
+# 库已存在但用户不存在：必须生成密码并立即写凭据，不能让密码丢失
+: >"$PROV_SQL"
+db_exists() { return 0; }
+db_user_exists() { return 1; }
+CRED_NEW=$TMP/creds/site_site_nouser_test.cnf
+[[ -e $CRED_NEW ]] && rm -f -- "$CRED_NEW"
+out=$(db_site_provision nouser.test site_nouser_test nouser_user 2>/dev/null)
+has "$out" 'site_nouser_test|nouser_user|' '用户不存在时返回凭据信息'
+has "$(cat "$PROV_SQL")" "'nouser_user'@'localhost'" '用户不存在时创建 localhost 用户'
+has "$(cat "$PROV_SQL")" "IDENTIFIED BY 'FixedPass123!'" '新用户使用生成的密码'
+if grep -q 'CREATE DATABASE' "$PROV_SQL"; then bad '用户不存在时不应重建库'; else ok '用户不存在时不重建库'; fi
+[[ -f $CRED_NEW ]] && ok '用户不存在时立即写出凭据' || bad '用户不存在时未写凭据'
+eq "$(sed -n 's/^password=//p' "$CRED_NEW" 2>/dev/null)" 'FixedPass123!' '凭据记录生成的密码'
 
 echo '== 8h) 导入后恢复库名记录 =='
 # 导入含库的归档后，站点记录必须带上库名，否则再导出就丢了关联
@@ -625,4 +646,3 @@ has "$COMPLETION_TEXT" 'vhost site app' '补全含 site 动作'
 echo
 printf ' 结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
-

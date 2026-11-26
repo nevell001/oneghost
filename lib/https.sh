@@ -163,8 +163,14 @@ https_precheck() {
 
     case $mode in
         webroot)
-            [[ -d $ACME_WEBROOT ]] || mkdir -p "$ACME_WEBROOT"
-            chown -R "$RUN_USER:$RUN_GROUP" "$ACME_WEBROOT" 2>/dev/null || true
+            # 只对 acme-challenge 子目录设属主；ACME_WEBROOT 不在站点目录白名单
+            # 时拒绝递归 chown，避免把系统目录交给 Web 用户。
+            if ws_guard_acme_webroot "$ACME_WEBROOT"; then
+                mkdir -p "$ACME_WEBROOT/.well-known/acme-challenge"
+                chown -R "$RUN_USER:$RUN_GROUP" "$ACME_WEBROOT/.well-known/acme-challenge" 2>/dev/null || true
+            else
+                log_warn "跳过 ACME 验证目录属主调整：$ACME_WEBROOT 不在白名单内（webroot 需已可被 nginx 读取）"
+            fi
             [[ -f "$NGINX_SNIPPET_DIR/acme-challenge.conf" ]] \
                 || die '缺少 ACME 验证片段，请先执行 install --with nginx'
             ;;
@@ -182,6 +188,22 @@ https_precheck() {
 # 域名是否可解析（getent 不可用时按「可解析」处理，不阻断签发）
 # 兼容别名：实际实现在 common.sh（建站阶段也要用，那时本模块未必已加载）
 https_resolves() { ws_domain_resolves "$1"; }
+
+# standalone 模式会临时停掉 nginx 占用 80 端口。无论签发成功、失败还是被
+# Ctrl-C 打断，都必须把 nginx 拉起来；用独立函数 + EXIT trap 兜住所有出口，
+# 并检查 systemctl start 的返回值，恢复失败时给出显著告警。
+_https_standalone_restore() {
+    [[ ${HTTPS_STANDALONE_STOPPED:-0} == 1 ]] || return 0
+    [[ ${HTTPS_STANDALONE_RESTORED:-0} == 1 ]] && return 0
+    HTTPS_STANDALONE_RESTORED=1
+    if systemctl start nginx >>"${WS_LOG:-/dev/null}" 2>&1; then
+        log_info 'nginx 已恢复运行'
+        return 0
+    fi
+    log_error '严重：standalone 签发结束后 systemctl start nginx 失败，80/443 站点可能不可用'
+    log_error '请立刻手工执行：systemctl start nginx && systemctl status nginx --no-pager'
+    return 1
+}
 
 # 结果通过全局变量返回，不用 `$(https_issue ...)`。
 # 命令替换会开子 shell，die 里的 exit 只退出那个子 shell，调用方拿到空字符串继续往下跑 ——
@@ -255,14 +277,38 @@ https_issue() {
         webroot)    args+=(--webroot "$ACME_WEBROOT") ;;
         standalone)
             # 显式 stop / start，保证任何分支都恢复 nginx
-            local stopped=0 rc=0
+            local rc=0 restore_rc=0
+            HTTPS_STANDALONE_STOPPED=0
+            HTTPS_STANDALONE_RESTORED=0
             if has_systemd && ws_systemctl_probe is-active --quiet nginx 2>/dev/null; then
-                systemctl stop nginx >>"$WS_LOG" 2>&1; stopped=1
+                if systemctl stop nginx >>"$WS_LOG" 2>&1; then
+                    HTTPS_STANDALONE_STOPPED=1
+                else
+                    log_warn 'systemctl stop nginx 失败：80 端口可能仍被占用，standalone 签发可能失败'
+                fi
             fi
+            # EXIT trap 兜住 Ctrl-C / TERM / 未预期退出；保存并链回主入口原有的
+            # EXIT 出口（_ws_on_exit），不能直接 trap - EXIT 把它丢掉。
+            HTTPS_PREV_EXIT_TRAP=$(trap -p EXIT)
+            trap '_https_standalone_restore || true; eval "${HTTPS_PREV_EXIT_TRAP:-}"' EXIT
             WS_CMD_LABEL="acme.sh 签发 $primary（standalone）"
             WS_LIVE_KIND=tail
             _ws_run_capture acme "${args[@]}" --standalone || rc=$?
-            (( stopped == 1 )) && systemctl start nginx >>"$WS_LOG" 2>&1
+            _https_standalone_restore || restore_rc=$?
+            if [[ -n ${HTTPS_PREV_EXIT_TRAP:-} ]]; then
+                eval "$HTTPS_PREV_EXIT_TRAP"
+            else
+                trap - EXIT
+            fi
+            unset HTTPS_PREV_EXIT_TRAP
+            HTTPS_STANDALONE_STOPPED=0
+            if (( restore_rc != 0 )); then
+                ws_show_cmd_tail 2>/dev/null || true
+                if (( rc != 0 )); then
+                    die "standalone 签发失败（退出码 $rc），且 nginx 恢复失败：请立即执行 systemctl start nginx；详见 $WS_LOG"
+                fi
+                die "standalone 签发完成，但 nginx 恢复失败：请立即执行 systemctl start nginx，否则站点不可用"
+            fi
             if (( rc != 0 )); then
                 ws_show_cmd_tail
                 die "standalone 签发失败（退出码 $rc），nginx 已恢复；详见 $WS_LOG"

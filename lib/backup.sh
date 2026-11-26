@@ -306,7 +306,7 @@ Type=oneshot
 Environment=BACKUP_KIND=scheduled
 ExecStart=/bin/bash ${WS_ROOT}/oneghost backup --config ${cfg} --no-progress
 EOF
-        safe_install "$tmp" "$unitd/webstack-backup.service" 0644 || { rm -f "$tmp"; return 1; }
+        safe_install "$tmp" "$unitd/webstack-backup.service" 0644 || [[ $? -eq 3 ]] || { rm -f "$tmp"; return 1; }
         rm -f "$tmp"
 
         tmp=$(mktemp) || return 1
@@ -324,7 +324,7 @@ Unit=webstack-backup.service
 [Install]
 WantedBy=timers.target
 EOF
-        safe_install "$tmp" "$unitd/webstack-backup.timer" 0644 || { rm -f "$tmp"; return 1; }
+        safe_install "$tmp" "$unitd/webstack-backup.timer" 0644 || [[ $? -eq 3 ]] || { rm -f "$tmp"; return 1; }
         rm -f "$tmp"
         run_nofail systemctl daemon-reload || true
         if run_nofail ws_systemctl_mutate enable --now webstack-backup.timer; then
@@ -349,7 +349,7 @@ EOF
     tmp=$(mktemp) || return 1
     printf '# Managed by oneghost — DO NOT EDIT\n%d %d * * * root env BACKUP_KIND=scheduled /bin/bash %s/oneghost backup --config %s --no-progress\n' \
         "$rmin" "$rh" "${WS_ROOT}" "$cfg" >"$tmp"
-    safe_install "$tmp" "$cronf" 0644 || { rm -f "$tmp"; return 1; }
+    safe_install "$tmp" "$cronf" 0644 || [[ $? -eq 3 ]] || { rm -f "$tmp"; return 1; }
     rm -f "$tmp"
     if command -v crond >/dev/null 2>&1 || command -v cron >/dev/null 2>&1; then
         log_info "备份定时任务已启用（cron，每日 ${rh}:$(printf '%02d' "$rmin")）"

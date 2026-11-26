@@ -99,7 +99,7 @@ sysbase_apply_sysctl() {
     fi
     tmp=$(mktemp) || return 1
     _sysbase_sysctl_content >"$tmp" || { rm -f -- "$tmp"; return 1; }
-    safe_install "$tmp" "$file" 0644 || { rm -f -- "$tmp"; return 1; }
+    safe_install "$tmp" "$file" 0644 || [[ $? -eq 3 ]] || { rm -f -- "$tmp"; return 1; }
     rm -f -- "$tmp"
 
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
@@ -420,7 +420,7 @@ sysbase_apply_security_updates() {
         file=$(_sysbase_apt_conf)
         tmp=$(mktemp) || return 1
         _sysbase_security_apt_content >"$tmp"
-        safe_install "$tmp" "$file" 0644 || { rm -f -- "$tmp"; return 1; }
+        safe_install "$tmp" "$file" 0644 || [[ $? -eq 3 ]] || { rm -f -- "$tmp"; return 1; }
         rm -f -- "$tmp"
         if ! _sysbase_managed_file "$file"; then
             log_warn "$file 已存在且无托管标记，未启用自动安全更新"
@@ -437,11 +437,11 @@ sysbase_apply_security_updates() {
     else
         tmp=$(mktemp) || return 1
         _sysbase_security_dnf_content >"$tmp"
-        safe_install "$tmp" "$(_sysbase_dnf_conf)" 0644 || { rm -f -- "$tmp"; return 1; }
+        safe_install "$tmp" "$(_sysbase_dnf_conf)" 0644 || [[ $? -eq 3 ]] || { rm -f -- "$tmp"; return 1; }
         rm -f -- "$tmp"
         tmp=$(mktemp) || return 1
         _sysbase_security_dnf_dropin >"$tmp"
-        safe_install "$tmp" "$(_sysbase_dnf_dropin)" 0644 || { rm -f -- "$tmp"; return 1; }
+        safe_install "$tmp" "$(_sysbase_dnf_dropin)" 0644 || [[ $? -eq 3 ]] || { rm -f -- "$tmp"; return 1; }
         rm -f -- "$tmp"
         if ! _sysbase_managed_file "$(_sysbase_dnf_dropin)"; then
             log_warn 'dnf-automatic drop-in 已存在且无托管标记，未启用自动安全更新'

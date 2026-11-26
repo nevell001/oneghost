@@ -43,6 +43,9 @@ MANAGED_MARKER='Managed by oneghost'
 OS_MAJOR=8
 PKG_MGR=dnf
 DRY_RUN=0
+# MySQL 公钥指纹现在是必填项；本测试只验证仓库选择，桩掉实际指纹比对。
+MYSQL_KEY_FINGERPRINT='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+verify_key_fingerprint() { return 0; }
 DB_REPO_YUM_DIR=$TMP/yum.repos.d
 mkdir -p "$DB_REPO_YUM_DIR"
 REPO=$DB_REPO_YUM_DIR/webstack-mysql.repo

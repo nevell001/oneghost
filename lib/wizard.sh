@@ -394,7 +394,7 @@ cfg_get() { local k=$1; printf '%s' "${!k-}"; }
 cfg_set() { local k=$1 v=$2; printf -v "$k" '%s' "$v"; }
 
 cfg_validate() {
-    local kind=$1 v=$2
+    local kind=$1 v=$2 key=${3:-}
     case $kind in
         path|file)
             [[ $v == /* && $v != / && $v != */ ]] || {
@@ -405,6 +405,10 @@ cfg_validate() {
                 /etc|/usr|/usr/local|/var|/bin|/sbin|/boot|/dev|/proc|/sys|/root)
                     log_warn '路径不合法：不能把系统根目录当作安装/备份目录'; return 1 ;;
             esac
+            # ACME_WEBROOT 会被 chown 给 Web 用户，必须限制在明确的站点目录根下。
+            if [[ $key == ACME_WEBROOT ]] && declare -F ws_guard_acme_webroot >/dev/null 2>&1; then
+                ws_guard_acme_webroot "$v" || return 1
+            fi
             # 「文件」项填了目录，是最容易犯也最难自查的错：值本身是合法绝对路径，
             # 校验一路通过，直到 systemctl restart 才报「control process exited」。
             # 实测事故：把 Nginx 主配置填成 /usr/local/nginx（目录）。
@@ -556,7 +560,7 @@ cfg_walk_one() {
             cfg_set "$key" ''; log_info "$label 已置空"; return 0
         fi
         if [[ $ans == "$cur" ]]; then log_info "$label 保持当前值：$cur"; return 0; fi
-        if cfg_validate "$kind" "$ans"; then
+        if cfg_validate "$kind" "$ans" "$key"; then
             cfg_set "$key" "$ans"; log_info "$label：$cur → $ans"; return 0
         fi
         log_warn '输入未被采纳，请重新输入（b 取消返修 / 回车保持当前值）'
@@ -626,7 +630,7 @@ cfg_walk() {
             (( i++ )); continue
         fi
         if [[ $ans == "$cur" ]]; then (( i++ )); continue; fi
-        if cfg_validate "$kind" "$ans"; then
+        if cfg_validate "$kind" "$ans" "$key"; then
             cfg_set "$key" "$ans"
             log_info "$label：$cur → $ans"
             (( i++ ))
