@@ -53,6 +53,15 @@ has 'FPM / DB 日志保留 8 份' 'rotate 8' "$text"
 has 'FPM 日志创建属主正确' "create 0640 $RUN_USER $RUN_GROUP" "$text"
 has '使用 copytruncate 避免 reload' 'copytruncate' "$text"
 has '文件名不存在时不报错' 'missingok' "$text"
+fpm_block=$(awk '/^\/var\/log\/php-fpm\/\*\.log \{/{f=1} f{print} f&&/^\}/{exit}' "$conf")
+has 'FPM 使用 SIGUSR1 reopen' 'kill -USR1' "$fpm_block"
+if grep -q 'copytruncate' <<<"$fpm_block"; then
+    bad 'FPM 块仍使用 copytruncate'
+else
+    ok 'FPM 块不再使用 copytruncate'
+fi
+has '脚本日志说明丢行风险' 'copytruncate 在截断瞬间可能丢行' "$text"
+has '慢日志说明丢行风险' '轮转瞬间可能丢少量慢查询行' "$text"
 eq '脚本写一个文件即可' "$(grep -Fc '/etc/logrotate.d/webstack-core' "$SAFE_LOG")" '1'
 
 echo '== 2) dry-run 不写系统配置 =='
