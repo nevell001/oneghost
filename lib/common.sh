@@ -2253,6 +2253,30 @@ ws_install_report() {
         done
     fi
 
+    # 版本策略：明确哪些组件「跟随上游、重跑可能漂移」，避免把 branch/latest
+    # 误当成可复现的精确版本。pin 项保持精确锁定，不做任何自动改动。
+    local drift_comps='' pin_comps=''
+    [[ ${NGINX_VERSION_POLICY:-} == branch ]] && drift_comps+='Nginx '
+    [[ ${PHP_VERSION_POLICY:-} == branch ]] && drift_comps+='PHP '
+    [[ ${NODE_VERSION_POLICY:-} == branch ]] && drift_comps+='Node.js '
+    [[ ${JDK_VERSION_POLICY:-} == branch ]] && drift_comps+='JDK '
+    [[ ${NGINX_VERSION_POLICY:-} == pin ]] && pin_comps+='Nginx '
+    [[ ${PHP_VERSION_POLICY:-} == pin ]] && pin_comps+='PHP '
+    [[ ${NODE_VERSION_POLICY:-} == pin ]] && pin_comps+='Node.js '
+    [[ ${JDK_VERSION_POLICY:-} == pin ]] && pin_comps+='JDK '
+    # Maven 的 branch/pin 都用完整版本号，实际效果等同精确安装。
+    pin_comps+='Maven '
+    if [[ -n $drift_comps || ${RUNTIME_PATCH_POLICY:-latest} == latest ]]; then
+        printf '    版本策略\n' >&2
+        [[ -n $drift_comps ]] && \
+            printf '      跟随上游（重跑 install 可能漂移）：%s\n' "${drift_comps% }" >&2
+        [[ ${RUNTIME_PATCH_POLICY:-latest} == latest ]] && \
+            printf '      RUNTIME_PATCH_POLICY=latest：Node.js/JDK 重跑时解析上游最新补丁（可能升级）\n' >&2
+        [[ -n $pin_comps ]] && printf '      精确固定：%s\n' "${pin_comps% }" >&2
+        printf '      需要可复现锁定：对应 *_VERSION_POLICY 改 pin，或 RUNTIME_PATCH_POLICY=keep\n' >&2
+        printf '      VERSION_POLICY_STRICT=yes 可让 version-check 在落后上游时返回非 0\n' >&2
+    fi
+
     # Composer（可选组件）：单文件，版本与归属如实标注
     if declare -F composer_present >/dev/null 2>&1; then
         if composer_present 2>/dev/null; then

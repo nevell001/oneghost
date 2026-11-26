@@ -71,6 +71,8 @@ has "$out" '26.13.0' '报告显示 Node.js 上游最新版'
 has "$out" 'EOL 2026-12-31' '报告给出 PHP 8.2 EOL 日期'
 has "$out" '补丁升级怎么处理' '报告包含升级指引'
 has "$out" '只读' '报告说明只读动作'
+has "$out" '跟随上游、重跑可能漂移' 'branch/latest 漂移风险显式标注'
+has "$out" 'VERSION_POLICY_STRICT=yes' '报告说明可选 strict 开关'
 
 echo '== 3) 网络不可达时优雅降级 =='
 VC_DIR=$TMP/vc-empty; mkdir -p "$VC_DIR"
@@ -79,6 +81,20 @@ out=$(version_check_report 2>&1); rc=$?
 eq "$rc" '0' '上游不可达仍退出 0'
 has "$out" '上游数据不可达' '明确提示上游不可达'
 has "$out" '补丁升级怎么处理' '仍给出升级指引'
+
+echo '== 4) VERSION_POLICY_STRICT 严格模式 =='
+VC_DIR=$TMP/vc
+_vc_fetch() { mkdir -p "$VC_DIR"; cp "$TMP/fixtures/$1.json" "$VC_DIR/$1.json" 2>/dev/null; return 0; }
+_vc_installed_php() { printf '8.4.20'; }
+runtime_detect() { case $1 in node) printf '24.20.0' ;; jdk) printf '21.0.13' ;; maven) printf '3.9.16' ;; esac; }
+VERSION_POLICY_STRICT=yes
+out=$(version_check_report 2>&1); rc=$?
+eq "$rc" '1' 'strict=yes 且补丁落后时退出 1'
+has "$out" '严格模式' 'strict 模式给出明确提示'
+has "$out" 'PHP 8.4.20→8.4.27' 'strict 报告列出漂移组件'
+VERSION_POLICY_STRICT=no
+out=$(version_check_report 2>&1); rc=$?
+eq "$rc" '0' 'strict=no 时落后也退出 0'
 
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
