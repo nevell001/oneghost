@@ -218,6 +218,32 @@ printf 'MemTotal: 1048576 kB\nMemAvailable:  1048576 kB\n' >"$mem1g"
 eq "$(PATH="$STUB_BIN:$PATH" WS_MEMINFO_FILE=$mem1g nginx_make_jobs)" '2' '1G 可用内存 → 2 并发'
 printf 'MemAvailable:  262144 kB\n' >"$TMP/mem-256m"
 eq "$(PATH="$STUB_BIN:$PATH" WS_MEMINFO_FILE=$TMP/mem-256m nginx_make_jobs)" '1' '小内存至少 1 并发'
+
+echo '== 3b) Nginx 连接数按 CPU / 内存推导 =='
+printf 'MemTotal:       262144 kB\n' >"$TMP/mem-256total"
+eq "$(PATH="$STUB_BIN:$PATH" WS_MEMINFO_FILE=$mem1g nginx_worker_connections)" '16384' '1G / 8 CPU → 16384'
+eq "$(PATH="$STUB_BIN:$PATH" WS_MEMINFO_FILE=$TMP/mem-256total nginx_worker_connections)" '4096' '256M / 8 CPU → 4096'
+eq "$(PATH="$STUB_BIN:$PATH" WS_MEMINFO_FILE=$mem1g NGINX_WORKER_CONNECTIONS=12345 nginx_worker_connections)" '12345' '显式连接数优先'
+eq "$(PATH="$STUB_BIN:$PATH" WS_MEMINFO_FILE=$mem1g NGINX_WORKER_CONNECTIONS=999999 nginx_worker_connections)" '65535' '显式值仍以 65535 封顶'
+eq "$(PATH="$STUB_BIN:$PATH" WS_MEMINFO_FILE=$mem1g nginx_worker_rlimit_nofile)" '20480' 'rlimit = 连接数 + 4096'
+eq "$(PATH="$STUB_BIN:$PATH" WS_MEMINFO_FILE=$mem1g NGINX_WORKER_CONNECTIONS=65535 nginx_worker_rlimit_nofile)" '65535' 'rlimit 上限 65535'
+
+echo '== 3c) Nginx 模板：并发变量 / 444 兜底 / 可选限流 =='
+TPL_OUT=$TMP/nginx-rendered.conf
+render_tpl "$WS_TPL_DIR/nginx.conf.tpl" "$TPL_OUT" \
+    'RUN_USER=www' 'RUN_GROUP=www' 'NGINX_ETC=/etc/nginx' \
+    'NGINX_LOG_DIR=/var/log/nginx' 'VHOST_DIR=/etc/nginx/conf.d' \
+    'CLIENT_MAX_BODY_SIZE=64m' 'WORKER_CONNECTIONS=16384' \
+    'WORKER_RLIMIT_NOFILE=20480' 'NGINX_LIMIT_CONN=20' \
+    'LIMIT_REQ_ZONE_LINE=# limit_req_zone $binary_remote_addr zone=oneghost_req:10m rate=20r/s;' \
+    'LIMIT_CONN_ZONE_LINE=# limit_conn_zone $binary_remote_addr zone=oneghost_conn:10m;'
+TPL_CFG=$(cat "$TPL_OUT")
+has "$TPL_CFG" 'worker_connections 16384;' '模板写入推导后的 worker_connections'
+has "$TPL_CFG" 'worker_rlimit_nofile 20480;' '模板写入推导后的 rlimit'
+has "$TPL_CFG" 'listen 80 default_server;' 'HTTP 兜底站点使用 default_server'
+has "$TPL_CFG" 'return 444;' '兜底站点直接断开未知 Host'
+has "$TPL_CFG" '# limit_req_zone' '限流区默认注释'
+has "$TPL_CFG" '# limit_conn_zone' '连接限制区默认注释'
 eq "$(PATH="$STUB_BIN:$PATH" NGINX_MAKE_JOBS=3 WS_MEMINFO_FILE=$TMP/mem-256m nginx_make_jobs)" '3' '显式 NGINX_MAKE_JOBS 优先'
 
 echo '== 4) 证书续期按变化部署 =='

@@ -2,13 +2,16 @@
 # 主配置。自定义请放到 conf.d/ 或去掉本行（去掉后本脚本将不再覆盖该文件）。
 user  {{RUN_USER}} {{RUN_GROUP}};
 worker_processes  auto;
-worker_rlimit_nofile 65535;
+# 由脚本按 CPU / 内存推导（默认 65535 上限）；实际还受 systemd LimitNOFILE
+# 与内核 fs.file-max 约束，要更高需同步放宽。
+worker_rlimit_nofile {{WORKER_RLIMIT_NOFILE}};
 pid  /run/nginx.pid;
 
 events {
     use epoll;
     multi_accept on;
-    worker_connections 65535;
+    # 每 worker 的连接上限；auto 推导结果上限 65535。
+    worker_connections {{WORKER_CONNECTIONS}};
 }
 
 http {
@@ -40,6 +43,22 @@ http {
     gzip_types text/plain text/css application/json application/javascript
                application/xml application/xml+rss text/javascript
                image/svg+xml application/x-font-ttf;
+
+    # 可选限流区：默认注释。设 NGINX_LIMIT_ENABLE=yes 后由脚本启用；
+    # 启用后还需在具体 server/location 里引用才会真正限流，例如：
+    #   limit_req zone=oneghost_req burst=40 nodelay;
+    #   limit_conn oneghost_conn {{NGINX_LIMIT_CONN}};
+    {{LIMIT_REQ_ZONE_LINE}}
+    {{LIMIT_CONN_ZONE_LINE}}
+
+    # 兜底站点：Host / SNI 未匹配任何站点时直接断开（444），不暴露默认页或证书。
+    # 生成的站点配置都不带 default_server；手工配置也请保持该标记唯一。
+    server {
+        listen 80 default_server;
+        listen [::]:80 default_server;
+        server_name _;
+        return 444;
+    }
 
     # 每个站点一个 .conf；脚本生成的带托管标记，用户手写的不会被覆盖
     include {{VHOST_DIR}}/*.conf;

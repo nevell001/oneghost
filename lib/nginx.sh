@@ -119,6 +119,47 @@ nginx_make_jobs() {
     printf '%s' "$jobs"
 }
 
+# worker_connections：显式 NGINX_WORKER_CONNECTIONS 优先；auto 按 MemTotal 与
+# CPU 数推导。每连接按 8KB（内核 socket + nginx 缓冲区）保守估算，再按 worker
+# 数均摊；下限 1024、上限 65535（与常见 fs.file-max / LimitNOFILE 对齐）。
+nginx_worker_connections() {
+    local v=${NGINX_WORKER_CONNECTIONS:-auto} jobs mem_mb conns
+    if [[ $v != auto ]]; then
+        if [[ $v =~ ^[0-9]+$ ]] && (( 10#$v >= 1 )); then
+            (( 10#$v > 65535 )) && v=65535
+            printf '%s' "$((10#$v))"; return 0
+        fi
+        log_warn "NGINX_WORKER_CONNECTIONS 非法（${v}），按 auto 推导"
+    fi
+    jobs=$(nproc 2>/dev/null || printf 1)
+    [[ $jobs =~ ^[0-9]+$ ]] && (( jobs > 0 )) || jobs=1
+    mem_mb=$(awk '/MemTotal/{print int($2/1024)}' "${WS_MEMINFO_FILE:-/proc/meminfo}" 2>/dev/null || printf 0)
+    [[ $mem_mb =~ ^[0-9]+$ ]] && (( mem_mb > 0 )) || { printf '65535'; return 0; }
+    conns=$(( mem_mb * 128 / jobs ))
+    (( conns < 1024 )) && conns=1024
+    (( conns > 65535 )) && conns=65535
+    printf '%s' "$conns"
+}
+
+# worker_rlimit_nofile：显式值优先；auto = worker_connections + 4096 个日志 /
+# 临时文件句柄，仍以 65535 封顶。若要更高，需同时放宽 systemd LimitNOFILE
+# 与内核 fs.file-max，否则进程启动后仍会被 EMFILE 卡住。
+nginx_worker_rlimit_nofile() {
+    local v=${NGINX_WORKER_RLIMIT_NOFILE:-auto} conns
+    if [[ $v != auto ]]; then
+        if [[ $v =~ ^[0-9]+$ ]] && (( 10#$v >= 1 )); then
+            (( 10#$v > 65535 )) && v=65535
+            printf '%s' "$((10#$v))"; return 0
+        fi
+        log_warn "NGINX_WORKER_RLIMIT_NOFILE 非法（${v}），按 auto 推导"
+    fi
+    conns=$(nginx_worker_connections)
+    (( conns >= 65535 )) && { printf '65535'; return 0; }
+    conns=$(( conns + 4096 ))
+    (( conns > 65535 )) && conns=65535
+    printf '%s' "$conns"
+}
+
 nginx_compile() {
     local ver=$1 tarball src jobs etc sha rc
     tarball="$SRC_CACHE_DIR/nginx-${ver}.tar.gz"
@@ -247,6 +288,8 @@ nginx_conf_is_stock() {
 nginx_configure() {
     log_step "生成 Nginx 主配置 / systemd 单元 / 日志轮转"
     local etc tmp unit logrotate bak
+    local worker_conns worker_rlimit limit_req_line limit_conn_line
+    local limit_rate=${NGINX_LIMIT_REQ_RATE:-20r/s} limit_conn=${NGINX_LIMIT_CONN:-20}
     etc=$(dirname "$NGINX_CONF")
     mkdir -p "$etc" "$NGINX_VHOST_DIR" "$NGINX_SNIPPET_DIR" "$NGINX_LOG_DIR"
     # 只接管 acme-challenge 子目录，绝不递归 chown ACME_WEBROOT 父目录；
@@ -269,6 +312,24 @@ nginx_configure() {
         die "缺少 $etc/mime.types，写入主配置会得到一个起不来的 Nginx，已中止"
     fi
 
+    [[ $limit_rate =~ ^[0-9]+[rR]/[sm]$ ]] || {
+        log_warn "NGINX_LIMIT_REQ_RATE 非法（${limit_rate}），回退 20r/s"
+        limit_rate='20r/s'
+    }
+    [[ $limit_conn =~ ^[0-9]+$ ]] && (( 10#$limit_conn > 0 )) || {
+        log_warn "NGINX_LIMIT_CONN 非法（${limit_conn}），回退 20"
+        limit_conn=20
+    }
+    worker_conns=$(nginx_worker_connections)
+    worker_rlimit=$(nginx_worker_rlimit_nofile)
+    if is_true "${NGINX_LIMIT_ENABLE:-no}"; then
+        limit_req_line="limit_req_zone \$binary_remote_addr zone=oneghost_req:10m rate=${limit_rate};"
+        limit_conn_line="limit_conn_zone \$binary_remote_addr zone=oneghost_conn:10m;"
+    else
+        limit_req_line="# limit_req_zone \$binary_remote_addr zone=oneghost_req:10m rate=${limit_rate};"
+        limit_conn_line="# limit_conn_zone \$binary_remote_addr zone=oneghost_conn:10m;"
+    fi
+
     tmp=$(mktemp)
     render_tpl "$WS_TPL_DIR/nginx.conf.tpl" "$tmp" \
         "RUN_USER=$RUN_USER" \
@@ -276,7 +337,12 @@ nginx_configure() {
         "NGINX_ETC=$etc" \
         "VHOST_DIR=$NGINX_VHOST_DIR" \
         "NGINX_LOG_DIR=$NGINX_LOG_DIR" \
-        "CLIENT_MAX_BODY_SIZE=${CLIENT_MAX_BODY_SIZE:-64m}"
+        "CLIENT_MAX_BODY_SIZE=${CLIENT_MAX_BODY_SIZE:-64m}" \
+        "WORKER_CONNECTIONS=$worker_conns" \
+        "WORKER_RLIMIT_NOFILE=$worker_rlimit" \
+        "LIMIT_REQ_ZONE_LINE=$limit_req_line" \
+        "LIMIT_CONN_ZONE_LINE=$limit_conn_line" \
+        "NGINX_LIMIT_CONN=$limit_conn"
     if nginx_conf_is_stock "$NGINX_CONF"; then
         # 出厂配置：备份后直接替换成带托管标记的模板，后续即可按托管文件增量维护
         log_info "检测到 Nginx 出厂配置（与 nginx.conf.default 一致），按脚本模板替换（原文件会先备份）"
