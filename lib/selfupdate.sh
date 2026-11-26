@@ -292,6 +292,7 @@ ws_su_lock() {
 
 ws_su_backup_config() {
     local cfgdir=$1 dest f
+    mkdir -p "$BACKUP_ROOT" 2>/dev/null || { log_error "无法创建备份根目录：$BACKUP_ROOT"; return 1; }
     dest=$(mktemp -d "${BACKUP_ROOT}/self-update-config-$(date +%Y%m%d-%H%M%S)-XXXXXX" 2>/dev/null) \
         || { log_error "无法创建配置备份目录：${BACKUP_ROOT}"; return 1; }
     chmod 700 "$dest" 2>/dev/null || true
@@ -317,6 +318,7 @@ ws_su_restore_config() {
                     notify.conf notify.local.conf)
     [[ -d $src ]] || { log_error "配置备份目录不存在：$src"; return 1; }
     mkdir -p "$cfgdir" 2>/dev/null || { log_error "无法创建配置目录：$cfgdir"; return 1; }
+    mkdir -p "$BACKUP_ROOT" 2>/dev/null || { log_error "无法创建备份根目录：$BACKUP_ROOT"; return 1; }
     dest=$(mktemp -d "${BACKUP_ROOT}/self-update-rollback-config-$(date +%Y%m%d-%H%M%S)-XXXXXX" 2>/dev/null) \
         || { log_error "无法创建回滚配置备份目录：${BACKUP_ROOT}"; return 1; }
     chmod 700 "$dest" 2>/dev/null || true
