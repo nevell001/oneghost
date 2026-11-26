@@ -72,12 +72,81 @@ _https_try_urls() {
     return 1
 }
 
+# 读取已安装 acme.sh 的版本（优先 --version，其次脚本里的 VER=）。
+_https_acme_version() {
+    local f="$ACME_HOME/acme.sh" out=''
+    [[ -f $f ]] || return 0
+    out=$("$f" --version 2>/dev/null | grep -oE 'v?[0-9]+\.[0-9]+\.[0-9]+' | tail -n1 || true)
+    [[ -n $out ]] || out=$(sed -n 's/^VER=//p' "$f" 2>/dev/null | head -n1 || true)
+    printf '%s' "${out#v}"
+}
+
+# 0 = a 比 b 旧（sort -V 语义）。
+_https_version_lt() {
+    local a=${1:-} b=${2:-}
+    [[ -n $a && -n $b && $a != "$b" ]] || return 1
+    [[ $(printf '%s\n%s\n' "$a" "$b" | sort -V | tail -n1) == "$b" ]]
+}
+
+_https_acme_provenance_file() {
+    printf '%s/.oneghost-provenance' "$ACME_HOME"
+}
+
+# 记录复用 / 新装 acme.sh 的版本与哈希，方便事后审计来源。
+_https_record_acme_provenance() {
+    local source=${1:-unknown} f ver hash
+    [[ -x $ACME_HOME/acme.sh ]] || return 0
+    f=$(_https_acme_provenance_file)
+    ver=$(_https_acme_version)
+    hash=$(sha256sum -- "$ACME_HOME/acme.sh" 2>/dev/null | awk '{print $1}' || true)
+    {
+        printf 'ACME_SOURCE=%s\n' "$source"
+        printf 'ACME_VERSION=%s\n' "${ver:-unknown}"
+        printf 'ACME_SHA256=%s\n' "${hash:-unknown}"
+        printf 'RECORDED_AT="%s"\n' "$(date -Iseconds)"
+    } >"$f" 2>/dev/null || return 0
+    chmod 600 -- "$f" 2>/dev/null || true
+    log_info "acme.sh 来源记录：版本 ${ver:-未知}，SHA256 ${hash:0:16}…（$f）"
+    return 0
+}
+
+# 复用已有 acme.sh 前的来源校验：记录版本 / 哈希；版本过旧或哈希偏离固定版本时告警，
+# 但不擅自删除用户安装（需要重装必须显式 --force-reinstall-acme）。
+_https_check_existing_acme() {
+    local ver min hash expected
+    ver=$(_https_acme_version)
+    hash=$(sha256sum -- "$ACME_HOME/acme.sh" 2>/dev/null | awk '{print $1}' || true)
+    _https_record_acme_provenance existing || true
+    min=${ACME_MIN_VERSION:-3.0.0}
+    if [[ -z $ver ]]; then
+        log_warn "无法读取已存在 acme.sh 的版本（$ACME_HOME/acme.sh）；请确认来源，必要时加 --force-reinstall-acme"
+    elif _https_version_lt "$ver" "$min"; then
+        log_warn "已存在 acme.sh 版本过旧（${ver} < ACME_MIN_VERSION ${min}）；建议加 --force-reinstall-acme 重装固定版本"
+    fi
+    expected=${ACME_SINGLE_SHA256:-}
+    if [[ -n $expected && -n $hash && ${hash,,} != "${expected,,}" ]]; then
+        log_warn "已存在 acme.sh 的 SHA256 与当前固定版本不一致（${hash:0:16}…）；如非自行升级请加 --force-reinstall-acme"
+    fi
+}
+
 https_install_acme() {
     local email=${1:-} tarball src="" d fallback_dir single rc
     local tarball_expect=${ACME_TARBALL_SHA256:-} single_expect=${ACME_SINGLE_SHA256:-}
+    local force_reinstall=0
+    if declare -p OPT >/dev/null 2>&1 && [[ ${OPT[force_reinstall_acme]:-0} == 1 ]]; then
+        force_reinstall=1
+    fi
     if [[ -x $ACME_HOME/acme.sh ]]; then
-        log_info "acme.sh 已安装：$ACME_HOME（跳过）"
-        return 0
+        if (( force_reinstall )); then
+            local backup="$ACME_HOME/acme.sh.oneghost-bak.$(date +%s)"
+            cp -p -- "$ACME_HOME/acme.sh" "$backup" 2>/dev/null \
+                || log_warn "备份旧 acme.sh 失败，将继续覆盖：$ACME_HOME/acme.sh"
+            log_warn "--force-reinstall-acme：将重新安装固定版本 acme.sh（账户 / 证书目录保留，旧脚本备份：$backup）"
+        else
+            _https_check_existing_acme
+            log_info "acme.sh 已安装：$ACME_HOME（跳过；需要重装请加 --force-reinstall-acme）"
+            return 0
+        fi
     fi
     log_step '安装 acme.sh（下载到本地后执行，不使用 curl|sh 管道）'
     # acme.sh 安装脚本以 root 执行：哈希缺失/格式错误时在联网前就拒绝。
@@ -141,6 +210,7 @@ https_install_acme() {
         --accountemail "${email:-}" --nocron ) >>"$WS_LOG" 2>&1 \
         || die "acme.sh 安装失败，详见 $WS_LOG"
     [[ -x $ACME_HOME/acme.sh ]] || die 'acme.sh 安装后未找到可执行文件'
+    _https_record_acme_provenance install || true
     log_info "acme.sh 安装完成：$ACME_HOME（已用 --nocron 禁用其自带定时任务）"
 }
 

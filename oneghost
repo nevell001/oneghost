@@ -318,6 +318,7 @@ HTTPS 选项:
   --no-www            不额外签发 www.domain
   --hsts              启用 HSTS（确认全站 HTTPS 稳定后再开，不易回退）
   --force-renew       忽略到期判断，强制续签
+  --force-reinstall-acme  重新安装固定版本的 acme.sh（账户 / 证书保留，旧脚本先备份）
   --https             在 install 流程末尾顺带启用 HTTPS
 
 扩展组件（Node.js / JDK / Maven / Composer / Redis，独立于 LNMP，可单选也可组合）:
@@ -686,6 +687,7 @@ while (($#)); do
         --wildcard)       OPT[wildcard]=1; shift ;;
         --hsts)           OPT[hsts]=1; shift ;;
         --force-renew)    OPT[force_renew]=1; shift ;;
+        --force-reinstall-acme) OPT[force_reinstall_acme]=1; shift ;;
         --https)          OPT[https]=1; shift ;;
         --no-php)         OPT[no_php]=1; shift ;;
         --all)            OPT[all]=1; shift ;;
@@ -1168,7 +1170,7 @@ validate_option_relations() {
         log_warn '--force-renew 只在 renew 动作下有效，本次忽略'
     fi
     if (( https_intent == 0 )); then
-        for k in hsts no_www force_renew wildcard dns_plugin email issue_mode; do
+        for k in hsts no_www force_renew force_reinstall_acme wildcard dns_plugin email issue_mode; do
             flag "$k" && idle="$idle --${k//_/-}"
         done
         [[ -n $idle ]] && log_warn "以下 HTTPS 选项本次不会生效（未启用 HTTPS / 非 renew 动作）：$idle"
