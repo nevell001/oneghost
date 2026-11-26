@@ -95,10 +95,22 @@ echo '== 2) 数据库调优分档 =='
 . "$ROOT/lib/db.sh"
 eq "$(db_size_mb 2G)" '2048' '2G → 2048MB'
 eq "$(db_size_mb bad)" '0' '非法容量 → 0'
-eq "$(db_tuning_sizes mariadb 512M)" '200 1000 32M  ' '512M 档（MariaDB 不写 redo/log）'
+eq "$(db_tuning_sizes mariadb 512M)" '150 1000 32M  ' '512M 档（连接数收紧到 150）'
 eq "$(db_tuning_sizes mariadb 1G)" '300 2000 64M  ' '1G 档'
 eq "$(db_tuning_sizes mariadb 2G)" '500 4000 64M  ' '2G 档'
+eq "$(db_tuning_sizes mariadb 256M)" '100 400 32M  ' '小内存档连接数收紧到 100'
 eq "$(db_tuning_sizes mysql 2G)" '500 4000 64M 512M innodb_redo_log_capacity' 'MySQL 用 redo capacity'
+
+echo '== 2-pre) buffer pool 扣除 OS / Web / 缓存预留 =='
+printf 'MemTotal:       4194304 kB\n' >"$TMP/mem-db-4g"
+printf 'MemTotal:       1048576 kB\n' >"$TMP/mem-db-1g"
+printf 'MemTotal:        524288 kB\n' >"$TMP/mem-db-512m"
+printf 'MemTotal:        262144 kB\n' >"$TMP/mem-db-256m"
+eq "$(WS_MEMINFO_FILE=$TMP/mem-db-4g db_buffer_pool)" '1719M' '4G → 1719M（保留 40% 再留 30%）'
+eq "$(WS_MEMINFO_FILE=$TMP/mem-db-1g db_buffer_pool)" '429M' '1G → 429M'
+eq "$(WS_MEMINFO_FILE=$TMP/mem-db-512m db_buffer_pool)" '214M' '512M → 214M'
+eq "$(WS_MEMINFO_FILE=$TMP/mem-db-256m db_buffer_pool)" '128M' '小内存保底 128M'
+eq "$(DB_INNODB_BUFFER_POOL=2G WS_MEMINFO_FILE=$TMP/mem-db-1g db_buffer_pool)" '2G' '显式 buffer pool 覆盖仍生效'
 
 DB_SAFE=$TMP/db.cnf
 DB_CNF_DIR=$TMP/dbconf
@@ -179,6 +191,9 @@ has "$(cat "$ef")" 'max_connections = 500' '模板写入连接数'
 has "$(cat "$ef")" 'tmp_table_size = 64M' '模板写入临时表'
 hasnt "$(cat "$ef")" 'innodb_redo_log_capacity' 'MariaDB 不写 redo capacity'
 hasnt "$(cat "$ef")" 'innodb_log_file_size' 'MariaDB 11.4+ 不写 log_file_size（默认 1G）'
+DB_INNODB_BUFFER_POOL=2G DB_MAX_CONNECTIONS=123 db_configure mariadb >/dev/null 2>&1
+has "$(cat "$ef")" 'max_connections = 123' '显式 DB_MAX_CONNECTIONS 覆盖内存档'
+DB_MAX_CONNECTIONS=auto
 mkstub mysqld 'innodb_log_file_size' 0
 DB_INNODB_BUFFER_POOL=1G
 db_configure mysql >/dev/null 2>&1

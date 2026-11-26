@@ -1525,9 +1525,15 @@ db_diag_missing_pkg() {
 
 db_buffer_pool() {
     [[ ${DB_INNODB_BUFFER_POOL:-auto} != auto ]] && { printf '%s' "$DB_INNODB_BUFFER_POOL"; return 0; }
-    local total mb
-    total=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo 2>/dev/null || printf 0)
-    mb=$(( total / 2 ))
+    local total avail mb
+    total=$(awk '/MemTotal/{print int($2/1024)}' "${WS_MEMINFO_FILE:-/proc/meminfo}" 2>/dev/null || printf 0)
+    [[ $total =~ ^[0-9]+$ ]] && (( total > 0 )) || total=0
+    # 预留固定比例给同机其它常驻进程，避免 buffer pool 和 Web 进程互相抢内存：
+    #   OS 10% + Nginx 5% + PHP-FPM 20% + Redis 5% = 40%；
+    # 剩余内存再留 30% 给连接 / 排序 / 临时表等，其余给 InnoDB。
+    # 4G 机器：可用 2457MB → buffer pool ≈1719MB（旧算法直接取 2048MB，偏激进）。
+    avail=$(( total * 60 / 100 ))
+    mb=$(( avail * 70 / 100 ))
     (( mb < 128 )) && mb=128
     (( mb > 4096 )) && mb=4096
     printf '%sM' "$mb"
@@ -1558,9 +1564,9 @@ db_tuning_sizes() {
     elif (( pool_mb >= 1024 )); then
         maxconn=300; toc=2000
     elif (( pool_mb >= 512 )); then
-        maxconn=200; toc=1000
+        maxconn=150; toc=1000
     else
-        maxconn=150; toc=400
+        maxconn=100; toc=400
     fi
     tmpsize=32M
     (( pool_mb >= 1024 )) && tmpsize=64M
@@ -1632,6 +1638,15 @@ db_configure() {
     local _mark=${#WS_CHANGED_DST[@]}
     pool=$(db_buffer_pool)
     read -r maxconn toc tmpsize logsize logkey <<<"$(db_tuning_sizes "$type" "$pool")"
+    # 显式 DB_MAX_CONNECTIONS 覆盖内存分档；非法值不落盘，回退自动档。
+    if [[ ${DB_MAX_CONNECTIONS:-auto} != auto ]]; then
+        if [[ ${DB_MAX_CONNECTIONS} =~ ^[0-9]+$ ]] && (( 10#${DB_MAX_CONNECTIONS} >= 1 && 10#${DB_MAX_CONNECTIONS} <= 100000 )); then
+            maxconn=$((10#${DB_MAX_CONNECTIONS}))
+            log_info "max_connections 使用显式配置：${maxconn}"
+        else
+            log_warn "DB_MAX_CONNECTIONS 非法（${DB_MAX_CONNECTIONS}），回退内存分档 ${maxconn}"
+        fi
+    fi
     # 版本不认这个日志参数（例如 MySQL 8.4 的 innodb_log_file_size）：
     # 宁可少调一项，也不能留下一个服务起不来的配置。
     setting=$(db_log_setting_for "$type" "$logkey" "$logsize")
