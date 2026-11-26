@@ -245,6 +245,25 @@ ACTUAL_MASK=$( (
 eq "$ACTUAL_MASK" "$EXPECTED_MASK" 'db_write_credentials 调用后恢复原 umask'
 eq "$(stat -c %a "$TMP/cred-mask" 2>/dev/null)" '600' '凭据文件仍是 600'
 
+echo '== 2d) DB 非回环绑定二次确认 =='
+db_addr_is_loopback 127.0.0.1 && ok '127.0.0.1 是回环' || bad '127.0.0.1 应判为回环'
+db_addr_is_loopback ::1 && ok '::1 是回环' || bad '::1 应判为回环'
+if db_addr_is_loopback 0.0.0.0; then bad '0.0.0.0 不应判为回环'; else ok '0.0.0.0 判为非回环'; fi
+DB_BIND_ADDRESS=127.0.0.1 DB_BIND_FORCE=no db_confirm_bind_address >/dev/null 2>&1 \
+    && ok '回环地址无需确认' || bad '回环地址不应要求确认'
+: >"$WS_LOG"
+DB_BIND_ADDRESS=0.0.0.0 DB_BIND_FORCE=yes db_confirm_bind_address >/dev/null 2>&1 \
+    && ok 'DB_BIND_FORCE=yes 可直接放行' || bad 'DB_BIND_FORCE=yes 应放行'
+has "$(cat "$WS_LOG")" '安全组' '强制放行仍提示安全组风险'
+: >"$WS_LOG"
+DB_BIND_ADDRESS=0.0.0.0 DB_BIND_FORCE=no DRY_RUN=1 db_confirm_bind_address >/dev/null 2>&1 \
+    && ok 'dry-run 不交互即可预览' || bad 'dry-run 不应卡在交互确认'
+has "$(cat "$WS_LOG")" 'dry-run：跳过交互确认' 'dry-run 明确说明跳过确认'
+DB_BIND_ADDRESS=0.0.0.0 DB_BIND_FORCE=no DRY_RUN=0 db_confirm_bind_address >/dev/null 2>&1 <<< 'no' \
+    && bad '输入非 yes 时应拒绝' || ok '输入非 yes 时拒绝'
+DB_BIND_ADDRESS=0.0.0.0 DB_BIND_FORCE=no DRY_RUN=0 db_confirm_bind_address >/dev/null 2>&1 <<< 'yes' \
+    && ok '交互输入 yes 后放行' || bad '输入 yes 应放行'
+
 echo '== 3) Nginx 编译并发 =='
 # shellcheck disable=SC1091
 . "$ROOT/lib/nginx.sh"

@@ -1523,6 +1523,41 @@ db_diag_missing_pkg() {
     log_error '  系统未安装数据库，可直接修复后重跑同一命令（已完成的组件会自动跳过）。'
 }
 
+# 回环地址判定：空值按默认 127.0.0.1 处理。localhost / ::1 / 127.0.0.0/8 都算本机。
+db_addr_is_loopback() {
+    local addr=${1:-127.0.0.1}
+    case $addr in
+        ''|localhost|::1) return 0 ;;
+        127.*) [[ $addr =~ ^127(\.[0-9]{1,3}){3}$ ]] && return 0 ;;
+    esac
+    return 1
+}
+
+# 非回环绑定必须二次确认：交互输入 yes，或显式 DB_BIND_FORCE=yes / --force。
+# -y/--yes 不足以跳过，避免批处理里无意识把 3306 暴露到公网。
+db_confirm_bind_address() {
+    local addr=${DB_BIND_ADDRESS:-127.0.0.1} ans
+    db_addr_is_loopback "$addr" && return 0
+    log_warn "数据库监听地址不是回环地址：${addr}"
+    log_warn "  风险：3306 将暴露到网络，请确认云安全组 / 防火墙只放行可信来源；"
+    log_warn "        数据库端口不要直接对公网开放，并使用强 root / 业务密码。"
+    if [[ ${DB_BIND_FORCE:-no} == yes ]] || (( ${FORCE:-0} == 1 )); then
+        log_warn "  已通过 DB_BIND_FORCE=yes / --force 确认非回环绑定"
+        return 0
+    fi
+    if (( ${DRY_RUN:-0} == 1 )); then
+        log_warn "  dry-run：跳过交互确认（实际写入前会要求输入 yes）"
+        return 0
+    fi
+    log_warn "  交互确认：请输入 yes 继续；-y/--yes 不会跳过此确认。"
+    read -r -p "输入 yes 确认数据库监听 ${addr}：" ans || true
+    if [[ ${ans,,} == yes ]]; then
+        return 0
+    fi
+    log_error "已拒绝非回环数据库绑定：${addr}（未输入 yes）"
+    return 1
+}
+
 db_buffer_pool() {
     [[ ${DB_INNODB_BUFFER_POOL:-auto} != auto ]] && { printf '%s' "$DB_INNODB_BUFFER_POOL"; return 0; }
     local total avail mb
@@ -1632,6 +1667,7 @@ db_key_supported() {
 db_configure() {
     local type=$1 dir tmp pool maxconn toc tmpsize logsize logkey target setting
     local bin=''
+    db_confirm_bind_address || die "非回环数据库绑定未确认：请配置安全组/防火墙后输入 yes，或显式设置 DB_BIND_FORCE=yes / --force"
     dir=$(db_config_dir)
     mkdir -p "$dir"
     target=$dir/99-webstack.cnf

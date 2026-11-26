@@ -2218,7 +2218,12 @@ ws_install_report() {
         done
         [[ -n $db_datadir ]] && printf '             数据目录 %s\n' "$db_datadir" >&2
         [[ -n $db_unit ]] && printf '             服务 %s\n' "$db_unit" >&2
-        printf '             监听 %s:3306（仅本机）\n' "${DB_BIND_ADDRESS:-127.0.0.1}" >&2
+        local db_bind_scope='仅本机'
+        case ${DB_BIND_ADDRESS:-127.0.0.1} in
+            127.*|::1|localhost|'') ;;
+            *) db_bind_scope='对外开放（请确认安全组/防火墙）' ;;
+        esac
+        printf '             监听 %s:3306（%s）\n' "${DB_BIND_ADDRESS:-127.0.0.1}" "$db_bind_scope" >&2
     else
         printf '    数据库   未安装\n' >&2
     fi
