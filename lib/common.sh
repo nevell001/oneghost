@@ -37,6 +37,7 @@ FORCE=0
 DRY_RUN=0
 ASSUME_YES=0
 WS_DEFER_DIRS=0              # 1=延迟创建日志/备份目录，直到用户确认安装清单之后
+WS_DEPS_CHECK_ONLY=0         # 1=非安装动作：只检查依赖是否存在，绝不装包
 APT_UPDATED=0
 # 空 = 尚未探测。惰性探测让不过 check_prerequisites 的动作（db-passwd / 卸载）
 # 也能正确识别 systemd，而不是一律当成「非 systemd 环境」。
@@ -733,6 +734,28 @@ _ws_dep_spec() {
     esac
 }
 
+# 非安装动作（backup / restore / renew / vhost / https）只做存在性检查：
+# 缺依赖时给出修复命令并中止，不允许在用户没确认安装清单时悄悄装包。
+ws_check_base_deps_present() {
+    local name kind missing=()
+    while read -r name kind; do
+        [[ -n ${name:-} ]] || continue
+        [[ $kind == req ]] || continue
+        dep_satisfied "$name" && continue
+        missing+=("$name")
+    done < <(_ws_dep_spec)
+    if ((${#missing[@]} == 0)); then
+        return 0
+    fi
+    log_error "缺少基础依赖：${missing[*]}（本次是写操作检查，未自动安装）"
+    case ${PKG_MGR:-} in
+        apt) log_error "  修复：sudo apt-get install -y ${missing[*]}" ;;
+        *)   log_error "  修复：sudo ${PKG_MGR:-dnf} install -y ${missing[*]}" ;;
+    esac
+    log_error '  或先执行 sudo bash oneghost install 让安装流程统一补齐依赖'
+    return 1
+}
+
 # 必需依赖装不上：把真实报错、可能原因、下一步一次给全，别只丢一句「失败」
 _deps_fail_exit() {
     local label=$1 tail=${2:-}
@@ -977,6 +1000,19 @@ check_prerequisites() {
     if [[ ${WS_READONLY_CHECK:-0} -eq 1 ]]; then
         log_warn '只读前提检查：跳过软件源改写与依赖安装'
         log_info "只读前提检查完成（$OS_ID $OS_VERSION_ID / ${PKG_MGR:-}）"
+        return 0
+    fi
+    # 非安装动作：只确认依赖在场，绝不因为「缺个 tar / curl」就替用户装包，
+    # 也不改写软件源（用户可能只是想备份 / 续期 / 重建 vhost）。
+    if [[ ${WS_DEPS_CHECK_ONLY:-0} -eq 1 ]]; then
+        if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
+            HAS_SYSTEMD=1
+        else
+            HAS_SYSTEMD=0
+            log_warn '未检测到运行中的 systemd（容器？）：降级为 service 启动 + @reboot cron'
+        fi
+        ws_check_base_deps_present || die '依赖检查未通过：本次未安装任何包、未修改软件源'
+        log_info "依赖存在性检查通过（$OS_ID $OS_VERSION_ID / ${PKG_MGR:-}，未安装任何包）"
         return 0
     fi
     # 解析镜像档位（含 auto 探测与持久化）；默认 off 时不做任何额外网络请求

@@ -1023,7 +1023,10 @@ esac
 # ---------------------------------------------------------------------------
 # 初始化（交互向导延迟创建运行目录，直到阶段 3 确认清单之后）
 # ---------------------------------------------------------------------------
-[[ $ACTION == menu ]] && WS_DEFER_DIRS=1
+# 交互向导与 install 都在「确认清单」之前保持零变更：运行时目录也在确认后才建。
+case $ACTION in
+    menu|install) WS_DEFER_DIRS=1 ;;
+esac
 ws_init "$CONFIG_FILE"
 
 # 镜像 CLI 覆盖（ws_init 已加载 config/mirrors.conf 与 lib/mirror.sh）
@@ -2234,6 +2237,15 @@ esac
 # 一旦在「先探测再使用」的假设上出错，就会像 `PKG_MGR: unbound variable` 那样
 # 刚打出启动信息就崩。这里先填好，后面 detect_os 仍会按需覆盖为精确结果。
 ensure_os
+
+# 非安装写操作只检查依赖是否存在，不在用户确认前装包 / 改软件源。
+case $ACTION in
+    backup|restore|renew|vhost|https) WS_DEPS_CHECK_ONLY=1 ;;
+    site)
+        case ${SITE_ARGS[0]:-list} in
+            set|remove) WS_DEPS_CHECK_ONLY=1 ;;
+        esac ;;
+esac
 
 case $ACTION in
     db-passwd)
