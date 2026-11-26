@@ -418,11 +418,16 @@ mirror_replace_file() {
 
 # 留一份 .webstack-orig（同名保留 = 可反复恢复），并登记到常规备份清单
 mirror_backup_repo_file() {
-    local f=$1 orig="${1}.webstack-orig"
+    local f=$1 orig="${1}.webstack-orig" tmp
     [[ ${DRY_RUN:-0} -eq 1 || ${WS_READONLY_RUN:-0} -eq 1 ]] && return 1
     [[ -f $f ]] || return 1
     if [[ ! -f $orig ]]; then
-        cp -a -- "$f" "$orig" 2>/dev/null || return 1
+        tmp="${orig}.tmp.$$"
+        cp -a -- "$f" "$tmp" 2>/dev/null || return 1
+        if ! mv -f -- "$tmp" "$orig" 2>/dev/null; then
+            unlink "$tmp" 2>/dev/null || true
+            return 1
+        fi
     fi
     WS_MIRROR_ORIG_FILES+=("$f")
     mirror_register_orig "$orig"
@@ -460,7 +465,7 @@ mirror_restore_from() {
         f=${WS_MIRROR_ORIG_FILES[$i]}
         orig="$f.webstack-orig"
         if [[ -f $orig ]]; then
-            cp -a -- "$orig" "$f" && log_warn "已还原原始源文件：$f"
+            mirror_replace_file "$orig" "$f" && log_warn "已还原原始源文件：$f"
         fi
     done
 }
@@ -489,7 +494,7 @@ mirror_restore_all() {
         esac
         [[ -f $orig ]] || continue
         f=${orig%.webstack-orig}
-        if cp -a -- "$orig" "$f" 2>/dev/null; then
+        if mirror_replace_file "$orig" "$f" 2>/dev/null; then
             log_info "已恢复：$f（备份保留在 $orig）"
             found=$((found + 1))
         else
