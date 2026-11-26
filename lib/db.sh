@@ -909,6 +909,9 @@ db_repo_setup() {
                 for _f in "$apt_dir"/*mariadb* "$apt_dir"/*MariaDB* \
                           "$yum_dir"/*mariadb* "$yum_dir"/*MariaDB*; do
                     [[ -f $_f ]] || continue
+                    case $_f in
+                        *.webstack-orig|*.webstack.dist|*.webstack-tmp.*) continue ;;
+                    esac
                     _repo_files+=("$_f")
                 done
                 _vers=$(db_mariadb_repo_versions "${_repo_files[@]}")
