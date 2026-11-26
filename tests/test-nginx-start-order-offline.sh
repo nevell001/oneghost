@@ -50,13 +50,16 @@ nginx_compile() { :; }
 nginx_configure() { :; }
 nginx_test_report() { echo 'report' >>"$LOG"; }
 
-# run_case <名称> <nginx -t 退出码> <port_blockers 退出码> <启动退出码>
+# run_case <名称> <nginx -t 退出码> <port_blockers 退出码> <启动退出码> [active]
 run_case() {
-    local ttest=$1 portrc=$2 startrc=$3
+    local ttest=$1 portrc=$2 startrc=$3 active=${4:-0}
     LOG=$TMP/$RANDOM$RANDOM.log
     : >"$LOG"
     (
         nginx_test() { NGINX_TEST_OUT='nginx: [emerg] open() failed'; return "$ttest"; }
+        # 隔离宿主：默认视为「nginx 未在运行」，否则本机真实 nginx 会让用例走 reload 分支
+        ws_service_active() { return $((1 - 1 * active)); }
+        service_ctl() { echo "svcctl:$1" >>"$LOG"; return "${SVCCTL_RC:-0}"; }
         nginx_port_blockers() { echo port >>"$LOG"; return "$portrc"; }
         service_start_soft()  { echo start >>"$LOG"; return "$startrc"; }
         nginx_diagnose_start_failure() { echo diag >>"$LOG"; }
@@ -98,6 +101,26 @@ run_case 0 0 1
 has   '尝试过启动' 'start'
 has   '打印诊断信息' 'diag'
 has   '回滚本次写入' 'rollback'
+
+echo '== 5) 已在运行：只 reload，不重新启动 =='
+LOG=$TMP/reload.log; : >"$LOG"
+(
+    nginx_test() { NGINX_TEST_OUT=''; return 0; }
+    nginx_port_blockers() { echo port >>"$LOG"; return 0; }
+    ws_service_active() { return 0; }
+    service_ctl() { echo "svcctl:$1" >>"$LOG"; return 0; }
+    service_start_soft() { echo start >>"$LOG"; return 0; }
+    nginx_diagnose_start_failure() { echo diag >>"$LOG"; }
+    rollback_since()      { echo rollback >>"$LOG"; }
+    die()                 { echo "die:$*" >>"$LOG"; exit 1; }
+    nginx_install 1.28.3
+    echo complete >>"$LOG"
+) >/dev/null 2>&1
+RC=$?
+(( RC == 0 )) && ok 'reload 分支执行完成' || bad "reload 分支应完成，实际退出码 $RC"
+has   '调用了 reload' 'svcctl:enable-reload'
+hasnt '没有重新启动' 'start'
+hasnt '没有回滚' 'rollback'
 
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
