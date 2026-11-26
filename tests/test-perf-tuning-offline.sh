@@ -244,6 +244,19 @@ has "$TPL_CFG" 'listen 80 default_server;' 'HTTP 兜底站点使用 default_serv
 has "$TPL_CFG" 'return 444;' '兜底站点直接断开未知 Host'
 has "$TPL_CFG" '# limit_req_zone' '限流区默认注释'
 has "$TPL_CFG" '# limit_conn_zone' '连接限制区默认注释'
+
+UNIT_OUT=$TMP/nginx.service
+render_tpl "$WS_TPL_DIR/nginx.service.tpl" "$UNIT_OUT" \
+    'NGINX_METHOD_LABEL=source build' 'NGINX_BIN=/usr/local/nginx/sbin/nginx' \
+    'NGINX_CONF=/etc/nginx/nginx.conf'
+UNIT_CFG=$(cat "$UNIT_OUT")
+has "$UNIT_CFG" 'KillMode=mixed' 'KillMode 改为 mixed'
+has "$UNIT_CFG" 'NoNewPrivileges=true' '禁止提权'
+has "$UNIT_CFG" 'ProtectSystem=full' '系统目录只读'
+has "$UNIT_CFG" 'ProtectHome=true' '隐藏家目录'
+has "$UNIT_CFG" 'PrivateDevices=true' '隔离设备节点'
+has "$UNIT_CFG" 'ProtectKernelTunables=true' '保护内核参数'
+has "$UNIT_CFG" 'RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX' '限制地址族'
 eq "$(PATH="$STUB_BIN:$PATH" NGINX_MAKE_JOBS=3 WS_MEMINFO_FILE=$TMP/mem-256m nginx_make_jobs)" '3' '显式 NGINX_MAKE_JOBS 优先'
 
 echo '== 4) 证书续期按变化部署 =='
