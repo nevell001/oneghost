@@ -849,6 +849,28 @@ db_mariadb_repo_setup_os_supported() {
     return 1
 }
 
+# 从已有 MariaDB 源文件里提取版本分支（如 11.4 / 12.3）。覆盖三种常见写法：
+#   /mariadb/repo/11.4/debian        （官方 / 镜像 apt）
+#   /mariadb/yum/11.4/rhel/9/...     （直接写 yum 源）
+#   /mariadb-server/11.4/yum/rhel/9  （mariadb_repo_setup 生成）
+db_mariadb_repo_versions() {
+    local f line v
+    for f in "$@"; do
+        [[ -f $f ]] || continue
+        while IFS= read -r line; do
+            v=''
+            if [[ $line =~ mariadb/(repo|yum)/([0-9]+\.[0-9]+)(/|$) ]]; then
+                v=${BASH_REMATCH[2]}
+            elif [[ $line =~ mariadb-server/([0-9]+\.[0-9]+)/yum(/|$) ]]; then
+                v=${BASH_REMATCH[1]}
+            elif [[ $line =~ //[^[:space:]]*/([0-9]+\.[0-9]+)/(debian|ubuntu|rhel|centos|fedora|sles|opensuse)(/|[[:space:]]|$) ]]; then
+                v=${BASH_REMATCH[1]}
+            fi
+            [[ -n $v ]] && printf '%s\n' "$v"
+        done < "$f"
+    done | sort -u
+}
+
 # mariadb_repo_setup 随后以 root 执行：哈希缺失/格式错误/不匹配都必须拒绝。
 db_verify_mariadb_setup() {
     local file=$1 expected=${2:-}
@@ -880,7 +902,33 @@ db_repo_setup() {
             if [[ ${DB_REPO_FORCE_VERSION:-0} -ne 1 ]] && \
                [[ -f $apt_dir/mariadb.list || -f $apt_dir/mariadb.sources \
                   || -f $yum_dir/mariadb.repo ]]; then
-                log_info '检测到已有 MariaDB 仓库配置，跳过配置（不覆盖用户源）'
+                # 已有源不代表版本正确：旧源（如 12.3）会让后续安装目标版本失败，
+                # 而用户只看到「仓库里找不到包」。先读出源里的版本路径再决定。
+                local -a _repo_files=()
+                local _f _vers='' _mismatch=0 _v
+                for _f in "$apt_dir"/*mariadb* "$apt_dir"/*MariaDB* \
+                          "$yum_dir"/*mariadb* "$yum_dir"/*MariaDB*; do
+                    [[ -f $_f ]] || continue
+                    _repo_files+=("$_f")
+                done
+                _vers=$(db_mariadb_repo_versions "${_repo_files[@]}")
+                if [[ -n $_vers ]]; then
+                    while IFS= read -r _v; do
+                        [[ -n $_v && $_v == "$ver" ]] || _mismatch=1
+                    done <<< "$_vers"
+                fi
+                if (( _mismatch )); then
+                    if [[ ${DB_REPO_FORCE_VERSION:-0} -ne 1 ]]; then
+                        log_error "已有 MariaDB 源版本为 ${_vers//$'\n'//}，与目标 ${ver} 不一致：不覆盖用户源"
+                        log_error '  处置：DB_REPO_FORCE_VERSION=1 重跑以按目标版本重写，或手工修正源文件后重试'
+                        return 1
+                    fi
+                    log_warn "已有 MariaDB 源版本为 ${_vers//$'\n'//}，DB_REPO_FORCE_VERSION=1：按目标 ${ver} 重写"
+                elif [[ -z $_vers ]]; then
+                    log_warn '检测到已有 MariaDB 仓库配置，但无法解析版本：保持原样（如安装失败请检查源路径）'
+                else
+                    log_info "检测到已有 MariaDB 仓库配置（版本 ${_vers//$'\n'//}），跳过配置（不覆盖用户源）"
+                fi
                 # 上次运行可能留下指向官方 dlm/yum.mariadb.org 的源；国内档位下补一次
                 # 纯域名改写（只动官方域名，用户自建源不会命中），否则重跑仍会卡在官方源。
                 if mirror_enabled; then
