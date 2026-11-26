@@ -291,6 +291,9 @@ render_pool() {
         "PHP_SOCKET=/run/php/example.sock" \
         "WEB_ROOT=/data/wwwroot/example.com" \
         "PM_MAX_CHILDREN=4" \
+        "PM_START_SERVERS=2" \
+        "PM_MIN_SPARE_SERVERS=1" \
+        "PM_MAX_SPARE_SERVERS=4" \
         "SESSION_SECURE_LINE=$secure_line" \
         "POOL_NAME_SHORT=example.com" \
         "PHP_SLOW_TIMEOUT=5"

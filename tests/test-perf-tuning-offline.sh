@@ -57,6 +57,13 @@ eq "$(WS_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_max_children 40)" '
 printf 'MemTotal:       67108864 kB\n' >"$TMP/mem-64g"
 eq "$(WS_MEMINFO_FILE=$TMP/mem-64g PHP_MEMORY_LIMIT=128M vhost_php_max_children 1)" '50' '上限 50 仍生效'
 
+echo '== 1b) FPM pm.* 参数变量化与边界收口 =='
+eq "$(vhost_php_pm_sizes 4)" '2 1 4' '默认 2/1/4'
+eq "$(vhost_php_pm_sizes 2)" '2 1 2' 'max_spare 不超过 max_children'
+eq "$(vhost_php_pm_sizes 1)" '1 1 1' '单进程 pool 也生成合法参数'
+eq "$(PHP_FPM_START_SERVERS=3 PHP_FPM_MAX_SPARE_SERVERS=2 vhost_php_pm_sizes 10)" '2 1 2' 'start 不超过 max_spare'
+eq "$(PHP_FPM_START_SERVERS=bogus PHP_FPM_MIN_SPARE_SERVERS=x PHP_FPM_MAX_SPARE_SERVERS= vhost_php_pm_sizes 4)" '2 1 4' '非法值回落默认'
+
 printf '; Managed by oneghost\n[managed.example]\npm.max_children = 9\n' >"$POOL_DIR/a.conf"
 printf '; user pool\n[user.example]\npm.max_children = 9\n' >"$POOL_DIR/user.conf"
 eq "$(vhost_php_pool_count 8.4)" '1' '只统计带托管标记的 pool'
@@ -66,6 +73,22 @@ WS_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_rebalance_pools 8.4
 eq "$(awk -F'= *' '/^pm.max_children/{print $2}' "$POOL_DIR/a.conf")" '4' '托管 pool 重算为新预算'
 eq "$(awk -F'= *' '/^pm.max_children/{print $2}' "$POOL_DIR/b.conf")" '4' '新增 pool 同步重算'
 eq "$(awk -F'= *' '/^pm.max_children/{print $2}' "$POOL_DIR/user.conf")" '9' '用户 pool 不被改写'
+
+echo '== 1c) FPM 累计预算超过 MemTotal 60% 只告警 =='
+printf '; Managed by oneghost\n[managed.example]\npm.max_children = 9\n' >"$POOL_DIR/a.conf"
+printf '; Managed by oneghost\n[managed2.example]\npm.max_children = 9\n' >"$POOL_DIR/b.conf"
+: >"$WS_LOG"
+WS_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_budget_check 8.4
+eq "$VHOST_PHP_BUDGET_TOTAL_MB" '5040' '2 pool × 9 × 280MB = 5040MB'
+eq "$VHOST_PHP_BUDGET_LIMIT_MB" '2457' 'MemTotal 60% 上限 2457MB'
+has "$(cat "$WS_LOG")" 'PHP-FPM 累计预算超限' '超限时给出告警'
+has "$(cat "$WS_LOG")" '这是告警，不中止安装' '明确不是 hard fail'
+printf '; Managed by oneghost\n[managed.example]\npm.max_children = 1\n' >"$POOL_DIR/a.conf"
+printf '; Managed by oneghost\n[managed2.example]\npm.max_children = 1\n' >"$POOL_DIR/b.conf"
+: >"$WS_LOG"
+WS_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_budget_check 8.4
+eq "$VHOST_PHP_BUDGET_TOTAL_MB" '560' '降到 2 × 1 × 280MB'
+hasnt "$(cat "$WS_LOG")" '累计预算超限' '未超限时不告警'
 
 echo '== 2) 数据库调优分档 =='
 # shellcheck disable=SC1091

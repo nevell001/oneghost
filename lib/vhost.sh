@@ -247,6 +247,27 @@ vhost_php_limit_mb() {
     printf '%s' "$n"
 }
 
+# FPM dynamic 进程池参数：默认 2/1/4，可用 PHP_FPM_* 覆盖。
+# 必须满足 min_spare ≤ start_servers ≤ max_spare 且 max_spare ≤ max_children，
+# 否则 php-fpm -t 会直接拒绝配置；这里统一收口，避免站点多时写出坏配置。
+vhost_php_pm_sizes() {
+    local max_children=${1:-4}
+    local start=${PHP_FPM_START_SERVERS:-2}
+    local min=${PHP_FPM_MIN_SPARE_SERVERS:-1}
+    local maxs=${PHP_FPM_MAX_SPARE_SERVERS:-4}
+    [[ $max_children =~ ^[0-9]+$ ]] && (( max_children > 0 )) || max_children=4
+    [[ $start =~ ^[0-9]+$ ]] || start=2
+    [[ $min =~ ^[0-9]+$ ]] || min=1
+    [[ $maxs =~ ^[0-9]+$ ]] || maxs=4
+    (( maxs < min )) && maxs=$min
+    (( start < min )) && start=$min
+    (( start > maxs )) && start=$maxs
+    (( maxs > max_children )) && maxs=$max_children
+    (( min > maxs )) && min=$maxs
+    (( start > maxs )) && start=$maxs
+    printf '%s %s %s\n' "$start" "$min" "$maxs"
+}
+
 # 已存在的脚本托管 pool 数（用于把 FPM 总预算均摊到各站点）
 vhost_php_pool_count() {
     local phpver=$1 dir f n=0
@@ -277,6 +298,38 @@ vhost_php_max_children() {
     printf '%s' "$children"
 }
 
+# 累计 FPM 预算：把各托管 pool 的 pm.max_children 换算成内存占用，
+# 超过 MemTotal 60% 只告警、不中止（站点多时仍允许先跑起来，再按提示调整）。
+# 结果记录在 VHOST_PHP_BUDGET_TOTAL_MB / VHOST_PHP_BUDGET_LIMIT_MB，供调用方展示。
+vhost_php_budget_check() {
+    local phpver=${1:-} dir f n mem_mb limit_mb overhead per
+    local total=0 budget=0 pools=0
+    dir=$(php_pool_dir "$phpver")
+    [[ -d $dir ]] || return 0
+    mem_mb=$(awk '/MemTotal/{print int($2/1024)}' "${WS_MEMINFO_FILE:-/proc/meminfo}" 2>/dev/null || printf 0)
+    [[ $mem_mb =~ ^[0-9]+$ ]] && (( mem_mb > 0 )) || mem_mb=1024
+    limit_mb=$(vhost_php_limit_mb "${PHP_MEMORY_LIMIT:-256M}")
+    overhead=${PHP_FPM_CHILD_OVERHEAD_MB:-24}
+    per=$(( limit_mb + overhead ))
+    for f in "$dir"/*.conf; do
+        [[ -f $f ]] || continue
+        grep -qF "$MANAGED_MARKER" "$f" 2>/dev/null || continue
+        n=$(awk -F'=' '$1 ~ /^pm\.max_children[[:space:]]*$/ { gsub(/[[:space:]]/, "", $2); print $2; exit }' "$f")
+        [[ $n =~ ^[0-9]+$ ]] || continue
+        total=$(( total + n * per ))
+        pools=$(( pools + 1 ))
+    done
+    budget=$(( mem_mb * 60 / 100 ))
+    VHOST_PHP_BUDGET_TOTAL_MB=$total
+    VHOST_PHP_BUDGET_LIMIT_MB=$budget
+    (( pools > 0 )) && log_info "PHP-FPM 累计分配：${pools} 个托管 pool × 每进程约 ${per}MB ≈ ${total}MB（MemTotal 60% 上限 ${budget}MB）"
+    if (( total > budget )); then
+        log_warn "PHP-FPM 累计预算超限：约 ${total}MB > MemTotal 60%（${budget}MB）"
+        log_warn "  这是告警，不中止安装；请减少站点、降低 PHP_MEMORY_LIMIT 或增加内存，避免 OOM"
+    fi
+    return 0
+}
+
 # 站点增减后重算所有托管 pool，保持总预算不随站点数线性膨胀
 vhost_php_rebalance_pools() {
     local phpver=$1 dir f total children cur tmp
@@ -295,6 +348,7 @@ vhost_php_rebalance_pools() {
         rm -f "$tmp"
         log_info "FPM 预算重算：$f pm.max_children ${cur:-?} → $children（共 $total 个托管 pool）"
     done
+    vhost_php_budget_check "$phpver"
 }
 
 # 按站点当前状态重渲染独立 FPM pool（HTTPS 开关变化后必须重跑，否则
@@ -361,6 +415,7 @@ vhost_php_setup() {
     if [[ $use_pool == yes ]]; then
         socket=$(php_socket_path "$fd" "$phpver")
         local tmp pool_file max_children pools secure_line=''
+        local start_servers min_spare max_spare
         # 慢请求阈值：必须正整数秒（request_slowlog_timeout 只接受整数 + 单位）
         local pool_slow_timeout=${PHP_FPM_SLOW_TIMEOUT:-5}
         [[ $pool_slow_timeout =~ ^[0-9]+$ ]] && (( pool_slow_timeout > 0 )) || {
@@ -370,6 +425,7 @@ vhost_php_setup() {
         pool_file="$(php_pool_dir "$phpver")/${fd}.conf"
         pools=$(( $(vhost_php_pool_count "$phpver") + 1 ))
         max_children=$(vhost_php_max_children "$pools")
+        read -r start_servers min_spare max_spare <<<"$(vhost_php_pm_sizes "$max_children")"
         # 站点已有 HTTPS 时强制 cookie 只走加密通道；纯 HTTP 站点不能设，否则登录态失灵
         if vhost_site_https_enabled "$fd"; then
             secure_line='php_admin_flag[session.cookie_secure] = on'
@@ -382,6 +438,9 @@ vhost_php_setup() {
             "PHP_SOCKET=$socket" \
             "WEB_ROOT=$root" \
             "PM_MAX_CHILDREN=$max_children" \
+            "PM_START_SERVERS=$start_servers" \
+            "PM_MIN_SPARE_SERVERS=$min_spare" \
+            "PM_MAX_SPARE_SERVERS=$max_spare" \
             "SESSION_SECURE_LINE=$secure_line" \
             "POOL_NAME_SHORT=$fd" \
             "PHP_SLOW_TIMEOUT=$pool_slow_timeout"

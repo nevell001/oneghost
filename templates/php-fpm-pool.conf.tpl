@@ -11,9 +11,9 @@ listen.mode = 0660
 
 pm = dynamic
 pm.max_children = {{PM_MAX_CHILDREN}}
-pm.start_servers = 2
-pm.min_spare_servers = 1
-pm.max_spare_servers = 4
+pm.start_servers = {{PM_START_SERVERS}}
+pm.min_spare_servers = {{PM_MIN_SPARE_SERVERS}}
+pm.max_spare_servers = {{PM_MAX_SPARE_SERVERS}}
 pm.max_requests = 1000
 pm.process_idle_timeout = 10s
 
