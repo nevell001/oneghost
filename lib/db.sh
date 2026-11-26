@@ -3973,7 +3973,7 @@ _dbd_rollback() {
     fi
     DB_REPO_FORCE_VERSION=0
 
-    if [[ -n ${DBD_UNIT:-} && ${DBD_OLD_SERVICE_ACTIVE:-0} -eq 1 ]]; then
+    if [[ -n ${DBD_UNIT:-} ]]; then
         if service_start_soft "$DBD_UNIT"; then
             log_info "回滚：旧服务已启动（unit=$DBD_UNIT）"
         else
@@ -3981,8 +3981,6 @@ _dbd_rollback() {
             db_show_start_failure "$DBD_UNIT"
             rc=1
         fi
-    elif [[ -n ${DBD_UNIT:-} ]]; then
-        log_info "回滚：旧服务原本未运行，保持停止状态（unit=$DBD_UNIT）"
     fi
     if (( rc == 0 )); then
         log_info "回滚完成：已恢复到 ${DBD_TYPE} ${DBD_CUR_BRANCH}"
