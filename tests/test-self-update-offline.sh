@@ -260,8 +260,10 @@ vhost_ensure_root() { mkdir -p "$2"; }
 vhost_rewrite_custom_setup() { :; }
 vhost_php_setup() {
     local f="$NGINX_SNIPPET_DIR/fastcgi-${1}.conf"
+    VHOST_PHP_FRAG=''
     printf 'fastcgi_pass unix:/run/php/test.sock;\n' >"$f"
-    printf '%s' "$f"
+    VHOST_PHP_FRAG=$f
+    return 0
 }
 vhost_rewrite_setup() { printf '%s\n' 'try_files $uri $uri/ /index.php?$query_string;'; }
 nginx_test_and_reload() { return 0; }

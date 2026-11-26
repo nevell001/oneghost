@@ -136,6 +136,11 @@ vhost_rewrite_setup() {
 # 不跳转时保持原行为（server_name 就是用户给的域名），完全向后兼容。
 VHOST_WWW_REDIRECT_STATE=''
 
+# vhost_php_setup 的结果走全局变量，不再用 $( ) 回传：
+# 命令替换在子 shell 里执行，safe_install / mark_changed 的副作用全部丢失，
+# 失败时 rollback 找不到本次写入的 pool / 片段。函数只负责设置这个变量。
+VHOST_PHP_FRAG=''
+
 vhost_www_redirect_path() {
     printf '%s/www-redirect-%s.conf' "$NGINX_SNIPPET_DIR" "$1"
 }
@@ -344,12 +349,13 @@ vhost_site_https_enabled() {
 # 生成站点级 PHP-FPM 配置；返回使用的 socket 路径
 vhost_php_setup() {
     local domain=$1 root=$2 phpver=$3 use_pool=$4 fd etc socket
+    VHOST_PHP_FRAG=''
     fd=$(vhost_file_domain "$domain")
     etc=$(dirname "$NGINX_CONF")
 
     if ! php_fpm_present "$phpver"; then
         log_warn "未找到 PHP ${phpver} FPM，站点将按纯静态生成（稍后可执行 install --with php 后重跑 vhost）"
-        printf ''; return 1
+        return 1
     fi
 
     if [[ $use_pool == yes ]]; then
@@ -379,8 +385,13 @@ vhost_php_setup() {
             "SESSION_SECURE_LINE=$secure_line" \
             "POOL_NAME_SHORT=$fd" \
             "PHP_SLOW_TIMEOUT=$pool_slow_timeout"
-        safe_install "$tmp" "$pool_file" 0644
+        local rc=0
+        safe_install "$tmp" "$pool_file" 0644 || rc=$?
         rm -f "$tmp"
+        if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+            log_error "站点 PHP-FPM pool 未能写入：$pool_file（目标可能是用户自定义文件）"
+            return 1
+        fi
         log_info "独立 PHP-FPM pool：$pool_file（socket=$socket，pm.max_children=$max_children，共 $pools 个托管 pool）"
         vhost_php_rebalance_pools "$phpver"
     else
@@ -397,8 +408,13 @@ vhost_php_setup() {
     render_tpl "$WS_TPL_DIR/php-location.conf.tpl" "$t" \
         "PHP_SOCKET=$socket" \
         "NGINX_ETC=$etc"
-    safe_install "$t" "$frag" 0644
+    local rc=0
+    safe_install "$t" "$frag" 0644 || rc=$?
     rm -f "$t"
+    if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+        log_error "PHP 站点片段未能写入：$frag（目标可能是用户自定义文件）"
+        return 1
+    fi
 
     # 校验 FPM 配置后再 reload，避免把 PHP 全部站点打挂
     local fpmbin unit
@@ -413,7 +429,8 @@ vhost_php_setup() {
     else
         log_warn '未找到 php-fpm 二进制，跳过 FPM 配置校验（请手工确认）'
     fi
-    printf '%s' "$frag"
+    VHOST_PHP_FRAG=$frag
+    return 0
 }
 
 # 该站点当前是否为 PHP 站点：状态记录优先，其次看现有 vhost 是否引用 PHP 片段。
@@ -551,7 +568,10 @@ vhost_add() {
         if vhost_php_site_in_use "$fd" && ! php_fpm_present "$phpver"; then
             die "站点 $domain 当前是 PHP 站点，但目标 PHP ${phpver} 的 FPM 不可用：已拒绝降级为静态。请先安装 PHP ${phpver}（install --with php --php-version ${phpver}），或确需静态站点时显式传 --static（会先备份现有配置）"
         fi
-        frag=$(vhost_php_setup "$domain" "$root" "$phpver" "$use_pool") || {
+        frag=''
+        if vhost_php_setup "$domain" "$root" "$phpver" "$use_pool"; then
+            frag=$VHOST_PHP_FRAG
+        else
             if vhost_php_site_in_use "$fd"; then
                 rollback_since "$mark"
                 die "站点 $domain 的 PHP ${phpver} 配置生成失败：已拒绝降级为静态并回滚本次写入；请修复 PHP FPM 后重试"
@@ -560,11 +580,10 @@ vhost_add() {
             frag=""
             no_php=1
             rewrite=none
-        }
-        # 返回值必须是「单行、绝对路径、以 .conf 结尾」。vhost_php_setup 用
-        # 命令替换返回片段路径，只要它或它调用的函数往 stdout 打了一行东西，
-        # 拼进 include 就是坏配置——而坏配置会被 nginx -t 拦下，表现为
-        # 「建站失败」而不是「PHP 没启用」，很难定位。这里提前判掉。
+        fi
+        # 路径必须仍是「单行、绝对路径、以 .conf 结尾」。结果改走全局变量后，
+        # 函数自身的 stdout 已不会污染它；这里保留格式校验，防止状态/外部赋值
+        # 把坏路径拼进 include（坏配置会被 nginx -t 拦下，表现为建站失败）。
         if [[ $no_php -ne 1 && -n $frag ]] \
            && ! [[ $frag =~ ^/[^[:space:]]*[.]conf$ ]]; then
             log_error "PHP 片段路径异常（可能被其它输出污染）：${frag//$'\n'/ | }"
