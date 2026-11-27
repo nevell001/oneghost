@@ -69,11 +69,11 @@ yes_path() { if [[ -e $2 ]]; then ok "$1"; else bad "$1（不存在：$2）"; fi
 # 0) 配置
 # ===========================================================================
 echo '== 0) config/versions.conf =='
-eq "$COMPOSER_VERSION" '2.11.2' '固定 Composer 版本'
-has "$COMPOSER_SHA256" 'dd158c0a' '配置含固定 SHA256'
+eq "$COMPOSER_VERSION" '2.11.3' '固定 Composer 版本'
+has "$COMPOSER_SHA256" '04f8b003' '配置含固定 SHA256'
 eq "$COMPOSER_BIN" '/usr/local/bin/composer' '默认安装路径'
 eq "$COMPOSER_DOWNLOAD_BASE" 'https://getcomposer.org/download' '下载源为 HTTPS 官方地址'
-has "$COMPOSER_VERSION_CHOICES" '2.11.2' '版本选项包含固定版本'
+has "$COMPOSER_VERSION_CHOICES" '2.11.3' '版本选项包含固定版本'
 [[ ! -v COMPOSER_VERSION_DEFAULT ]] && ok '不再存在第二个版本默认值（单一来源）' \
     || bad '仍存在 COMPOSER_VERSION_DEFAULT（双来源会互相覆盖）'
 
@@ -273,8 +273,8 @@ has "$SW" 'composer_register_components' 'CLI 注册 Composer 组件'
 has "$SW" '--composer-version)' 'CLI 支持 --composer-version'
 has "$SW" 'composer_status_line' '状态输出包含 Composer'
 has "$CM" 'Composer %s（%s）' '安装汇总包含 Composer'
-has "$CFG" 'COMPOSER_VERSION="2.11.2"' '配置固定版本'
-has "$CFG" 'COMPOSER_SHA256="dd158c0a' '配置固定哈希'
+has "$CFG" 'COMPOSER_VERSION="2.11.3"' '配置固定版本'
+has "$CFG" 'COMPOSER_SHA256="04f8b003' '配置固定哈希'
 # 实际是两行（case 分支 `composer)` 与随后的调用），单行子串不存在
 has "$UP" 'composer_install composer "$f3"' '升级分发 composer 安装'
 has "$UN" 'composer redis memcached postgresql fail2ban' '卸载 all 包含 composer'

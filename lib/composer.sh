@@ -19,8 +19,8 @@ if [ -z "${BASH_VERSION:-}" ]; then
 fi
 
 # config/versions.conf 正常加载时会覆盖这里；单测 / 文档场景也能独立加载。
-: "${COMPOSER_VERSION:=2.11.2}"
-: "${COMPOSER_VERSION_CHOICES:=2.11.2}"
+: "${COMPOSER_VERSION:=2.11.3}"
+: "${COMPOSER_VERSION_CHOICES:=2.11.3}"
 : "${COMPOSER_SHA256:=dd158c0afd41d15fac89e1b4e47b5d42911fe316c3687cd5edac98319b25d028}"
 : "${COMPOSER_DOWNLOAD_BASE:=https://getcomposer.org/download}"
 : "${COMPOSER_BIN:=/usr/local/bin/composer}"

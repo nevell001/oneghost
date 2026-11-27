@@ -14,7 +14,7 @@
 
 | 模块 | 能力 |
 |---|---|
-| Web | Nginx 源码编译（1.30.7 stable / 1.31.9 mainline，SHA256 校验）或 `--nginx-method repo` 使用 nginx.org 官方仓库二进制并按补丁版本锁定；PHP-FPM 8.2–8.6（可选核心包精确锁定）；MariaDB / MySQL 分支安装；vhost、独立 PHP-FPM pool、伪静态 |
+| Web | Nginx 源码编译（1.30.8 stable / 1.31.10 mainline，SHA256 校验）或 `--nginx-method repo` 使用 nginx.org 官方仓库二进制并按补丁版本锁定；PHP-FPM 8.2–8.6（可选核心包精确锁定）；MariaDB / MySQL 分支安装；vhost、独立 PHP-FPM pool、伪静态 |
 | 运行时 | Node.js 22/24/26、Adoptium JDK 17/21/25、Maven 3.9.x / 3.10.x；支持完整版本 + pin 策略；预编译包安装到 `/usr/local/<id>/<ver>`，维护 `current` 与 `/usr/local/bin` 命令软链 |
 | 站点 / HTTPS | acme.sh webroot / standalone / DNS-01、泛域名、自动续期、失败告警；HTTP→HTTPS、HSTS、纯静态与 PHP 站点 |
 | 数据与缓存 | Redis（发行版或源码 8/7）、Memcached、PostgreSQL；数据库全库备份与跨大版本 `db-upgrade` |
@@ -37,20 +37,20 @@
 
 | 组件 | 默认 | 可选 |
 |---|---|---|
-| Nginx | **1.30.7** | 1.30.7 / 1.31.9（mainline） |
+| Nginx | **1.30.8** | 1.30.8 / 1.31.10（mainline） |
 | PHP | **8.4** | 8.4 / 8.5 / 8.6 / 8.3 / 8.2 |
 | MariaDB | **12.3** | 12.3 / 11.8 / 11.4 / 10.11 |
 | MySQL | **8.4** | 8.4 / 9.7 |
 | Node.js | **24** | 26 / 24 / 22（LTS） |
 | JDK | **21** | 25 / 21 / 17（Temurin LTS） |
 | Maven | **3.9.16** | 3.10.2 / 3.10.1 / 3.10.0 / 3.9.16 / 3.9.11 / 3.9.10 / 3.9.9 |
-| Composer | **2.11.2** | 固定版本 + 固定 SHA256 |
+| Composer | **2.11.3** | 固定版本 + 固定 SHA256 |
 | Redis | **auto**（发行版稳定版） | auto / 8 / 7（源码编译） |
 | Memcached | 发行版稳定版 | 发行版包 |
 | PostgreSQL | **auto**（发行版默认） | auto / 19 / 18 / 17 / 16（显式大版本；发行版无版本化包时启用 PGDG） |
 | fail2ban | **不启用** | 发行版包（`FAIL2BAN_ENABLE=no`） |
 
-最后核对：2026-11-19。推荐组合：**Nginx 1.30.7 + PHP 8.4 + MariaDB 12.3**。1.30.7 / 1.31.9 为 2026-11-18 安全修复版，修复 HTTP/2 流控、TLS 1.3 请求体死循环等漏洞；`version-check` 可联网核对上游最新版与 EOL。
+最后核对：2026-11-27。推荐组合：**Nginx 1.30.8 + PHP 8.4 + MariaDB 12.3**。1.30.8 / 1.31.10 为 2026-11-23 安全修复版，修复 `ssl_early_data` 的 CPU 耗尽（CVE-2026-132779）与后端 SSL 连接空转；上一版 1.30.7 / 1.31.9 修复了 try_files+alias 缓冲区溢出、HTTP/2 流控、TLS 1.3 请求体死循环。`version-check` 可联网核对上游最新版与 EOL。
 
 ## 上游源与供应链
 
@@ -107,7 +107,7 @@ sudo bash oneghost install --preset java --jdk-version 21
 sudo bash oneghost install --with node --node-version 24
 
 # 6) Nginx 改用官方仓库二进制并锁定到完整补丁版本
-sudo bash oneghost install --with nginx --nginx-method repo --nginx-version 1.30.7
+sudo bash oneghost install --with nginx --nginx-method repo --nginx-version 1.30.8
 ```
 
 ## 常用命令

@@ -686,7 +686,7 @@ mirror_check() {
     printf '\n===== 镜像候选探测（只读，不改任何配置）=====\n'
     printf '  当前档位: %s  探活超时: %ss\n' "$MIRROR_PROFILE" "$MIRROR_PROBE_TIMEOUT"
     local sample_kv=(
-        "FILE=nginx-${NGINX_VERSION_DEFAULT:-1.30.7}.tar.gz"
+        "FILE=nginx-${NGINX_VERSION_DEFAULT:-1.30.8}.tar.gz"
         "CODENAME=${OS_CODENAME:-bookworm}"
         "OS=${OS_ID:-debian}"
         "MAJOR=${OS_MAJOR:-12}"

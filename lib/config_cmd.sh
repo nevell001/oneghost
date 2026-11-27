@@ -879,7 +879,7 @@ _cc_check_file() {
         if [[ $ngv =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             _cc_check_item OK "NGINX_METHOD=repo / NGINX_VERSION_DEFAULT=$ngv" '仓库模式使用完整补丁版本'
         else
-            _cc_check_item FAIL "NGINX_METHOD=repo / NGINX_VERSION_DEFAULT=$ngv" '仓库模式需要完整补丁版本（如 1.30.7）'
+            _cc_check_item FAIL "NGINX_METHOD=repo / NGINX_VERSION_DEFAULT=$ngv" '仓库模式需要完整补丁版本（如 1.30.8）'
         fi
         if [[ -n ${vals[NGINX_REPO_KEY_FINGERPRINT]+x} ]]; then
             local ngf=${vals[NGINX_REPO_KEY_FINGERPRINT]}
@@ -982,7 +982,7 @@ _cc_check_file() {
         if [[ $cv =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             _cc_check_item OK "COMPOSER_VERSION=$cv" '固定语义化版本'
         else
-            _cc_check_item FAIL "COMPOSER_VERSION=$cv" '格式无效，应为完整版本号（如 2.11.2）'
+            _cc_check_item FAIL "COMPOSER_VERSION=$cv" '格式无效，应为完整版本号（如 2.11.3）'
         fi
     fi
     if [[ -n ${vals[COMPOSER_SHA256]+x} ]]; then

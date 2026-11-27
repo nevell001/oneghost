@@ -6,7 +6,7 @@
 #   sudo bash oneghost                          # 交互式向导（推荐第一次用）
 #   sudo bash oneghost install --all --domain example.com --email a@b.com --https
 #   sudo bash oneghost install --with nginx,php,mariadb \
-#          --nginx-version 1.30.7 --php-version 8.4 --db-version 12.3 \
+#          --nginx-version 1.30.8 --php-version 8.4 --db-version 12.3 \
 #          --php-cache opcache,apcu,redis --php-ext curl,gd,zip,intl
 #   sudo bash oneghost vhost --domain example.com [--db auto] --php-version 8.4 --rewrite thinkphp
 #   sudo bash oneghost https --domain example.com --email a@b.com
@@ -264,7 +264,7 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   --node-version VER          Node.js LTS 主版本，如 26 / 24 / 22（不含 EOL 的 20）
   --jdk-version VER           JDK LTS 主版本，如 25 / 21 / 17（Adoptium Temurin）
   --maven-version VER         Maven 版本，如 3.9.16 / 3.9.11 / 3.9.10 / 3.9.9
-  --composer-version VER      Composer 版本（默认 2.11.2；需在 COMPOSER_VERSION_CHOICES 内
+  --composer-version VER      Composer 版本（默认 2.11.3；需在 COMPOSER_VERSION_CHOICES 内
                               且配置固定 SHA256；安装到 /usr/local/bin/composer）
   --redis-version VER         Redis 版本：auto（发行版仓库）/ 8（源码 8.10.3）/ 7（源码 7.4.12）
   --postgresql-version VER    PostgreSQL 大版本：auto（发行版默认）/ 18 / 17 / 16；
@@ -474,8 +474,8 @@ HTTPS 选项:
 
 示例:
   # 只装 Nginx（源码编译或 nginx.org 仓库二进制），不碰 PHP 和数据库
-  sudo bash oneghost install --with nginx --nginx-version 1.30.7
-  sudo bash oneghost install --with nginx --nginx-method repo --nginx-version 1.30.7
+  sudo bash oneghost install --with nginx --nginx-version 1.30.8
+  sudo bash oneghost install --with nginx --nginx-method repo --nginx-version 1.30.8
 
   # 已有 Nginx，只补 PHP 8.5 + 缓存/扩展
   sudo bash oneghost install --with php --php-version 8.5 \
@@ -804,10 +804,10 @@ list_versions() {
     8.2 仅安全修复且 2026-12-31 EOL；8.1 已 EOL。PHP 无官方 LTS 命名。
   * MariaDB LTS：12.3（EOL 2029-06）/ 11.8（2028-06）/ 11.4（2029-05）/ 10.11（2028-02）；10.6 已于 2026-07 EOL。
   * MySQL LTS：8.4（EOL 2032-04）、9.7（EOL 2034-04）；8.0 已于 2026-04 EOL。
-  * Nginx 1.30.7 stable（2026-11-18 安全修复）、1.31.9 mainline（2026-11-18）；1.28 已于 2026-04-14 EOL。
+  * Nginx 1.30.8 stable（2026-11-23 安全修复）、1.31.10 mainline（2026-11-23）；1.28 已于 2026-04-14 EOL。
   * Node.js 26 / 24 / 22 为 LTS（20 已于 2026-04 EOL；奇数版本是 Current，不列入选择）；JDK 25 / 21 / 17 为 LTS；
     Maven 3.10.0（2026-09 新稳定线）/ 3.9.16（兼容性最好）；Maven 无 LTS 概念。
-  * Composer 2.11.2 stable（需 PHP >= 7.2.5）：固定版本 + SHA256，脚本不自动 self-update。
+  * Composer 2.11.3 stable（需 PHP >= 7.2.5）：固定版本 + SHA256，脚本不自动 self-update。
 EOF
     exit 0
 }
@@ -1140,7 +1140,7 @@ require_root_for_install() { require_root_or_exit; }
 # ---------------------------------------------------------------------------
 validate_choice() {
     # 版本清单按空格分隔；显式固定 IFS，防止调用方的 local IFS=',' 沿动态作用域
-    # 传进来，把 "1.30.7 1.31.9" 当成一个词而误报「不在允许清单内」。
+    # 传进来，把 "1.30.8 1.31.10" 当成一个词而误报「不在允许清单内」。
     local IFS=$' \t\n'
     local label=$1 value=$2 list=$3
     [[ -z $value ]] && return 0
@@ -1679,7 +1679,7 @@ plan_validate_versions() {
     validate_choice 'Nginx 安装方式' "$nmethod" 'source repo'
     if [[ $nmethod == repo ]]; then
         pin_is_full_version "$WS_PLAN_NGVER" \
-            || die "Nginx repo 模式需要完整补丁版本号（如 1.30.7），当前：$WS_PLAN_NGVER"
+            || die "Nginx repo 模式需要完整补丁版本号（如 1.30.8），当前：$WS_PLAN_NGVER"
         npolicy=${NGINX_VERSION_POLICY:-pin}
         validate_choice 'Nginx 版本策略' "$npolicy" 'branch pin'
     fi
