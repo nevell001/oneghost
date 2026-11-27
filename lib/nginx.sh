@@ -292,14 +292,14 @@ nginx_configure() {
     local limit_rate=${NGINX_LIMIT_REQ_RATE:-20r/s} limit_conn=${NGINX_LIMIT_CONN:-20}
     etc=$(dirname "$NGINX_CONF")
     mkdir -p "$etc" "$NGINX_VHOST_DIR" "$NGINX_SNIPPET_DIR" "$NGINX_LOG_DIR"
-    # 只接管 acme-challenge 子目录，绝不递归 chown ACME_WEBROOT 父目录；
-    # 且 ACME_WEBROOT 必须落在明确的站点目录根下（防止把 /etc 交给 Web 用户）。
-    if ws_guard_acme_webroot "$ACME_WEBROOT"; then
-        mkdir -p "$ACME_WEBROOT/.well-known/acme-challenge"
-        chown -R "$RUN_USER:$RUN_GROUP" "$ACME_WEBROOT/.well-known/acme-challenge" 2>/dev/null || true
-    else
-        log_warn "跳过 ACME 验证目录属主调整：$ACME_WEBROOT 不在白名单内（不递归 chown 父目录）"
-    fi
+    # ACME_WEBROOT 会写进 acme-challenge.conf 的 `root` 指令，同时要交给 Web
+    # 用户读取，所以必须在白名单内——否则 ACME_WEBROOT=/etc 会让
+    # /.well-known/acme-challenge/ 变成 /etc 的只读镜像。校验失败直接中止，
+    # 不能只告警后照常渲染（这里比「跳过 chown」更严格：值本身就是错的）。
+    ws_guard_acme_webroot "$ACME_WEBROOT" \
+        || die "ACME_WEBROOT 不合法：$ACME_WEBROOT（见上面的 [ERROR]）。请改成 /data/wwwroot、/var/www、/www/wwwroot、/srv/www、/usr/share/nginx/html 及其子目录"
+    mkdir -p "$ACME_WEBROOT/.well-known/acme-challenge"
+    chown -R "$RUN_USER:$RUN_GROUP" "$ACME_WEBROOT/.well-known/acme-challenge" 2>/dev/null || true
 
     # 主配置要 include $etc/mime.types：先确保它到位，再写配置。
     # 这一步同时兜住「NGINX_CONF 被指到别的目录」的情况。

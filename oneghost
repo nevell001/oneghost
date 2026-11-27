@@ -47,26 +47,60 @@ fi
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # root 信任边界（内联版）：代码目录与公共库会在守卫函数可用之前被 source，
-# 必须先确认它们属主为 root 且组/其他不可写，否则本机任意账户改写 lib/*.sh
-# 后，下一次 sudo 就会以 root 执行。函数版守卫见 _ws_source_guard。
+# 必须先确认「本机其他账户无法改写它们」，否则任意账户改写 lib/*.sh 后，
+# 下一次 sudo 就会以 root 执行。函数版守卫见 _ws_source_guard。
+#
+# 判据不用「属主必须是 root」——那会把 README 推荐的「git clone 到家目录，
+# 再 sudo bash oneghost ...」整条路径挡死（仓库属主是普通用户）。真正要堵的
+# 是「别的账户能改这段代码」，所以：
+#   1) 符号链接一律拒绝（可被任意用户替换指向）；
+#   2) 组/其他可写一律拒绝（任何账户可注入）；
+#   3) 属主既不是 root、也不是调用 sudo 的那个用户时拒绝（同机他人可改写）。
+# 拒绝时不静默 chmod——那会把「文件真被改过」掩盖成「只是 umask 问题」，
+# 由用户自行 chmod -R go-w 后再跑。确需绕过（如仓库由第三方账户维护）时
+# 用 WS_ALLOW_UNSAFE_CODE=1：该开关只跳过属主/权限判定，符号链接始终拒绝。
+#
+# 注意：`sudo -E` 才会把 WS_ALLOW_UNSAFE_CODE 透传给 root 进程；
+# 普通 `sudo bash oneghost` 默认重建环境，开关不生效。
 if (( EUID == 0 )); then
+    # SUDO_UID = 调用 sudo 的用户；直接以 root 登录时为 0 或未设置。
+    _trust_caller=${SUDO_UID:-0}
+    [[ $_trust_caller =~ ^[0-9]+$ ]] || _trust_caller=0
+    _trust_allow_unsafe=${WS_ALLOW_UNSAFE_CODE:-0}
     for _trust_p in "$SCRIPT_DIR" "$SCRIPT_DIR/lib/common.sh"; do
         if [[ -L $_trust_p ]]; then
-            printf '[FAIL] 拒绝以 root 运行：%s 是符号链接（代码必须是 root 属主的普通文件）\n' "$_trust_p" >&2
+            printf '[FAIL] 拒绝以 root 运行：%s 是符号链接（代码必须是普通文件，且本机其他账户不可改写）\n' "$_trust_p" >&2
             exit 1
         fi
         _trust_uid=$(stat -c '%u' -- "$_trust_p" 2>/dev/null || stat -f '%u' -- "$_trust_p" 2>/dev/null || printf '')
         _trust_mode=$(stat -L -c '%a' -- "$_trust_p" 2>/dev/null || stat -L -f '%Lp' -- "$_trust_p" 2>/dev/null || printf '')
-        if [[ -z $_trust_uid ]] || (( _trust_uid != 0 )); then
-            printf '[FAIL] 拒绝以 root 运行：%s 属主不是 root（UID %s），该用户可改写代码后借 sudo 执行\n' "$_trust_p" "${_trust_uid:-未知}" >&2
+        if [[ -z $_trust_uid ]]; then
+            printf '[FAIL] 拒绝以 root 运行：无法读取 %s 的属主\n' "$_trust_p" >&2
             exit 1
         fi
+        # 组/其他可写：任何本机账户都能注入代码，直接拒绝（不做静默 chmod——
+        # 那会把「文件真被改过」掩盖成「只是 umask 问题」）。
         if [[ $_trust_mode =~ ^[0-7]+$ ]] && (( (8#$_trust_mode) & 8#022 )); then
-            printf '[FAIL] 拒绝以 root 运行：%s 权限为 %s（组/其他可写），请执行 chmod -R go-w %s 后重试\n' "$_trust_p" "$_trust_mode" "$SCRIPT_DIR" >&2
-            exit 1
+            if (( _trust_allow_unsafe == 1 )); then
+                printf '[WARN] %s 权限为 %s（组/其他可写），WS_ALLOW_UNSAFE_CODE=1 已放行\n' "$_trust_p" "$_trust_mode" >&2
+            else
+                printf '[FAIL] 拒绝以 root 运行：%s 权限为 %s（组/其他可写），本机其他账户可注入代码；请执行 chmod -R go-w %s 后重试（确需放行：WS_ALLOW_UNSAFE_CODE=1）\n' \
+                    "$_trust_p" "$_trust_mode" "$SCRIPT_DIR" >&2
+                exit 1
+            fi
+        fi
+        # 属主既非 root 也非调用 sudo 的用户：本机其他账户可改写代码。
+        if (( _trust_uid != 0 && _trust_uid != _trust_caller )); then
+            if (( _trust_allow_unsafe == 1 )); then
+                printf '[WARN] %s 属主为 UID %s（非 root、也非当前 sudo 用户），WS_ALLOW_UNSAFE_CODE=1 已放行\n' "$_trust_p" "$_trust_uid" >&2
+            else
+                printf '[FAIL] 拒绝以 root 运行：%s 属主为 UID %s（既不是 root 也不是当前 sudo 用户），该账户可改写代码后借 sudo 执行；请 chown root:root 或 chown 到部署用户\n[FAIL] 确需放行：WS_ALLOW_UNSAFE_CODE=1 sudo -E bash %s ...\n' \
+                    "$_trust_p" "$_trust_uid" "$SCRIPT_DIR/oneghost" >&2
+                exit 1
+            fi
         fi
     done
-    unset _trust_p _trust_uid _trust_mode
+    unset _trust_p _trust_uid _trust_mode _trust_caller _trust_allow_unsafe
 fi
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/lib/common.sh"

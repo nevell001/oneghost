@@ -187,6 +187,24 @@ bash oneghost config show --sources
 | 伪静态自写 | `other` 生成带 8 类示例的模板，去掉行首 `#` 即生效；另有一份 `rewrite-<域名>-custom.conf`（只生成一次，永不覆盖）|
 | 站点级限制 | `open_basedir`、`error_log`、慢日志走对应 PHP-FPM pool，不写全局 ini |
 | 凭据 | 数据库密码落 `/root/.webstack_db_credentials`（600）；webhook 地址属于凭据，不要提交到公开仓库；填了真实地址后执行 `chmod 600 config/notify.conf`（`config check` 会对宽松权限告警），发送时 URL 走 600 临时 curl 配置，不出现在 `ps` 命令行 |
+| 代码属主（root 运行） | `sudo` 下运行时会检查代码目录与 `lib/common.sh`：**符号链接一律拒绝**；**组/其他可写一律拒绝**；属主必须是 root 或触发 `sudo` 的那个用户。`git clone` 到家目录再 `sudo bash oneghost ...` 属于合法用法。Debian/Ubuntu 默认 `umask 002` 会 clone 出组可写文件，先执行 `chmod -R go-w .`。确需绕过（如仓库由第三方账户维护）：`WS_ALLOW_UNSAFE_CODE=1 sudo -E bash oneghost ...`（普通 `sudo` 不保留环境变量，必须加 `-E`） |
+
+### 本批次引入的行为变更
+
+以下默认值/行为与上一版不同，升级后需要留意：
+
+| 项 | 变更 | 如何调整 |
+|---|---|---|
+| 数据库非回环绑定 | `DB_BIND_ADDRESS` 不是回环地址时，写入配置前要求**交互输入 `yes`**；`-y` 不足以跳过。无人值守环境会直接中止 | 交互机器按提示输入；CI / 定时任务设 `DB_BIND_FORCE=yes` 或传 `--force` |
+| Redis 源码版内存 | 默认写入 `maxmemory 256mb` + `allkeys-lru`，重跑会把既有实例的缓存容量**截断到 256MB** | 改配置里的 `REDIS_MAXMEMORY`（如 `1gb`）后重跑；不需要上限时设为空 |
+| Redis 密码 | `REDIS_REQUIREPASS` 默认为空（不认证，兼容旧客户端）；一旦设置，`redis.conf` 变 `0640` 并 `chgrp` 到 redis 组 | 客户端连接串需带密码；`REDIS_REQUIREPASS=""` 可关闭 |
+| `health` 退出码 | 只返回 `0`（正常）/ `2`（严重），**不再返回 `1`** | 依赖 `$? -eq 1` 判断告警的监控改读 `state/health-last` 或 `--json` 的 `severity` |
+| Nginx 并发推导 | `worker_connections` 由内存/核数推导（1G 2C ≈ 16384），不再是固定 65535 | 显式设 `NGINX_WORKER_CONNECTIONS` |
+| Nginx 未知 Host | 新增 80 端口 `444` 兜底 server，未匹配的 Host 不再回落到某个站点 | 需要保留旧行为时在站点里显式 `server_name _;` |
+| Nginx 限流 | `NGINX_LIMIT_ENABLE=yes` 目前只影响 fail2ban 的 `nginx-limit-req` jail 开关，**站点模板尚未注入 `limit_req`**，限流实际不生效 | 需自行在站点伪静态里写 `limit_req`；见「限流」一节 |
+| 备份默认内容 | `BACKUP_INCLUDE_CREDS` 默认不含数据库 root 凭据 | 需要连凭据一起备份时设为 `yes`（注意备份包安全性） |
+| `fail2ban` 限流 jail | 限流未开启时不再生成 `nginx-limit-req` jail | 开启限流后自动恢复 |
+| Nginx systemd 单元 | 强化为 `PrivateDevices` / `ProtectSystem` / `NoNewPrivileges` / `RestrictAddressFamilies` 等 | 若目标机 nginx 启动失败（`/dev` 非常规挂载、或需要额外地址族），用 `systemctl edit nginx` 覆盖该指令 |
 
 ### 站点目录属主与上传方式
 

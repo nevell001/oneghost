@@ -487,6 +487,11 @@ _restore_latest_dir() {
 # 配置恢复的目标路径白名单：只允许本脚本会备份 / 管理的系统配置位置，
 # 以及当前配置里显式指定的站点 / 状态 / 证书目录。MANIFEST 是外部输入，
 # 不能凭里面的 /etc/shadow 或 ../ 就把文件写到任意位置。
+#
+# 维护须知：这里必须覆盖 _backup_config_targets 的每一项，以及脚本自身会
+# safe_install / backup_path 的系统路径（软件源、GPG 公钥、systemd 单元、
+# Redis / memcached 配置……）。漏一条的后果不是「更安全」，而是恢复时那条
+# 记录被拒、备份白做——所以新增写入点时必须同步加白名单。
 _restore_path_allowed() {
     local p=${1:-} real d rd
     [[ -n $p ]] || return 1
@@ -495,14 +500,32 @@ _restore_path_allowed() {
         *) return 1 ;;
     esac
     real=$(realpath -m -- "$p" 2>/dev/null) || real=$p
+    # 明确禁止：即使落在下面的目录里，也绝不能由 MANIFEST 覆盖。
+    case $real in
+        /etc/shadow|/etc/shadow-|/etc/gshadow|/etc/gshadow-|/etc/passwd|/etc/group|\
+        /etc/sudoers|/etc/sudoers.d|/etc/sudoers.d/*|/etc/ssh/*)
+            return 1 ;;
+    esac
     case $real in
         /etc/nginx|/etc/nginx/*|/etc/php|/etc/php/*|/etc/php-fpm.d|/etc/php-fpm.d/*|\
-        /etc/mysql|/etc/mysql/*|/etc/my.cnf|\
+        /etc/php.ini|/etc/php.ini.*|/etc/mysql|/etc/mysql/*|\
+        /etc/my.cnf|/etc/my.cnf.d|/etc/my.cnf.d/*|/etc/php.d|/etc/php.d/*|\
         /etc/postgresql|/etc/postgresql/*|\
         /var/lib/pgsql/data/pg_hba.conf|/var/lib/pgsql/data/postgresql.conf|\
         /etc/webstack|/etc/webstack/*|\
         /etc/systemd/system/nginx.service|/etc/systemd/system/webstack-*.service|\
-        /etc/cron.d/webstack-*|/etc/logrotate.d/webstack-*)
+        /etc/systemd/system/webstack-*.timer|/etc/systemd/system/webstack-*.service.d/*|\
+        /etc/systemd/system/memcached.service.d/*|/etc/systemd/system/dnf-automatic.service.d/*|\
+        /etc/cron.d/webstack-*|/etc/logrotate.d/webstack-*|\
+        /etc/sysctl.d/99-webstack.conf|/etc/apt/apt.conf.d/99-webstack-security|\
+        /etc/security/limits.d/webstack-*|\
+        /etc/yum.repos.d/webstack-*|/etc/yum.repos.d/remi.repo|/etc/yum.repos.d/remi-modular.repo|\
+        /etc/apt/sources.list.d/webstack-*.list|/etc/apt/sources.list.d/mariadb.list|\
+        /etc/apt/keyrings/*mariadb*|/etc/apt/keyrings/*mysql*|/etc/apt/keyrings/*webstack*|\
+        /etc/pki/rpm-gpg/RPM-GPG-KEY-*|/etc/pki/rpm-gpg/MariaDB-Server-GPG-KEY|\
+        /etc/redis/webstack.conf|/etc/redis/redis.conf|/etc/redis.conf|\
+        /etc/valkey/valkey.conf|/etc/memcached.conf|/etc/sysconfig/memcached|\
+        /etc/fail2ban/jail.d/99-webstack.local|/etc/fail2ban/jail.local)
             return 0 ;;
     esac
     for d in "${NGINX_VHOST_DIR:-}" "${NGINX_SNIPPET_DIR:-}" "${STATE_DIR:-}" \
@@ -618,12 +641,22 @@ _restore_copy_path() {
 }
 
 # 从备份目录的 MANIFEST 恢复配置；恢复前的当前文件复制到安全目录，供校验失败回滚。
+#
+# 单条记录被拒（不在白名单 / 来源在备份目录外 / 是符号链接）只跳过这一条并计入
+# 失败数，不再 `return 1` 中断整轮：否则 MANIFEST 里只要有一条旧版本遗留的路径，
+# 前面几条已经覆盖、后面几条还没处理，配置就停在一半新一半旧的状态——比漏恢复
+# 更糟。真正的复制错误（mkfs/cp 失败）仍然中止并返回 1。
+# 返回 0 = 全部成功（或没有记录）；1 = 有跳过项或复制失败。
 _restore_config_apply() {
-    local dir=$1 safety=$2 line orig arrow bak rel realorig
+    local dir=$1 safety=$2 line orig arrow bak rel realorig skipped=0
     while IFS=$'\t' read -r orig arrow bak; do
         [[ -n $orig && $orig != \#* && $arrow == '->' && -n $bak ]] || continue
         [[ -e $bak ]] || continue
-        realorig=$(_restore_manifest_entry "$dir" "$orig" "$bak") || return 1
+        if ! realorig=$(_restore_manifest_entry "$dir" "$orig" "$bak"); then
+            log_warn "跳过一条备份记录（未通过校验）：$orig"
+            skipped=$((skipped + 1))
+            continue
+        fi
         orig=$realorig
         rel=${orig#/}; rel=${rel//\//__}
         if [[ -e $orig ]]; then
@@ -632,13 +665,18 @@ _restore_config_apply() {
         fi
         _restore_copy_path "$bak" "$orig" || return 1
     done <"$dir/MANIFEST.txt"
+    if (( skipped > 0 )); then
+        log_error "有 $skipped 条配置未恢复（被校验拒绝，见上面的 [WARN]）"
+        return 1
+    fi
+    return 0
 }
 
 _restore_config_rollback() {
     local dir=$1 safety=$2 orig arrow bak rel realorig
     while IFS=$'\t' read -r orig arrow bak; do
         [[ -n $orig && $orig != \#* && $arrow == '->' && -n $bak ]] || continue
-        realorig=$(_restore_manifest_entry "$dir" "$orig" "$bak") || return 1
+        realorig=$(_restore_manifest_entry "$dir" "$orig" "$bak") || continue
         orig=$realorig
         rel=${orig#/}; rel=${rel//\//__}
         [[ -e $safety/$rel ]] || continue

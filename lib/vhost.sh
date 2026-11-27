@@ -221,12 +221,11 @@ EOF
     # 用户已有目录只接管 Nginx 配置，不递归也不改顶层属主/权限；
     # 否则 --root 指向共享目录时会悄悄改变别人的文件归属。
     # ACME 同理：只改 acme-challenge 子目录，且必须落在允许的站点目录根下。
-    if ws_guard_acme_webroot "$ACME_WEBROOT"; then
-        mkdir -p "$ACME_WEBROOT/.well-known/acme-challenge"
-        chown -R "$RUN_USER:$RUN_GROUP" "$ACME_WEBROOT/.well-known/acme-challenge" 2>/dev/null || true
-    else
-        log_warn "跳过 ACME 验证目录属主调整：$ACME_WEBROOT 不在白名单内（不递归 chown 父目录）"
-    fi
+    # 与 nginx 阶段同一把尺子：值不合法就中止，避免带着坏配置继续往下走。
+    ws_guard_acme_webroot "$ACME_WEBROOT" \
+        || die "ACME_WEBROOT 不合法：$ACME_WEBROOT（见上面的 [ERROR]）。请改成 /data/wwwroot、/var/www、/www/wwwroot、/srv/www、/usr/share/nginx/html 及其子目录"
+    mkdir -p "$ACME_WEBROOT/.well-known/acme-challenge"
+    chown -R "$RUN_USER:$RUN_GROUP" "$ACME_WEBROOT/.well-known/acme-challenge" 2>/dev/null || true
     if (( fresh )); then
         log_info "站点目录：$root（属主 $RUN_USER:$RUN_GROUP）"
     else

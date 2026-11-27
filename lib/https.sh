@@ -234,13 +234,11 @@ https_precheck() {
     case $mode in
         webroot)
             # 只对 acme-challenge 子目录设属主；ACME_WEBROOT 不在站点目录白名单
-            # 时拒绝递归 chown，避免把系统目录交给 Web 用户。
-            if ws_guard_acme_webroot "$ACME_WEBROOT"; then
-                mkdir -p "$ACME_WEBROOT/.well-known/acme-challenge"
-                chown -R "$RUN_USER:$RUN_GROUP" "$ACME_WEBROOT/.well-known/acme-challenge" 2>/dev/null || true
-            else
-                log_warn "跳过 ACME 验证目录属主调整：$ACME_WEBROOT 不在白名单内（webroot 需已可被 nginx 读取）"
-            fi
+            # 时中止：webroot 模式要用它来放验证文件，值不合法签不出证书。
+            ws_guard_acme_webroot "$ACME_WEBROOT" \
+                || die "ACME_WEBROOT 不合法：$ACME_WEBROOT（见上面的 [ERROR]）。请改成 /data/wwwroot、/var/www、/www/wwwroot、/srv/www、/usr/share/nginx/html 及其子目录"
+            mkdir -p "$ACME_WEBROOT/.well-known/acme-challenge"
+            chown -R "$RUN_USER:$RUN_GROUP" "$ACME_WEBROOT/.well-known/acme-challenge" 2>/dev/null || true
             [[ -f "$NGINX_SNIPPET_DIR/acme-challenge.conf" ]] \
                 || die '缺少 ACME 验证片段，请先执行 install --with nginx'
             ;;

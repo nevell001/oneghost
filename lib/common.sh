@@ -1352,6 +1352,21 @@ ws_guard_acme_webroot() {
         *'/../'*|*/..|*'/./'*|*/.|*//*) log_error "ACME_WEBROOT 不能包含 . / .. / 连续斜杠：$p"; return 1 ;;
     esac
     p2=${p%/}
+    # 白名单是字符串匹配，符号链接能绕过它（/var/www -> /etc 会一路通过），
+    # 所以还要把已存在的部分解析成真实路径后再判一次。
+    local real
+    real=$(realpath -m -- "$p2" 2>/dev/null) || real=''
+    if [[ -n $real && $real != "$p2" ]]; then
+        case $real in
+            /data/wwwroot|/data/wwwroot/*|/var/www|/var/www/*|\
+            /usr/share/nginx/html|/usr/share/nginx/html/*|\
+            /www/wwwroot|/www/wwwroot/*|/srv/www|/srv/www/*) ;;
+            *)
+                log_error "ACME_WEBROOT 解析后指向白名单之外：$p → $real"
+                log_error '符号链接可能把验证目录指到 /etc 等系统目录，拒绝'
+                return 1 ;;
+        esac
+    fi
     case $p2 in
         /data/wwwroot|/data/wwwroot/*|/var/www|/var/www/*|\
         /usr/share/nginx/html|/usr/share/nginx/html/*|\
@@ -1814,11 +1829,19 @@ _ws_config_try_fix_mode() {
     return 0
 }
 
-# 会被 source 的代码文件（lib/*.sh、公共库）与仓库目录：root 下要求属主为
-# root 且组/其他不可写，符号链接一律拒绝；非 root 只确认文件存在（开发/只读
-# 场景）。返回 0 = 可信；1 = 不可信，原因写入 _WS_TRUST_REASON。
+# 会被 source 的代码文件（lib/*.sh、公共库）与仓库目录：非 root 只确认文件
+# 存在（开发/只读场景）；root 下要求「本机其他账户无法改写」——拒绝符号链接、
+# 拒绝组/其他可写，且属主必须是 root 或调用 sudo 的用户（见 oneghost 顶部
+# 内联守卫的同款判据）。WS_ALLOW_UNSAFE_CODE=1 可显式放行。
+# 返回 0 = 可信；1 = 不可信，原因写入 _WS_TRUST_REASON。
+_ws_trust_caller_uid() {
+    local u=${SUDO_UID:-0}
+    [[ $u =~ ^[0-9]+$ ]] || u=0
+    printf '%s' "$u"
+}
+
 _ws_source_trust_check() {
-    local p=${1:?} mode uid
+    local p=${1:?} mode uid caller
     _WS_TRUST_REASON=''
     [[ -e $p ]] || { _WS_TRUST_REASON='不存在'; return 1; }
     # 属主/权限只在 root 执行时构成提权边界；非 root 开发场景只保证文件存在。
@@ -1827,14 +1850,19 @@ _ws_source_trust_check() {
         _WS_TRUST_REASON='是符号链接'
         return 1
     fi
+    caller=$(_ws_trust_caller_uid)
+    uid=$(_ws_config_uid "$p" || printf '')
+    if [[ -z $uid ]]; then
+        _WS_TRUST_REASON='无法读取属主'
+        return 1
+    fi
     mode=$(_ws_config_mode "$p") || { _WS_TRUST_REASON='无法读取权限'; return 1; }
     if [[ $mode =~ ^[0-7]+$ ]] && (( (8#$mode) & 8#022 )); then
         _WS_TRUST_REASON="权限为 $mode（组/其他可写）"
         return 1
     fi
-    uid=$(_ws_config_uid "$p" || printf '')
-    if [[ -z $uid ]] || (( uid != 0 )); then
-        _WS_TRUST_REASON="属主不是 root（UID ${uid:-未知}）"
+    if (( uid != 0 && uid != caller )); then
+        _WS_TRUST_REASON="属主为 UID $uid（既不是 root 也不是当前 sudo 用户）"
         return 1
     fi
     return 0
@@ -1842,7 +1870,20 @@ _ws_source_trust_check() {
 
 _ws_source_guard() {
     local p=${1:?} label=${2:-代码文件}
-    _ws_source_trust_check "$p" || die "拒绝加载 $label：$p ${_WS_TRUST_REASON}。以 root 运行时代码必须是 root 属主的普通文件且组/其他不可写，符号链接一律拒绝。"
+    if ! _ws_source_trust_check "$p"; then
+        # 符号链接、文件不存在、无法读取都属硬失败，WS_ALLOW_UNSAFE_CODE 不放行；
+        # 该开关只针对「属主/权限」这类部署形态问题。
+        case $_WS_TRUST_REASON in
+            '是符号链接'|'不存在'|'无法读取属主'|'无法读取权限') ;;
+            *)
+                if [[ ${WS_ALLOW_UNSAFE_CODE:-0} == 1 ]]; then
+                    log_warn "加载 $label：$p $_WS_TRUST_REASON；WS_ALLOW_UNSAFE_CODE=1 已放行"
+                    return 0
+                fi
+                ;;
+        esac
+        die "拒绝加载 $label：$p ${_WS_TRUST_REASON}。以 root 运行时代码必须是普通文件、组/其他不可写，且属主为 root 或当前 sudo 用户（属主/权限例外放行：WS_ALLOW_UNSAFE_CODE=1）"
+    fi
     return 0
 }
 
