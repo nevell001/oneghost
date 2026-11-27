@@ -648,7 +648,7 @@ nginx_install_repo() {
     pkg=$(nginx_pkg)
     progress_step "组件：Nginx $ver（官方仓库二进制）"
     if ! pin_is_full_version "$ver"; then
-        die "仓库模式需要完整补丁版本号（如 1.30.7），当前：${ver:-空}"
+        die "仓库模式需要完整补丁版本号（如 1.30.8），当前：${ver:-空}"
     fi
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
         log_info "[dry-run] 将从 nginx.org 仓库安装 $pkg=$ver（${OS_FAMILY:-debian}）"

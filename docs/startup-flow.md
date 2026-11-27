@@ -222,9 +222,9 @@
 
 | 键 | 组件 / 动作 | 默认状态 | 子对话框默认值 |
 |---|---|---|---|
-| `1` | Nginx | 未选 | `1 安装/修改版本`（版本默认 `1.30.7`）/ `2 不安装` / `3 返回` |
+| `1` | Nginx | 未选 | `1 安装/修改版本`（版本默认 `1.30.8`）/ `2 不安装` / `3 返回` |
 | `2` | PHP-FPM | 未选 | `1 安装/修改`（`8.4`、缓存 `opcache,apcu,redis`、扩展默认清单）/ `2 不安装` / `3 返回` |
-| `3` | Composer | 不装 | `1 安装/修改版本`（固定 `2.11.2` + SHA256）/ `2 不安装` / `3 返回`；依赖 PHP CLI，本机已有 `php` 时不重复装 PHP 服务 |
+| `3` | Composer | 不装 | `1 安装/修改版本`（固定 `2.11.3` + SHA256）/ `2 不安装` / `3 返回`；依赖 PHP CLI，本机已有 `php` 时不重复装 PHP 服务 |
 | `4` | MariaDB LTS | 未选 | `1 安装`（`12.3`）→ 问 root 密码策略 / `2 不安装数据库` / `3 返回` |
 | `5` | MySQL LTS | 未选 | `1 安装`（`8.4`）→ 问 root 密码策略 / `2 不安装数据库` / `3 返回` |
 | `6` | PostgreSQL | 不装 | `1 安装/更新`（先选 auto / 18 / 17 / 16；发行版无版本化包时启用 PGDG，仅监听 `127.0.0.1:5432`、`ALTER SYSTEM` 写 `auto.conf`）/ `2 不安装` / `3 返回`；有 PHP-FPM 时自动补 `pdo_pgsql` |
@@ -1198,7 +1198,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 配置接管：首次 repo 安装会把发行版主配置备份为 `nginx.conf.webstack-pkg-orig`，再写脚本模板；非托管主配置不会被静默覆盖。`nginx.service` 描述区分 source / package。
 - 升级 / 卸载：repo + pin 的 Nginx 在 `upgrade` 中显示“已锁定，跳过”；修改配置并重跑 install 才会换版本。卸载 repo 范围会释放 pin、删除本脚本导入的仓库文件，并卸载状态记录的包；`--keep-packages` 时保留包。
 - 验证：新增 `tests/test-nginx-repo-offline.sh`（51 项：版本语义、apt / dnf 候选解析、精确安装、pin 写入/拒绝非托管/释放、Nginx source/repo 分发、stable/mainline 仓库文件和接线）。`test-config-cmd-offline.sh` 的 JSON 项数更新为 116。全量自检 85 个文件 / 49 个脚本 / 3341 项断言；唯一失败为既有 `test-supply-chain-offline.sh`（aarch64 容器环境）。
-- 已实测（Debian 13 arm64 容器）：nginx.org 公钥指纹校验通过；apt 解析并安装 `nginx 1.30.7-1~trixie`；`nginx -V` 含 SSL / HTTP2 / realip / stream / slice / secure_link 等模块（官方包未带 `--with-pcre-jit`，脚本未将其列为必需）；`/etc/apt/preferences.d/webstack-nginx.pref` 将候选固定为指定版本（Pin-Priority 1001），用生成的主配置执行 `nginx -t` 通过，发行版主配置备份文件存在。
+- 已实测（Debian 13 arm64 容器）：nginx.org 公钥指纹校验通过；apt 解析并安装 `nginx 1.30.8-1~trixie`；`nginx -V` 含 SSL / HTTP2 / realip / stream / slice / secure_link 等模块（官方包未带 `--with-pcre-jit`，脚本未将其列为必需）；`/etc/apt/preferences.d/webstack-nginx.pref` 将候选固定为指定版本（Pin-Priority 1001），用生成的主配置执行 `nginx -t` 通过，发行版主配置备份文件存在。
 - 未验证：RHEL RPM 实装与 versionlock 全链路、x86_64 包、真实站点 / HTTPS 流量。上线前先在目标发行版用 `--dry-run` 检查，再实装并核对 `nginx -V`。
 
 
