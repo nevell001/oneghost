@@ -177,22 +177,94 @@ probe_php() {
     add_result "$st" php "$(conf_val PHP_VERSION_DEFAULT "$ROOT/config/versions.conf")" "${parts[*]}" '格式 分支:当前→最新'
 }
 
+# MariaDB 走官方 REST API，不再抓 archive.mariadb.org 的目录页。
+# 目录页是动态加载的（目录列表由前端脚本拉取），curl 拿到的 HTML 里没有
+# `mariadb-<版本>/` 条目，grep 必然空手而归——这就是此前每一轮都报
+# 「查询失败」的原因，不是网络问题。
+#   /rest-api/mariadb/<分支>/  → {"releases":{"12.3.4":{...},"12.3.3":{...}}}
+#   /rest-api/mariadb/         → {"major_releases":[{"release_id":"12.3",
+#                                  "release_status":"Stable",
+#                                  "release_support_type":"Long Term Support",...}]}
+# 分支接口只含该分支的已发布补丁，键名就是完整版本号，直接可比。
+MARIADB_REST_BASE='https://downloads.mariadb.org/rest-api/mariadb'
+
+# 从分支接口的 releases 键里取该分支最新补丁号。输出到 stdout，取不到返回 1。
+# 单独成函数便于离线测试：喂固定 JSON 即可验证，不依赖网络。
+mariadb_latest_in_branch() {
+    local branch=${1:-} body=${2:-} re ver
+    # 分支名来自配置，可能是空串；这里静默返回失败，由调用方给出提示。
+    [[ -n $branch ]] || return 1
+    re="\"${branch//./\\.}\.([0-9]+)\"[[:space:]]*:"
+    ver=$(printf '%s' "$body" | grep -oE "$re" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | sort -uV | tail -n1)
+    [[ -n $ver ]] || return 1
+    printf '%s' "$ver"
+}
+
+# 从顶层接口取某个大版本的 support_type（Long Term Support / Rolling）。
+# 取不到返回 1（调用方据此不标注，而不是写错信息）。
+mariadb_support_type() {
+    local branch=${1:-} body=${2:-} seg
+    [[ -n $branch && -n $body ]] || return 1
+    # major_releases 里每个对象是 {...} 单行 JSON；截取包含该 release_id 的那一段
+    seg=$(printf '%s' "$body" | grep -oE "\{[^{}]*\"release_id\"[[:space:]]*:[[:space:]]*\"${branch//./\\.}\"[^{}]*\}")
+    [[ -n $seg ]] || return 1
+    seg=$(printf '%s' "$seg" | grep -oE '"release_support_type"[[:space:]]*:[[:space:]]*"[^"]*"' | sed 's/.*:[[:space:]]*"//;s/"$//')
+    [[ -n $seg ]] || return 1
+    printf '%s' "$seg"
+}
+
+# 顶层接口里编号最大的大版本。返回「大版本 状态」，例如 "13.2 RC"。
+# 带状态是必要的：13.2 目前是 RC，只写 "13.2" 会让人把它当成可升级目标。
+# 是否 EOL、是否 LTS 一律原样列出，由人判断。
+mariadb_newest_major() {
+    local body=${1:-} newest seg status
+    newest=$(printf '%s' "$body" | grep -oE '"release_id"[[:space:]]*:[[:space:]]*"[0-9]+\.[0-9]+"' \
+        | sed 's/.*:[[:space:]]*"//;s/"$//' | sort -uV | tail -n1)
+    [[ -n $newest ]] || return 1
+    seg=$(printf '%s' "$body" | grep -oE "\{[^{}]*\"release_id\"[[:space:]]*:[[:space:]]*\"${newest//./\\.}\"[^{}]*\}")
+    status=$(printf '%s' "$seg" | grep -oE '"release_status"[[:space:]]*:[[:space:]]*"[^"]*"' | sed 's/.*:[[:space:]]*"//;s/"$//')
+    printf '%s %s' "$newest" "${status:-未知}"
+}
+
 probe_mariadb() {
-    local cur body latest st=ok note=''
+    local cur body latest newest st=ok support=''
+    local note
     cur=$(conf_val MARIADB_VERSION_DEFAULT "$ROOT/config/versions.conf")
-    body=$(fetch 'https://archive.mariadb.org/') || { add_result unknown mariadb "$cur" '?' '查询失败'; return; }
-    # archive 列表含所有历史版本；取目标分支内最新
-    latest=$(printf '%s' "$body" | grep -oE "mariadb-${cur//./\\.}\.[0-9]+/" | tr -d '/' | sed 's/mariadb-//' | sort -uV | tail -n1)
-    # 同时看有没有更新的 LTS/rolling 大版本
-    local newest
-    newest=$(printf '%s' "$body" | grep -oE "mariadb-1[0-9]\.[0-9]+\.[0-9]+/" | tr -d '/' | sed 's/mariadb-//' | sort -uV | tail -n1)
-    # 变量名后紧跟中文时要用 ${}：全角括号会被 bash 当成变量名的一部分
-    # （实测 "=$newest（注意" 被解析成变量 newest（，报 unbound variable）
-    [[ -n $latest && -n $newest && $latest != "$newest" ]] && note="上游最新大版本=${newest}（注意 13.x 为 rolling，非 LTS）"
-    [[ -n $latest ]] || { add_result unknown mariadb "$cur" '?' '未找到该分支'; return; }
+    [[ -n $cur ]] || cur='12.3'
+    body=$(fetch "${MARIADB_REST_BASE}/${cur}/") \
+        || { add_result unknown mariadb "$cur" '?' '查询失败'; return; }
+    latest=$(mariadb_latest_in_branch "$cur" "$body") \
+        || { add_result unknown mariadb "$cur" '?' "该分支无已发布版本（${cur}）"; return; }
+
+    # 一个大版本接口，顺带拿 LTS/Rolling 标记与最新大版本；失败不影响主结果。
+    # 注意 `|| newest=''` 这种写法救不了：`newest=$(...)` 先完成赋值（命令失败
+    # 时变量就是空串），随后在 set -u 下对未赋值变量做参数展开会直接报
+    # "unbound variable" 并中止整个探测。所以统一先赋默认值再 try。
+    local majors=''
+    support=''
+    newest=''
+    if majors=$(fetch "${MARIADB_REST_BASE}/") && [[ -n $majors ]]; then
+        support=$(mariadb_support_type "$cur" "$majors" 2>/dev/null) || support=''
+        newest=$(mariadb_newest_major "$majors" 2>/dev/null) || newest=''
+    fi
+
     # 当前列显示「默认分支（该分支最新已发布版）」：只写 12.3 看不出补丁进度，
     # 只写 12.3.4 又看不出默认分支是哪个。
-    add_result "$st" mariadb "${cur}（${latest}）" "$latest" "${note:-分支 ${cur}}"
+    local -a notes=()
+    case $support in
+        'Long Term Support') notes+=("LTS") ;;
+        'Rolling')           notes+=("rolling，非 LTS，慎用于生产") ;;
+        'RC')                notes+=("RC，非正式版") ;;
+    esac
+    # 变量名后紧跟中文时要用 ${}：全角字符会被 bash 当成变量名的一部分
+    if [[ -n $newest && $newest != "$cur" ]]; then
+        notes+=("上游最新大版本=${newest}")
+    fi
+    notes+=("分支 ${cur}")
+    note=$(printf '%s' "${notes[0]}")
+    local n
+    for n in "${notes[@]:1}"; do note+="；${n}"; done
+    add_result "$st" mariadb "${cur}（${latest}）" "$latest" "$note"
 }
 
 probe_mysql() {

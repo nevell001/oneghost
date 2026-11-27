@@ -127,6 +127,101 @@ else
     ok '跳过 file:// 实测（该环境 curl 不支持 file 协议）'
 fi
 
+echo '== 6b) MariaDB 走 REST API（目录页解析的回归）=='
+# 曾经抓 archive.mariadb.org 目录页：那个页面由前端脚本动态渲染，
+# curl 取到的 HTML 里没有任何 mariadb-<版本>/ 条目，于是每轮都报「查询失败」。
+# 改为官方 REST API 后，这里用固定 JSON 验证三个解析函数。
+# 探测函数用的是常量 MARIADB_REST_BASE；只检查函数体找不到字面量，要连常量一起看
+has "$(sed -n '/^MARIADB_REST_BASE=/p' "$TOOL")" 'downloads.mariadb.org/rest-api/mariadb' \
+    'mariadb 探测已改用 REST API'
+has "$(sed -n '/^probe_mariadb()/,/^}/p' "$TOOL")" 'MARIADB_REST_BASE' \
+    'probe_mariadb 通过常量取 REST 地址'
+# 注释里解释历史原因是允许的；只看非注释代码行
+if grep -vE '^[[:space:]]*#' "$TOOL" | grep -qF 'archive.mariadb.org'; then
+    bad '代码里仍抓 archive 目录页'
+else
+    ok '不再抓 archive 目录页（仅注释提及历史原因）'
+fi
+
+eval "$(sed -n '/^mariadb_latest_in_branch()/,/^}/p' "$TOOL")"
+eval "$(sed -n '/^mariadb_support_type()/,/^}/p' "$TOOL")"
+eval "$(sed -n '/^mariadb_newest_major()/,/^}/p' "$TOOL")"
+
+MARIA_BRANCH_JSON='{"releases":{"12.3.4":{"release_id":"12.3.4","release_name":"MariaDB Server 12.3.4","date_of_release":"2026-11-16","files":[]},"12.3.3":{"release_id":"12.3.3"},"12.3.10":{"release_id":"12.3.10"}}}'
+eq '取分支内最新补丁（按版本号而非字符串）' \
+    "$(mariadb_latest_in_branch 12.3 "$MARIA_BRANCH_JSON")" '12.3.10'
+eq '别的分支的版本不干扰' \
+    "$(mariadb_latest_in_branch 11.8 '{"releases":{"11.8.9":{"x":1},"12.3.4":{"x":1}}}')" '11.8.9'
+# 版本号必须紧跟引号+冒号才是键，避免从 release_name 之类字段里误取
+eq '不从字段值里误取版本号' \
+    "$(mariadb_latest_in_branch 12.3 '{"releases":{},"note":"MariaDB Server 12.3.99"}')" ''
+mariadb_latest_in_branch 12.3 '{"releases":{}}' >/dev/null 2>&1 \
+    && bad '空 releases 应返回非 0' || ok '空 releases 返回非 0'
+eq '空分支名不会崩' "$(mariadb_latest_in_branch '' '{"releases":{"1.1.1":{}}}')" ''
+
+MARIA_MAJOR_JSON='{"major_releases":[{"release_id":"13.2","release_status":"RC","release_support_type":"Rolling"},{"release_id":"13.1","release_status":"Stable","release_support_type":"Rolling"},{"release_id":"12.3","release_status":"Stable","release_support_type":"Long Term Support","release_eol_date":"2029-06-12"},{"release_id":"11.8","release_status":"Stable","release_support_type":"Long Term Support"}]}'
+eq '识别 LTS 标记' "$(mariadb_support_type 12.3 "$MARIA_MAJOR_JSON")" 'Long Term Support'
+eq '识别 Rolling 标记' "$(mariadb_support_type 13.1 "$MARIA_MAJOR_JSON")" 'Rolling'
+mariadb_support_type 9.9 "$MARIA_MAJOR_JSON" >/dev/null 2>&1 \
+    && bad '未知分支应返回非 0' || ok '未知分支返回非 0'
+eq '最新大版本带发布状态（13.2 是 RC）' "$(mariadb_newest_major "$MARIA_MAJOR_JSON")" '13.2 RC'
+eq '无状态字段时不编造' "$(mariadb_newest_major '{"major_releases":[{"release_id":"12.3"}]}')" '12.3 未知'
+
+# probe_mariadb 端到端：用 fetch 桩喂固定 JSON，断言结果行。
+# 用环境变量把被测脚本路径与夹具传进子 shell：`bash -c '...' _ a b` 里
+# $1 才是第一个实参，直接引用 $ROOT 会拿到空值（曾经就这么写错过）。
+probe_run() { # <分支JSON> <大版本JSON|空> <conf值>
+    CV_ROOT=$ROOT CV_BRANCH_JSON=$1 CV_MAJOR_JSON=${2:-} CV_CONF=${3:-12.3} bash -c '
+        set -uo pipefail
+        ROOT=$CV_ROOT; TIMEOUT=5
+        declare -a RESULTS=()
+        add_result() { RESULTS+=("$1|$2|$3|$4|$5"); }
+        conf_val() { printf "%s" "$CV_CONF"; }
+        fetch() {
+            case $1 in
+                */rest-api/mariadb/*/)
+                    printf "%s" "$CV_BRANCH_JSON" ;;
+                */rest-api/mariadb/)
+                    [[ -n $CV_MAJOR_JSON ]] || return 1
+                    printf "%s" "$CV_MAJOR_JSON" ;;
+                *) return 1 ;;
+            esac
+        }
+        T=$ROOT/tools/check-versions.sh
+        eval "$(sed -n "/^MARIADB_REST_BASE=/,/^\$/p" "$T")"
+        eval "$(sed -n "/^mariadb_latest_in_branch()/,/^}/p" "$T")"
+        eval "$(sed -n "/^mariadb_support_type()/,/^}/p" "$T")"
+        eval "$(sed -n "/^mariadb_newest_major()/,/^}/p" "$T")"
+        eval "$(sed -n "/^probe_mariadb()/,/^}/p" "$T")"
+        probe_mariadb
+        printf "%s\n" "${RESULTS[@]-}"
+    ' 2>/dev/null
+}
+line=$(probe_run "$MARIA_BRANCH_JSON" "$MARIA_MAJOR_JSON")
+has "$line" 'ok|mariadb|12.3（12.3.10）|12.3.10|' '结果行：当前显示分支与分支内最新'
+has "$line" 'LTS' '结果行标注 LTS'
+has "$line" '上游最新大版本=13.2 RC' '结果行提示最新大版本及其状态'
+
+# 分支接口失败 → 查询失败，且不编造版本
+line=$(CV_ROOT=$ROOT bash -c '
+    set -uo pipefail
+    declare -a RESULTS=()
+    add_result() { RESULTS+=("$1|$2|$3|$4|$5"); }
+    conf_val() { printf "12.3"; }
+    fetch() { return 1; }
+    T=$CV_ROOT/tools/check-versions.sh
+    eval "$(sed -n "/^mariadb_latest_in_branch()/,/^}/p" "$T")"
+    eval "$(sed -n "/^mariadb_support_type()/,/^}/p" "$T")"
+    eval "$(sed -n "/^mariadb_newest_major()/,/^}/p" "$T")"
+    eval "$(sed -n "/^probe_mariadb()/,/^}/p" "$T")"
+    probe_mariadb; printf "%s\n" "${RESULTS[@]-}"
+' 2>/dev/null)
+has "$line" 'unknown|mariadb|12.3|?|查询失败' '网络失败时如实报查询失败'
+
+# 大版本接口失败但分支接口成功：主结果仍可用，只是少了 LTS 注记
+line=$(probe_run "$MARIA_BRANCH_JSON" '')
+has "$line" 'ok|mariadb|12.3（12.3.10）|12.3.10|分支 12.3' '大版本接口失败时仍给出分支结果'
+
 echo '== 7) 组件清单与配置一致性 =='
 src=$(cat "$TOOL")
 for c in nginx php mariadb mysql postgresql maven node jdk composer redis memcached acme; do
