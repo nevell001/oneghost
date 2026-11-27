@@ -43,6 +43,9 @@ MANAGED_MARKER='Managed by oneghost'
 OS_MAJOR=8
 PKG_MGR=dnf
 DRY_RUN=0
+# MySQL 公钥指纹现在是必填项；本测试只验证仓库选择，桩掉实际指纹比对。
+MYSQL_KEY_FINGERPRINT='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+verify_key_fingerprint() { return 0; }
 DB_REPO_YUM_DIR=$TMP/yum.repos.d
 mkdir -p "$DB_REPO_YUM_DIR"
 REPO=$DB_REPO_YUM_DIR/webstack-mysql.repo
@@ -576,6 +579,24 @@ if key_ok "$TMPKEY/html.asc"; then bad 'HTML 页面被误判为公钥'; else ok 
 key_ok "$TMPKEY/armored.asc" && ok 'ASCII armored 公钥被接受' || bad 'ASCII armored 公钥被误拒'
 key_ok "$TMPKEY/binary.gpg" && ok '二进制公钥被接受' || bad '二进制公钥被误拒'
 if key_ok "$TMPKEY/empty.asc"; then bad '空文件被误判为公钥'; else ok '空文件被拒绝'; fi
+
+echo '== 8) 已有 MariaDB 源必须校验版本 =='
+printf 'deb [signed-by=/k] https://mirrors.tuna.tsinghua.edu.cn/mariadb/repo/11.4/debian bookworm main\n' \
+    >"$TMP/apt-114.list"
+[[ $(db_mariadb_repo_versions "$TMP/apt-114.list") == '11.4' ]] \
+    && ok '解析 apt 源版本 11.4' || bad '未解析出 apt 源版本'
+printf 'baseurl=https://yum.mariadb.org/12.3/rhel/9/x86_64\n' >"$TMP/yum-123.repo"
+[[ $(db_mariadb_repo_versions "$TMP/yum-123.repo") == '12.3' ]] \
+    && ok '解析 yum 源版本 12.3' || bad '未解析出 yum 源版本'
+printf 'baseurl=https://dlm.mariadb.com/repo/mariadb-server/10.11/yum/rhel/9/x86_64\n' \
+    >"$TMP/setup-1011.repo"
+[[ $(db_mariadb_repo_versions "$TMP/setup-1011.repo") == '10.11' ]] \
+    && ok '解析 mariadb_repo_setup 源版本 10.11' || bad '未解析出 repo_setup 版本'
+printf 'baseurl=https://example.invalid/custom\n' >"$TMP/unknown.repo"
+[[ -z $(db_mariadb_repo_versions "$TMP/unknown.repo") ]] \
+    && ok '无法解析时不臆造版本' || bad '无法解析时返回了错误版本'
+db_grep '与目标 ${ver} 不一致' '版本不一致时明确拒绝'
+db_grep 'DB_REPO_FORCE_VERSION=1 重跑' '版本不一致时给出重写开关'
 
 echo
 printf 'PASS=%d FAIL=%d\n' "$PASS" "$FAIL"

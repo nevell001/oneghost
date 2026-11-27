@@ -29,6 +29,11 @@ fi
 : "${REDIS_SOURCE_BASES:=https://download.redis.io/releases https://repo.huaweicloud.com/redis}"
 : "${REDIS_PORT:=6379}"
 : "${REDIS_BIND_ADDRESS:=127.0.0.1}"
+: "${REDIS_REQUIREPASS:=}"
+: "${REDIS_ACL:=}"
+: "${REDIS_MAXMEMORY:=256mb}"
+: "${REDIS_MAXMEMORY_POLICY:=allkeys-lru}"
+: "${REDIS_APPENDONLY:=no}"
 
 # 状态读取：优先 state_get，离线测试可直接覆盖
 _redis_state() {
@@ -364,12 +369,43 @@ redis_validate_source_net() {
         log_error "REDIS_PORT 必须是 1-65535 的整数（当前：$port）"
         return 1
     fi
+    if [[ -n ${REDIS_REQUIREPASS:-} && $REDIS_REQUIREPASS == *[[:space:]#]* ]]; then
+        log_error 'REDIS_REQUIREPASS 不能包含空白或 #（会破坏 redis.conf 语法）；请改用无空白的强随机密码'
+        return 1
+    fi
     return 0
+}
+
+# 源码版 maxmemory：接受 Redis 的字节 / kb / mb / gb 写法，非法值回退 256mb。
+redis_source_maxmemory() {
+    local v=${REDIS_MAXMEMORY:-256mb}
+    if [[ $v =~ ^[0-9]+(b|k|kb|m|mb|g|gb)?$ ]]; then
+        printf '%s' "${v,,}"
+    else
+        log_warn "REDIS_MAXMEMORY 非法（${v}），回退为 256mb" >&2
+        printf '256mb'
+    fi
+}
+
+redis_source_maxmemory_policy() {
+    local v=${REDIS_MAXMEMORY_POLICY:-allkeys-lru}
+    case $v in
+        volatile-lru|allkeys-lru|volatile-lfu|allkeys-lfu|volatile-random|allkeys-random|volatile-ttl|noeviction)
+            printf '%s' "$v" ;;
+        *)
+            log_warn "REDIS_MAXMEMORY_POLICY 非法（${v}），回退为 allkeys-lru" >&2
+            printf 'allkeys-lru' ;;
+    esac
+}
+
+redis_source_appendonly() {
+    is_true "${REDIS_APPENDONLY:-no}" && printf 'yes' || printf 'no'
 }
 
 # 源码编译安装：独占端口；不碰发行版 redis 的包 / 配置 / 数据
 _redis_source_install() {
-    local ver=${1:-} rev='' bin='' service='' port='' host='' build='' src='' jobs='' conf='' unit='' data=''
+    local ver=${1:-} rev='' bin='' service='' port='' host='' build='' src='' jobs='' conf='' unit='' data='' _rp=''
+    local maxmem='' policy='' appendonly='' auth_lines='' auth_env='' conf_mode=0644 unit_mode=0644
     local archive='' rc=0
     redis_validate_source_net || return 1
     ver=$(redis_resolve_version "$ver")
@@ -380,6 +416,10 @@ _redis_source_install() {
     port=${REDIS_PORT:-6379}
     host=${REDIS_BIND_ADDRESS:-127.0.0.1}
     data=$REDIS_SOURCE_DATA_DIR
+    # 数据目录会参与 chown：先规范化并按 /var/lib/redis*、/var/lib/valkey* 白名单
+    # 校验，绝不把 /var/lib 这类父目录当成 Redis 数据目录。
+    data=$(ws_guard_redis_data_dir "$data") || return 1
+    REDIS_SOURCE_DATA_DIR=$data
 
     # 升级：停旧服务（同一脚本管理的源码服务），保留旧版本目录
     if redis_source_mode; then
@@ -487,12 +527,35 @@ _redis_source_install() {
         fi
     fi
     if id -u "$REDIS_SOURCE_USER" >/dev/null 2>&1; then
-        chown -R "$REDIS_SOURCE_USER:$REDIS_SOURCE_USER" "$data" 2>/dev/null || true
+        # 只设置专用数据目录本身及其中一级条目；一级子目录内部再按需修属主，
+        # 但绝不递归 chown 父目录，也不跟随符号链接。
+        chown -h "$REDIS_SOURCE_USER:$REDIS_SOURCE_USER" "$data" 2>/dev/null || true
+        while IFS= read -r -d '' _rp; do
+            chown -h "$REDIS_SOURCE_USER:$REDIS_SOURCE_USER" "$_rp" 2>/dev/null || true
+            if [[ -d $_rp && ! -L $_rp ]]; then
+                find "$_rp" -xdev -exec chown -h "$REDIS_SOURCE_USER:$REDIS_SOURCE_USER" {} + 2>/dev/null || true
+            fi
+        done < <(find "$data" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
         chmod 750 "$data" 2>/dev/null || true
     fi
 
     # 当前版本软链
     ln -sfn "${REDIS_SOURCE_PREFIX%/}/${ver}" "${REDIS_SOURCE_PREFIX%/}/current" 2>/dev/null || true
+
+    maxmem=$(redis_source_maxmemory)
+    policy=$(redis_source_maxmemory_policy)
+    appendonly=$(redis_source_appendonly)
+    if [[ -n ${REDIS_REQUIREPASS:-} ]]; then
+        auth_lines="requirepass ${REDIS_REQUIREPASS}"
+        conf_mode=0640
+        unit_mode=0640
+        auth_env="Environment=REDISCLI_AUTH=$(ws_systemd_quote "$REDIS_REQUIREPASS")"
+    else
+        # 兼容默认：不设置密码，但把风险直接写进配置，避免误以为已经加固。
+        auth_lines='# 安全告警：REDIS_REQUIREPASS 未设置，Redis 无认证。仅允许回环绑定；
+# 如需远程 / 多用户访问，请在 versions.conf 设置 REDIS_REQUIREPASS 或 REDIS_ACL 后重跑 install。'
+    fi
+    [[ -n ${REDIS_ACL:-} ]] && auth_lines+=$'\n'"${REDIS_ACL}"
 
     # 托管配置（不改发行版 /etc/redis/redis.conf）
     local tmp; tmp=$(mktemp)
@@ -510,10 +573,21 @@ pidfile /run/${service}/redis-server.pid
 save 900 1
 save 300 10
 save 60 10000
-appendonly no
+# appendonly=no 只用 RDB 快照：恢复快、写放大低；宕机可能丢最后一次快照后的数据。
+# 需要更强持久性时设 REDIS_APPENDONLY=yes（AOF 会持续写盘，需预留磁盘与重写开销）。
+appendonly ${appendonly}
+maxmemory ${maxmem}
+maxmemory-policy ${policy}
+${auth_lines}
 CONF
-    if ! safe_install "$tmp" "$REDIS_SOURCE_CONF" 0644; then
+    # safe_install 返回 3 表示目标已存在且无托管标记，只写了 .webstack.dist；
+    # 这里沿用旧语义继续（由后续托管状态检查提示用户），不算写入失败。
+    safe_install "$tmp" "$REDIS_SOURCE_CONF" "$conf_mode"; local rc=$?
+    if (( rc != 0 && rc != 3 )); then
         rm -f "$tmp"; return 1
+    fi
+    if (( rc == 0 )) && (( conf_mode == 0640 )) && id -u "$REDIS_SOURCE_USER" >/dev/null 2>&1; then
+        chgrp "$REDIS_SOURCE_USER" "$REDIS_SOURCE_CONF" 2>/dev/null || true
     fi
     rm -f "$tmp"
 
@@ -531,6 +605,7 @@ Type=simple
 User=${REDIS_SOURCE_USER}
 Group=${REDIS_SOURCE_USER}
 ExecStart=${REDIS_SOURCE_PREFIX%/}/current/bin/redis-server ${REDIS_SOURCE_CONF}
+${auth_env}
 ExecStop=${REDIS_SOURCE_PREFIX%/}/current/bin/redis-cli -p ${port} shutdown
 Restart=always
 LimitNOFILE=65535
@@ -540,7 +615,8 @@ RuntimeDirectoryMode=0750
 [Install]
 WantedBy=multi-user.target
 UNIT
-    if ! safe_install "$tmp" "/etc/systemd/system/${service}.service" 0644; then
+    safe_install "$tmp" "/etc/systemd/system/${service}.service" "$unit_mode"; rc=$?
+    if (( rc != 0 && rc != 3 )); then
         rm -f "$tmp"; return 1
     fi
     rm -f "$tmp"

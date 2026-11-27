@@ -132,8 +132,12 @@ out=$(ALLOW_UNVERIFIED_REPO_KEYS=yes verify_key_fingerprint "$keyf" '00000000000
 [[ $rc -eq 0 ]] && ok 'override 可放行' || bad "override 应放行（rc=$rc）"
 has "$out" '已放行' 'override 有告警'
 
-out=$(verify_key_fingerprint "$keyf" '' '测试公钥' 2>&1); rc=$?
-[[ $rc -eq 0 ]] && ok '期望值为空时跳过（MySQL 年度轮换）' || bad "空期望应跳过（rc=$rc）"
+out=$(ALLOW_UNVERIFIED_REPO_KEYS=no verify_key_fingerprint "$keyf" '' '测试公钥' 2>&1); rc=$?
+[[ $rc -ne 0 ]] && ok '期望值为空时默认拒绝' || bad "空期望应拒绝（rc=$rc）"
+has "$out" '未配置' '空期望说明需要配置指纹'
+
+out=$(ALLOW_UNVERIFIED_REPO_KEYS=yes verify_key_fingerprint "$keyf" '' '测试公钥' 2>&1); rc=$?
+[[ $rc -eq 0 ]] && ok '显式 override 时允许空期望' || bad "override 时不应拒绝（rc=$rc）"
 unset -f gpg
 
 echo '== 3) 静态资源 location 安全头 =='
@@ -287,6 +291,9 @@ render_pool() {
         "PHP_SOCKET=/run/php/example.sock" \
         "WEB_ROOT=/data/wwwroot/example.com" \
         "PM_MAX_CHILDREN=4" \
+        "PM_START_SERVERS=2" \
+        "PM_MIN_SPARE_SERVERS=1" \
+        "PM_MAX_SPARE_SERVERS=4" \
         "SESSION_SECURE_LINE=$secure_line" \
         "POOL_NAME_SHORT=example.com" \
         "PHP_SLOW_TIMEOUT=5"
@@ -376,6 +383,24 @@ if grep -q 'ws_acquire_lock install' "$ROOT/oneghost"; then
 else
     bad 'do_install 未获取安装锁'
 fi
+if sed -n '/# 所有写系统配置的动作共用 install 的锁文件/,/^esac/p' "$ROOT/oneghost" \
+        | grep -q 'db-passwd|db-upgrade|db-downgrade|vhost|https|renew'; then
+    ok '写操作共用安装互斥锁'
+else
+    bad '写操作未接入全局互斥锁'
+fi
+
+echo '== 15) OCSP resolver 可配置 / stapling 可关闭 =='
+SSL_OUT=$TMP/ssl-params.conf
+render_tpl "$ROOT/templates/ssl-params.conf" "$SSL_OUT" \
+    'SSL_STAPLING=on' 'SSL_OCSP_RESOLVER=10.0.0.53 10.0.0.54' 'HSTS_LINE=# HSTS off'
+SSL_CFG=$(cat "$SSL_OUT")
+has "$SSL_CFG" 'ssl_stapling on;' '默认开启 stapling'
+has "$SSL_CFG" 'resolver 10.0.0.53 10.0.0.54 valid=300s;' 'resolver 来自配置'
+render_tpl "$ROOT/templates/ssl-params.conf" "$SSL_OUT" \
+    'SSL_STAPLING=off' 'SSL_OCSP_RESOLVER=1.1.1.1 8.8.8.8' 'HSTS_LINE=# HSTS off'
+SSL_CFG=$(cat "$SSL_OUT")
+has "$SSL_CFG" 'ssl_stapling off;' '可显式关闭 stapling'
 
 echo
 printf 'security-hardening: %d passed, %d failed\n' "$PASS" "$FAIL"

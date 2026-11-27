@@ -98,6 +98,21 @@ ws_tar_validate "$TMP/abs.tar.gz"; eq '拒绝绝对路径成员' "$?" '1'
 printf 'not a tar\n' > "$TMP/broken.tar.gz"
 ws_tar_validate "$TMP/broken.tar.gz"; eq '损坏归档返回 2' "$?" '2'
 
+# 链接 / 设备 / FIFO 一律拒绝：只允许普通文件与目录
+mkdir -p "$TMP/members"
+printf 'ok\n' > "$TMP/members/file.txt"
+ln -sf file.txt "$TMP/members/link.txt"
+ln -f "$TMP/members/file.txt" "$TMP/members/hard.txt"
+mkfifo "$TMP/members/pipe"
+tar czf "$TMP/symlink.tar.gz" -C "$TMP/members" file.txt link.txt
+ws_tar_validate "$TMP/symlink.tar.gz"; eq '拒绝符号链接成员' "$?" '1'
+tar czf "$TMP/hardlink.tar.gz" -C "$TMP/members" file.txt hard.txt
+ws_tar_validate "$TMP/hardlink.tar.gz"; eq '拒绝硬链接成员' "$?" '1'
+tar czf "$TMP/fifo.tar.gz" -C "$TMP/members" file.txt pipe
+ws_tar_validate "$TMP/fifo.tar.gz"; eq '拒绝 FIFO 成员' "$?" '1'
+tar czf "$TMP/dir-ok.tar.gz" -C "$TMP/members" file.txt
+ws_tar_validate "$TMP/dir-ok.tar.gz"; eq '普通文件归档仍通过' "$?" '0'
+
 echo '== 6) Nginx 遇到不安全归档不编译 =='
 mkdir -p "$TMP/nginx-src/nginx-9.9.9"
 printf '#!/bin/sh\nexit 0\n' > "$TMP/nginx-src/nginx-9.9.9/configure"

@@ -107,7 +107,27 @@ BACKUP_DB_FILE="$db_file"
 BACKUP_PG_FILE="$pg_file"
 BACKUP_SITES_FILE="$sites_file"
 BACKUP_INCLUDE_SITES="${BACKUP_INCLUDE_SITES:-no}"
+BACKUP_INCLUDE_CREDS="${BACKUP_INCLUDE_CREDS:-no}"
 EOF
+}
+
+# 可选备份钩子：BACKUP_DIR / BACKUP_ROOT 作为环境变量导出，命令串由 root 配置文件提供。
+# 返回值直接作为备份成败依据，避免离站 / 加密失败被静默忽略。
+_backup_run_hook() {
+    local label=$1 cmd=${2:-} rc=0
+    [[ -n $cmd ]] || return 0
+    log_info "执行备份${label}钩子"
+    (
+        export BACKUP_DIR="$WS_BACKUP_DIR"
+        export BACKUP_ROOT="${BACKUP_ROOT:-}"
+        bash -c "$cmd"
+    ) >>"${WS_LOG:-/dev/null}" 2>&1 || rc=$?
+    if (( rc != 0 )); then
+        log_error "备份${label}钩子失败（退出码 $rc）：请检查配置与 ${WS_LOG:-日志}"
+        return 1
+    fi
+    log_info "备份${label}钩子完成"
+    return 0
 }
 
 _backup_write_checksums() {
@@ -168,7 +188,9 @@ backup_create() {
         db_file=${DB_BACKUP_LAST_FILE:-}
         [[ -n $db_file ]] && db_file=${db_file#"$WS_BACKUP_DIR"/}
         # root 凭据与数据库备份绑定：恢复配置时不会拿别的主机密码覆盖本机凭据。
-        if [[ -n $db_file ]] && declare -F db_cred_file >/dev/null 2>&1; then
+        # 默认不把凭据复制进备份（BACKUP_INCLUDE_CREDS=no）；需要时显式开启。
+        if [[ -n $db_file ]] && is_true "${BACKUP_INCLUDE_CREDS:-no}" \
+           && declare -F db_cred_file >/dev/null 2>&1; then
             local cred=''
             cred=$(db_cred_file 2>/dev/null || printf '')
             if [[ -n $cred && -f $cred ]]; then
@@ -179,6 +201,8 @@ backup_create() {
                 }
                 chmod 600 -- "$WS_BACKUP_DIR/db/root-credentials" 2>/dev/null || true
             fi
+        elif [[ -n $db_file ]]; then
+            log_info '备份未包含数据库 root 凭据（BACKUP_INCLUDE_CREDS=no）'
         fi
         if declare -F postgresql_backup_dump >/dev/null 2>&1; then
             if ! postgresql_backup_dump "$WS_BACKUP_DIR/pg" 'PostgreSQL 备份'; then
@@ -207,6 +231,20 @@ backup_create() {
         return 1
     }
     _backup_harden_perms "$db_file" "$pg_file" "$sites_file"
+    if ! _backup_run_hook '加密' "${BACKUP_ENCRYPT_CMD:-}"; then
+        log_error '本次备份未完成加密钩子；目录保留但不应视为完整离站备份'
+        return 1
+    fi
+    if [[ -n ${BACKUP_ENCRYPT_CMD:-} ]]; then
+        _backup_write_checksums || {
+            log_error '加密钩子后重新生成校验文件失败'
+            return 1
+        }
+    fi
+    if ! _backup_run_hook '离站' "${BACKUP_OFFSITE_CMD:-}"; then
+        log_error '本次备份未完成离站钩子；本地备份保留，请修复后重跑'
+        return 1
+    fi
     return 0
 }
 
@@ -252,11 +290,22 @@ backup_prune() {
 # 定时备份：systemd timer 优先，cron 兜底
 # ---------------------------------------------------------------------------
 _backup_oncalendar() {
-    case ${BACKUP_TIME:-} in
-        [0-9]*:[0-9][0-9]) printf '*-*-* %s:00' "$BACKUP_TIME" ;;
-        '')                 printf '*-*-* 02:40:00' ;;
-        *)                  printf '%s' "$BACKUP_TIME" ;;
-    esac
+    local v=''
+    if [[ ${BACKUP_TIME:-} =~ ^[0-9]{1,2}:[0-9]{2}$ ]]; then
+        [[ ${BACKUP_TIME} =~ ^([01]?[0-9]|2[0-3]):([0-5][0-9])$ ]] \
+            && v="*-*-* ${BASH_REMATCH[1]}:${BASH_REMATCH[2]}:00"
+    elif [[ -z ${BACKUP_TIME:-} ]]; then
+        v='*-*-* 02:40:00'
+    else
+        v=${BACKUP_TIME}
+    fi
+    [[ -n $v ]] || v='*-*-* 02:40:00'
+    if ws_valid_oncalendar "$v"; then
+        printf '%s' "$v"
+    else
+        log_warn "BACKUP_TIME 不是合法的 OnCalendar / HH:MM：${BACKUP_TIME:-}，回退为 02:40"
+        printf '%s' '*-*-* 02:40:00'
+    fi
 }
 
 backup_remove_schedule() {
@@ -290,6 +339,11 @@ backup_install_schedule() {
     fi
 
     if has_systemd; then
+        local rdelay=${BACKUP_RANDOM_DELAY:-30m}
+        if ! ws_valid_timespan "$rdelay"; then
+            log_warn "BACKUP_RANDOM_DELAY 不是合法时间跨度：${BACKUP_RANDOM_DELAY:-}，回退为 30m"
+            rdelay=30m
+        fi
         # 同一台机器只能有一种调度：旧的 cron 不删会和 timer 双跑
         if [[ -f $cronf ]]; then
             rm -f -- "$cronf" && log_info "已移除旧的备份 cron 任务：$cronf"
@@ -304,9 +358,9 @@ After=network-online.target
 [Service]
 Type=oneshot
 Environment=BACKUP_KIND=scheduled
-ExecStart=/bin/bash ${WS_ROOT}/oneghost backup --config ${cfg} --no-progress
+ExecStart=/bin/bash $(ws_systemd_quote "$WS_ROOT/oneghost") backup --config $(ws_systemd_quote "$cfg") --no-progress
 EOF
-        safe_install "$tmp" "$unitd/webstack-backup.service" 0644 || { rm -f "$tmp"; return 1; }
+        safe_install "$tmp" "$unitd/webstack-backup.service" 0644 || [[ $? -eq 3 ]] || { rm -f "$tmp"; return 1; }
         rm -f "$tmp"
 
         tmp=$(mktemp) || return 1
@@ -317,14 +371,14 @@ Description=Schedule OneGhost backup
 
 [Timer]
 OnCalendar=$(_backup_oncalendar)
-RandomizedDelaySec=${BACKUP_RANDOM_DELAY:-30m}
+RandomizedDelaySec=$rdelay
 Persistent=true
 Unit=webstack-backup.service
 
 [Install]
 WantedBy=timers.target
 EOF
-        safe_install "$tmp" "$unitd/webstack-backup.timer" 0644 || { rm -f "$tmp"; return 1; }
+        safe_install "$tmp" "$unitd/webstack-backup.timer" 0644 || [[ $? -eq 3 ]] || { rm -f "$tmp"; return 1; }
         rm -f "$tmp"
         run_nofail systemctl daemon-reload || true
         if run_nofail ws_systemctl_mutate enable --now webstack-backup.timer; then
@@ -343,13 +397,15 @@ EOF
         log_info '已移除旧的备份 systemd timer，改用 cron 调度'
     fi
     # 从 OnCalendar / HH:MM 里取时间
-    if [[ ${BACKUP_TIME:-} =~ ([0-9]{1,2}):([0-9]{2}) ]]; then
+    if [[ ${BACKUP_TIME:-} =~ ^([01]?[0-9]|2[0-3]):([0-5][0-9])$ ]]; then
         rh=$((10#${BASH_REMATCH[1]})); rmin=$((10#${BASH_REMATCH[2]}))
+    elif [[ -n ${BACKUP_TIME:-} ]]; then
+        log_warn "BACKUP_TIME 不是合法的 HH:MM：${BACKUP_TIME}，cron 回退为 02:40"
     fi
     tmp=$(mktemp) || return 1
     printf '# Managed by oneghost — DO NOT EDIT\n%d %d * * * root env BACKUP_KIND=scheduled /bin/bash %s/oneghost backup --config %s --no-progress\n' \
-        "$rmin" "$rh" "${WS_ROOT}" "$cfg" >"$tmp"
-    safe_install "$tmp" "$cronf" 0644 || { rm -f "$tmp"; return 1; }
+        "$rmin" "$rh" "$(ws_cron_quote "$WS_ROOT")/oneghost" "$(ws_cron_quote "$cfg")" >"$tmp"
+    safe_install "$tmp" "$cronf" 0644 || [[ $? -eq 3 ]] || { rm -f "$tmp"; return 1; }
     rm -f "$tmp"
     if command -v crond >/dev/null 2>&1 || command -v cron >/dev/null 2>&1; then
         log_info "备份定时任务已启用（cron，每日 ${rh}:$(printf '%02d' "$rmin")）"
@@ -428,6 +484,81 @@ _restore_latest_dir() {
     printf '%s' "$latest"
 }
 
+# 配置恢复的目标路径白名单：只允许本脚本会备份 / 管理的系统配置位置，
+# 以及当前配置里显式指定的站点 / 状态 / 证书目录。MANIFEST 是外部输入，
+# 不能凭里面的 /etc/shadow 或 ../ 就把文件写到任意位置。
+#
+# 维护须知：这里必须覆盖 _backup_config_targets 的每一项，以及脚本自身会
+# safe_install / backup_path 的系统路径（软件源、GPG 公钥、systemd 单元、
+# Redis / memcached 配置……）。漏一条的后果不是「更安全」，而是恢复时那条
+# 记录被拒、备份白做——所以新增写入点时必须同步加白名单。
+_restore_path_allowed() {
+    local p=${1:-} real d rd
+    [[ -n $p ]] || return 1
+    case $p in
+        /*) : ;;
+        *) return 1 ;;
+    esac
+    real=$(realpath -m -- "$p" 2>/dev/null) || real=$p
+    # 明确禁止：即使落在下面的目录里，也绝不能由 MANIFEST 覆盖。
+    case $real in
+        /etc/shadow|/etc/shadow-|/etc/gshadow|/etc/gshadow-|/etc/passwd|/etc/group|\
+        /etc/sudoers|/etc/sudoers.d|/etc/sudoers.d/*|/etc/ssh/*)
+            return 1 ;;
+    esac
+    case $real in
+        /etc/nginx|/etc/nginx/*|/etc/php|/etc/php/*|/etc/php-fpm.d|/etc/php-fpm.d/*|\
+        /etc/php.ini|/etc/php.ini.*|/etc/mysql|/etc/mysql/*|\
+        /etc/my.cnf|/etc/my.cnf.d|/etc/my.cnf.d/*|/etc/php.d|/etc/php.d/*|\
+        /etc/postgresql|/etc/postgresql/*|\
+        /var/lib/pgsql/data/pg_hba.conf|/var/lib/pgsql/data/postgresql.conf|\
+        /etc/webstack|/etc/webstack/*|\
+        /etc/systemd/system/nginx.service|/etc/systemd/system/webstack-*.service|\
+        /etc/systemd/system/webstack-*.timer|/etc/systemd/system/webstack-*.service.d/*|\
+        /etc/systemd/system/memcached.service.d/*|/etc/systemd/system/dnf-automatic.service.d/*|\
+        /etc/cron.d/webstack-*|/etc/logrotate.d/webstack-*|\
+        /etc/sysctl.d/99-webstack.conf|/etc/apt/apt.conf.d/99-webstack-security|\
+        /etc/security/limits.d/webstack-*|\
+        /etc/yum.repos.d/webstack-*|/etc/yum.repos.d/remi.repo|/etc/yum.repos.d/remi-modular.repo|\
+        /etc/apt/sources.list.d/webstack-*.list|/etc/apt/sources.list.d/mariadb.list|\
+        /etc/apt/keyrings/*mariadb*|/etc/apt/keyrings/*mysql*|/etc/apt/keyrings/*webstack*|\
+        /etc/pki/rpm-gpg/RPM-GPG-KEY-*|/etc/pki/rpm-gpg/MariaDB-Server-GPG-KEY|\
+        /etc/redis/webstack.conf|/etc/redis/redis.conf|/etc/redis.conf|\
+        /etc/valkey/valkey.conf|/etc/memcached.conf|/etc/sysconfig/memcached|\
+        /etc/fail2ban/jail.d/99-webstack.local|/etc/fail2ban/jail.local)
+            return 0 ;;
+    esac
+    for d in "${NGINX_VHOST_DIR:-}" "${NGINX_SNIPPET_DIR:-}" "${STATE_DIR:-}" \
+             "${ACME_HOME:-}" "${SSL_DIR:-}" "${APP_ENV_DIR:-}"; do
+        [[ -n $d ]] || continue
+        rd=$(realpath -m -- "$d" 2>/dev/null) || rd=$d
+        [[ $real == "$rd" || $real == "$rd"/* ]] && return 0
+    done
+    for d in "${NGINX_CONF:-}" "${REDIS_SOURCE_CONF:-}"; do
+        [[ -n $d ]] || continue
+        rd=$(realpath -m -- "$d" 2>/dev/null) || rd=$d
+        [[ $real == "$rd" ]] && return 0
+    done
+    return 1
+}
+
+# 校验一条 MANIFEST 记录：目标在白名单内，来源必须在本次备份目录内且不是符号链接。
+# 成功时把规范化后的目标路径写到 stdout。
+_restore_manifest_entry() {
+    local dir=${1:-} orig=${2:-} bak=${3:-} realdir realorig realbak
+    realdir=$(realpath -m -- "$dir" 2>/dev/null) || realdir=$dir
+    realbak=$(realpath -m -- "$bak" 2>/dev/null) || realbak=$bak
+    case $realbak in
+        "$realdir"/*) : ;;
+        *) log_error "MANIFEST 来源不在备份目录内：$bak"; return 1 ;;
+    esac
+    [[ ! -L $bak ]] || { log_error "MANIFEST 来源是符号链接，拒绝恢复：$bak"; return 1; }
+    realorig=$(realpath -m -- "$orig" 2>/dev/null) || realorig=$orig
+    _restore_path_allowed "$realorig" \
+        || { log_error "MANIFEST 目标不在托管白名单内：$orig"; return 1; }
+    printf '%s' "$realorig"
+}
+
 _restore_validate() {
     local dir=$1 root fmt db_file pg_file sites_file
     root=$(readlink -f -- "$BACKUP_ROOT" 2>/dev/null || printf '%s' "$BACKUP_ROOT")
@@ -441,8 +572,11 @@ _restore_validate() {
     if [[ -f $dir/SHA256SUMS ]]; then
         ( cd "$dir" && sha256sum -c SHA256SUMS >/dev/null 2>&1 ) \
             || { log_error "备份校验失败（SHA256SUMS 不匹配）：$dir"; return 1; }
+    elif [[ ${FORCE:-0} -ne 1 ]]; then
+        log_error "备份缺少 SHA256SUMS，拒绝恢复：$dir（如确认来源可信，可加 --force）"
+        return 1
     else
-        log_warn '备份缺少 SHA256SUMS：继续，但无法校验完整性'
+        log_warn '备份缺少 SHA256SUMS：--force 已放行，但无法校验完整性'
     fi
     db_file=$(_backup_meta_get "$dir/.backup-meta" BACKUP_DB_FILE || printf '')
     if [[ -n $db_file ]]; then
@@ -507,11 +641,23 @@ _restore_copy_path() {
 }
 
 # 从备份目录的 MANIFEST 恢复配置；恢复前的当前文件复制到安全目录，供校验失败回滚。
+#
+# 单条记录被拒（不在白名单 / 来源在备份目录外 / 是符号链接）只跳过这一条并计入
+# 失败数，不再 `return 1` 中断整轮：否则 MANIFEST 里只要有一条旧版本遗留的路径，
+# 前面几条已经覆盖、后面几条还没处理，配置就停在一半新一半旧的状态——比漏恢复
+# 更糟。真正的复制错误（mkfs/cp 失败）仍然中止并返回 1。
+# 返回 0 = 全部成功（或没有记录）；1 = 有跳过项或复制失败。
 _restore_config_apply() {
-    local dir=$1 safety=$2 line orig arrow bak rel
+    local dir=$1 safety=$2 line orig arrow bak rel realorig skipped=0
     while IFS=$'\t' read -r orig arrow bak; do
         [[ -n $orig && $orig != \#* && $arrow == '->' && -n $bak ]] || continue
         [[ -e $bak ]] || continue
+        if ! realorig=$(_restore_manifest_entry "$dir" "$orig" "$bak"); then
+            log_warn "跳过一条备份记录（未通过校验）：$orig"
+            skipped=$((skipped + 1))
+            continue
+        fi
+        orig=$realorig
         rel=${orig#/}; rel=${rel//\//__}
         if [[ -e $orig ]]; then
             mkdir -p -- "$safety" || return 1
@@ -519,12 +665,19 @@ _restore_config_apply() {
         fi
         _restore_copy_path "$bak" "$orig" || return 1
     done <"$dir/MANIFEST.txt"
+    if (( skipped > 0 )); then
+        log_error "有 $skipped 条配置未恢复（被校验拒绝，见上面的 [WARN]）"
+        return 1
+    fi
+    return 0
 }
 
 _restore_config_rollback() {
-    local dir=$1 safety=$2 orig arrow bak rel
+    local dir=$1 safety=$2 orig arrow bak rel realorig
     while IFS=$'\t' read -r orig arrow bak; do
         [[ -n $orig && $orig != \#* && $arrow == '->' && -n $bak ]] || continue
+        realorig=$(_restore_manifest_entry "$dir" "$orig" "$bak") || continue
+        orig=$realorig
         rel=${orig#/}; rel=${rel//\//__}
         [[ -e $safety/$rel ]] || continue
         _restore_copy_path "$safety/$rel" "$orig" || return 1

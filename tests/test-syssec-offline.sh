@@ -150,6 +150,31 @@ mkstub getenforce 'echo Disabled'
 syssec_selinux_apply >/dev/null 2>&1
 eq 'Disabled 不做写入' "$(wc -l <"$CALLS" | tr -d ' ')" '0'
 
+echo '== 6) 敏感监听告警 / 放行失败回滚 =='
+clear_stubs
+mkstub systemctl 'echo active'
+cat >"$BIN/firewall-cmd" <<'STUB'
+#!/bin/sh
+echo "firewall-cmd $*" >>"$WS_CALL_LOG"
+case "$*" in
+    *--query-service=http*)  exit 1 ;;
+    *--query-service=https*) exit 1 ;;
+    *--add-service=https*)   exit 1 ;;
+    *) exit 0 ;;
+esac
+STUB
+chmod +x "$BIN/firewall-cmd"
+export WS_CALL_LOG=$CALLS
+FIREWALL_AUTO_OPEN=yes
+syssec_sensitive_listeners() { printf '6379|0.0.0.0\n'; }
+: >"$CALLS"
+out=$(syssec_firewall_open_web 2>&1); rc=$?
+eq '存在暴露面时警告后继续尝试放行（放行失败返回 1）' "$rc" '1'
+has '显著警告敏感端口' '6379' "$out"
+has '说明放行不会关闭该端口' '不会关闭这些端口' "$out"
+has '回滚已添加的 http 规则' '--remove-service=http' "$(cat "$CALLS")"
+has '回滚后 reload' '--reload' "$(cat "$CALLS")"
+
 PATH=$SAVED_PATH
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

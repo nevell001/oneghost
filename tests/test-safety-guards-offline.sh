@@ -279,6 +279,8 @@ grep -qF 'PHP_MEMORY_LIMIT=512M' "$TMP/set2.out" && ok '合法 --set 仍生效' 
 echo '== 9) config show/get 的 --config 位置参数生效 =='
 CUSTOM=$TMP/custom.conf
 printf 'PHP_MEMORY_LIMIT="512M"\n' >"$CUSTOM"
+# 配置在 source 前要过权限守卫：默认 umask 002 会生成 664，先收紧到 644。
+chmod go-w "$CUSTOM"
 out=$(bash "$ROOT/oneghost" config show --shell --config "$CUSTOM" 2>/dev/null | grep '^PHP_MEMORY_LIMIT=')
 [[ $out == *512M* ]] && ok 'config show --config（子命令后置）读到自定义值' || bad "config show --config 值错误：$out"
 out=$(bash "$ROOT/oneghost" config get PHP_MEMORY_LIMIT --config "$CUSTOM" 2>/dev/null)

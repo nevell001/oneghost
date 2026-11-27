@@ -46,16 +46,75 @@ fi
 
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# root 信任边界（内联版）：代码目录与公共库会在守卫函数可用之前被 source，
+# 必须先确认「本机其他账户无法改写它们」，否则任意账户改写 lib/*.sh 后，
+# 下一次 sudo 就会以 root 执行。函数版守卫见 _ws_source_guard。
+#
+# 判据不用「属主必须是 root」——那会把 README 推荐的「git clone 到家目录，
+# 再 sudo bash oneghost ...」整条路径挡死（仓库属主是普通用户）。真正要堵的
+# 是「别的账户能改这段代码」，所以：
+#   1) 符号链接一律拒绝（可被任意用户替换指向）；
+#   2) 组/其他可写一律拒绝（任何账户可注入）；
+#   3) 属主既不是 root、也不是调用 sudo 的那个用户时拒绝（同机他人可改写）。
+# 拒绝时不静默 chmod——那会把「文件真被改过」掩盖成「只是 umask 问题」，
+# 由用户自行 chmod -R go-w 后再跑。确需绕过（如仓库由第三方账户维护）时
+# 用 WS_ALLOW_UNSAFE_CODE=1：该开关只跳过属主/权限判定，符号链接始终拒绝。
+#
+# 注意：`sudo -E` 才会把 WS_ALLOW_UNSAFE_CODE 透传给 root 进程；
+# 普通 `sudo bash oneghost` 默认重建环境，开关不生效。
+if (( EUID == 0 )); then
+    # SUDO_UID = 调用 sudo 的用户；直接以 root 登录时为 0 或未设置。
+    _trust_caller=${SUDO_UID:-0}
+    [[ $_trust_caller =~ ^[0-9]+$ ]] || _trust_caller=0
+    _trust_allow_unsafe=${WS_ALLOW_UNSAFE_CODE:-0}
+    for _trust_p in "$SCRIPT_DIR" "$SCRIPT_DIR/lib/common.sh"; do
+        if [[ -L $_trust_p ]]; then
+            printf '[FAIL] 拒绝以 root 运行：%s 是符号链接（代码必须是普通文件，且本机其他账户不可改写）\n' "$_trust_p" >&2
+            exit 1
+        fi
+        _trust_uid=$(stat -c '%u' -- "$_trust_p" 2>/dev/null || stat -f '%u' -- "$_trust_p" 2>/dev/null || printf '')
+        _trust_mode=$(stat -L -c '%a' -- "$_trust_p" 2>/dev/null || stat -L -f '%Lp' -- "$_trust_p" 2>/dev/null || printf '')
+        if [[ -z $_trust_uid ]]; then
+            printf '[FAIL] 拒绝以 root 运行：无法读取 %s 的属主\n' "$_trust_p" >&2
+            exit 1
+        fi
+        # 组/其他可写：任何本机账户都能注入代码，直接拒绝（不做静默 chmod——
+        # 那会把「文件真被改过」掩盖成「只是 umask 问题」）。
+        if [[ $_trust_mode =~ ^[0-7]+$ ]] && (( (8#$_trust_mode) & 8#022 )); then
+            if (( _trust_allow_unsafe == 1 )); then
+                printf '[WARN] %s 权限为 %s（组/其他可写），WS_ALLOW_UNSAFE_CODE=1 已放行\n' "$_trust_p" "$_trust_mode" >&2
+            else
+                printf '[FAIL] 拒绝以 root 运行：%s 权限为 %s（组/其他可写），本机其他账户可注入代码；请执行 chmod -R go-w %s 后重试（确需放行：WS_ALLOW_UNSAFE_CODE=1）\n' \
+                    "$_trust_p" "$_trust_mode" "$SCRIPT_DIR" >&2
+                exit 1
+            fi
+        fi
+        # 属主既非 root 也非调用 sudo 的用户：本机其他账户可改写代码。
+        if (( _trust_uid != 0 && _trust_uid != _trust_caller )); then
+            if (( _trust_allow_unsafe == 1 )); then
+                printf '[WARN] %s 属主为 UID %s（非 root、也非当前 sudo 用户），WS_ALLOW_UNSAFE_CODE=1 已放行\n' "$_trust_p" "$_trust_uid" >&2
+            else
+                printf '[FAIL] 拒绝以 root 运行：%s 属主为 UID %s（既不是 root 也不是当前 sudo 用户），该账户可改写代码后借 sudo 执行；请 chown root:root 或 chown 到部署用户\n[FAIL] 确需放行：WS_ALLOW_UNSAFE_CODE=1 sudo -E bash %s ...\n' \
+                    "$_trust_p" "$_trust_uid" "$SCRIPT_DIR/oneghost" >&2
+                exit 1
+            fi
+        fi
+    done
+    unset _trust_p _trust_uid _trust_mode _trust_caller _trust_allow_unsafe
+fi
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/lib/common.sh"
 # 防火墙 / SELinux 适配：阶段 0 只读报告与安装期写入都要用；顶层只定义函数。
 # shellcheck disable=SC1091
+_ws_source_guard "$SCRIPT_DIR/lib/syssec.sh" '防火墙模块'
 . "$SCRIPT_DIR/lib/syssec.sh"
 # 启动阶段模块：阶段 0 只读体检 + 阶段 1/2 交互向导。两者顶层只定义函数，
 # 必须在 ws_init 之前加载，才能在任何目录创建动作之前完成前置校验。
 # shellcheck disable=SC1091
+_ws_source_guard "$SCRIPT_DIR/lib/preflight.sh" '预检模块'
 . "$SCRIPT_DIR/lib/preflight.sh"
 # shellcheck disable=SC1091
+_ws_source_guard "$SCRIPT_DIR/lib/wizard.sh" '向导模块'
 . "$SCRIPT_DIR/lib/wizard.sh"
 
 # 全局取消：任何提示处按 Ctrl-C / 收到 TERM，都走统一出口，绝不落到安装动作。
@@ -293,6 +352,7 @@ HTTPS 选项:
   --no-www            不额外签发 www.domain
   --hsts              启用 HSTS（确认全站 HTTPS 稳定后再开，不易回退）
   --force-renew       忽略到期判断，强制续签
+  --force-reinstall-acme  重新安装固定版本的 acme.sh（账户 / 证书保留，旧脚本先备份）
   --https             在 install 流程末尾顺带启用 HTTPS
 
 扩展组件（Node.js / JDK / Maven / Composer / Redis，独立于 LNMP，可单选也可组合）:
@@ -661,6 +721,7 @@ while (($#)); do
         --wildcard)       OPT[wildcard]=1; shift ;;
         --hsts)           OPT[hsts]=1; shift ;;
         --force-renew)    OPT[force_renew]=1; shift ;;
+        --force-reinstall-acme) OPT[force_reinstall_acme]=1; shift ;;
         --https)          OPT[https]=1; shift ;;
         --no-php)         OPT[no_php]=1; shift ;;
         --all)            OPT[all]=1; shift ;;
@@ -790,14 +851,17 @@ fi
 # 这里只做只读 source（配置文件按约定只允许变量赋值），不建立任何目录。
 # 运行时配置也一起加载：阶段 0 要展示 Node.js / JDK / Maven 现状。
 if [[ -f $CONFIG_FILE ]]; then
+    _ws_config_guard "$CONFIG_FILE" '版本配置'
     # shellcheck disable=SC1090
     . "$CONFIG_FILE" 2>/dev/null || true
     _early_cfg_dir=$(dirname "$CONFIG_FILE")
     if [[ -f "$_early_cfg_dir/runtimes.conf" ]]; then
+        _ws_config_guard "$_early_cfg_dir/runtimes.conf" '运行时配置'
         # shellcheck disable=SC1090
         . "$_early_cfg_dir/runtimes.conf" 2>/dev/null || true
     fi
     if [[ -f "$_early_cfg_dir/local.conf" ]]; then
+        _ws_config_guard "$_early_cfg_dir/local.conf" '本地覆盖配置'
         # shellcheck disable=SC1090
         . "$_early_cfg_dir/local.conf" 2>/dev/null || true
     fi
@@ -867,6 +931,9 @@ if [[ $ACTION == config ]]; then
             printf '[FAIL] 配置文件不存在：%s\n' "$_cf" >&2
             exit 1
         fi
+        # config 子命令同样以当前用户权限 source 配置；root 下必须走统一守卫
+        # （拒绝符号链接、组/其他可写、非 root 属主），不能比主流程更宽松。
+        _ws_config_guard "$_cf" '配置文件'
         # shellcheck disable=SC1090
         . "$_cf" 2>/dev/null || { printf '[FAIL] 配置文件加载失败（语法错误？）：%s\n' "$_cf" >&2; exit 1; }
         WS_LOADED_CONFIGS+=("$_cf")
@@ -992,7 +1059,10 @@ esac
 # ---------------------------------------------------------------------------
 # 初始化（交互向导延迟创建运行目录，直到阶段 3 确认清单之后）
 # ---------------------------------------------------------------------------
-[[ $ACTION == menu ]] && WS_DEFER_DIRS=1
+# 交互向导与 install 都在「确认清单」之前保持零变更：运行时目录也在确认后才建。
+case $ACTION in
+    menu|install) WS_DEFER_DIRS=1 ;;
+esac
 ws_init "$CONFIG_FILE"
 
 # 镜像 CLI 覆盖（ws_init 已加载 config/mirrors.conf 与 lib/mirror.sh）
@@ -1014,6 +1084,7 @@ WS_DB_PASSWORD_CONF=${DB_ROOT_PASSWORD:-}
 # 加载功能模块（顶层仅定义函数，无副作用）
 for m in components runtime version_pin jdk_security php_security composer redis memcached postgresql fail2ban notify nginx php db backup health sysbaseline app vhost https uninstall upgrade version_check migrations selfupdate slow tasks logs topsites; do
     [[ -f "$WS_LIB_DIR/$m.sh" ]] || die "缺少模块：$WS_LIB_DIR/$m.sh"
+    _ws_source_guard "$WS_LIB_DIR/$m.sh" '模块'
     # shellcheck disable=SC1091
     . "$WS_LIB_DIR/$m.sh" || die "加载模块失败：$m.sh"
 done
@@ -1022,7 +1093,10 @@ done
 # 写操作在模块加载后立刻清理并重启；只读动作 / dry-run 只告警。
 if declare -F db_skip_grant_residual_sweep >/dev/null 2>&1; then
     if (( EUID == 0 )) && [[ ${WS_READONLY_RUN:-0} -eq 0 && ${DRY_RUN:-0} -eq 0 ]]; then
-        db_skip_grant_residual_sweep || true
+        # 清理失败不能吞：残留 skip-grant-tables 会让整个实例继续免密运行，
+        # 后续任何改密 / 登录探测都会「假成功」，必须中止写操作。
+        db_skip_grant_residual_sweep \
+            || die '数据库仍存在 skip-grant-tables 残留（清理或重启失败），已停止继续执行；请检查数据库服务与配置后重试'
     else
         db_skip_grant_residual_sweep --warn-only || true
     fi
@@ -1130,7 +1204,7 @@ validate_option_relations() {
         log_warn '--force-renew 只在 renew 动作下有效，本次忽略'
     fi
     if (( https_intent == 0 )); then
-        for k in hsts no_www force_renew wildcard dns_plugin email issue_mode; do
+        for k in hsts no_www force_renew force_reinstall_acme wildcard dns_plugin email issue_mode; do
             flag "$k" && idle="$idle --${k//_/-}"
         done
         [[ -n $idle ]] && log_warn "以下 HTTPS 选项本次不会生效（未启用 HTTPS / 非 renew 动作）：$idle"
@@ -2199,6 +2273,29 @@ esac
 # 一旦在「先探测再使用」的假设上出错，就会像 `PKG_MGR: unbound variable` 那样
 # 刚打出启动信息就崩。这里先填好，后面 detect_os 仍会按需覆盖为精确结果。
 ensure_os
+
+# 非安装写操作只检查依赖是否存在，不在用户确认前装包 / 改软件源。
+case $ACTION in
+    backup|restore|renew|vhost|https) WS_DEPS_CHECK_ONLY=1 ;;
+    site)
+        case ${SITE_ARGS[0]:-list} in
+            set|remove) WS_DEPS_CHECK_ONLY=1 ;;
+        esac ;;
+esac
+
+# 所有写系统配置的动作共用 install 的锁文件：vhost / https / 数据库升级 / 改密
+# 与安装同时跑会互相覆盖半成品配置。拿不到锁就拒绝执行，不排队干等。
+case $ACTION in
+    db-passwd|db-upgrade|db-downgrade|vhost|https|renew)
+        ws_acquire_lock install WS_MUTATION_LOCK_FD \
+            || die '另一个写操作正在执行，本次未做任何变更（稍后重跑即可）' ;;
+    site)
+        case ${SITE_ARGS[0]:-list} in
+            set|remove)
+                ws_acquire_lock install WS_MUTATION_LOCK_FD \
+                    || die '另一个写操作正在执行，本次未做任何变更（稍后重跑即可）' ;;
+        esac ;;
+esac
 
 case $ACTION in
     db-passwd)

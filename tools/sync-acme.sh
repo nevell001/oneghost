@@ -115,8 +115,9 @@ sha256_of() {
 
 # 校验归档结构并输出顶层目录名（acme.sh-<ver>）
 tarball_top() {
-    local file=$1 list top name
+    local file=$1 list types top name line
     list=$(tar tzf "$file" 2>/dev/null) || return 1
+    types=$(LC_ALL=C tar tzvf "$file" 2>/dev/null) || return 1
     while IFS= read -r name; do
         while [[ $name == ./* ]]; do name=${name#./}; done
         [[ -z $name ]] && continue
@@ -124,6 +125,14 @@ tarball_top() {
             /*|..|../*|*/..|*/../*) return 1 ;;
         esac
     done <<< "$list"
+    # 只允许普通文件与目录；链接 / 设备 / FIFO 会被 tar 解包成越界写入入口
+    while IFS= read -r line; do
+        [[ -z $line ]] && continue
+        case ${line:0:1} in
+            -|d) ;;
+            *) return 1 ;;
+        esac
+    done <<< "$types"
     # 一次列出并匹配，避免 grep -q 提前关闭管道触发 pipefail（SIGPIPE）
     list=$(printf '%s\n' "$list" | grep -E '^[^/]+/acme\.sh$') || return 1
     top=${list%%/*}

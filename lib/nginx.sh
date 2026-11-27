@@ -119,6 +119,47 @@ nginx_make_jobs() {
     printf '%s' "$jobs"
 }
 
+# worker_connections：显式 NGINX_WORKER_CONNECTIONS 优先；auto 按 MemTotal 与
+# CPU 数推导。每连接按 8KB（内核 socket + nginx 缓冲区）保守估算，再按 worker
+# 数均摊；下限 1024、上限 65535（与常见 fs.file-max / LimitNOFILE 对齐）。
+nginx_worker_connections() {
+    local v=${NGINX_WORKER_CONNECTIONS:-auto} jobs mem_mb conns
+    if [[ $v != auto ]]; then
+        if [[ $v =~ ^[0-9]+$ ]] && (( 10#$v >= 1 )); then
+            (( 10#$v > 65535 )) && v=65535
+            printf '%s' "$((10#$v))"; return 0
+        fi
+        log_warn "NGINX_WORKER_CONNECTIONS 非法（${v}），按 auto 推导"
+    fi
+    jobs=$(nproc 2>/dev/null || printf 1)
+    [[ $jobs =~ ^[0-9]+$ ]] && (( jobs > 0 )) || jobs=1
+    mem_mb=$(awk '/MemTotal/{print int($2/1024)}' "${WS_MEMINFO_FILE:-/proc/meminfo}" 2>/dev/null || printf 0)
+    [[ $mem_mb =~ ^[0-9]+$ ]] && (( mem_mb > 0 )) || { printf '65535'; return 0; }
+    conns=$(( mem_mb * 128 / jobs ))
+    (( conns < 1024 )) && conns=1024
+    (( conns > 65535 )) && conns=65535
+    printf '%s' "$conns"
+}
+
+# worker_rlimit_nofile：显式值优先；auto = worker_connections + 4096 个日志 /
+# 临时文件句柄，仍以 65535 封顶。若要更高，需同时放宽 systemd LimitNOFILE
+# 与内核 fs.file-max，否则进程启动后仍会被 EMFILE 卡住。
+nginx_worker_rlimit_nofile() {
+    local v=${NGINX_WORKER_RLIMIT_NOFILE:-auto} conns
+    if [[ $v != auto ]]; then
+        if [[ $v =~ ^[0-9]+$ ]] && (( 10#$v >= 1 )); then
+            (( 10#$v > 65535 )) && v=65535
+            printf '%s' "$((10#$v))"; return 0
+        fi
+        log_warn "NGINX_WORKER_RLIMIT_NOFILE 非法（${v}），按 auto 推导"
+    fi
+    conns=$(nginx_worker_connections)
+    (( conns >= 65535 )) && { printf '65535'; return 0; }
+    conns=$(( conns + 4096 ))
+    (( conns > 65535 )) && conns=65535
+    printf '%s' "$conns"
+}
+
 nginx_compile() {
     local ver=$1 tarball src jobs etc sha rc
     tarball="$SRC_CACHE_DIR/nginx-${ver}.tar.gz"
@@ -247,9 +288,18 @@ nginx_conf_is_stock() {
 nginx_configure() {
     log_step "生成 Nginx 主配置 / systemd 单元 / 日志轮转"
     local etc tmp unit logrotate bak
+    local worker_conns worker_rlimit limit_req_line limit_conn_line
+    local limit_rate=${NGINX_LIMIT_REQ_RATE:-20r/s} limit_conn=${NGINX_LIMIT_CONN:-20}
     etc=$(dirname "$NGINX_CONF")
-    mkdir -p "$etc" "$NGINX_VHOST_DIR" "$NGINX_SNIPPET_DIR" "$NGINX_LOG_DIR" "$ACME_WEBROOT"
-    chown -R "$RUN_USER:$RUN_GROUP" "$ACME_WEBROOT" 2>/dev/null || true
+    mkdir -p "$etc" "$NGINX_VHOST_DIR" "$NGINX_SNIPPET_DIR" "$NGINX_LOG_DIR"
+    # ACME_WEBROOT 会写进 acme-challenge.conf 的 `root` 指令，同时要交给 Web
+    # 用户读取，所以必须在白名单内——否则 ACME_WEBROOT=/etc 会让
+    # /.well-known/acme-challenge/ 变成 /etc 的只读镜像。校验失败直接中止，
+    # 不能只告警后照常渲染（这里比「跳过 chown」更严格：值本身就是错的）。
+    ws_guard_acme_webroot "$ACME_WEBROOT" \
+        || die "ACME_WEBROOT 不合法：$ACME_WEBROOT（见上面的 [ERROR]）。请改成 /data/wwwroot、/var/www、/www/wwwroot、/srv/www、/usr/share/nginx/html 及其子目录"
+    mkdir -p "$ACME_WEBROOT/.well-known/acme-challenge"
+    chown -R "$RUN_USER:$RUN_GROUP" "$ACME_WEBROOT/.well-known/acme-challenge" 2>/dev/null || true
 
     # 主配置要 include $etc/mime.types：先确保它到位，再写配置。
     # 这一步同时兜住「NGINX_CONF 被指到别的目录」的情况。
@@ -262,6 +312,24 @@ nginx_configure() {
         die "缺少 $etc/mime.types，写入主配置会得到一个起不来的 Nginx，已中止"
     fi
 
+    [[ $limit_rate =~ ^[0-9]+[rR]/[sm]$ ]] || {
+        log_warn "NGINX_LIMIT_REQ_RATE 非法（${limit_rate}），回退 20r/s"
+        limit_rate='20r/s'
+    }
+    [[ $limit_conn =~ ^[0-9]+$ ]] && (( 10#$limit_conn > 0 )) || {
+        log_warn "NGINX_LIMIT_CONN 非法（${limit_conn}），回退 20"
+        limit_conn=20
+    }
+    worker_conns=$(nginx_worker_connections)
+    worker_rlimit=$(nginx_worker_rlimit_nofile)
+    if is_true "${NGINX_LIMIT_ENABLE:-no}"; then
+        limit_req_line="limit_req_zone \$binary_remote_addr zone=oneghost_req:10m rate=${limit_rate};"
+        limit_conn_line="limit_conn_zone \$binary_remote_addr zone=oneghost_conn:10m;"
+    else
+        limit_req_line="# limit_req_zone \$binary_remote_addr zone=oneghost_req:10m rate=${limit_rate};"
+        limit_conn_line="# limit_conn_zone \$binary_remote_addr zone=oneghost_conn:10m;"
+    fi
+
     tmp=$(mktemp)
     render_tpl "$WS_TPL_DIR/nginx.conf.tpl" "$tmp" \
         "RUN_USER=$RUN_USER" \
@@ -269,7 +337,12 @@ nginx_configure() {
         "NGINX_ETC=$etc" \
         "VHOST_DIR=$NGINX_VHOST_DIR" \
         "NGINX_LOG_DIR=$NGINX_LOG_DIR" \
-        "CLIENT_MAX_BODY_SIZE=${CLIENT_MAX_BODY_SIZE:-64m}"
+        "CLIENT_MAX_BODY_SIZE=${CLIENT_MAX_BODY_SIZE:-64m}" \
+        "WORKER_CONNECTIONS=$worker_conns" \
+        "WORKER_RLIMIT_NOFILE=$worker_rlimit" \
+        "LIMIT_REQ_ZONE_LINE=$limit_req_line" \
+        "LIMIT_CONN_ZONE_LINE=$limit_conn_line" \
+        "NGINX_LIMIT_CONN=$limit_conn"
     if nginx_conf_is_stock "$NGINX_CONF"; then
         # 出厂配置：备份后直接替换成带托管标记的模板，后续即可按托管文件增量维护
         log_info "检测到 Nginx 出厂配置（与 nginx.conf.default 一致），按脚本模板替换（原文件会先备份）"
@@ -525,6 +598,21 @@ _nginx_validate_and_start() {
         die 'Nginx 需要的 80/443 端口被其他进程占用，未启动服务；释放端口后重跑即可'
     fi
 
+    if ws_service_active nginx; then
+        # 已有进程时只 reload，避免重启打断所有站点；失败先把配置回滚，
+        # 再用旧配置启动，保证「校验通过但 reload 失败」不会把线上服务留在停止状态。
+        if service_ctl enable-reload nginx; then
+            log_info 'Nginx 配置校验通过并已 reload（未重启现有进程）'
+            return 0
+        fi
+        log_warn 'Nginx reload 失败：回滚本次写入并尝试用旧配置恢复服务'
+        rollback_since "$mark"
+        if ! service_start_soft nginx; then
+            nginx_diagnose_start_failure
+            die 'Nginx reload 失败且旧配置也启动失败，请按上面的诊断信息处理'
+        fi
+        die 'Nginx reload 失败：已回滚本次配置并用旧配置恢复服务'
+    fi
     if ! service_start_soft nginx; then
         nginx_diagnose_start_failure
         log_warn '回滚本次写入的 Nginx 配置，服务保持原状'

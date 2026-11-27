@@ -37,6 +37,7 @@ FORCE=0
 DRY_RUN=0
 ASSUME_YES=0
 WS_DEFER_DIRS=0              # 1=延迟创建日志/备份目录，直到用户确认安装清单之后
+WS_DEPS_CHECK_ONLY=0         # 1=非安装动作：只检查依赖是否存在，绝不装包
 APT_UPDATED=0
 # 空 = 尚未探测。惰性探测让不过 check_prerequisites 的动作（db-passwd / 卸载）
 # 也能正确识别 systemd，而不是一律当成「非 systemd 环境」。
@@ -56,6 +57,10 @@ PKG_MGR=""
 
 WS_CHANGED_DST=()
 WS_CHANGED_BAK=()
+# safe_install 的显式结果：written / unchanged / skipped / dry-run。
+# 返回码之外再给一个变量，调用方不必靠 `$? -eq 3` 猜「是不是只写了 .dist」；
+# 关键配置（vhost / repo / php.ini）必须据此拒绝把「跳过」当成功。
+SAFE_INSTALL_RESULT=''
 # 本次实际加载的配置文件（透明横幅 / config 子命令 / 汇总里都会展示）。
 WS_LOADED_CONFIGS=()
 # --set KEY=VALUE 的输入与生效记录（由主入口解析，ws_init 里在配置加载后应用）。
@@ -729,6 +734,28 @@ _ws_dep_spec() {
     esac
 }
 
+# 非安装动作（backup / restore / renew / vhost / https）只做存在性检查：
+# 缺依赖时给出修复命令并中止，不允许在用户没确认安装清单时悄悄装包。
+ws_check_base_deps_present() {
+    local name kind missing=()
+    while read -r name kind; do
+        [[ -n ${name:-} ]] || continue
+        [[ $kind == req ]] || continue
+        dep_satisfied "$name" && continue
+        missing+=("$name")
+    done < <(_ws_dep_spec)
+    if ((${#missing[@]} == 0)); then
+        return 0
+    fi
+    log_error "缺少基础依赖：${missing[*]}（本次是写操作检查，未自动安装）"
+    case ${PKG_MGR:-} in
+        apt) log_error "  修复：sudo apt-get install -y ${missing[*]}" ;;
+        *)   log_error "  修复：sudo ${PKG_MGR:-dnf} install -y ${missing[*]}" ;;
+    esac
+    log_error '  或先执行 sudo bash oneghost install 让安装流程统一补齐依赖'
+    return 1
+}
+
 # 必需依赖装不上：把真实报错、可能原因、下一步一次给全，别只丢一句「失败」
 _deps_fail_exit() {
     local label=$1 tail=${2:-}
@@ -975,6 +1002,25 @@ check_prerequisites() {
         log_info "只读前提检查完成（$OS_ID $OS_VERSION_ID / ${PKG_MGR:-}）"
         return 0
     fi
+    # 非安装动作：只确认依赖在场，绝不因为「缺个 tar / curl」就替用户装包，
+    # 也不改写软件源（用户可能只是想备份 / 续期 / 重建 vhost）。
+    if [[ ${WS_DEPS_CHECK_ONLY:-0} -eq 1 ]]; then
+        if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
+            HAS_SYSTEMD=1
+        else
+            HAS_SYSTEMD=0
+            log_warn '未检测到运行中的 systemd（容器？）：降级为 service 启动 + @reboot cron'
+        fi
+        # 仍然加载镜像 URL 表（https / renew 下载 acme.sh 需要），但不做 auto 探测、
+        # 不持久化档位：临时按只读方式初始化，避免非安装动作写状态目录。
+        local _ro_save=${WS_READONLY_RUN:-0}
+        WS_READONLY_RUN=1
+        declare -F mirror_init >/dev/null 2>&1 && mirror_init
+        WS_READONLY_RUN=$_ro_save
+        ws_check_base_deps_present || die '依赖检查未通过：本次未安装任何包、未修改软件源'
+        log_info "依赖存在性检查通过（$OS_ID $OS_VERSION_ID / ${PKG_MGR:-}，未安装任何包）"
+        return 0
+    fi
     # 解析镜像档位（含 auto 探测与持久化）；默认 off 时不做任何额外网络请求
     mirror_init
     # 只有安装流程才允许改写系统软件源；check/status/vhost/https 均为只读
@@ -1011,17 +1057,82 @@ backup_path() {
 render_tpl() {
     local tpl=$1 out=$2; shift 2
     [[ -f $tpl ]] || die "模板不存在：$tpl"
-    local tmp="${out}.tmp.$$" kv key val esc left
-    cp -f -- "$tpl" "$tmp" || die "无法读取模板：$tpl"
+    local dir tmp kv key val esc left
+    dir=$(dirname -- "$out")
+    [[ -d $dir ]] || die "渲染目标目录不存在：$dir"
+    # 临时文件必须与目标同目录，才能保证 mv 是同文件系统内的原子替换；
+    # 用 mktemp 而不是可预测的 .tmp.$$，避免预创建 / 符号链接竞态。
+    tmp=$(mktemp "${out}.tmp.XXXXXX") || die "无法创建渲染临时文件：${out}.tmp.XXXXXX"
+    cp -f -- "$tpl" "$tmp" || { rm -f -- "$tmp"; die "无法读取模板：$tpl"; }
+    chmod 0644 "$tmp" 2>/dev/null || true
     for kv in "$@"; do
         key=${kv%%=*}; val=${kv#*=}
+        # sed 的替换语法无法安全承载裸换行 / 回车：值里带换行会注入额外配置行。
+        case $val in
+            *$'\n'*|*$'\r'*)
+                rm -f -- "$tmp"
+                die "模板变量 ${key} 含换行或回车，拒绝渲染：$tpl" ;;
+        esac
         esc=$(printf '%s' "$val" | sed -e 's/[\\/&|]/\\&/g')
-        sed -i "s|{{${key}}}|${esc}|g" "$tmp" || die "渲染模板失败：$tpl ($key)"
+        sed -i "s|{{${key}}}|${esc}|g" "$tmp" \
+            || { rm -f -- "$tmp"; die "渲染模板失败：$tpl ($key)"; }
     done
     left=$(grep -oE '\{\{[A-Za-z0-9_]+\}\}' "$tmp" 2>/dev/null | sort -u | tr '\n' ' ')
     [[ -n $left ]] && log_warn "模板 $tpl 仍有未替换占位符：$left"
-    mv -f "$tmp" "$out" || die "无法写入渲染结果：$out"
+    mv -f -- "$tmp" "$out" || { rm -f -- "$tmp"; die "无法写入渲染结果：$out"; }
     log_debug "渲染模板：$(basename "$tpl") → $out"
+}
+
+# 托管标记只认文件首行（可带 # / ; 注释前缀）。正文里出现同样的字符串
+# （例如用户配置中的说明文字）不能被当成「本脚本可覆盖」的依据。
+ws_is_managed_file() {
+    local f=${1:-} mark=${MANAGED_MARKER:-Managed by oneghost} first
+    [[ -f $f && ! -L $f ]] || return 1
+    IFS= read -r first <"$f" 2>/dev/null || [[ -n ${first:-} ]] || return 1
+    case $first in
+        "$mark"*|"# $mark"*|"; $mark"*) return 0 ;;
+    esac
+    return 1
+}
+
+# systemd 单元里的 ExecStart 参数：双引号包裹，转义反斜杠 / 双引号，并把
+# systemd 的 % 说明符与 $ 环境变量展开写成字面量。路径里有空格也不会被拆开。
+ws_systemd_quote() {
+    local s=${1-}
+    s=${s//\\/\\\\}
+    s=${s//\"/\\\"}
+    s=${s//%/%%}
+    s=${s//\$/\$\$}
+    printf '"%s"' "$s"
+}
+
+# POSIX shell 单引号转义（cron / bash -c 使用）：内部的 ' 写成 '\''。
+ws_sh_single_quote() {
+    local s=${1-}
+    s=${s//\'/\'\\\'\'}
+    printf "'%s'" "$s"
+}
+
+# cron 命令字段：先做 shell 单引号转义，再把 % 转义成 \%（cron 会把裸 % 当换行）。
+ws_cron_quote() {
+    local s
+    s=$(ws_sh_single_quote "${1-}")
+    s=${s//%/\\%}
+    printf '%s' "$s"
+}
+
+# OnCalendar / RandomizedDelaySec 只接受安全字符，拒绝换行、分号、$、引号等
+# 可能破坏单元文件或注入额外指令的内容。
+ws_valid_oncalendar() {
+    local v=${1-}
+    [[ -n $v && ${#v} -le 128 ]] || return 1
+    [[ $v =~ ^[A-Za-z0-9*:.,_/~+-]+([[:space:]]+[A-Za-z0-9*:.,_/~+-]+)*$ ]]
+}
+
+ws_valid_timespan() {
+    local v=${1-}
+    [[ -n $v && ${#v} -le 64 ]] || return 1
+    [[ $v =~ ^[0-9]+(us|ms|s|m|h|d|w|M|y)?([[:space:]]+[0-9]+(us|ms|s|m|h|d|w|M|y)?)*$ ]]
 }
 
 mark_changed() {
@@ -1066,39 +1177,85 @@ rollback() { rollback_since 0; }
 # safe_install <生成好的文件> <目标路径> [权限]
 # 已存在且带托管标记 → 内容相同则跳过，否则备份后更新
 # 已存在但无标记     → 用户配置，默认绝不覆盖，只留 .webstack.dist 供对比
+
+# 原子写入：临时文件放在目标目录内，install 后核对权限，再用 mv 原子替换。
+# 目标本身是符号链接时调用方必须先拒绝，否则 mv 会替换链接而不是链接指向。
+ws_install_file_atomic() {
+    local src=$1 dst=$2 mode=${3:-0644} dir tmp got want
+    dir=$(dirname -- "$dst")
+    tmp=$(mktemp "${dst}.tmp.XXXXXX") || {
+        log_error "无法创建临时文件：${dst}.tmp.XXXXXX"
+        return 1
+    }
+    if ! install -m "$mode" -- "$src" "$tmp" 2>>"${WS_LOG:-/dev/null}"; then
+        rm -f -- "$tmp"
+        log_error "写入临时文件失败：$tmp"
+        return 1
+    fi
+    got=$(stat -c '%a' -- "$tmp" 2>/dev/null || printf '')
+    want=$(printf '%o' "$((8#${mode:-644}))" 2>/dev/null || printf '%s' "${mode#0}")
+    if [[ -z $got || $got != "$want" ]]; then
+        rm -f -- "$tmp"
+        log_error "临时文件权限不符合预期：$tmp（期望 $want，实际 ${got:-未知}）"
+        return 1
+    fi
+    if ! mv -f -- "$tmp" "$dst"; then
+        rm -f -- "$tmp"
+        log_error "原子替换失败：$dst"
+        return 1
+    fi
+    return 0
+}
+
 safe_install() {
-    local src=$1 dst=$2 mode=${3:-0644} bak
+    local src=$1 dst=$2 mode=${3:-0644} bak dir
+    SAFE_INSTALL_RESULT=''
     [[ -f $src ]] || die "待安装的配置不存在：$src"
+    [[ -n $dst ]] || die '待安装的配置目标为空'
     # dry-run 判定必须在 mkdir 之前：否则「预演」本身就在建目录
-    [[ $DRY_RUN -eq 1 ]] && { log_info "[dry-run] 将写入配置：$dst"; return 0; }
-    mkdir -p "$(dirname "$dst")" || die "无法创建目录 $(dirname "$dst")"
+    [[ $DRY_RUN -eq 1 ]] && {
+        SAFE_INSTALL_RESULT=dry-run
+        log_info "[dry-run] 将写入配置：$dst"
+        return 0
+    }
+    [[ -L $dst ]] && die "拒绝写入符号链接目标：$dst（请先删除链接并确认真实路径）"
+    dir=$(dirname -- "$dst")
+    mkdir -p "$dir" || die "无法创建目录 $dir"
 
     if [[ -e $dst || -L $dst ]]; then
-        if grep -qF "$MANAGED_MARKER" "$dst" 2>/dev/null; then
+        if ws_is_managed_file "$dst"; then
             if cmp -s "$src" "$dst"; then
+                SAFE_INSTALL_RESULT=unchanged
                 log_info "配置无变化，跳过：$dst"
                 return 0
             fi
             bak=$(backup_path "$dst") || die "备份失败，拒绝覆盖：$dst"
-            install -m "$mode" -- "$src" "$dst" || die "写入失败：$dst"
+            ws_install_file_atomic "$src" "$dst" "$mode" || die "写入失败：$dst"
             mark_changed "$dst" "$bak"
+            SAFE_INSTALL_RESULT=written
             log_info "已更新（脚本托管）：$dst"
         else
             bak=$(backup_path "$dst") || die "备份失败，拒绝覆盖：$dst"
             if [[ $FORCE -eq 1 ]]; then
-                install -m "$mode" -- "$src" "$dst" || die "写入失败：$dst"
+                ws_install_file_atomic "$src" "$dst" "$mode" || die "写入失败：$dst"
                 mark_changed "$dst" "$bak"
+                SAFE_INSTALL_RESULT=written
                 log_warn "--force 已覆盖用户配置（原文件在备份目录）：$dst"
             else
-                install -m "$mode" -- "$src" "${dst}.webstack.dist" || die "写入失败：${dst}.webstack.dist"
+                ws_install_file_atomic "$src" "${dst}.webstack.dist" "$mode" \
+                    || die "写入失败：${dst}.webstack.dist"
+                SAFE_INSTALL_RESULT=skipped
                 log_warn "检测到用户自定义配置，未覆盖：$dst"
                 log_warn "新版参考模板已放在 ${dst}.webstack.dist；确认后可手工合并或加 --force"
-                return 0
+                # 明确告知调用方「目标文件没有落盘」：仓库公钥 / repo 文件落到
+                # .dist 时绝不能继续 rpm --import 或假装配置已生效。
+                return 3
             fi
         fi
     else
-        install -m "$mode" -- "$src" "$dst" || die "写入失败：$dst"
+        ws_install_file_atomic "$src" "$dst" "$mode" || die "写入失败：$dst"
         mark_changed "$dst" ""
+        SAFE_INSTALL_RESULT=written
         log_info "已生成：$dst"
     fi
     # 新增/更新软件源后必须让下一次 apt 操作重新 refresh 索引（见 apt_update_once 注释）
@@ -1180,9 +1337,133 @@ ws_guard_site_root() {
     return 0
 }
 
+# ACME_WEBROOT 会参与 chown -R：只允许明确的站点目录根（本身或其子目录），
+# 拒绝 /etc、/var、/usr/local 这类系统目录及其子目录，避免把系统文件交给
+# Web 运行用户。返回 0 = 可信；1 = 拒绝（原因已写入日志）。
+ws_guard_acme_webroot() {
+    local p=${1:-} p2
+    [[ -n $p ]] || { log_error 'ACME_WEBROOT 为空：拒绝递归 chown'; return 1; }
+    case $p in
+        /*) : ;;
+        *) log_error "ACME_WEBROOT 必须是绝对路径：$p"; return 1 ;;
+    esac
+    [[ $p != *[[:space:]]* ]] || { log_error "ACME_WEBROOT 不能包含空白字符：$p"; return 1; }
+    case $p in
+        *'/../'*|*/..|*'/./'*|*/.|*//*) log_error "ACME_WEBROOT 不能包含 . / .. / 连续斜杠：$p"; return 1 ;;
+    esac
+    p2=${p%/}
+    # 白名单是字符串匹配，符号链接能绕过它（/var/www -> /etc 会一路通过），
+    # 所以还要把已存在的部分解析成真实路径后再判一次。
+    local real
+    real=$(realpath -m -- "$p2" 2>/dev/null) || real=''
+    if [[ -n $real && $real != "$p2" ]]; then
+        case $real in
+            /data/wwwroot|/data/wwwroot/*|/var/www|/var/www/*|\
+            /usr/share/nginx/html|/usr/share/nginx/html/*|\
+            /www/wwwroot|/www/wwwroot/*|/srv/www|/srv/www/*) ;;
+            *)
+                log_error "ACME_WEBROOT 解析后指向白名单之外：$p → $real"
+                log_error '符号链接可能把验证目录指到 /etc 等系统目录，拒绝'
+                return 1 ;;
+        esac
+    fi
+    case $p2 in
+        /data/wwwroot|/data/wwwroot/*|/var/www|/var/www/*|\
+        /usr/share/nginx/html|/usr/share/nginx/html/*|\
+        /www/wwwroot|/www/wwwroot/*|/srv/www|/srv/www/*)
+            return 0 ;;
+    esac
+    log_error "ACME_WEBROOT 不在允许的站点目录白名单内：$p"
+    log_error '允许的根目录：/data/wwwroot、/var/www、/usr/share/nginx/html、/www/wwwroot、/srv/www（及其子目录）'
+    log_error '拒绝 /etc、/var、/usr/local 等系统目录：递归 chown 会把系统文件交给 Web 用户'
+    return 1
+}
+
+# Redis / 日志等运行目录要参与 chown / 创建。先把路径规范化，再按专用白名单判断；
+# 绝不允许把 /var/lib、/var/log、/etc 这类父目录当成「服务数据目录」。
+ws_guard_redis_data_dir() {
+    local p=${1:-} real
+    [[ -n $p ]] || { log_error 'Redis 数据目录为空：拒绝 chown'; return 1; }
+    case $p in
+        /*) : ;;
+        *) log_error "Redis 数据目录必须是绝对路径：$p"; return 1 ;;
+    esac
+    [[ $p != *[[:space:]]* ]] || { log_error "Redis 数据目录不能包含空白字符：$p"; return 1; }
+    real=$(realpath -m -- "$p" 2>/dev/null) || real=$p
+    case $real in
+        /var/lib/redis|/var/lib/redis/*|/var/lib/redis-*|\
+        /var/lib/valkey|/var/lib/valkey/*)
+            printf '%s' "$real"; return 0 ;;
+    esac
+    log_error "Redis 数据目录不在白名单内：$p（允许 /var/lib/redis*、/var/lib/valkey*）"
+    return 1
+}
+
+# 数据库慢日志只允许落在 /var/log/webstack/ 下的叶子文件；父目录不参与 chown。
+ws_guard_webstack_log_file() {
+    local p=${1:-} real ld rl
+    [[ -n $p ]] || { log_error '慢日志路径为空'; return 1; }
+    case $p in
+        /*) : ;;
+        *) log_error "慢日志路径必须是绝对路径：$p"; return 1 ;;
+    esac
+    [[ $p != *[[:space:]]* ]] || { log_error "慢日志路径不能包含空白字符：$p"; return 1; }
+    real=$(realpath -m -- "$p" 2>/dev/null) || real=$p
+    case $real in
+        /var/log/webstack/*) : ;;
+        *)
+            # 允许配置的 LOG_DIR 下的日志文件，但 LOG_DIR 本身不能是宽系统目录。
+            ld=${LOG_DIR:-}
+            if [[ -n $ld ]]; then
+                rl=$(realpath -m -- "$ld" 2>/dev/null) || rl=$ld
+                case $rl in
+                    /|/etc|/var|/usr|/home|/root|/tmp|/bin|/sbin|/lib|/lib64|/boot|/dev|/proc|/sys) ;;
+                    *) [[ $real == "$rl"/* ]] && { printf '%s' "$real"; return 0; } ;;
+                esac
+            fi
+            log_error "慢日志路径不在白名单内：$p（只允许 /var/log/webstack/ 或 LOG_DIR 下的文件）"
+            return 1 ;;
+    esac
+    [[ ! -L $p ]] || { log_error "拒绝把符号链接当慢日志文件：$p"; return 1; }
+    printf '%s' "$real"
+}
+
+# 证书目录：要求 SSL_DIR 非空，子目录必须规范化后仍严格位于 SSL_DIR 之下；
+# 拒绝把 /etc、/var 这类宽目录当证书根，也拒绝证书子目录本身是符号链接。
+ws_guard_ssl_cert_dir() {
+    local base=${1:-} dir=${2:-} rb rd
+    [[ -n $base && -n $dir ]] || { log_error 'SSL_DIR 或证书子目录为空：拒绝推导证书路径'; return 1; }
+    case $base in
+        /*) : ;;
+        *) log_error "SSL_DIR 必须是绝对路径：$base"; return 1 ;;
+    esac
+    case $dir in
+        /*) : ;;
+        *) log_error "证书目录必须是绝对路径：$dir"; return 1 ;;
+    esac
+    rb=$(realpath -m -- "$base" 2>/dev/null) || rb=$base
+    rd=$(realpath -m -- "$dir" 2>/dev/null) || rd=$dir
+    case $rb in
+        /|/etc|/var|/usr|/home|/root|/tmp|/bin|/sbin|/lib|/lib64|/boot|/dev|/proc|/sys)
+            log_error "SSL_DIR 不能是系统宽目录：$base"; return 1 ;;
+    esac
+    [[ $rd == "$rb"/* ]] || { log_error "证书目录越出 SSL_DIR：$dir（SSL_DIR=$base）"; return 1; }
+    [[ ! -L $dir ]] || { log_error "拒绝把符号链接当证书目录：$dir"; return 1; }
+    printf '%s' "$rd"
+}
+
 # ---------------------------------------------------------------------------
 # 服务 / nginx 校验
 # ---------------------------------------------------------------------------
+ws_service_active() {
+    local unit=$1
+    has_systemd && { ws_systemctl_probe is-active --quiet "$unit" 2>/dev/null; return $?; }
+    case $unit in
+        nginx) [[ -f /run/nginx.pid ]] ;;
+        *)     service "$unit" status >/dev/null 2>&1 ;;
+    esac
+}
+
 service_ctl() {
     local action=$1 unit=$2
     if [[ $action == "enable-now" ]]; then
@@ -1190,9 +1471,9 @@ service_ctl() {
             run systemctl daemon-reload
             run systemctl enable "$unit"
             if ws_systemctl_probe is-active --quiet "$unit"; then
-                run ws_systemctl_mutate restart "$unit"
+                run_nofail systemctl restart "$unit" || return 1
             else
-                run ws_systemctl_mutate start "$unit"
+                run_nofail systemctl start "$unit" || return 1
             fi
         else
             run_nofail service "$unit" start || log_warn "非 systemd 环境，请自行配置 $unit 开机自启"
@@ -1206,9 +1487,9 @@ service_ctl() {
             run systemctl daemon-reload
             run systemctl enable "$unit"
             if ws_systemctl_probe is-active --quiet "$unit"; then
-                run systemctl reload "$unit"
+                run_nofail systemctl reload "$unit" || return 1
             else
-                run systemctl start "$unit"
+                run_nofail systemctl start "$unit" || return 1
             fi
         else
             run_nofail service "$unit" reload || run_nofail service "$unit" start \
@@ -1310,12 +1591,14 @@ nginx_test_and_reload() {
 # 杂项
 # ---------------------------------------------------------------------------
 is_true() { case ${1:-} in 1|yes|YES|y|Y|true|TRUE|on|ON) return 0 ;; *) return 1 ;; esac; }
-# 解包前校验 gzip tar 的成员路径：0=安全，1=含绝对路径或 .. 组件，2=无法读取/损坏。
-# 不依赖 GNU tar 解包时的告警（可被环境变量关闭），所有下载归档都必须先过这一关。
+# 解包前校验 gzip tar：0=安全，1=含绝对路径 / .. 组件或危险成员类型，2=无法读取/损坏。
+# 只允许普通文件与目录：符号链接、硬链接、设备、FIFO、socket 一律拒绝，避免
+# 解包后借链接写到目标目录之外。不依赖 GNU tar 解包时的告警（可被环境变量关闭）。
 ws_tar_validate() {
-    local archive=${1:-} list name
+    local archive=${1:-} list types name line t
     [[ -n $archive && -f $archive && -r $archive ]] || return 2
     list=$(tar --list --gzip --file="$archive" 2>/dev/null) || return 2
+    types=$(LC_ALL=C tar --list --verbose --gzip --file="$archive" 2>/dev/null) || return 2
     while IFS= read -r name; do
         while [[ $name == ./* ]]; do name=${name#./}; done
         [[ -z $name ]] && continue
@@ -1323,6 +1606,14 @@ ws_tar_validate() {
             /*|..|../*|*/..|*/../*) return 1 ;;
         esac
     done <<< "$list"
+    while IFS= read -r line; do
+        [[ -z $line ]] && continue
+        t=${line:0:1}
+        case $t in
+            -|d) ;;
+            *) return 1 ;;
+        esac
+    done <<< "$types"
     return 0
 }
 # 注意：调用方常用 `local IFS=','` 来解析逗号清单，而 bash 的 local 是动态作用域，
@@ -1505,10 +1796,9 @@ ws_release_lock() {
 # 配置文件安全检查
 # ---------------------------------------------------------------------------
 # 配置文件在 root 下 source，等同于以 root 执行其中的任意 shell 代码。
-# 组/其他可写 = 任何本机账户都能改配置，下次安装/刷新就会以 root 执行；
-# 属主不是 root（常见于用户目录里的 git clone + sudo）只告警不阻断，
-# 否则大量「克隆到 /home 再 sudo」的部署会被直接卡死。
-# 确需在共享目录里运行时，可用 WS_ALLOW_UNSAFE_CONFIG=1 放行可写检查。
+# 因此 root 下要求属主为 root 且组/其他不可写；符号链接一律拒绝，避免把
+# 加载目标偷换到任意用户可改的位置。确需在共享目录里运行时，可用
+# WS_ALLOW_UNSAFE_CONFIG=1 显式放行（仅限用户主动选择，默认拒绝）。
 _ws_config_mode() {
     stat -L -c '%a' -- "$1" 2>/dev/null || stat -L -f '%Lp' -- "$1" 2>/dev/null
 }
@@ -1539,8 +1829,68 @@ _ws_config_try_fix_mode() {
     return 0
 }
 
+# 会被 source 的代码文件（lib/*.sh、公共库）与仓库目录：非 root 只确认文件
+# 存在（开发/只读场景）；root 下要求「本机其他账户无法改写」——拒绝符号链接、
+# 拒绝组/其他可写，且属主必须是 root 或调用 sudo 的用户（见 oneghost 顶部
+# 内联守卫的同款判据）。WS_ALLOW_UNSAFE_CODE=1 可显式放行。
+# 返回 0 = 可信；1 = 不可信，原因写入 _WS_TRUST_REASON。
+_ws_trust_caller_uid() {
+    local u=${SUDO_UID:-0}
+    [[ $u =~ ^[0-9]+$ ]] || u=0
+    printf '%s' "$u"
+}
+
+_ws_source_trust_check() {
+    local p=${1:?} mode uid caller
+    _WS_TRUST_REASON=''
+    [[ -e $p ]] || { _WS_TRUST_REASON='不存在'; return 1; }
+    # 属主/权限只在 root 执行时构成提权边界；非 root 开发场景只保证文件存在。
+    (( EUID == 0 )) || return 0
+    if [[ -L $p ]]; then
+        _WS_TRUST_REASON='是符号链接'
+        return 1
+    fi
+    caller=$(_ws_trust_caller_uid)
+    uid=$(_ws_config_uid "$p" || printf '')
+    if [[ -z $uid ]]; then
+        _WS_TRUST_REASON='无法读取属主'
+        return 1
+    fi
+    mode=$(_ws_config_mode "$p") || { _WS_TRUST_REASON='无法读取权限'; return 1; }
+    if [[ $mode =~ ^[0-7]+$ ]] && (( (8#$mode) & 8#022 )); then
+        _WS_TRUST_REASON="权限为 $mode（组/其他可写）"
+        return 1
+    fi
+    if (( uid != 0 && uid != caller )); then
+        _WS_TRUST_REASON="属主为 UID $uid（既不是 root 也不是当前 sudo 用户）"
+        return 1
+    fi
+    return 0
+}
+
+_ws_source_guard() {
+    local p=${1:?} label=${2:-代码文件}
+    if ! _ws_source_trust_check "$p"; then
+        # 符号链接、文件不存在、无法读取都属硬失败，WS_ALLOW_UNSAFE_CODE 不放行；
+        # 该开关只针对「属主/权限」这类部署形态问题。
+        case $_WS_TRUST_REASON in
+            '是符号链接'|'不存在'|'无法读取属主'|'无法读取权限') ;;
+            *)
+                if [[ ${WS_ALLOW_UNSAFE_CODE:-0} == 1 ]]; then
+                    log_warn "加载 $label：$p $_WS_TRUST_REASON；WS_ALLOW_UNSAFE_CODE=1 已放行"
+                    return 0
+                fi
+                ;;
+        esac
+        die "拒绝加载 $label：$p ${_WS_TRUST_REASON}。以 root 运行时代码必须是普通文件、组/其他不可写，且属主为 root 或当前 sudo 用户（属主/权限例外放行：WS_ALLOW_UNSAFE_CODE=1）"
+    fi
+    return 0
+}
+
 _ws_config_guard() {
     local f=${1:?} label=${2:-配置文件} mode uid
+    # 符号链接可能被任意用户替换指向，配置只接受实际存在的普通文件。
+    [[ -L $f ]] && die "拒绝加载 $label：$f 是符号链接，配置文件必须是 root 拥有的普通文件"
     [[ -f $f ]] || die "$label 不是普通文件：$f"
     mode=$(_ws_config_mode "$f") || die "无法读取 $label 的权限：$f"
     uid=$(_ws_config_uid "$f" || printf '')
@@ -1557,17 +1907,30 @@ _ws_config_guard() {
             die "拒绝加载 $label：$f 权限为 $mode（组/其他用户可写），本机其他账户可注入以 root 执行的代码；请执行 chmod go-w $f 后重试（确需放行：WS_ALLOW_UNSAFE_CONFIG=1）"
         fi
     fi
-    if (( EUID == 0 )) && [[ -n $uid ]] && (( uid != 0 )); then
-        log_warn "$label 属主不是 root（UID $uid）：$f 可被该用户改写后以 root 执行，建议 chown root:root $f"
+    if (( EUID == 0 )) && { [[ -z $uid ]] || (( uid != 0 )); }; then
+        if [[ ${WS_ALLOW_UNSAFE_CONFIG:-0} == 1 ]]; then
+            log_warn "$label 属主不是 root（UID ${uid:-未知}）：$f；WS_ALLOW_UNSAFE_CONFIG=1 已放行"
+        else
+            die "拒绝加载 $label：$f 属主不是 root（UID ${uid:-未知}），该用户可改写配置后以 root 执行；请 chown root:root $f 后重试（确需放行：WS_ALLOW_UNSAFE_CONFIG=1）"
+        fi
     fi
     return 0
 }
 
-# 校验第三方仓库公钥指纹。expect 为空表示跳过（MySQL 官方公钥按年份轮换）。
-# 指纹必须与上游公布值一致，否则说明下载到的公钥被替换，不能导入 apt / rpm。
+# 校验第三方仓库公钥指纹。expect 为空时默认拒绝（可通过
+# ALLOW_UNVERIFIED_REPO_KEYS=yes 显式放行）；指纹必须与上游公布值一致，
+# 否则说明下载到的公钥被替换，不能导入 apt / rpm。
 verify_key_fingerprint() {
     local f=${1:?} expect=${2:-} label=${3:-仓库公钥} fp
-    [[ -n $expect ]] || return 0
+    if [[ -z $expect ]]; then
+        if [[ ${ALLOW_UNVERIFIED_REPO_KEYS:-no} == yes ]]; then
+            log_warn "未配置 $label 指纹，跳过校验（ALLOW_UNVERIFIED_REPO_KEYS=yes）"
+            return 0
+        fi
+        log_error "未配置 $label 指纹：拒绝导入未校验的公钥"
+        log_error '请在 config/versions.conf 或 local.conf 填写上游公布的 40 位指纹；确需临时放行可设 ALLOW_UNVERIFIED_REPO_KEYS=yes'
+        return 1
+    fi
     expect=${expect//[[:space:]]/}
     expect=${expect^^}
     if ! command -v gpg >/dev/null 2>&1; then
@@ -1744,6 +2107,9 @@ ws_summary() {
     if (( spent > 0 )); then
         log_info "本次运行用时：$(ws_human_time "$spent")"
     fi
+    if [[ ${DB_DEGRADED:-0} -eq 1 ]]; then
+        log_warn '数据库处于 degraded 状态：既有实例未能启动，本次未安装/未接管数据库'
+    fi
     # 数据库 root 密码是本脚本代为设置的产物：结束时必须给一句明确结论，
     # 否则用户只能自己猜「到底设上了没有」。db.sh 未加载时静默跳过。
     if declare -F db_cred_brief >/dev/null 2>&1; then
@@ -1893,7 +2259,12 @@ ws_install_report() {
         done
         [[ -n $db_datadir ]] && printf '             数据目录 %s\n' "$db_datadir" >&2
         [[ -n $db_unit ]] && printf '             服务 %s\n' "$db_unit" >&2
-        printf '             监听 %s:3306（仅本机）\n' "${DB_BIND_ADDRESS:-127.0.0.1}" >&2
+        local db_bind_scope='仅本机'
+        case ${DB_BIND_ADDRESS:-127.0.0.1} in
+            127.*|::1|localhost|'') ;;
+            *) db_bind_scope='对外开放（请确认安全组/防火墙）' ;;
+        esac
+        printf '             监听 %s:3306（%s）\n' "${DB_BIND_ADDRESS:-127.0.0.1}" "$db_bind_scope" >&2
     else
         printf '    数据库   未安装\n' >&2
     fi
@@ -1926,6 +2297,30 @@ ws_install_report() {
                 printf '             环境脚本 %s（重新登录后生效）\n' \
                     "$(runtime_configured_profile "$rt_id" 2>/dev/null || printf '')" >&2
         done
+    fi
+
+    # 版本策略：明确哪些组件「跟随上游、重跑可能漂移」，避免把 branch/latest
+    # 误当成可复现的精确版本。pin 项保持精确锁定，不做任何自动改动。
+    local drift_comps='' pin_comps=''
+    [[ ${NGINX_VERSION_POLICY:-} == branch ]] && drift_comps+='Nginx '
+    [[ ${PHP_VERSION_POLICY:-} == branch ]] && drift_comps+='PHP '
+    [[ ${NODE_VERSION_POLICY:-} == branch ]] && drift_comps+='Node.js '
+    [[ ${JDK_VERSION_POLICY:-} == branch ]] && drift_comps+='JDK '
+    [[ ${NGINX_VERSION_POLICY:-} == pin ]] && pin_comps+='Nginx '
+    [[ ${PHP_VERSION_POLICY:-} == pin ]] && pin_comps+='PHP '
+    [[ ${NODE_VERSION_POLICY:-} == pin ]] && pin_comps+='Node.js '
+    [[ ${JDK_VERSION_POLICY:-} == pin ]] && pin_comps+='JDK '
+    # Maven 的 branch/pin 都用完整版本号，实际效果等同精确安装。
+    pin_comps+='Maven '
+    if [[ -n $drift_comps || ${RUNTIME_PATCH_POLICY:-latest} == latest ]]; then
+        printf '    版本策略\n' >&2
+        [[ -n $drift_comps ]] && \
+            printf '      跟随上游（重跑 install 可能漂移）：%s\n' "${drift_comps% }" >&2
+        [[ ${RUNTIME_PATCH_POLICY:-latest} == latest ]] && \
+            printf '      RUNTIME_PATCH_POLICY=latest：Node.js/JDK 重跑时解析上游最新补丁（可能升级）\n' >&2
+        [[ -n $pin_comps ]] && printf '      精确固定：%s\n' "${pin_comps% }" >&2
+        printf '      需要可复现锁定：对应 *_VERSION_POLICY 改 pin，或 RUNTIME_PATCH_POLICY=keep\n' >&2
+        printf '      VERSION_POLICY_STRICT=yes 可让 version-check 在落后上游时返回非 0\n' >&2
     fi
 
     # Composer（可选组件）：单文件，版本与归属如实标注

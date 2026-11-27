@@ -114,6 +114,13 @@ _vc_row() {
     printf '  %-14s %-12s %-14s %-14s %s\n' "$1" "$2" "${3:--}" "${4:--}" "$5"
 }
 
+# 版本比较只看到补丁号：JDK 的 +8 / -1 构建后缀不参与「是否落后」判断。
+_vc_norm_ver() {
+    local v=${1:-}
+    v=${v#v}
+    printf '%s' "${v%%[+-]*}"
+}
+
 # 打印一个分支的补丁/EOL 状态。$1 产品 $2 分支 $3 展示名
 _vc_branch_line() {
     local product=$1 cycle=$2 label=$3 latest='' eol='' note=''
@@ -137,6 +144,10 @@ _vc_branch_line() {
 version_check_report() {
     local nginx_installed='' php_installed='' db_desc='' redis_installed=''
     local stable='' mainline=''
+    local php_latest='' mariadb_latest='' mysql_latest=''
+    local node_installed='' node_latest='' jdk_installed='' jdk_latest=''
+    local maven_installed='' maven_latest='' redis_latest=''
+    local drift=''
     printf '\n===== OneGhost 版本检查（只读，不修改配置 / 不安装任何东西） =====\n'
     printf '  配置基线：%s\n' "${CONFIG_FILE:-config/versions.conf}"
     printf '  上游数据：endoflife.date（聚合官方发布 / EOL；网络不可达时只显示本机信息）\n\n'
@@ -158,26 +169,55 @@ version_check_report() {
 
     stable=$(version_check_latest nginx 1.30 2>/dev/null || printf '')
     mainline=$(version_check_latest nginx 1.31 2>/dev/null || printf '')
+    php_latest=$(version_check_latest php "${PHP_VERSION_DEFAULT:-0}" 2>/dev/null || printf '')
+    mariadb_latest=$(version_check_latest mariadb "${MARIADB_VERSION_DEFAULT:-0}" 2>/dev/null || printf '')
+    mysql_latest=$(version_check_latest mysql "${MYSQL_VERSION_DEFAULT:-0}" 2>/dev/null || printf '')
+    node_installed=$(runtime_detect node 2>/dev/null || printf '')
+    node_latest=$(version_check_latest nodejs "${NODE_VERSION_DEFAULT:-0}" 2>/dev/null || printf '')
+    jdk_installed=$(runtime_detect jdk 2>/dev/null || printf '')
+    jdk_latest=$(version_check_latest temurin "${JDK_VERSION_DEFAULT:-0}" 2>/dev/null || printf '')
+    maven_installed=$(runtime_detect maven 2>/dev/null || printf '')
+    maven_latest=$(version_check_latest maven 3.10 2>/dev/null || printf '')
+    redis_latest=$(version_check_latest redis 8.10 2>/dev/null || printf '')
     _vc_row '组件' '配置/分支' '本机已装' '上游最新' '备注'
     _vc_row 'Nginx stable' "${NGINX_VERSION_DEFAULT:-?}" "${nginx_installed:-未安装}" "$stable" '生产建议 stable'
     _vc_row 'Nginx mainline' '1.31' '-' "$mainline" '开发分支，尝鲜用'
     _vc_row 'PHP' "${PHP_VERSION_DEFAULT:-?}" "${php_installed:-未安装}" \
-        "$(version_check_latest php "${PHP_VERSION_DEFAULT:-0}" 2>/dev/null || printf '')" '按分支取最新补丁'
+        "$php_latest" 'branch：跟随上游、重跑可能漂移'
     _vc_row 'MariaDB' "${MARIADB_VERSION_DEFAULT:-?}" "${db_desc:-未安装}" \
-        "$(version_check_latest mariadb "${MARIADB_VERSION_DEFAULT:-0}" 2>/dev/null || printf '')" 'LTS 分支'
+        "$mariadb_latest" 'LTS 分支；补丁随仓库漂移'
     _vc_row 'MySQL' "${MYSQL_VERSION_DEFAULT:-?}" "${db_desc:-未安装}" \
-        "$(version_check_latest mysql "${MYSQL_VERSION_DEFAULT:-0}" 2>/dev/null || printf '')" 'LTS 分支'
+        "$mysql_latest" 'LTS 分支；补丁随仓库漂移'
     _vc_row 'Node.js' "${NODE_VERSION_DEFAULT:-?}" \
-        "$(runtime_detect node 2>/dev/null || printf '未安装')" \
-        "$(version_check_latest nodejs "${NODE_VERSION_DEFAULT:-0}" 2>/dev/null || printf '')" 'LTS 主版本 + 最新补丁'
+        "${node_installed:-未安装}" "$node_latest" 'branch：跟随上游、重跑可能漂移'
     _vc_row 'JDK' "${JDK_VERSION_DEFAULT:-?}" \
-        "$(runtime_detect jdk 2>/dev/null || printf '未安装')" \
-        "$(version_check_latest temurin "${JDK_VERSION_DEFAULT:-0}" 2>/dev/null || printf '')" 'LTS 主版本 + 最新补丁'
+        "${jdk_installed:-未安装}" "$jdk_latest" 'branch：跟随上游、重跑可能漂移'
     _vc_row 'Maven' "${MAVEN_VERSION_DEFAULT:-?}" \
-        "$(runtime_detect maven 2>/dev/null || printf '未安装')" \
-        "$(version_check_latest maven 3.10 2>/dev/null || printf '')" '3.10 为新稳定线；3.9 仍维护'
+        "${maven_installed:-未安装}" "$maven_latest" '完整版本；配置值即锁定值'
     _vc_row 'Redis' '发行版稳定版' "${redis_installed:-未安装}" \
-        "$(version_check_latest redis 8.10 2>/dev/null || printf '')" '上游最新；发行版包可能滞后'
+        "$redis_latest" '上游最新；发行版包可能滞后'
+
+    # 已装版本落后上游最新即视为漂移；只比较能拿到两端的组件。
+    if [[ -n $nginx_installed && -n $stable \
+          && $(_vc_norm_ver "$nginx_installed") != "$(_vc_norm_ver "$stable")" ]]; then
+        drift+="Nginx ${nginx_installed}→${stable} "
+    fi
+    if [[ -n $php_installed && -n $php_latest \
+          && $(_vc_norm_ver "$php_installed") != "$(_vc_norm_ver "$php_latest")" ]]; then
+        drift+="PHP ${php_installed}→${php_latest} "
+    fi
+    if [[ -n $node_installed && -n $node_latest \
+          && $(_vc_norm_ver "$node_installed") != "$(_vc_norm_ver "$node_latest")" ]]; then
+        drift+="Node.js ${node_installed}→${node_latest} "
+    fi
+    if [[ -n $jdk_installed && -n $jdk_latest \
+          && $(_vc_norm_ver "$jdk_installed") != "$(_vc_norm_ver "$jdk_latest")" ]]; then
+        drift+="JDK ${jdk_installed}→${jdk_latest} "
+    fi
+    if [[ -n $maven_installed && -n $maven_latest \
+          && $(_vc_norm_ver "$maven_installed") != "$(_vc_norm_ver "$maven_latest")" ]]; then
+        drift+="Maven ${maven_installed}→${maven_latest} "
+    fi
 
     printf '\n  分支 / EOL 明细：\n'
     local b
@@ -198,7 +238,19 @@ version_check_report() {
     printf '      runtimes.conf（或 --nginx-version / --maven-version）再重跑 install。\n'
     printf '    * PHP / MariaDB / MySQL / Redis：走发行版仓库分支，补丁随系统包更新；\n'
     printf '      执行 apt-get --only-upgrade 或系统常规升级后重启对应服务。\n'
+    printf '    * branch / latest 项都跟随上游：重跑 install 可能拿到更新的补丁（版本漂移）；\n'
+    printf '      生产要可复现请把对应 *_VERSION_POLICY 改为 pin，或在 runtimes.conf 设\n'
+    printf '      RUNTIME_PATCH_POLICY=keep。VERSION_POLICY_STRICT=yes 可让本检查在落后时返回非 0。\n'
     printf '  详细策略见 README「版本更新策略」。\n'
+    if [[ ${VERSION_POLICY_STRICT:-no} == yes ]]; then
+        if [[ -n $drift ]]; then
+            printf '\n  严格模式（VERSION_POLICY_STRICT=yes）：检测到已装版本落后上游：%s\n' "${drift% }"
+            printf '  请按上面的升级指引处理；本次检查退出码为 1。\n'
+            _vc_cleanup
+            return 1
+        fi
+        printf '\n  严格模式：已装版本与上游最新一致（上游不可达的组件无法判定）。\n'
+    fi
     _vc_cleanup
     return 0
 }

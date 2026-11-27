@@ -170,13 +170,18 @@ NGINX_SNIPPET_DIR=$STOCK/etc/snippets
 NGINX_LOG_DIR=$STOCK/log
 ACME_WEBROOT=$STOCK/www/_acme
 nginx_stage_support_files() { :; }
+# ACME_WEBROOT 的白名单校验在临时目录下必然失败（$STOCK 不在 /data/wwwroot 等
+# 真实站点根下）。本用例只验证「备份失败必须拒绝覆盖」，所以把该守卫打桩放行，
+# 避免因为更早的 die 而测不到本意。ACME 白名单本身由
+# tests/test-merge-blockers-offline.sh 第 3 节单独锁定。
+ws_guard_acme_webroot() { return 0; }
 backup_path() { return 1; }
 out=$( (nginx_configure) 2>&1 ); rc=$?
 (( rc != 0 )) && ok '备份失败时中止' || bad '备份失败仍继续覆盖'
 has '点名备份失败' '备份失败，拒绝覆盖' "$out"
 cmp -s "$NGINX_CONF" "$NGINX_CONF.default" \
     && ok '原主配置未被覆盖' || bad '原主配置被覆盖了'
-unset -f nginx_stage_support_files backup_path 2>/dev/null || true
+unset -f nginx_stage_support_files backup_path ws_guard_acme_webroot 2>/dev/null || true
 
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

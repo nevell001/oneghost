@@ -109,7 +109,7 @@ mirror_load_table() {
     mirror_register remi_base "${MIRROR_REMI_BASE_URLS:-}" "${MIRROR_REMI_BASE_OFFICIAL:-https://rpms.remirepo.net/}" "${MIRROR_REMI_SPEED_PROBE:-enterprise/%MAJOR%/php84/%ARCH%/repodata/repomd.xml}"
     mirror_register mariadb_setup "${MIRROR_MARIADB_SETUP_URLS:-}" "${MIRROR_MARIADB_SETUP_OFFICIAL:-https://downloads.mariadb.com/MariaDB/mariadb_repo_setup}" ''
     mirror_register mariadb_apt "${MIRROR_MARIADB_APT_URLS:-}" "${MIRROR_MARIADB_APT_OFFICIAL:-https://apt.mariadb.org/mariadb/repo}" ''
-    mirror_register mariadb_yum "${MIRROR_MARIADB_YUM_URLS:-}" "${MIRROR_MARIADB_YUM_OFFICIAL:-http://yum.mariadb.org}" ''
+    mirror_register mariadb_yum "${MIRROR_MARIADB_YUM_URLS:-}" "${MIRROR_MARIADB_YUM_OFFICIAL:-https://yum.mariadb.org}" ''
     mirror_register mysql_apt "${MIRROR_MYSQL_APT_URLS:-}" "${MIRROR_MYSQL_APT_OFFICIAL:-https://repo.mysql.com/apt/%OS%}" "${MIRROR_MYSQL_APT_PROBE:-dists/%CODENAME%/Release}"
     mirror_register mysql_yum "${MIRROR_MYSQL_YUM_URLS:-}" "${MIRROR_MYSQL_YUM_OFFICIAL:-https://repo.mysql.com/yum}" "${MIRROR_MYSQL_YUM_PROBE:-mysql-%VER%-community/el/%OS_MAJOR%/%ARCH%/repodata/repomd.xml}"
     mirror_register mysql_key "${MIRROR_MYSQL_KEY_URLS:-}" "${MIRROR_MYSQL_KEY_OFFICIAL:-https://repo.mysql.com/RPM-GPG-KEY-mysql-2025}" ''
@@ -218,6 +218,7 @@ mirror_candidates() {
 # 择优结果落盘：mirror_pick 常在 $(...) 子 shell 中运行，内存数组传不回主进程
 mirror_note_chosen() {
     local k=$1 v=$2 d="${STATE_DIR:-/var/lib/webstack}/mirror-chosen"
+    [[ ${DRY_RUN:-0} -eq 1 || ${WS_READONLY_RUN:-0} -eq 1 ]] && return 0
     mkdir -p "$d" 2>/dev/null || return 0
     printf '%s\n' "$v" > "$d/$k" 2>/dev/null || true
 }
@@ -378,14 +379,58 @@ mirror_os_base() {
     esac
 }
 
+# 本脚本改写过的 .webstack-orig 登记表：mirror_restore_all 只恢复这里记录的文件，
+# 不再用 glob 扫描 /etc 下所有 *.webstack-orig（可能来自其它工具或旧实验）。
+mirror_registry_file() {
+    printf '%s/mirror-orig-files' "${STATE_DIR:-/var/lib/webstack}"
+}
+
+mirror_register_orig() {
+    local orig=$1 reg dir
+    [[ -n $orig ]] || return 0
+    reg=$(mirror_registry_file)
+    dir=${reg%/*}
+    mkdir -p "$dir" 2>/dev/null || return 0
+    grep -qxF -- "$orig" "$reg" 2>/dev/null || printf '%s\n' "$orig" >>"$reg" 2>/dev/null || true
+}
+
+# 同目录临时文件 + mv：避免 sed/cat 直接截断源文件，中途失败留下半个 repo。
+# 保留原文件的权限位与属主（mktemp 默认 600 / 当前用户）。
+mirror_replace_file() {
+    local src=$1 dst=$2 tmp=''
+    [[ -f $src ]] || return 1
+    tmp=$(mktemp "${dst}.webstack-tmp.XXXXXX" 2>/dev/null) || {
+        log_warn "无法在目标目录创建临时文件：$dst"
+        return 1
+    }
+    if ! cat -- "$src" >"$tmp"; then
+        unlink "$tmp" 2>/dev/null || true
+        return 1
+    fi
+    chmod --reference="$dst" "$tmp" 2>/dev/null || chmod 0644 "$tmp" 2>/dev/null || true
+    chown --reference="$dst" "$tmp" 2>/dev/null || true
+    if ! mv -f -- "$tmp" "$dst" 2>/dev/null; then
+        unlink "$tmp" 2>/dev/null || true
+        return 1
+    fi
+    return 0
+}
+
 # 留一份 .webstack-orig（同名保留 = 可反复恢复），并登记到常规备份清单
 mirror_backup_repo_file() {
-    local f=$1 orig="${1}.webstack-orig"
+    local f=$1 orig="${1}.webstack-orig" tmp
+    [[ ${DRY_RUN:-0} -eq 1 || ${WS_READONLY_RUN:-0} -eq 1 ]] && return 1
     [[ -f $f ]] || return 1
     if [[ ! -f $orig ]]; then
-        cp -a -- "$f" "$orig" 2>/dev/null || return 1
+        tmp="${orig}.tmp.$$"
+        cp -a -- "$f" "$tmp" 2>/dev/null || return 1
+        if ! mv -f -- "$tmp" "$orig" 2>/dev/null; then
+            unlink "$tmp" 2>/dev/null || true
+            return 1
+        fi
     fi
     WS_MIRROR_ORIG_FILES+=("$f")
+    mirror_register_orig "$orig"
     backup_path "$f" >/dev/null 2>&1 || true
     printf '%s' "$orig"
 }
@@ -393,6 +438,7 @@ mirror_backup_repo_file() {
 # 把文件里的官方仓库前缀替换成镜像前缀；无匹配时不动文件
 mirror_rewrite_repo_file() {
     local f=$1 off=$2 mir=$3 orig tmp lit
+    [[ ${DRY_RUN:-0} -eq 1 || ${WS_READONLY_RUN:-0} -eq 1 ]] && return 0
     [[ -f $f ]] || return 1
     grep -qF "$off" "$f" 2>/dev/null || { log_debug "未匹配官方前缀，跳过：$f"; return 0; }
     [[ $off == "$mir" ]] && return 0
@@ -405,7 +451,7 @@ mirror_rewrite_repo_file() {
         { printf '# %s — mirror source; original saved at %s\n' "$MANAGED_MARKER" "$orig"; cat "$tmp"; } > "${tmp}.2"
         mv -f "${tmp}.2" "$tmp"
     fi
-    cat "$tmp" > "$f" || { rm -f "$tmp"; log_warn "写入镜像源失败：$f"; return 1; }
+    mirror_replace_file "$tmp" "$f" || { rm -f "$tmp"; log_warn "写入镜像源失败：$f"; return 1; }
     rm -f "$tmp"
     log_info "仓库源已指向国内镜像：$f → $mir"
     return 0
@@ -414,26 +460,45 @@ mirror_rewrite_repo_file() {
 # 恢复本次会话中从 start 下标起被改写的文件
 mirror_restore_from() {
     local start=${1:-0} i f orig
+    if [[ ${DRY_RUN:-0} -eq 1 || ${WS_READONLY_RUN:-0} -eq 1 ]]; then
+        log_info '[dry-run] 将还原本阶段改写的源文件；本次不改写任何文件'
+        return 0
+    fi
     (( start < 0 )) && start=0
     for ((i=start; i<${#WS_MIRROR_ORIG_FILES[@]}; i++)); do
         f=${WS_MIRROR_ORIG_FILES[$i]}
         orig="$f.webstack-orig"
         if [[ -f $orig ]]; then
-            cp -a -- "$orig" "$f" && log_warn "已还原原始源文件：$f"
+            mirror_replace_file "$orig" "$f" && log_warn "已还原原始源文件：$f"
         fi
     done
 }
 
-# 全局恢复：扫描所有 .webstack-orig，供 mirror --restore 与「切换回 off」使用
+# 全局恢复：只恢复本脚本登记过的 .webstack-orig，供 mirror --restore 与
+# 「切换回 off」使用。不能扫描 /etc 下所有 *.webstack-orig：其它工具或旧实验
+# 留下的文件一旦被误当成原件，会用错误内容覆盖当前源。
 mirror_restore_all() {
-    local orig f found=0 failed=0
+    local reg orig f found=0 failed=0
     MIRROR_RESTORE_FAILED=()
-    for orig in /etc/apt/sources.list.webstack-orig \
-                /etc/apt/sources.list.d/*.webstack-orig \
-                /etc/yum.repos.d/*.webstack-orig; do
+    if [[ ${DRY_RUN:-0} -eq 1 || ${WS_READONLY_RUN:-0} -eq 1 ]]; then
+        log_info '[dry-run] 将恢复本脚本登记过的源文件；本次不改写任何文件'
+        return 0
+    fi
+    reg=$(mirror_registry_file)
+    if [[ ! -f $reg ]]; then
+        log_info '没有登记过被 OneGhost 改写过的源文件，无需恢复'
+        return 0
+    fi
+    while IFS= read -r orig; do
+        [[ -n $orig ]] || continue
+        # 登记表只接受 /etc 下的 *.webstack-orig，防止被篡改后恢复任意路径。
+        case $orig in
+            /etc/*.webstack-orig) ;;
+            *) log_warn "登记表中有非法路径，已忽略：$orig"; continue ;;
+        esac
         [[ -f $orig ]] || continue
         f=${orig%.webstack-orig}
-        if cp -a -- "$orig" "$f" 2>/dev/null; then
+        if mirror_replace_file "$orig" "$f" 2>/dev/null; then
             log_info "已恢复：$f（备份保留在 $orig）"
             found=$((found + 1))
         else
@@ -441,7 +506,7 @@ mirror_restore_all() {
             MIRROR_RESTORE_FAILED+=("$orig")
             failed=1
         fi
-    done
+    done < "$reg"
     if (( found == 0 )); then
         log_info '未发现被 OneGhost 改写过的源文件，无需恢复'
         return 0
@@ -490,7 +555,7 @@ mirror_setup_os_repos() {
         return 0
     }
     # dry-run 绝不改写系统源：这里一旦落盘，预演结束后机器会一直指向镜像站
-    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+    if [[ ${DRY_RUN:-0} -eq 1 || ${WS_READONLY_RUN:-0} -eq 1 ]]; then
         log_info "[dry-run] 将把系统软件源切换到国内镜像（$(mirror_os_base)），本次不改写任何文件"
         return 0
     fi
@@ -516,7 +581,11 @@ mirror_setup_os_repos() {
                 "$f" > "$tmp"
             if ! cmp -s "$tmp" "$f"; then
                 { printf '# %s — mirror source; original saved at %s\n' "$MANAGED_MARKER" "$orig"; cat "$tmp"; } > "${tmp}.2"
-                cat "${tmp}.2" > "$f"
+                if ! mirror_replace_file "${tmp}.2" "$f"; then
+                    log_warn "写入镜像源失败：$f"
+                    rm -f "${tmp}.2" "$tmp"
+                    continue
+                fi
                 rm -f "${tmp}.2"
                 changed=$((changed + 1))
                 log_info "系统源已切换：$f"
@@ -540,7 +609,11 @@ mirror_setup_os_repos() {
                 "$f" > "$tmp"
             if ! cmp -s "$tmp" "$f"; then
                 { printf '# %s — mirror source; original saved at %s\n' "$MANAGED_MARKER" "$orig"; cat "$tmp"; } > "${tmp}.2"
-                cat "${tmp}.2" > "$f"
+                if ! mirror_replace_file "${tmp}.2" "$f"; then
+                    log_warn "写入镜像源失败：$f"
+                    rm -f "${tmp}.2" "$tmp"
+                    continue
+                fi
                 rm -f "${tmp}.2"
                 changed=$((changed + 1))
                 log_info "系统源已切换：$f"

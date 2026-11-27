@@ -41,6 +41,29 @@ php_fpm_present() {
         *)      [[ -f /etc/php-fpm.conf ]] ;;
     esac
 }
+
+php_fpm_bin() {
+    local ver=${1:-}
+    command -v "php-fpm${ver}" 2>/dev/null \
+        || command -v php-fpm 2>/dev/null \
+        || printf ''
+}
+
+# 写配置后、动服务前必须先跑对应版本的 php-fpm -t。找不到二进制同样视为失败：
+# 不能把「无法校验」当成「校验通过」去 reload 一个可能起不来的 FPM。
+php_fpm_validate() {
+    local ver=${1:-} bin
+    bin=$(php_fpm_bin "$ver")
+    if [[ -z $bin ]]; then
+        log_error "找不到 php-fpm${ver}/php-fpm 二进制，无法执行配置校验"
+        return 1
+    fi
+    if ! "$bin" -t >>"${WS_LOG:-/dev/null}" 2>&1; then
+        log_error "php-fpm -t 校验失败：$bin"
+        return 1
+    fi
+    return 0
+}
 php_fpm_list() {
     local d found=0
     for d in /etc/php/*/fpm; do
@@ -49,6 +72,32 @@ php_fpm_list() {
         found=1
     done
     [[ $found -eq 1 ]] || { [[ -f /etc/php-fpm.conf ]] && printf '  php-fpm (remi)\n' || return 1; }
+}
+
+# 判断某个 PHP 分支是否确实已安装：导入站点时 SITE-META 的 PHP_VERSION
+# 必须落在本机已安装分支里，不能拿任意外部版本字符串去生成 pool。
+php_branch_installed() {
+    local ver=${1:-} d b
+    [[ $ver =~ ^[0-9]+\.[0-9]+$ ]] || return 1
+    [[ -d "/etc/php/$ver/fpm" ]] && return 0
+    # remi 多版本布局：/opt/remi/php84/root/etc/php-fpm.d
+    for d in /opt/remi/php*/root/etc/php-fpm.d; do
+        [[ -d $d ]] || continue
+        b=${d#/opt/remi/php}
+        b=${b%%/*}
+        if [[ $b =~ ^([0-9])([0-9])$ ]]; then b="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"; fi
+        [[ $b == "$ver" ]] && return 0
+    done
+    [[ -f ${STATE_DIR:-}/state/php-$ver ]] && return 0
+    # 单版本发行版：以 php 命令的 major.minor 为准，避免 /etc/php-fpm.conf
+    # 存在就无条件接受任意版本（php_fpm_present 在 RHEL 系正是这种语义）。
+    if [[ -f /etc/php-fpm.conf ]]; then
+        b=$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;' 2>/dev/null || printf '')
+        [[ $b == "$ver" ]] && return 0
+        return 1
+    fi
+    # 非常规布局 / 测试桩：交给发行版探测函数做最后判断。
+    declare -F php_fpm_present >/dev/null 2>&1 && php_fpm_present "$ver"
 }
 
 # <扩展名> -> <发行版包名>；返回空表示"内置/由基础包提供"
@@ -124,7 +173,14 @@ php_repo_setup() {
                 fi
             else
                 keyring=/usr/share/keyrings/debsuryorg-archive-keyring.gpg
-                if [[ ! -f $keyring ]]; then
+                if [[ -f $keyring ]]; then
+                    # 已存在的 keyring 也要校验：否则攻击者替换该文件后，
+                    # 后续 apt 仍会信任被替换的公钥。
+                    if declare -F verify_key_fingerprint >/dev/null 2>&1; then
+                        verify_key_fingerprint "$keyring" "${SURY_KEY_FINGERPRINT:-}" 'sury 仓库公钥' \
+                            || die "已有 sury 公钥指纹不符，拒绝使用：$keyring（如确认上游轮换，更新 SURY_KEY_FINGERPRINT）"
+                    fi
+                else
                     log_info '导入 sury 签名公钥'
                     tmp=$(mktemp)
                     if ! mirror_download sury_key "$tmp" 'sury 签名公钥'; then
@@ -616,10 +672,24 @@ php_install() {
         state_set "php-${ver}-pkgs" "${installed[*]}"
     fi
 
+    local mark=${#WS_CHANGED_DST[@]}
     php_configure "$ver" "$cache_list"
     local unit
+    if ! php_fpm_validate "$ver"; then
+        rollback_since "$mark"
+        log_error 'PHP 配置校验失败：已回滚本次写入，旧 FPM 进程保持运行'
+        return 1
+    fi
     unit=$(php_fpm_unit "$ver")
-    service_ctl enable-now "$unit"
+    # 校验通过后优先 reload：安装/重跑不应打断同版本所有 PHP 站点。
+    if ! service_ctl enable-reload "$unit"; then
+        log_error "PHP-FPM reload/启动失败：$unit"
+        rollback_since "$mark"
+        log_warn '已回滚本次写入的 PHP 配置，尝试用旧配置重新启动服务'
+        service_start_soft "$unit" \
+            || log_error "用旧配置启动 $unit 仍失败；请立即检查 php-fpm 与端口/日志"
+        return 1
+    fi
     # RHEL 系用 alternatives 管理 php 命令指向哪个版本：装上 php85-* 不会让
     # `php` 自动切到 8.5，仍是之前那个（实测装 8.5 后 `php -v` 还是 8.6）。
     # 用户选了哪个版本，命令行就该是哪个版本，否则 composer / 脚本会拿到别的 PHP。
@@ -693,15 +763,25 @@ php_configure() {
         "PHP_UPLOAD_MAX_FILESIZE=${PHP_UPLOAD_MAX_FILESIZE:-64M}" \
         "PHP_POST_MAX_SIZE=${PHP_POST_MAX_SIZE:-${PHP_UPLOAD_MAX_FILESIZE:-64M}}" \
         "PHP_DATE_TIMEZONE_LINE=$tz_line"
-    safe_install "$tmp" "$cdir/99-webstack.ini" 0644
+    local rc=0
+    safe_install "$tmp" "$cdir/99-webstack.ini" 0644 || rc=$?
     rm -f "$tmp"
+    if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+        log_error "PHP 托管配置未能写入：$cdir/99-webstack.ini（目标可能是用户自定义文件，已保留 .webstack.dist）"
+        return 1
+    fi
 
     if list_contains "${cache_list//,/ }" opcache; then
         tmp=$(mktemp)
         render_tpl "$WS_TPL_DIR/php-opcache.ini.tpl" "$tmp" \
             "PHP_OPCACHE_MEMORY=${PHP_OPCACHE_MEMORY:-128}"
-        safe_install "$tmp" "$cdir/10-webstack-opcache.ini" 0644
+        rc=0
+        safe_install "$tmp" "$cdir/10-webstack-opcache.ini" 0644 || rc=$?
         rm -f "$tmp"
+        if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+            log_error "PHP opcache 配置未能写入：$cdir/10-webstack-opcache.ini（目标可能是用户自定义文件）"
+            return 1
+        fi
     else
         log_debug '未启用 opcache，跳过 opcache 调优片段'
     fi

@@ -650,8 +650,13 @@ db_mariadb_setup_from_mirror() {
     tmp=$(mktemp)
     printf '# Managed by oneghost — DO NOT EDIT\ndeb [signed-by=%s] %s/%s/%s %s main\n' \
         "$keyring" "${base%/}" "$ver" "$distro" "$codename" > "$tmp"
-    safe_install "$tmp" "$src" 0644
+    local rc=0
+    safe_install "$tmp" "$src" 0644 || rc=$?
     rm -f "$tmp"
+    if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+        log_error "MariaDB 镜像源未能写入：$src（目标可能是用户自定义文件，已保留 .webstack.dist）"
+        return 1
+    fi
     DB_REPO_FILE=$src
     DB_REPO_SOURCE=$base
     APT_UPDATED=0
@@ -741,7 +746,10 @@ db_mariadb_rpm_key_install() {
                 verify_key_fingerprint "$keyfile" "${MARIADB_KEY_FINGERPRINT:-}" 'MariaDB 仓库公钥' \
                     || die "已有 MariaDB 公钥指纹不符，拒绝导入：$keyfile（如确认上游轮换，更新 MARIADB_KEY_FINGERPRINT）"
             fi
-            command -v rpm >/dev/null 2>&1 && rpm --import "$keyfile" >>"${WS_LOG:-/dev/null}" 2>&1 || true
+            if command -v rpm >/dev/null 2>&1; then
+                rpm --import "$keyfile" >>"${WS_LOG:-/dev/null}" 2>&1 \
+                    || { log_error "已有 MariaDB 公钥导入 rpmdb 失败：$keyfile"; return 1; }
+            fi
             return 0
         fi
         log_warn "MariaDB 公钥文件内容无效，重新下载：$keyfile"
@@ -767,9 +775,20 @@ db_mariadb_rpm_key_install() {
                 verify_key_fingerprint "$tmp" "${MARIADB_KEY_FINGERPRINT:-}" 'MariaDB 仓库公钥' \
                     || { rm -f "$tmp"; die "MariaDB 公钥指纹校验失败（来源 $url），已中止导入"; }
             fi
-            safe_install "$tmp" "$keyfile" 0644
+            if ! safe_install "$tmp" "$keyfile" 0644; then
+                rm -f "$tmp"
+                if [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+                    log_error "MariaDB 公钥被跳过（目标 $keyfile 是用户自建文件，已保留 .webstack.dist）；拒绝继续导入"
+                else
+                    log_error "MariaDB 公钥写入失败：$keyfile；拒绝继续导入"
+                fi
+                return 1
+            fi
             rm -f "$tmp"
-            command -v rpm >/dev/null 2>&1 && rpm --import "$keyfile" >>"${WS_LOG:-/dev/null}" 2>&1 || true
+            if command -v rpm >/dev/null 2>&1; then
+                rpm --import "$keyfile" >>"${WS_LOG:-/dev/null}" 2>&1 \
+                    || { log_error "MariaDB 公钥导入 rpmdb 失败：$keyfile"; return 1; }
+            fi
             log_info "MariaDB RPM 签名公钥已导入：$keyfile（来源 $url）"
             return 0
         fi
@@ -806,8 +825,13 @@ db_mariadb_setup_from_yum() {
             "$base" "$gpgkey"
         printf 'module_hotfixes=1\nenabled=1\n'
     } > "$tmp"
-    safe_install "$tmp" "$repo_file" 0644
+    local rc=0
+    safe_install "$tmp" "$repo_file" 0644 || rc=$?
     rm -f "$tmp"
+    if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+        log_error "MariaDB 仓库文件未能写入：$repo_file（目标可能是用户自定义文件，已保留 .webstack.dist）"
+        return 1
+    fi
     DB_REPO_FILE=$repo_file
     DB_REPO_SOURCE=$base
     pkg_makecache '刷新 MariaDB 仓库元数据' || \
@@ -823,6 +847,28 @@ db_mariadb_repo_setup_os_supported() {
         rhel|centos|rocky|almalinux|ol|oraclelinux) return 0 ;;
     esac
     return 1
+}
+
+# 从已有 MariaDB 源文件里提取版本分支（如 11.4 / 12.3）。覆盖三种常见写法：
+#   /mariadb/repo/11.4/debian        （官方 / 镜像 apt）
+#   /mariadb/yum/11.4/rhel/9/...     （直接写 yum 源）
+#   /mariadb-server/11.4/yum/rhel/9  （mariadb_repo_setup 生成）
+db_mariadb_repo_versions() {
+    local f line v
+    for f in "$@"; do
+        [[ -f $f ]] || continue
+        while IFS= read -r line; do
+            v=''
+            if [[ $line =~ mariadb/(repo|yum)/([0-9]+\.[0-9]+)(/|$) ]]; then
+                v=${BASH_REMATCH[2]}
+            elif [[ $line =~ mariadb-server/([0-9]+\.[0-9]+)/yum(/|$) ]]; then
+                v=${BASH_REMATCH[1]}
+            elif [[ $line =~ //[^[:space:]]*/([0-9]+\.[0-9]+)/(debian|ubuntu|rhel|centos|fedora|sles|opensuse)(/|[[:space:]]|$) ]]; then
+                v=${BASH_REMATCH[1]}
+            fi
+            [[ -n $v ]] && printf '%s\n' "$v"
+        done < "$f"
+    done | sort -u
 }
 
 # mariadb_repo_setup 随后以 root 执行：哈希缺失/格式错误/不匹配都必须拒绝。
@@ -856,7 +902,36 @@ db_repo_setup() {
             if [[ ${DB_REPO_FORCE_VERSION:-0} -ne 1 ]] && \
                [[ -f $apt_dir/mariadb.list || -f $apt_dir/mariadb.sources \
                   || -f $yum_dir/mariadb.repo ]]; then
-                log_info '检测到已有 MariaDB 仓库配置，跳过配置（不覆盖用户源）'
+                # 已有源不代表版本正确：旧源（如 12.3）会让后续安装目标版本失败，
+                # 而用户只看到「仓库里找不到包」。先读出源里的版本路径再决定。
+                local -a _repo_files=()
+                local _f _vers='' _mismatch=0 _v
+                for _f in "$apt_dir"/*mariadb* "$apt_dir"/*MariaDB* \
+                          "$yum_dir"/*mariadb* "$yum_dir"/*MariaDB*; do
+                    [[ -f $_f ]] || continue
+                    case $_f in
+                        *.webstack-orig|*.webstack.dist|*.webstack-tmp.*) continue ;;
+                    esac
+                    _repo_files+=("$_f")
+                done
+                _vers=$(db_mariadb_repo_versions "${_repo_files[@]}")
+                if [[ -n $_vers ]]; then
+                    while IFS= read -r _v; do
+                        [[ -n $_v && $_v == "$ver" ]] || _mismatch=1
+                    done <<< "$_vers"
+                fi
+                if (( _mismatch )); then
+                    if [[ ${DB_REPO_FORCE_VERSION:-0} -ne 1 ]]; then
+                        log_error "已有 MariaDB 源版本为 ${_vers//$'\n'//}，与目标 ${ver} 不一致：不覆盖用户源"
+                        log_error '  处置：DB_REPO_FORCE_VERSION=1 重跑以按目标版本重写，或手工修正源文件后重试'
+                        return 1
+                    fi
+                    log_warn "已有 MariaDB 源版本为 ${_vers//$'\n'//}，DB_REPO_FORCE_VERSION=1：按目标 ${ver} 重写"
+                elif [[ -z $_vers ]]; then
+                    log_warn '检测到已有 MariaDB 仓库配置，但无法解析版本：保持原样（如安装失败请检查源路径）'
+                else
+                    log_info "检测到已有 MariaDB 仓库配置（版本 ${_vers//$'\n'//}），跳过配置（不覆盖用户源）"
+                fi
                 # 上次运行可能留下指向官方 dlm/yum.mariadb.org 的源；国内档位下补一次
                 # 纯域名改写（只动官方域名，用户自建源不会命中），否则重跑仍会卡在官方源。
                 if mirror_enabled; then
@@ -872,7 +947,7 @@ db_repo_setup() {
                         [[ -f $_f ]] || continue
                         db_rewrite_mariadb_yum_repo "$_f" "$mirror_yum"
                         mirror_rewrite_repo_file "$_f" \
-                            "${MIRROR_MARIADB_YUM_OFFICIAL:-http://yum.mariadb.org}" "$mirror_yum"
+                            "${MIRROR_MARIADB_YUM_OFFICIAL:-https://yum.mariadb.org}" "$mirror_yum"
                     done
                     mirror_verify_repos "$_mark" || \
                         log_warn 'MariaDB 镜像源刷新失败，已还原官方仓库前缀（不影响后续安装）'
@@ -932,7 +1007,7 @@ db_repo_setup() {
                     db_rewrite_mariadb_yum_repo "$f" "$mirror_yum"
                     # 兼容旧版 repo_setup 的 yum.mariadb.org 前缀
                     mirror_rewrite_repo_file "$f" \
-                        "${MIRROR_MARIADB_YUM_OFFICIAL:-http://yum.mariadb.org}" "$mirror_yum"
+                        "${MIRROR_MARIADB_YUM_OFFICIAL:-https://yum.mariadb.org}" "$mirror_yum"
                     mirror_rewrite_repo_file "$f" 'https://yum.mariadb.org' "$mirror_yum"
                 done
                 mirror_verify_repos "$mark" || \
@@ -956,7 +1031,12 @@ db_repo_setup() {
                         return 1
                     fi
                     keyring=/usr/share/keyrings/mysql-webstack.gpg
-                    if [[ ! -f $keyring ]]; then
+                    if [[ -f $keyring ]]; then
+                        if declare -F verify_key_fingerprint >/dev/null 2>&1; then
+                            verify_key_fingerprint "$keyring" "${MYSQL_KEY_FINGERPRINT:-}" 'MySQL 仓库公钥' \
+                                || die "已有 MySQL apt 公钥指纹不符：$keyring（如确认上游轮换，更新 MYSQL_KEY_FINGERPRINT）"
+                        fi
+                    else
                         key_tmp=$(mktemp)
                         if ! mirror_download mysql_key "$key_tmp" 'MySQL 仓库公钥'; then
                             rm -f "$key_tmp"
@@ -977,8 +1057,13 @@ db_repo_setup() {
                     tmp=$(mktemp)
                     { printf '# Managed by oneghost — DO NOT EDIT\n'
                       db_mysql_apt_repo_line "$keyring" "$mysql_base" "${OS_CODENAME}" "$ver"; } > "$tmp"
-                    safe_install "$tmp" "$repo_file" 0644
+                    local rc=0
+                    safe_install "$tmp" "$repo_file" 0644 || rc=$?
                     rm -f "$tmp"
+                    if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+                        log_error "MySQL 仓库文件未能写入：$repo_file（目标可能是用户自定义文件，已保留 .webstack.dist）"
+                        return 1
+                    fi
                     DB_REPO_SOURCE=$mysql_base
                     apt_update_once force
                 fi
@@ -1090,14 +1175,34 @@ db_mysql_rpm_key_purge() {
     done
 }
 
+db_mysql_rpm_key_present() {
+    command -v rpm >/dev/null 2>&1 || return 0
+    local k
+    for k in $(rpm -qa 'gpg-pubkey*' 2>/dev/null); do
+        [[ $(rpm -q --qf '%{SUMMARY}\n' "$k" 2>/dev/null) == *'MySQL Release Engineering'* ]] \
+            && return 0
+    done
+    # 兼容直接按包名查询的实现；正常 RPM 下 gpg-pubkey 是带 keyid 后缀的包名。
+    rpm -q gpg-pubkey >/dev/null 2>&1
+}
+
+# 导入新 key 并把旧 keyfile 作为失败回退。调用前必须已用
+# db_mysql_rpm_key_check（临时 rpmdb）确认新 key 可导入，避免先删后导。
 db_mysql_rpm_key_import() {
-    local keyfile=$1
+    local keyfile=$1 oldfile=${2:-$1}
     command -v rpm >/dev/null 2>&1 || return 0
     db_mysql_rpm_key_purge
-    rpm --import "$keyfile" >>"${WS_LOG:-/dev/null}" 2>&1 || {
+    if ! rpm --import "$keyfile" >>"${WS_LOG:-/dev/null}" 2>&1 \
+       || ! db_mysql_rpm_key_present; then
         log_warn "rpm 导入 MySQL 公钥失败：$keyfile"
+        if [[ -f $oldfile ]]; then
+            db_mysql_rpm_key_purge
+            rpm --import "$oldfile" >>"${WS_LOG:-/dev/null}" 2>&1 \
+                && log_warn "已恢复 rpmdb 中的旧 MySQL 公钥：$oldfile"
+        fi
         return 1
-    }
+    fi
+    return 0
 }
 
 # 选择 MySQL 时先验本地公钥：有效就直接复用，过期 / 不可用就自动找最新的
@@ -1108,6 +1213,11 @@ db_mysql_rpm_key_install() {
     local keyfile official_key
     local -a years=() dirs=() candidates=() urls=()
     local -A seen_years=() seen_urls=()
+    # MySQL 官方公钥按年份轮换，无法写死一个长期有效的默认指纹；这里强制
+    # 要求配置，留空时直接中止，绝不「先导入再说」。
+    if [[ -z ${MYSQL_KEY_FINGERPRINT:-} && ${ALLOW_UNVERIFIED_REPO_KEYS:-no} != yes ]]; then
+        die 'MYSQL_KEY_FINGERPRINT 未配置：请在 config/versions.conf 或 local.conf 填入 MySQL 上游公钥的 40 位指纹（确需临时绕过：ALLOW_UNVERIFIED_REPO_KEYS=yes）'
+    fi
     keyfile=$(db_mysql_rpm_key_path)
     official_key=${MIRROR_MYSQL_KEY_OFFICIAL:-https://repo.mysql.com/RPM-GPG-KEY-mysql-2025}
     DB_MYSQL_GPGKEYS=''
@@ -1118,14 +1228,16 @@ db_mysql_rpm_key_install() {
                 verify_key_fingerprint "$keyfile" "${MYSQL_KEY_FINGERPRINT:-}" 'MySQL 仓库公钥' \
                     || die "已有 MySQL 公钥指纹不符：$keyfile（如确认上游轮换，更新 MYSQL_KEY_FINGERPRINT）"
             fi
-            db_mysql_rpm_key_import "$keyfile"
+            db_mysql_rpm_key_import "$keyfile" \
+                || { log_error "已有 MySQL 公钥导入 rpmdb 失败：$keyfile"; return 1; }
             DB_MYSQL_GPGKEYS="file://$keyfile"
             log_debug "MySQL 公钥校验通过，复用：$keyfile"
             return 0
         fi
         log_warn "MySQL 公钥已过期或校验失败，自动更新：$keyfile"
         backup_path "$keyfile" >/dev/null 2>&1 || true
-        rm -f "$keyfile"
+        # 不在这里删除旧 key：新 key 下载、校验、可导入性确认、实际导入都成功
+        # 之后才替换，失败时继续保留旧 key，避免 rpmdb 里一份可用公钥都没有。
     fi
 
     for url in ${MIRROR_MYSQL_KEY_URLS:-}; do candidates+=("$url"); done
@@ -1166,8 +1278,27 @@ db_mysql_rpm_key_install() {
                 verify_key_fingerprint "$tmp" "${MYSQL_KEY_FINGERPRINT:-}" 'MySQL 仓库公钥' \
                     || { rm -f "$tmp"; die "MySQL 公钥指纹校验失败（来源 $url）"; }
             fi
-            safe_install "$tmp" "$keyfile" 0644
-            db_mysql_rpm_key_import "$keyfile"
+            # 先导入临时 key 并验证 rpmdb，成功后才替换本地 keyfile；
+            # 旧 keyfile 作为导入失败时的 rpmdb 回退来源。
+            db_mysql_rpm_key_import "$tmp" "$keyfile" \
+                || { rm -f "$tmp"; log_error "MySQL 公钥导入 rpmdb 失败，已保留旧 key：$keyfile"; return 1; }
+            if [[ -L $keyfile ]]; then
+                rm -f "$tmp"
+                log_error "MySQL 公钥目标是符号链接，拒绝替换：$keyfile"
+                return 1
+            fi
+            if declare -F ws_install_file_atomic >/dev/null 2>&1; then
+                if ! ws_install_file_atomic "$tmp" "$keyfile" 0644; then
+                    rm -f "$tmp"
+                    db_mysql_rpm_key_import "$keyfile" "$keyfile" >/dev/null 2>&1 || true
+                    log_error "MySQL 公钥未能写入 $keyfile；已尝试恢复 rpmdb 旧公钥"
+                    return 1
+                fi
+            elif ! install -m 0644 -- "$tmp" "$keyfile"; then
+                rm -f "$tmp"
+                log_error "MySQL 公钥未能写入 $keyfile"
+                return 1
+            fi
             rm -f "$tmp"
             DB_MYSQL_GPGKEYS="file://$keyfile"
             log_info "MySQL RPM 签名公钥已校验并导入：$keyfile（来源 $url）"
@@ -1175,10 +1306,9 @@ db_mysql_rpm_key_install() {
         fi
         rm -f "$tmp"
     done
-    # 本地没拿到公钥时仓库会指向官方 URL，由 dnf 现场导入；先清掉 rpmdb 里的
-    # 过期旧条目，否则 dnf 同样会把它当成「已安装」而不更新。
-    db_mysql_rpm_key_purge
-    log_warn "MySQL 公钥校验/更新失败；仓库仍指向 $official_key，安装阶段可能报「公钥不可信任」"
+    # 本地没拿到公钥时仓库会指向官方 URL，由 dnf 现场导入。这里不删旧 key：
+    # 导入失败还删掉旧公钥，会让本来可用的仓库也立刻失效。
+    log_warn "MySQL 公钥校验/更新失败；已保留现有 rpmdb 公钥，仓库仍指向 $official_key"
     return 1
 }
 
@@ -1197,8 +1327,14 @@ gpgcheck=1
 gpgkey=${gpgkey}
 module_hotfixes=true
 EOF
-    safe_install "$tmp" "$file" 0644
+    local rc=0
+    safe_install "$tmp" "$file" 0644 || rc=$?
     rm -f "$tmp"
+    if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+        log_error "MySQL 仓库文件未能写入：$file（目标可能是用户自定义文件，已保留 .webstack.dist）"
+        return 1
+    fi
+    return 0
 }
 
 # RHEL 10 的 appstream 提供了一套版本化的 MySQL（mysql8.4-server 等），
@@ -1387,11 +1523,52 @@ db_diag_missing_pkg() {
     log_error '  系统未安装数据库，可直接修复后重跑同一命令（已完成的组件会自动跳过）。'
 }
 
+# 回环地址判定：空值按默认 127.0.0.1 处理。localhost / ::1 / 127.0.0.0/8 都算本机。
+db_addr_is_loopback() {
+    local addr=${1:-127.0.0.1}
+    case $addr in
+        ''|localhost|::1) return 0 ;;
+        127.*) [[ $addr =~ ^127(\.[0-9]{1,3}){3}$ ]] && return 0 ;;
+    esac
+    return 1
+}
+
+# 非回环绑定必须二次确认：交互输入 yes，或显式 DB_BIND_FORCE=yes / --force。
+# -y/--yes 不足以跳过，避免批处理里无意识把 3306 暴露到公网。
+db_confirm_bind_address() {
+    local addr=${DB_BIND_ADDRESS:-127.0.0.1} ans
+    db_addr_is_loopback "$addr" && return 0
+    log_warn "数据库监听地址不是回环地址：${addr}"
+    log_warn "  风险：3306 将暴露到网络，请确认云安全组 / 防火墙只放行可信来源；"
+    log_warn "        数据库端口不要直接对公网开放，并使用强 root / 业务密码。"
+    if [[ ${DB_BIND_FORCE:-no} == yes ]] || (( ${FORCE:-0} == 1 )); then
+        log_warn "  已通过 DB_BIND_FORCE=yes / --force 确认非回环绑定"
+        return 0
+    fi
+    if (( ${DRY_RUN:-0} == 1 )); then
+        log_warn "  dry-run：跳过交互确认（实际写入前会要求输入 yes）"
+        return 0
+    fi
+    log_warn "  交互确认：请输入 yes 继续；-y/--yes 不会跳过此确认。"
+    read -r -p "输入 yes 确认数据库监听 ${addr}：" ans || true
+    if [[ ${ans,,} == yes ]]; then
+        return 0
+    fi
+    log_error "已拒绝非回环数据库绑定：${addr}（未输入 yes）"
+    return 1
+}
+
 db_buffer_pool() {
     [[ ${DB_INNODB_BUFFER_POOL:-auto} != auto ]] && { printf '%s' "$DB_INNODB_BUFFER_POOL"; return 0; }
-    local total mb
-    total=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo 2>/dev/null || printf 0)
-    mb=$(( total / 2 ))
+    local total avail mb
+    total=$(awk '/MemTotal/{print int($2/1024)}' "${WS_MEMINFO_FILE:-/proc/meminfo}" 2>/dev/null || printf 0)
+    [[ $total =~ ^[0-9]+$ ]] && (( total > 0 )) || total=0
+    # 预留固定比例给同机其它常驻进程，避免 buffer pool 和 Web 进程互相抢内存：
+    #   OS 10% + Nginx 5% + PHP-FPM 20% + Redis 5% = 40%；
+    # 剩余内存再留 30% 给连接 / 排序 / 临时表等，其余给 InnoDB。
+    # 4G 机器：可用 2457MB → buffer pool ≈1719MB（旧算法直接取 2048MB，偏激进）。
+    avail=$(( total * 60 / 100 ))
+    mb=$(( avail * 70 / 100 ))
     (( mb < 128 )) && mb=128
     (( mb > 4096 )) && mb=4096
     printf '%sM' "$mb"
@@ -1422,9 +1599,9 @@ db_tuning_sizes() {
     elif (( pool_mb >= 1024 )); then
         maxconn=300; toc=2000
     elif (( pool_mb >= 512 )); then
-        maxconn=200; toc=1000
+        maxconn=150; toc=1000
     else
-        maxconn=150; toc=400
+        maxconn=100; toc=400
     fi
     tmpsize=32M
     (( pool_mb >= 1024 )) && tmpsize=64M
@@ -1490,12 +1667,22 @@ db_key_supported() {
 db_configure() {
     local type=$1 dir tmp pool maxconn toc tmpsize logsize logkey target setting
     local bin=''
+    db_confirm_bind_address || die "非回环数据库绑定未确认：请配置安全组/防火墙后输入 yes，或显式设置 DB_BIND_FORCE=yes / --force"
     dir=$(db_config_dir)
     mkdir -p "$dir"
     target=$dir/99-webstack.cnf
     local _mark=${#WS_CHANGED_DST[@]}
     pool=$(db_buffer_pool)
     read -r maxconn toc tmpsize logsize logkey <<<"$(db_tuning_sizes "$type" "$pool")"
+    # 显式 DB_MAX_CONNECTIONS 覆盖内存分档；非法值不落盘，回退自动档。
+    if [[ ${DB_MAX_CONNECTIONS:-auto} != auto ]]; then
+        if [[ ${DB_MAX_CONNECTIONS} =~ ^[0-9]+$ ]] && (( 10#${DB_MAX_CONNECTIONS} >= 1 && 10#${DB_MAX_CONNECTIONS} <= 100000 )); then
+            maxconn=$((10#${DB_MAX_CONNECTIONS}))
+            log_info "max_connections 使用显式配置：${maxconn}"
+        else
+            log_warn "DB_MAX_CONNECTIONS 非法（${DB_MAX_CONNECTIONS}），回退内存分档 ${maxconn}"
+        fi
+    fi
     # 版本不认这个日志参数（例如 MySQL 8.4 的 innodb_log_file_size）：
     # 宁可少调一项，也不能留下一个服务起不来的配置。
     setting=$(db_log_setting_for "$type" "$logkey" "$logsize")
@@ -1506,10 +1693,13 @@ db_configure() {
     local slow=0 slow_log=${DB_SLOW_LOG_FILE:-/var/log/webstack/db-slow.log}
     if is_true "${DB_SLOW_QUERY_LOG:-yes}"; then slow=1; fi
     # 慢日志显式落盘到固定路径，logrotate 才能覆盖；mysql 运行用户需要可写文件。
-    if [[ -n $slow_log ]]; then
+    if (( slow )); then
+        slow_log=$(ws_guard_webstack_log_file "$slow_log") || return 1
         mkdir -p "$(dirname "$slow_log")" 2>/dev/null || log_warn "无法创建慢日志目录：$(dirname "$slow_log")"
         touch "$slow_log" 2>/dev/null || log_warn "无法创建慢日志文件：$slow_log"
+        [[ ! -L $slow_log ]] || { log_error "慢日志文件是符号链接，拒绝 chown：$slow_log"; return 1; }
         if id -u mysql >/dev/null 2>&1; then
+            # 只改叶子文件，绝不对父目录递归 chown。
             chown mysql:mysql "$slow_log" 2>/dev/null || true
         fi
     fi
@@ -1602,6 +1792,50 @@ db_configure() {
 #   4) 密码含单引号或反斜杠时拼进 SQL 直接语法错误，必须转义；
 #   5) 改完必须回读验证（用新密码真的登一次），否则只是「看起来设上了」。
 db_cred_file() { printf '%s' "${DB_CRED_FILE:-/root/.webstack_db_credentials}"; }
+
+# 站点凭据目录：固定放在 root 专属目录下，忽略 HOME（sudo 下 HOME 可能被保留
+# 或伪造）。WEBSTACK_CRED_DIR 仅供测试 / 特殊部署覆盖。
+db_cred_dir() { printf '%s' "${WEBSTACK_CRED_DIR:-/root/.webstack}"; }
+
+db_ensure_cred_dir() {
+    local d
+    d=$(db_cred_dir)
+    [[ -n $d ]] || { log_error '凭据目录为空'; return 1; }
+    [[ -L $d ]] && { log_error "凭据目录不能是符号链接：$d"; return 1; }
+    mkdir -p -- "$d" || { log_error "无法创建凭据目录：$d"; return 1; }
+    if [[ $(id -u) -eq 0 ]]; then
+        chown root:root -- "$d" 2>/dev/null || { log_error "无法把凭据目录属主改为 root：$d"; return 1; }
+    fi
+    chmod 700 -- "$d" 2>/dev/null || { log_error "无法把凭据目录设为 700：$d"; return 1; }
+    return 0
+}
+
+# 原子写 600 凭据：同目录 mktemp → install -m 600 替换，避免半截文件和
+# 「先写宽权限再 chmod」的窗口。内容从 stdin 读入。
+db_atomic_write_600() {
+    local dst=$1 dir tmp
+    [[ -n $dst ]] || return 1
+    dir=$(dirname -- "$dst")
+    [[ -L $dst ]] && { log_error "拒绝写入符号链接凭据：$dst"; return 1; }
+    tmp=$(mktemp "$dir/.cred.XXXXXX") || { log_error "无法创建临时凭据：$dir"; return 1; }
+    if ! cat >"$tmp"; then
+        rm -f -- "$tmp"
+        log_error "写入临时凭据失败：$tmp"
+        return 1
+    fi
+    if ! chmod 600 -- "$tmp" 2>/dev/null; then
+        rm -f -- "$tmp"
+        log_error "无法把临时凭据设为 600：$tmp"
+        return 1
+    fi
+    if ! install -m 600 -- "$tmp" "$dst"; then
+        rm -f -- "$tmp"
+        log_error "替换凭据失败：$dst"
+        return 1
+    fi
+    rm -f -- "$tmp"
+    return 0
+}
 
 # 向导 / 命令行选定的密码策略落成实际变量。
 # mode=auto    → 清空 DB_ROOT_PASSWORD，走随机生成
@@ -1919,8 +2153,12 @@ db_fetch_pw_policy() {
 #   合规 → 原样返回；不合规 → 先看凭据文件里有没有「已生效」的密码（有就沿用，
 #   避免每次重跑都轮换），否则生成一个满足该策略的新密码。
 # 结果写 DB_PW_EFFECTIVE，不合规原因写 DB_PW_REASON。
+# 第四参数 explicit_rotate=1 表示用户显式指定了一条不同于旧凭据的新密码：
+# 此时绝不能再拿旧凭据「顶上」或自动换成随机密码，否则用户以为已轮换、
+# 实际数据库仍在用旧密码。策略不满足就直接失败，让用户改密码后重跑。
 db_align_root_password() {
-    local auth=${1-} pass=${2-} cred=${3-} policy reasons nxt i cur
+    local auth=${1-} pass=${2-} cred=${3-} explicit_rotate=${4:-0}
+    local policy reasons nxt i cur
     DB_PW_EFFECTIVE=$pass
     DB_PW_REASON=''
     policy=$(db_fetch_pw_policy "$auth" 2>/dev/null) || return 0
@@ -1931,6 +2169,11 @@ db_align_root_password() {
     fi
     DB_PW_REASON=$reasons
     log_warn "root 密码不满足实例密码策略（${policy}）：${reasons}"
+    if [[ $explicit_rotate == 1 ]]; then
+        log_error '显式轮换的新 root 密码不满足实例密码策略：拒绝沿用旧密码或自动替换'
+        log_error '  请换一条满足上述策略的密码后重跑（显式轮换必须使用你指定的值）'
+        return 1
+    fi
     cur=$(db_cred_password "$cred" 2>/dev/null || printf '')
     if [[ -n $cur && $cur != "$pass" ]] && db_root_login_ok "$cur"; then
         log_warn "沿用凭据文件里已生效的密码（不因每次重跑而轮换）"
@@ -2069,6 +2312,17 @@ db_root_login_ok() {
 
 db_root_socket_ok() { db_root_login_ok ''; }
 
+# 探测实例是否仍在「任何密码都接受」的免密模式：
+# 用一次随机生成的错误密码走 TCP 登录。正常实例必须拒绝；skip-grant-tables
+# 会接受任意密码，登录成功即说明免密状态没有解除。只走 TCP 是为了避免把
+# MariaDB 正常的 root unix_socket（OS root 免密）误判成 skip-grant-tables。
+db_root_passwordless_login_ok() {
+    local probe
+    probe=$(db_random_password 2>/dev/null || printf '')
+    [[ -n $probe ]] || probe="webstack-probe-${RANDOM}-${RANDOM}-$(date +%s)"
+    db_root_login_ok "$probe"
+}
+
 # 认证方式：socket = 免密走本地 socket（MariaDB unix_socket / Debian auth_socket）
 #           其它值 = 当作现有密码登录
 # MariaDB root 默认 unix_socket：只执行 IDENTIFIED BY 后插件可能仍是 unix_socket，
@@ -2161,9 +2415,28 @@ db_exists() {
     [[ $out == "$name" ]]
 }
 
-# 站点专属凭据文件：/root/.webstack_site_<库名>.cnf（600，mysql 客户端可直接 --defaults-file）
+# 用户是否已存在（按来源主机分别判断；不能用 CREATE USER IF NOT EXISTS 猜）
+db_user_exists() {
+    local user=${1:-} host=${2:-localhost} client out=''
+    [[ -n $user ]] || return 1
+    client=$(db_client_bin)
+    [[ -n $client ]] || return 1
+    local q="SELECT 1 FROM mysql.user WHERE user='$(db_sql_escape "$user")' AND host='$(db_sql_escape "$host")' LIMIT 1;"
+    if db_root_socket_ok; then
+        out=$(printf '%s\n' "$q" | "$client" $(db_socket_opt) --protocol=socket -uroot --batch --skip-column-names 2>/dev/null)
+    else
+        local pass
+        pass=$(db_cred_password 2>/dev/null || printf '')
+        [[ -n $pass ]] || return 1
+        out=$(printf '%s\n' "$q" | MYSQL_PWD=$pass "$client" --protocol=tcp -h127.0.0.1 \
+            -P "${DB_PORT:-3306}" -uroot --batch --skip-column-names 2>/dev/null)
+    fi
+    [[ $out == 1 ]]
+}
+
+# 站点专属凭据文件：<db_cred_dir>/site_<库名>.cnf（600，mysql 客户端可直接 --defaults-file）
 db_site_cred_file() {
-    printf '%s/.webstack_site_%s.cnf' "${HOME:-/root}" "${1:-}"
+    printf '%s/site_%s.cnf' "$(db_cred_dir)" "${1:-}"
 }
 
 # db_site_provision <域名> <库名> <用户名> [reset_password=0]
@@ -2176,7 +2449,7 @@ db_site_provision() {
         log_warn '未检测到数据库服务端，跳过自动建库'
         return 1
     fi
-    local existed=0 sql='' pass cred
+    local existed=0 sql='' pass cred euser epass
     db_exists "$dbname" && existed=1
 
     if (( existed )); then
@@ -2186,18 +2459,47 @@ db_site_provision() {
             db_run_sql "$sql" || { log_error "重置用户密码失败：$dbuser"; return 1; }
             log_info "数据库已存在，已按要求重置用户密码：$dbname"
         else
-            # 已存在：只确保授权，不改密码、不动数据
-            sql="CREATE USER IF NOT EXISTS '$(db_sql_escape "$dbuser")'@'localhost' IDENTIFIED BY '$(db_random_password 24)';"
-            db_run_sql "$sql" || { log_error "创建用户失败：$dbuser"; return 1; }
-            db_run_sql "GRANT ALL PRIVILEGES ON \`${dbname}\`.* TO '$(db_sql_escape "$dbuser")'@'localhost';" \
-                || { log_error "授权失败：$dbuser → $dbname"; return 1; }
-            log_info "数据库已存在，沿用原有数据与密码（仅确认授权）：$dbname"
-            printf '%s|%s|%s\n' "$dbname" "$dbuser" "$(db_site_cred_file "$dbname")"
-            return 0
+            # 已存在：先查用户是否真的存在。用户不存在时必须生成密码并立即
+            # 写凭据，否则 CREATE USER IF NOT EXISTS 建出来的密码会直接丢失。
+            local have_l=0 have_t=0
+            db_user_exists "$dbuser" localhost && have_l=1
+            db_user_exists "$dbuser" 127.0.0.1 && have_t=1
+            if (( have_l || have_t )); then
+                if (( have_l )); then
+                    db_run_sql "GRANT ALL PRIVILEGES ON \`${dbname}\`.* TO '$(db_sql_escape "$dbuser")'@'localhost';" \
+                        || { log_error "授权失败：$dbuser@localhost → $dbname"; return 1; }
+                fi
+                if (( have_t )); then
+                    db_run_sql "GRANT ALL PRIVILEGES ON \`${dbname}\`.* TO '$(db_sql_escape "$dbuser")'@'127.0.0.1';" \
+                        || { log_error "授权失败：$dbuser@127.0.0.1 → $dbname"; return 1; }
+                fi
+                log_info "数据库已存在，沿用原有数据与密码（仅确认授权）：$dbname"
+                cred=$(db_site_cred_file "$dbname")
+                if [[ -f $cred ]]; then
+                    log_info "站点凭据：$cred（600）"
+                else
+                    log_warn "数据库 ${dbname} 与用户 ${dbuser} 已存在，但未找到凭据文件：$cred"
+                    log_warn '密码未知；如确需接管请显式要求 --reset-password（db_site_provision 第 4 个参数传 1）'
+                fi
+                printf '%s|%s|%s\n' "$dbname" "$dbuser" "$cred"
+                return 0
+            fi
+            # 库在、用户不在：生成新密码并建用户，随后统一走下面的凭据写入
+            pass=$(db_random_password 24) || { log_error '随机密码生成失败'; return 1; }
+            euser=$(db_sql_escape "$dbuser"); epass=$(db_sql_escape "$pass")
+            sql=$(printf '%s\n' \
+                "CREATE USER IF NOT EXISTS '${euser}'@'localhost' IDENTIFIED BY '${epass}';" \
+                "ALTER USER '${euser}'@'localhost' IDENTIFIED BY '${epass}';" \
+                "CREATE USER IF NOT EXISTS '${euser}'@'127.0.0.1' IDENTIFIED BY '${epass}';" \
+                "ALTER USER '${euser}'@'127.0.0.1' IDENTIFIED BY '${epass}';" \
+                "GRANT ALL PRIVILEGES ON \`${dbname}\`.* TO '${euser}'@'localhost';" \
+                "GRANT ALL PRIVILEGES ON \`${dbname}\`.* TO '${euser}'@'127.0.0.1';" \
+                "FLUSH PRIVILEGES;")
+            db_run_sql "$sql" || { log_error "创建站点用户失败：$dbuser"; return 1; }
+            log_info "数据库已存在但用户不存在，已创建用户并写入凭据：$dbname"
         fi
     else
         pass=$(db_random_password 24) || { log_error '随机密码生成失败'; return 1; }
-        local euser epass
         euser=$(db_sql_escape "$dbuser"); epass=$(db_sql_escape "$pass")
         # 用 printf 拼多行 SQL：直接写 "\n" 会得到字面反斜杠 n，整段 SQL 语法错误
         sql=$(printf '%s\n' \
@@ -2213,11 +2515,10 @@ db_site_provision() {
         log_info "已建库：$dbname（utf8mb4），用户：$dbuser@localhost / 127.0.0.1"
     fi
 
-    # 凭据文件：600，可直接给 mysql 客户端用 --defaults-file
+    # 凭据文件：固定 root 专属目录（700），原子写入 600，可直接 --defaults-file
     cred=$(db_site_cred_file "$dbname")
-    local prev_umask
-    prev_umask=$(umask); umask 077
-    {
+    db_ensure_cred_dir || { log_error "无法准备凭据目录：$(db_cred_dir)"; return 1; }
+    if ! {
         printf '# OneGhost 站点数据库凭据（权限 600）\n'
         printf '# 站点：%s  生成时间：%s\n' "${domain:-?}" "$(date -Iseconds)"
         printf '[client]\n'
@@ -2226,9 +2527,10 @@ db_site_provision() {
         printf 'host=127.0.0.1\n'
         printf 'port=%s\n' "${DB_PORT:-3306}"
         printf 'database=%s\n' "$dbname"
-    } >"$cred"
-    umask "$prev_umask"
-    chmod 600 "$cred" 2>/dev/null || log_warn "无法把 $cred 设为 600"
+    } | db_atomic_write_600 "$cred"; then
+        log_error "写入站点凭据失败：$cred"
+        return 1
+    fi
     log_info "凭据文件：$cred（600，可 mysql --defaults-file=$cred）"
     printf '%s|%s|%s\n' "$dbname" "$dbuser" "$cred"
 }
@@ -2255,15 +2557,13 @@ db_apply_root_password() {
 }
 
 db_write_credentials() {
-    local type=$1 pass=$2 status=$3 note=${4-} cred prev prev_umask
+    local type=$1 pass=$2 status=$3 note=${4-} cred prev
     cred=$(db_cred_file)
-    prev_umask=$(umask)
     prev=''
     [[ -f $cred ]] && prev=$(db_cred_password "$cred" 2>/dev/null || printf '')
     # 只在内容将变化时备份，避免每次重跑都堆一份无意义副本
     if [[ -f $cred && $prev != "$pass" ]]; then backup_path "$cred" >/dev/null 2>&1 || true; fi
-    umask 077
-    {
+    if ! {
         printf '# OneGhost 生成的数据库凭据（权限 600，请妥善保管）\n'
         printf '# 生成时间：%s  实例：%s %s\n' "$(date -Iseconds)" "$type" "${DB_INSTALLED_VERSION:-}"
         printf '# 连接：mysql -uroot -p"$(sed -n "s/^DB_ROOT_PASSWORD=//p" %s)" -h127.0.0.1\n' "$cred"
@@ -2276,9 +2576,11 @@ db_write_credentials() {
         else
             printf 'DB_ROOT_PASSWORD_STATUS=未生效（自动改密全部失败，见安装日志末尾的手工修复步骤）\n'
         fi
-    } > "$cred"
-    chmod 600 "$cred" 2>/dev/null || log_warn "无法把 $cred 设为 600，请手工 chmod 600"
-    umask "$prev_umask"
+    } | db_atomic_write_600 "$cred"; then
+        log_error "写入数据库凭据失败：$cred"
+        return 1
+    fi
+    return 0
 }
 
 # 把密码「当面」告诉用户一次：终端直接打印，不写日志文件（日志权限更宽）
@@ -2315,6 +2617,18 @@ db_restart_unit() {
     db_wait_ready 60
 }
 
+# 清理失败时宁可停库，也不能让实例继续以 skip-grant-tables 运行。
+db_stop_unit_emergency() {
+    local unit=${1:-}
+    [[ -n $unit ]] || return 0
+    if has_systemd; then
+        systemctl stop "$unit" >>"${WS_LOG:-/dev/null}" 2>&1 || true
+    else
+        service "$unit" stop >>"${WS_LOG:-/dev/null}" 2>&1 || true
+    fi
+    return 0
+}
+
 db_reset_cleanup() {
     local unit=$1 cnf=$2
     [[ -f $cnf ]] && rm -f "$cnf" 2>/dev/null
@@ -2327,9 +2641,15 @@ db_reset_cleanup() {
     DB_RESET_CNF=''
     DB_RESET_UNIT=''
     db_restart_unit "$unit" || {
-        log_error "重启 $unit 失败，请手工 systemctl restart $unit 恢复"
-        return 1
+        log_error "重启 $unit 失败；为避免残留免密实例继续运行，立即停止 $unit"
+        db_stop_unit_emergency "$unit"
+        die "skip-grant-tables 临时配置已删除，但 $unit 重启失败（已停止服务）：密码校验状态不明，修复前不得启动"
     }
+    if db_root_passwordless_login_ok; then
+        log_error "重启 $unit 后仍能用任意密码登录 root：skip-grant-tables 疑似没有真正解除"
+        db_stop_unit_emergency "$unit"
+        die "检测到数据库仍处于免密模式（已停止 $unit）：必须先修复配置并确认密码登录有效"
+    fi
     return 0
 }
 
@@ -2389,7 +2709,13 @@ db_skip_grant_residual_sweep() {
             rc=1
         fi
     done
-    ((deleted)) || return "$rc"
+    if ((rc != 0)); then
+        unit=$(db_detect_unit '' 2>/dev/null) || unit=''
+        db_stop_unit_emergency "$unit"
+        log_error "残留免密配置未能全部删除，已停止数据库服务${unit:+ $unit}；修复后重新执行安装"
+        return 1
+    fi
+    ((deleted)) || return 0
 
     unit=$(db_detect_unit '' 2>/dev/null) || unit=''
     if [[ -z $unit ]]; then
@@ -2399,8 +2725,15 @@ db_skip_grant_residual_sweep() {
     if db_wait_ready 1 || { has_systemd && ws_systemctl_probe is-active --quiet "$unit" 2>/dev/null; }; then
         if db_restart_unit "$unit"; then
             log_info "已重启 $unit：密码校验恢复"
+            if db_root_passwordless_login_ok; then
+                log_error "重启 $unit 后仍能用任意密码登录 root：skip-grant-tables 疑似没有真正解除"
+                db_stop_unit_emergency "$unit"
+                log_error "已停止 $unit；修复前不得启动，否则实例可能继续接受任意密码"
+                rc=1
+            fi
         else
-            log_error "重启 $unit 失败：临时配置已删除，请手工 systemctl restart $unit"
+            log_error "重启 $unit 失败：临时配置已删除；为避免继续免密运行，立即停止 $unit"
+            db_stop_unit_emergency "$unit"
             rc=1
         fi
     else
@@ -2421,8 +2754,11 @@ db_reset_emergency_cleanup() {
     fi
     printf '\n[OneGhost] 中断退出：已删除 skip-grant-tables 临时配置 %s\n' "$cnf" >&2
     if [[ -n $unit ]] && has_systemd; then
-        systemctl restart "$unit" >/dev/null 2>&1 \
-            || printf '[OneGhost] 重启 %s 失败，请手工重启以恢复密码校验\n' "$unit" >&2
+        if ! systemctl restart "$unit" >/dev/null 2>&1; then
+            # 重启失败时旧进程可能仍在免密模式；停掉服务，避免继续暴露
+            systemctl stop "$unit" >/dev/null 2>&1 || true
+            printf '[OneGhost] 重启 %s 失败，已停止该服务；修复前请勿启动（密码校验状态不明）\n' "$unit" >&2
+        fi
     fi
     DB_RESET_CNF=''
     DB_RESET_UNIT=''
@@ -2430,7 +2766,7 @@ db_reset_emergency_cleanup() {
 }
 
 db_reset_root_by_skip_grant() {
-    local type=$1 pass=$2 unit dir cnf tmp client rc=1
+    local type=$1 pass=$2 strict=${3:-0} unit dir cnf tmp client rc=1
     unit=$(db_detect_unit "$type" 2>/dev/null) || unit=''
     [[ -n $unit ]] || { log_error "找不到 ${type} 的服务单元，无法用 skip-grant-tables 兜底重启"; return 1; }
     dir=$(db_config_dir)
@@ -2472,6 +2808,13 @@ EOF
     if policy=$(db_fetch_pw_policy socket 2>/dev/null); then
         if reasons=$(db_pw_violations "$pass" "$policy"); then
             log_debug '免密重置前校验：密码满足实例策略'
+        elif [[ $strict == 1 ]]; then
+            # 显式轮换绝不能在免密兜底里悄悄换成随机密码。
+            DB_PW_REASON=$reasons
+            log_error "显式轮换的新 root 密码不满足实例密码策略：${reasons}"
+            log_error '  已拒绝用随机密码替换；请改成满足策略的密码后重跑'
+            db_reset_cleanup "$unit" "$cnf" || true
+            return 1
         else
             DB_PW_REASON=$reasons
             log_warn "root 密码不满足实例密码策略（${policy}）：${reasons}"
@@ -2500,11 +2843,15 @@ EOF
 # 因为密码失败不该把已装好的 Nginx/PHP 一起废掉）
 db_secure_new() {
     local type=$1 cred pass client tmp_pass strategy='' pw_note='' align_auth=''
+    local explicit=0 rotate=0 cred_written_new=0
 
     # 上次兜底被中断留下的免密配置会污染这里的所有登录判定（socket / 临时密码都会
     # 「假成功」），必须先把实例恢复到密码校验状态，再开始改密。
     if (( ${EUID:-0} == 0 )) && [[ ${DRY_RUN:-0} -eq 0 ]]; then
-        db_skip_grant_residual_sweep || true
+        db_skip_grant_residual_sweep || {
+            log_error 'skip-grant-tables 残留清理失败，无法可靠判定 root 密码状态，已中止本次改密'
+            return 1
+        }
     else
         db_skip_grant_residual_sweep --warn-only || true
     fi
@@ -2527,7 +2874,9 @@ db_secure_new() {
     # 显式指定了新密码：这是在「轮换」，不是幂等补齐，得说清楚后果
     local prev_pass=''
     prev_pass=$(db_cred_password "$cred" 2>/dev/null || printf '')
-    if [[ -n $prev_pass && $prev_pass != "$pass" ]]; then
+    [[ -n ${DB_ROOT_PASSWORD:-} ]] && explicit=1
+    if (( explicit )) && [[ -n $prev_pass && $prev_pass != "$pass" ]]; then
+        rotate=1
         log_warn '本次显式指定了新的 root 密码：生效后旧密码立即失效，请同步更新用到它的应用配置'
     fi
 
@@ -2551,10 +2900,18 @@ db_secure_new() {
         align_auth=$auth
         DB_PW_EFFECTIVE=$pass
         DB_PW_REASON=''
-        db_align_root_password "$auth" "$pass" "$cred" || true
+        if ! db_align_root_password "$auth" "$pass" "$cred" "$rotate"; then
+            # 显式轮换不满足策略：不沿用旧密码、不自动换随机密码，直接失败。
+            if (( rotate )); then
+                log_error '显式轮换失败：请换一条满足实例密码策略的新 root 密码后重跑'
+                return 1
+            fi
+        fi
         if [[ -n ${DB_PW_EFFECTIVE:-} && $DB_PW_EFFECTIVE != "$pass" ]]; then
             pw_note="原定密码不满足实例密码策略（${DB_PW_REASON:-策略要求}），已替换为满足策略的随机密码"
-            log_warn "改用符合策略的 root 密码（其余内容不变）：${DB_PW_EFFECTIVE}"
+            # 只记录「换了密码」，不把新密码写进日志；密码仍由 db_report_credentials
+            # 直接打印到终端一次，避免日志文件（权限更宽）泄露 root 口令。
+            log_warn '改用符合策略的随机 root 密码（其余内容不变；新密码只在终端显示一次）'
             pass=$DB_PW_EFFECTIVE
             prev_pass=$pass                  # 新密码不算「轮换旧密码」，别再报一次告警
         fi
@@ -2562,7 +2919,10 @@ db_secure_new() {
 
     # 策略 1：本地 socket 免密（MariaDB unix_socket / Debian/Ubuntu auth_socket）
     if db_root_socket_ok; then
-        align_pw socket
+        if ! align_pw socket; then
+            WS_DB_PASSWORD_PENDING=1
+            return 1
+        fi
         if db_apply_root_password "$pass" socket "$type"; then strategy='socket 免密（unix_socket / auth_socket）'; fi
     else
         log_debug 'root 不能免密走 socket 登录，跳过该策略'
@@ -2573,7 +2933,10 @@ db_secure_new() {
         tmp_pass=$(db_temp_password 2>/dev/null || printf '')
         if [[ -n $tmp_pass ]]; then
             log_info '检测到首次安装的临时密码，用它登录并改密'
-            align_pw "$tmp_pass"
+            if ! align_pw "$tmp_pass"; then
+                WS_DB_PASSWORD_PENDING=1
+                return 1
+            fi
             if db_apply_root_password "$pass" "$tmp_pass" "$type"; then strategy='首次安装临时密码'; fi
         else
             log_debug '未在任何候选错误日志中找到 temporary password 行'
@@ -2585,7 +2948,7 @@ db_secure_new() {
     if ! db_root_login_ok "$pass"; then
         if [[ ${DB_ALLOW_ROOT_RESET:-0} -eq 1 ]]; then
             DB_PW_EFFECTIVE=''
-            if db_reset_root_by_skip_grant "$type" "$pass"; then
+            if db_reset_root_by_skip_grant "$type" "$pass" "$rotate"; then
                 strategy='skip-grant-tables 兜底重置'
                 # 兜底里可能按策略换过密码：以它为准，否则下一步登录验证会失败
                 if [[ -n ${DB_PW_EFFECTIVE:-} && $DB_PW_EFFECTIVE != "$pass" ]]; then
@@ -2619,7 +2982,9 @@ db_secure_new() {
     if (( keep_old )); then
         log_warn "新密码未生效：数据库仍在用旧密码，凭据文件 $cred 保持原样（未改动）"
     else
-        db_write_credentials "$type" "$pass" failed "$pw_note"
+        if db_write_credentials "$type" "$pass" failed "$pw_note"; then
+            [[ -z ${prev_pass:-} || $prev_pass != "$pass" ]] && cred_written_new=1
+        fi
     fi
     WS_DB_PASSWORD_PENDING=1
     log_error '数据库 root 密码未能自动设置（已尝试 socket 免密 / 首次临时密码 / 免密重启重置）'
@@ -2632,17 +2997,23 @@ db_secure_new() {
     elif [[ -n ${DB_PW_REASON:-} ]]; then
         log_error "  实例密码策略要求：${DB_PW_REASON}"
     fi
-    log_error "  目标密码已记录在 $cred（600），但数据库里**尚未**生效"
-    log_error '  手工修复（三步，复制即可）：'
-    log_error "    1) 取临时密码：grep -i 'temporary password' /var/log/mysqld.log /var/log/mysql/*.log 2>/dev/null | tail -n1"
-    log_error '    2) 用它登录：mysql -uroot -p --connect-expired-password'
-    # 日志只写「要执行 ALTER USER」的指引，不展开明文；完整可复制命令只打印到终端。
-    log_error '    3) 改密    ：执行 ALTER USER 语句（密码从上面的 600 凭据文件读取，日志不记录明文）'
-    local fixpw
-    fixpw=$(sed -n 's/^DB_ROOT_PASSWORD=//p' "$cred" | head -n1)
-    printf "    （以下命令含明文密码，只显示在终端，未写入日志）\n" >&2
-    printf "    ALTER USER 'root'@'localhost' IDENTIFIED BY '%s';\n" \
-        "$(db_sql_escape "$fixpw")" >&2
+    if (( cred_written_new )); then
+        log_error "  新目标密码已写入 $cred（600），但数据库里**尚未**生效"
+    else
+        log_error "  凭据文件未写入未生效的新密码：$cred（旧的可用凭据保持原样）"
+    fi
+    if (( cred_written_new )); then
+        log_error '  手工修复（三步，复制即可）：'
+        log_error "    1) 取临时密码：grep -i 'temporary password' /var/log/mysqld.log /var/log/mysql/*.log 2>/dev/null | tail -n1"
+        log_error '    2) 用它登录：mysql -uroot -p --connect-expired-password'
+        # 日志只写「要执行 ALTER USER」的指引，不展开明文；完整可复制命令只打印到终端。
+        log_error '    3) 改密    ：执行 ALTER USER 语句（密码从上面的 600 凭据文件读取，日志不记录明文）'
+        local fixpw
+        fixpw=$(sed -n 's/^DB_ROOT_PASSWORD=//p' "$cred" | head -n1)
+        printf "    （以下命令含明文密码，只显示在终端，未写入日志）\n" >&2
+        printf "    ALTER USER 'root'@'localhost' IDENTIFIED BY '%s';\n" \
+            "$(db_sql_escape "$fixpw")" >&2
+    fi
     log_error '  也可以设置 DB_ROOT_PASSWORD 后重跑 install：本脚本只补密码，不会重装组件'
     log_warn '站点创建与数据库使用不依赖这一步（新建站点不会用到 root 账号），但请尽快补齐'
     return 1
@@ -2757,10 +3128,12 @@ db_temp_password() {
 }
 
 # 接管已有实例：只确保它在跑，不改配置、不碰密码。
-# 类型不匹配、找不到单元、启动失败都只告警——这些都是既有实例自己的问题，
-# 不能因为它们让已经装好的 Nginx / PHP / 站点陪葬（线上事故：mysqld 启动失败整轮中止）。
+# 类型不匹配 / 找不到单元只告警并继续；启动失败必须返回非 0，由调用方明确
+# 标记 degraded——继续假装接管成功会让后续站点在「数据库其实没起来」时上线。
+DB_ADOPT_RESULT=''
 db_adopt_existing() {
     local type=$1 found unit actual branch
+    DB_ADOPT_RESULT=''
     # 先确认它真的「可以运行」：有 systemd unit 或 init.d。只剩二进制 / 状态
     # 记录的情况属于卸载残留，既起不来也管不了，不能当作「已有实例」接管——
     # 否则会打一句「检测到已有数据库实例」然后紧接着「启动失败」，
@@ -2778,6 +3151,7 @@ db_adopt_existing() {
     [[ -n $_manageable ]] || [[ -x /etc/init.d/${type} ]] || [[ -x /etc/init.d/mysqld ]] || _manageable=''
     if [[ -z $_manageable ]] && ! db_server_present; then
         log_warn "检测到 ${type} 残留（有二进制 / 状态记录，但没有可用的服务单元）：按全新安装处理，不复用残留数据"
+        DB_ADOPT_RESULT=not_adopted
         return 1
     fi
     DB_ADOPTED=1
@@ -2791,10 +3165,12 @@ db_adopt_existing() {
 
     found=$(db_installed_type 2>/dev/null) || found=''
     if [[ -z $found ]]; then
+        DB_ADOPT_RESULT=adopted
         log_warn '无法从包名 / 服务单元判断已有实例类型：不改动它，安装继续'
         return 0
     fi
     if [[ $found != "$type" ]]; then
+        DB_ADOPT_RESULT=adopted
         log_warn "已有实例是 ${found}，与本次选择的 ${type} 不同：不会启动或改写它（两者共用 3306 与数据目录）"
         log_warn "如需使用 ${found}，请改用 --with ${found}；如确要 ${type}，请先备份并停用现有 ${found} 实例"
         return 0
@@ -2802,22 +3178,26 @@ db_adopt_existing() {
 
     unit=$(db_detect_unit "$type" 2>/dev/null) || unit=''
     if [[ -z $unit ]]; then
+        DB_ADOPT_RESULT=adopted
         log_warn "检测到 ${type} 服务端，但找不到服务单元（候选：$(db_unit_candidates "$type" | tr '\n' ' ')）：跳过启动，安装继续"
         return 0
     fi
 
     # 已经在跑就别重启：这是别人的实例，重启一次就是一次计划外中断
     if has_systemd && ws_systemctl_probe is-active --quiet "$unit"; then
+        DB_ADOPT_RESULT=adopted
         log_info "既有实例已在运行（unit=$unit）"
         return 0
     fi
     if service_start_soft "$unit"; then
+        DB_ADOPT_RESULT=adopted
         log_info "已确保既有实例在运行（unit=$unit）"
         return 0
     fi
-    log_warn "既有实例 $unit 启动失败：不影响其余组件，安装继续"
+    DB_ADOPT_RESULT=start_failed
+    log_error "既有实例 $unit 启动失败：数据库标记为 degraded，不影响其余组件的安装"
     db_show_start_failure "$unit"
-    return 0
+    return 1
 }
 
 # MariaDB ↔ MySQL 切换防护：检测到另一类型在装就明确中止，并给出可执行步骤。
@@ -2902,6 +3282,13 @@ db_install() {
         # 接管失败（例如只有卸载残留、没有可管理的服务单元）时继续走安装流程，
         # 而不是当成「已处理」直接返回——否则用户永远装不上数据库。
         if db_adopt_existing "$type"; then
+            return 0
+        fi
+        if [[ ${DB_ADOPT_RESULT:-} == start_failed ]]; then
+            DB_DEGRADED=1
+            state_set "db-${type}-degraded" "$(date -Iseconds)" 2>/dev/null || true
+            log_error "既有 ${type} 实例未能启动：本次跳过数据库安装，数据库保持 degraded 状态"
+            log_error "  其余组件继续安装；修复数据库后重跑 install 或 systemctl start $(db_detect_unit "$type" 2>/dev/null || printf 'mariadb')"
             return 0
         fi
         log_info '未接管既有实例，继续按新装流程处理'
@@ -3462,6 +3849,13 @@ DBD_PASS=''
 DBD_DATADIR=''
 DBD_BACKUP=''
 DBD_MOVED=''
+DBD_OLD_MARIADB_VERSION=''
+DBD_OLD_MYSQL_VERSION=''
+DBD_OLD_DB_TYPE=''
+DBD_OLD_PKGS=''
+DBD_OLD_SERVICE_ACTIVE=0
+DBD_ROLLBACK_ARMED=0
+DBD_ROLLBACK_DONE=0
 
 # 只读计划：校验版本方向、备份能力、磁盘空间
 db_downgrade_plan() {
@@ -3602,8 +3996,8 @@ _dbd_stop_service() {
     return 1
 }
 
-# 卸载服务端软件包（保留数据目录）
-_dbd_remove_packages() {
+# 当前已安装的服务端包名（降级前记录，失败时按这份清单装回旧版）
+_dbd_installed_server_pkgs() {
     local type=$1
     local -a pkgs=()
     if [[ ${PKG_MGR:-} == apt ]]; then
@@ -3618,10 +4012,19 @@ _dbd_remove_packages() {
         esac
     fi
     local p
-    local -a installed=()
     for p in "${pkgs[@]}"; do
-        pkg_installed "$p" && installed+=("$p")
+        pkg_installed "$p" && printf '%s\n' "$p"
     done
+}
+
+# 卸载服务端软件包（保留数据目录）
+_dbd_remove_packages() {
+    local type=$1 p
+    local -a installed=()
+    local _p
+    while IFS= read -r _p; do
+        [[ -n $_p ]] && installed+=("$_p")
+    done < <(_dbd_installed_server_pkgs "$type")
     if ((${#installed[@]} == 0)); then
         log_warn '未探测到已安装的服务端包，跳过卸载（可能已手工移除）'
         return 0
@@ -3636,6 +4039,82 @@ _dbd_remove_packages() {
             ;;
     esac
     return 0
+}
+
+# 恢复降级前的变量，避免失败后 MARIADB_VERSION / DB_TYPE 仍停在目标版本
+_dbd_restore_env() {
+    MARIADB_VERSION=${DBD_OLD_MARIADB_VERSION:-}
+    MYSQL_VERSION=${DBD_OLD_MYSQL_VERSION:-}
+    DB_TYPE=${DBD_OLD_DB_TYPE:-}
+}
+
+# 降级任一步失败后的自动恢复：装回旧包 → 找回旧数据目录 → 启动旧服务。
+# 只改名不删除新数据目录，尽量保证两条路都留有余地。
+_dbd_rollback() {
+    local reason=${1:-未知步骤失败}
+    local datadir=${DBD_DATADIR:-} kept='' rc=0
+    (( DBD_ROLLBACK_ARMED )) || return 0
+    (( DBD_ROLLBACK_DONE )) && return 0
+    DBD_ROLLBACK_DONE=1
+    log_step "降级失败，自动回滚到 ${DBD_CUR_BRANCH}（${reason}）"
+    log_info "回滚记录：旧服务状态=$([[ ${DBD_OLD_SERVICE_ACTIVE:-0} -eq 1 ]] && printf active || printf inactive)，旧数据目录=${DBD_MOVED:-（未移动）}"
+
+    _dbd_stop_service "${DBD_UNIT:-}" || log_warn '回滚：停止目标版本服务失败，继续尝试恢复'
+    _dbd_remove_packages "$DBD_TYPE" || log_warn '回滚：卸载目标版本软件包失败'
+
+    if [[ -n ${DBD_MOVED:-} && -d ${DBD_MOVED:-} ]]; then
+        if [[ -n $datadir && -e $datadir ]]; then
+            kept="${datadir}.failed-downgrade-$(date +%Y%m%d-%H%M%S)"
+            if mv -- "$datadir" "$kept" 2>/dev/null; then
+                log_warn "回滚：目标版本数据目录保留在 $kept"
+            else
+                log_error "回滚：无法移走目标版本数据目录 $datadir，旧数据目录仍保留在 ${DBD_MOVED}"
+                rc=1
+            fi
+        fi
+        if [[ $rc -eq 0 ]] && [[ -n $datadir ]] && mv -- "$DBD_MOVED" "$datadir" 2>/dev/null; then
+            log_info "回滚：旧数据目录已恢复：$datadir"
+            DBD_MOVED=''
+        elif [[ $rc -eq 0 ]]; then
+            log_error "回滚：旧数据目录恢复失败，请手工执行 mv ${DBD_MOVED} ${datadir}"
+            rc=1
+        fi
+    fi
+
+    _dbd_restore_env
+    DB_REPO_FORCE_VERSION=1
+    if ! ( db_repo_setup "$DBD_TYPE" "$DBD_CUR_BRANCH" ); then
+        log_error "回滚：旧版本仓库配置失败，请手工配置 ${DBD_TYPE} ${DBD_CUR_BRANCH} 源后重装"
+        rc=1
+    fi
+    if [[ -n ${DBD_OLD_PKGS:-} ]]; then
+        local -a old_pkgs=()
+        read -r -a old_pkgs <<< "$DBD_OLD_PKGS"
+        log_info "回滚：重新安装旧版软件包：${old_pkgs[*]}"
+        if ! _ws_run_capture pkg_install_raw "${old_pkgs[@]}"; then
+            log_error "回滚：旧版软件包安装失败（${old_pkgs[*]}），请按上方包管理器输出手工重装"
+            rc=1
+        fi
+    else
+        log_warn '回滚：没有记录到旧版软件包清单，请手工装回原有版本'
+    fi
+    DB_REPO_FORCE_VERSION=0
+
+    if [[ -n ${DBD_UNIT:-} ]]; then
+        if service_start_soft "$DBD_UNIT"; then
+            log_info "回滚：旧服务已启动（unit=$DBD_UNIT）"
+        else
+            log_error "回滚：旧服务启动失败（unit=$DBD_UNIT）"
+            db_show_start_failure "$DBD_UNIT"
+            rc=1
+        fi
+    fi
+    if (( rc == 0 )); then
+        log_info "回滚完成：已恢复到 ${DBD_TYPE} ${DBD_CUR_BRANCH}"
+    else
+        log_error "回滚未完全成功：请按上方提示手工恢复；备份文件：${DBD_BACKUP:-（无）}"
+    fi
+    return "$rc"
 }
 
 # 把数据目录改名移走；返回新路径到 DBD_MOVED
@@ -3656,7 +4135,7 @@ _dbd_move_datadir() {
 
 db_downgrade_execute() {
     local label=$([[ $DBD_TYPE == mysql ]] && printf 'MySQL' || printf 'MariaDB')
-    local datadir=${DBD_DATADIR:-} moved_back=0
+    local datadir=${DBD_DATADIR:-}
 
     log_step "1/7 逻辑全库备份（${label} ${DBD_CUR_BRANCH} → ${DBD_TARGET} 降级前）"
     if ! db_backup_dump "${WS_BACKUP_DIR:+$WS_BACKUP_DIR/db-pre-downgrade}" '降级前数据库备份'; then
@@ -3674,18 +4153,32 @@ db_downgrade_execute() {
     DBD_BACKUP=$DB_BACKUP_LAST_FILE
     log_info "备份完成：${DBD_BACKUP}（$(du -h "$DBD_BACKUP" 2>/dev/null | awk '{print $1}')）"
 
+    # 记录回滚所需的全部现状：旧版本变量、旧数据目录、旧包清单、旧服务状态。
+    DBD_OLD_MARIADB_VERSION=${MARIADB_VERSION:-}
+    DBD_OLD_MYSQL_VERSION=${MYSQL_VERSION:-}
+    DBD_OLD_DB_TYPE=${DB_TYPE:-}
+    DBD_OLD_PKGS=$(_dbd_installed_server_pkgs "$DBD_TYPE" | tr '\n' ' ')
+    DBD_OLD_SERVICE_ACTIVE=0
+    if [[ -n ${DBD_UNIT:-} ]] && has_systemd \
+       && ws_systemctl_probe is-active --quiet "$DBD_UNIT" 2>/dev/null; then
+        DBD_OLD_SERVICE_ACTIVE=1
+    fi
+    DBD_ROLLBACK_DONE=0
+    DBD_ROLLBACK_ARMED=0
+
     log_step '2/7 停止数据库服务'
     if ! _dbd_stop_service "${DBD_UNIT:-}"; then
         log_error '停服失败，降级中止（未做任何破坏性操作）'
         return 1
     fi
     run_nofail systemctl disable "${DBD_UNIT:-}" >/dev/null 2>&1 || true
+    DBD_ROLLBACK_ARMED=1
 
     log_step "3/7 卸载 ${label} 服务端软件包（不删数据目录）"
     if ! _dbd_remove_packages "$DBD_TYPE"; then
         log_error '卸载软件包失败，降级中止'
         log_error "  数据库服务已停止；原数据目录未动：${datadir:-（未设置）}"
-        log_error "  重新启动原版本：sudo systemctl start ${DBD_UNIT:-mariadb}"
+        _dbd_rollback '卸载目标版本软件包失败'
         return 1
     fi
 
@@ -3693,6 +4186,7 @@ db_downgrade_execute() {
     if ! _dbd_move_datadir "$datadir"; then
         log_error '移动数据目录失败，降级中止'
         log_error "  原数据仍在：${datadir:-（未设置）}"
+        _dbd_rollback '移动原数据目录失败'
         return 1
     fi
     if [[ -n ${DBD_MOVED:-} ]]; then
@@ -3701,7 +4195,6 @@ db_downgrade_execute() {
     fi
 
     log_step "5/7 安装 ${label} ${DBD_TARGET}（空实例）"
-    local save_ver=${MARIADB_VERSION:-} save_type=${DB_TYPE:-}
     if [[ $DBD_TYPE == mariadb ]]; then
         MARIADB_VERSION=$DBD_TARGET
     else
@@ -3712,16 +4205,15 @@ db_downgrade_execute() {
     if ! db_install "$DBD_TYPE" "$DBD_TARGET"; then
         log_error "安装 ${label} ${DBD_TARGET} 失败"
         log_error "  原数据目录（已保留）：${DBD_MOVED:-${datadir:-未移动}}"
-        log_error "  恢复旧版本的步骤：装回旧版软件包 → 把上面的目录改回 ${datadir}"
+        _dbd_rollback "安装 ${label} ${DBD_TARGET} 失败"
         return 1
     fi
-    MARIADB_VERSION=$save_ver
-    DB_TYPE=$save_type
 
     log_step '6/7 导入降级前备份'
     if ! declare -F _restore_db_apply >/dev/null 2>&1; then
         log_error '内部错误：备份恢复模块未加载（_restore_db_apply 不可用）'
         log_error "  备份文件：${DBD_BACKUP}；请手工导入：zcat ${DBD_BACKUP} | mysql -uroot -p"
+        _dbd_rollback '备份恢复模块未加载'
         return 1
     fi
     if ! _restore_db_apply "$DBD_BACKUP"; then
@@ -3729,16 +4221,23 @@ db_downgrade_execute() {
         log_error "  备份文件：${DBD_BACKUP}"
         log_error "  原数据目录：${DBD_MOVED:-（未移动）}"
         log_error "  重试导入：sudo bash oneghost restore --file ${DBD_BACKUP}"
+        _dbd_rollback '导入降级前备份失败'
         return 1
     fi
 
     log_step '7/7 校验并记录状态'
     if ! db_wait_ready 60; then
         log_error '数据库未能正常连接'
+        _dbd_rollback '目标版本数据库未能就绪'
         return 1
     fi
-    _dbd_verify_restore
-    return $?
+    if ! _dbd_verify_restore; then
+        _dbd_rollback '导入后校验失败'
+        return 1
+    fi
+    DBD_ROLLBACK_ARMED=0
+    _dbd_restore_env
+    return 0
 }
 
 # 导入后校验：库数量与若干关键表的行数，防止「导进去了但内容是空的」

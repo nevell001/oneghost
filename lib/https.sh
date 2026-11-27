@@ -72,12 +72,81 @@ _https_try_urls() {
     return 1
 }
 
+# 读取已安装 acme.sh 的版本（优先 --version，其次脚本里的 VER=）。
+_https_acme_version() {
+    local f="$ACME_HOME/acme.sh" out=''
+    [[ -f $f ]] || return 0
+    out=$("$f" --version 2>/dev/null | grep -oE 'v?[0-9]+\.[0-9]+\.[0-9]+' | tail -n1 || true)
+    [[ -n $out ]] || out=$(sed -n 's/^VER=//p' "$f" 2>/dev/null | head -n1 || true)
+    printf '%s' "${out#v}"
+}
+
+# 0 = a 比 b 旧（sort -V 语义）。
+_https_version_lt() {
+    local a=${1:-} b=${2:-}
+    [[ -n $a && -n $b && $a != "$b" ]] || return 1
+    [[ $(printf '%s\n%s\n' "$a" "$b" | sort -V | tail -n1) == "$b" ]]
+}
+
+_https_acme_provenance_file() {
+    printf '%s/.oneghost-provenance' "$ACME_HOME"
+}
+
+# 记录复用 / 新装 acme.sh 的版本与哈希，方便事后审计来源。
+_https_record_acme_provenance() {
+    local source=${1:-unknown} f ver hash
+    [[ -x $ACME_HOME/acme.sh ]] || return 0
+    f=$(_https_acme_provenance_file)
+    ver=$(_https_acme_version)
+    hash=$(sha256sum -- "$ACME_HOME/acme.sh" 2>/dev/null | awk '{print $1}' || true)
+    {
+        printf 'ACME_SOURCE=%s\n' "$source"
+        printf 'ACME_VERSION=%s\n' "${ver:-unknown}"
+        printf 'ACME_SHA256=%s\n' "${hash:-unknown}"
+        printf 'RECORDED_AT="%s"\n' "$(date -Iseconds)"
+    } >"$f" 2>/dev/null || return 0
+    chmod 600 -- "$f" 2>/dev/null || true
+    log_info "acme.sh 来源记录：版本 ${ver:-未知}，SHA256 ${hash:0:16}…（$f）"
+    return 0
+}
+
+# 复用已有 acme.sh 前的来源校验：记录版本 / 哈希；版本过旧或哈希偏离固定版本时告警，
+# 但不擅自删除用户安装（需要重装必须显式 --force-reinstall-acme）。
+_https_check_existing_acme() {
+    local ver min hash expected
+    ver=$(_https_acme_version)
+    hash=$(sha256sum -- "$ACME_HOME/acme.sh" 2>/dev/null | awk '{print $1}' || true)
+    _https_record_acme_provenance existing || true
+    min=${ACME_MIN_VERSION:-3.0.0}
+    if [[ -z $ver ]]; then
+        log_warn "无法读取已存在 acme.sh 的版本（$ACME_HOME/acme.sh）；请确认来源，必要时加 --force-reinstall-acme"
+    elif _https_version_lt "$ver" "$min"; then
+        log_warn "已存在 acme.sh 版本过旧（${ver} < ACME_MIN_VERSION ${min}）；建议加 --force-reinstall-acme 重装固定版本"
+    fi
+    expected=${ACME_SINGLE_SHA256:-}
+    if [[ -n $expected && -n $hash && ${hash,,} != "${expected,,}" ]]; then
+        log_warn "已存在 acme.sh 的 SHA256 与当前固定版本不一致（${hash:0:16}…）；如非自行升级请加 --force-reinstall-acme"
+    fi
+}
+
 https_install_acme() {
     local email=${1:-} tarball src="" d fallback_dir single rc
     local tarball_expect=${ACME_TARBALL_SHA256:-} single_expect=${ACME_SINGLE_SHA256:-}
+    local force_reinstall=0
+    if declare -p OPT >/dev/null 2>&1 && [[ ${OPT[force_reinstall_acme]:-0} == 1 ]]; then
+        force_reinstall=1
+    fi
     if [[ -x $ACME_HOME/acme.sh ]]; then
-        log_info "acme.sh 已安装：$ACME_HOME（跳过）"
-        return 0
+        if (( force_reinstall )); then
+            local backup="$ACME_HOME/acme.sh.oneghost-bak.$(date +%s)"
+            cp -p -- "$ACME_HOME/acme.sh" "$backup" 2>/dev/null \
+                || log_warn "备份旧 acme.sh 失败，将继续覆盖：$ACME_HOME/acme.sh"
+            log_warn "--force-reinstall-acme：将重新安装固定版本 acme.sh（账户 / 证书目录保留，旧脚本备份：$backup）"
+        else
+            _https_check_existing_acme
+            log_info "acme.sh 已安装：$ACME_HOME（跳过；需要重装请加 --force-reinstall-acme）"
+            return 0
+        fi
     fi
     log_step '安装 acme.sh（下载到本地后执行，不使用 curl|sh 管道）'
     # acme.sh 安装脚本以 root 执行：哈希缺失/格式错误时在联网前就拒绝。
@@ -141,6 +210,7 @@ https_install_acme() {
         --accountemail "${email:-}" --nocron ) >>"$WS_LOG" 2>&1 \
         || die "acme.sh 安装失败，详见 $WS_LOG"
     [[ -x $ACME_HOME/acme.sh ]] || die 'acme.sh 安装后未找到可执行文件'
+    _https_record_acme_provenance install || true
     log_info "acme.sh 安装完成：$ACME_HOME（已用 --nocron 禁用其自带定时任务）"
 }
 
@@ -163,8 +233,12 @@ https_precheck() {
 
     case $mode in
         webroot)
-            [[ -d $ACME_WEBROOT ]] || mkdir -p "$ACME_WEBROOT"
-            chown -R "$RUN_USER:$RUN_GROUP" "$ACME_WEBROOT" 2>/dev/null || true
+            # 只对 acme-challenge 子目录设属主；ACME_WEBROOT 不在站点目录白名单
+            # 时中止：webroot 模式要用它来放验证文件，值不合法签不出证书。
+            ws_guard_acme_webroot "$ACME_WEBROOT" \
+                || die "ACME_WEBROOT 不合法：$ACME_WEBROOT（见上面的 [ERROR]）。请改成 /data/wwwroot、/var/www、/www/wwwroot、/srv/www、/usr/share/nginx/html 及其子目录"
+            mkdir -p "$ACME_WEBROOT/.well-known/acme-challenge"
+            chown -R "$RUN_USER:$RUN_GROUP" "$ACME_WEBROOT/.well-known/acme-challenge" 2>/dev/null || true
             [[ -f "$NGINX_SNIPPET_DIR/acme-challenge.conf" ]] \
                 || die '缺少 ACME 验证片段，请先执行 install --with nginx'
             ;;
@@ -182,6 +256,22 @@ https_precheck() {
 # 域名是否可解析（getent 不可用时按「可解析」处理，不阻断签发）
 # 兼容别名：实际实现在 common.sh（建站阶段也要用，那时本模块未必已加载）
 https_resolves() { ws_domain_resolves "$1"; }
+
+# standalone 模式会临时停掉 nginx 占用 80 端口。无论签发成功、失败还是被
+# Ctrl-C 打断，都必须把 nginx 拉起来；用独立函数 + EXIT trap 兜住所有出口，
+# 并检查 systemctl start 的返回值，恢复失败时给出显著告警。
+_https_standalone_restore() {
+    [[ ${HTTPS_STANDALONE_STOPPED:-0} == 1 ]] || return 0
+    [[ ${HTTPS_STANDALONE_RESTORED:-0} == 1 ]] && return 0
+    HTTPS_STANDALONE_RESTORED=1
+    if systemctl start nginx >>"${WS_LOG:-/dev/null}" 2>&1; then
+        log_info 'nginx 已恢复运行'
+        return 0
+    fi
+    log_error '严重：standalone 签发结束后 systemctl start nginx 失败，80/443 站点可能不可用'
+    log_error '请立刻手工执行：systemctl start nginx && systemctl status nginx --no-pager'
+    return 1
+}
 
 # 结果通过全局变量返回，不用 `$(https_issue ...)`。
 # 命令替换会开子 shell，die 里的 exit 只退出那个子 shell，调用方拿到空字符串继续往下跑 ——
@@ -255,14 +345,38 @@ https_issue() {
         webroot)    args+=(--webroot "$ACME_WEBROOT") ;;
         standalone)
             # 显式 stop / start，保证任何分支都恢复 nginx
-            local stopped=0 rc=0
+            local rc=0 restore_rc=0
+            HTTPS_STANDALONE_STOPPED=0
+            HTTPS_STANDALONE_RESTORED=0
             if has_systemd && ws_systemctl_probe is-active --quiet nginx 2>/dev/null; then
-                systemctl stop nginx >>"$WS_LOG" 2>&1; stopped=1
+                if systemctl stop nginx >>"$WS_LOG" 2>&1; then
+                    HTTPS_STANDALONE_STOPPED=1
+                else
+                    log_warn 'systemctl stop nginx 失败：80 端口可能仍被占用，standalone 签发可能失败'
+                fi
             fi
+            # EXIT trap 兜住 Ctrl-C / TERM / 未预期退出；保存并链回主入口原有的
+            # EXIT 出口（_ws_on_exit），不能直接 trap - EXIT 把它丢掉。
+            HTTPS_PREV_EXIT_TRAP=$(trap -p EXIT)
+            trap '_https_standalone_restore || true; eval "${HTTPS_PREV_EXIT_TRAP:-}"' EXIT
             WS_CMD_LABEL="acme.sh 签发 $primary（standalone）"
             WS_LIVE_KIND=tail
             _ws_run_capture acme "${args[@]}" --standalone || rc=$?
-            (( stopped == 1 )) && systemctl start nginx >>"$WS_LOG" 2>&1
+            _https_standalone_restore || restore_rc=$?
+            if [[ -n ${HTTPS_PREV_EXIT_TRAP:-} ]]; then
+                eval "$HTTPS_PREV_EXIT_TRAP"
+            else
+                trap - EXIT
+            fi
+            unset HTTPS_PREV_EXIT_TRAP
+            HTTPS_STANDALONE_STOPPED=0
+            if (( restore_rc != 0 )); then
+                ws_show_cmd_tail 2>/dev/null || true
+                if (( rc != 0 )); then
+                    die "standalone 签发失败（退出码 $rc），且 nginx 恢复失败：请立即执行 systemctl start nginx；详见 $WS_LOG"
+                fi
+                die "standalone 签发完成，但 nginx 恢复失败：请立即执行 systemctl start nginx，否则站点不可用"
+            fi
             if (( rc != 0 )); then
                 ws_show_cmd_tail
                 die "standalone 签发失败（退出码 $rc），nginx 已恢复；详见 $WS_LOG"
@@ -371,16 +485,29 @@ https_detect_php_lines() {
 
 # 全站共用 TLS 参数；HSTS 默认关闭（开了不好回退）
 https_render_ssl_params() {
-    local params
+    local params stapling=on
+    local resolver=${NGINX_OCSP_RESOLVER:-'1.1.1.1 8.8.8.8'}
+    is_true "${NGINX_OCSP_STAPLING:-yes}" || stapling=off
+    # 只接受地址列表，防止把 ; { } 等 Nginx 语法注入 resolver 行。
+    case $resolver in
+        ''|*';'*|*'{'*|*'}'*|*$'\n'*|*$'\r'*)
+            log_warn "NGINX_OCSP_RESOLVER 含非法字符或为空（${resolver}），回退 1.1.1.1 8.8.8.8"
+            resolver='1.1.1.1 8.8.8.8' ;;
+    esac
     params=$(mktemp)
     if is_true "${OPT[hsts]-${NGINX_HSTS:-no}}"; then
         render_tpl "$WS_TPL_DIR/ssl-params.conf" "$params" \
-            'HSTS_LINE=add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;'
+            'HSTS_LINE=add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;' \
+            "SSL_STAPLING=$stapling" \
+            "SSL_OCSP_RESOLVER=$resolver"
         log_warn '已启用 HSTS：浏览器会在 max-age 内强制 HTTPS，请确认全站可正常访问'
     else
         render_tpl "$WS_TPL_DIR/ssl-params.conf" "$params" \
-            'HSTS_LINE=# HSTS 默认关闭；确认全站 HTTPS 稳定后用 --hsts 开启'
+            'HSTS_LINE=# HSTS 默认关闭；确认全站 HTTPS 稳定后用 --hsts 开启' \
+            "SSL_STAPLING=$stapling" \
+            "SSL_OCSP_RESOLVER=$resolver"
     fi
+    [[ $stapling == off ]] && log_info 'OCSP stapling 已关闭（NGINX_OCSP_STAPLING=no）'
     safe_install "$params" "$NGINX_SNIPPET_DIR/ssl-params.conf" 0644
     rm -f "$params"
 }
@@ -427,9 +554,15 @@ https_render_conf_files() {
     render_tpl "$WS_TPL_DIR/vhost-redirect.tpl" "$tmp_r" "${common_kv[@]}"
     render_tpl "$WS_TPL_DIR/vhost-https.tpl" "$tmp_s" "${common_kv[@]}"
     cat "$tmp_r" "$tmp_s" > "$merged"
-    safe_install "$merged" "$conf" 0644
+    local rc=0
+    safe_install "$merged" "$conf" 0644 || rc=$?
     rm -f "$tmp_r" "$tmp_s" "$merged"
+    if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+        log_error "HTTPS 站点配置未能写入：$conf（目标可能是用户自定义文件，已保留 .webstack.dist）"
+        return 1
+    fi
     log_info "已生成 80 跳转 + 443 站点：$conf"
+    return 0
 }
 
 https_render_vhost() {
@@ -482,13 +615,21 @@ https_render_vhost() {
         render_tpl "$WS_TPL_DIR/vhost-https.tpl" "$tmp_s" "${common_kv[@]}"
         cat "$tmp_s" > "$merged"
         local target="$NGINX_VHOST_DIR/${fd}-ssl.conf"
-        safe_install "$merged" "$target" 0644
+        local rc=0
+        safe_install "$merged" "$target" 0644 || rc=$?
         rm -f "$tmp_s" "$merged"
+        if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+            log_error "独立 443 配置未能写入：$target（目标可能是用户自定义文件）"
+            return 1
+        fi
         log_warn "原 vhost 为用户自定义，未做任何修改：$conf"
         log_warn "已单独生成 443 配置：$target；如需 80→443 跳转，请在原配置里手动加 return 301"
     else
-        https_render_conf_files "$domain" "$fd" "$conf" "$cert" "$key" \
-            "$root" "$php_include" "$index_line" "$try_line"
+        if ! https_render_conf_files "$domain" "$fd" "$conf" "$cert" "$key" \
+                "$root" "$php_include" "$index_line" "$try_line"; then
+            rollback_since "$mark"
+            die "$domain 的 HTTPS 配置未能写入，本次写入已回滚（原配置保持不变）"
+        fi
     fi
 
     if ! nginx_test_and_reload; then
@@ -520,7 +661,8 @@ ca=${ACME_CA:-letsencrypt}
 issue_mode=$mode
 dns_plugin=${ACME_DNS_PLUGIN:-}
 webroot=$ACME_WEBROOT
-reloadcmd=$NGINX_BIN -c $NGINX_CONF -s reload
+    reloadcmd=$(printf '%q ' "$NGINX_BIN" -c "$NGINX_CONF" -s reload)
+    reloadcmd=${reloadcmd% }
 updated=$(date -Iseconds)
 EOF
     chmod 600 "$meta"
@@ -532,10 +674,28 @@ https_install_renew_schedule() {
     log_step '配置证书自动续期与失败提醒'
     local cfg=${CONFIG_FILE:-$WS_CONFIG_DIR/versions.conf} svc tmp
     if has_systemd; then
+        local oncal=${RENEW_CHECK_TIME:-*-*-* 03:17:00}
+        local rdelay=${RENEW_RANDOM_DELAY:-6h}
+        if [[ $oncal =~ ^[0-9]{1,2}:[0-9]{2}$ ]]; then
+            if [[ $oncal =~ ^([01]?[0-9]|2[0-3]):([0-5][0-9])$ ]]; then
+                oncal="*-*-* ${BASH_REMATCH[1]}:${BASH_REMATCH[2]}:00"
+            else
+                oncal=''
+            fi
+        fi
+        if ! ws_valid_oncalendar "$oncal"; then
+            log_warn "RENEW_CHECK_TIME 不是合法的 OnCalendar / HH:MM：${RENEW_CHECK_TIME:-}，回退为 03:17"
+            oncal='*-*-* 03:17:00'
+        fi
+        if ! ws_valid_timespan "$rdelay"; then
+            log_warn "RENEW_RANDOM_DELAY 不是合法时间跨度：${RENEW_RANDOM_DELAY:-}，回退为 6h"
+            rdelay=6h
+        fi
         tmp=$(mktemp)
         render_tpl "$WS_TPL_DIR/webstack-renew.service.tpl" "$tmp" \
             "TOOLS_DIR=$WS_TOOLS_DIR" \
-            "CONFIG_FILE=$cfg"
+            "TOOLS_EXEC_Q=$(ws_systemd_quote "$WS_TOOLS_DIR/renew-all.sh")" \
+            "CONFIG_Q=$(ws_systemd_quote "$cfg")"
         safe_install "$tmp" /etc/systemd/system/webstack-renew.service 0644
         rm -f "$tmp"
 
@@ -546,8 +706,8 @@ https_install_renew_schedule() {
 Description=Daily OneGhost certificate renewal
 
 [Timer]
-OnCalendar=${RENEW_CHECK_TIME:-*-*-* 03:17:00}
-RandomizedDelaySec=${RENEW_RANDOM_DELAY:-6h}
+OnCalendar=$oncal
+RandomizedDelaySec=$rdelay
 Persistent=true
 Unit=webstack-renew.service
 
@@ -563,12 +723,15 @@ EOF
         # cron 不支持 systemd 的 OnCalendar 表达式：从 RENEW_CHECK_TIME 里取 HH:MM，
         # 解析不到才回落 03:17（以前写死 03:17，用户改了配置也不生效）。
         local rh=3 rmin=17
-        if [[ ${RENEW_CHECK_TIME:-} =~ ([0-9]{1,2}):([0-9]{2}) ]]; then
+        if [[ ${RENEW_CHECK_TIME:-} =~ ^([01]?[0-9]|2[0-3]):([0-5][0-9])$ ]]; then
             rh=$((10#${BASH_REMATCH[1]})); rmin=$((10#${BASH_REMATCH[2]}))
+        elif [[ -n ${RENEW_CHECK_TIME:-} ]]; then
+            # OnCalendar 表达式在 cron 下无法直接使用；这里只取 HH:MM，取不到就回退。
+            log_debug "RENEW_CHECK_TIME 不是 HH:MM（${RENEW_CHECK_TIME}），cron 回退为 03:17"
         fi
         tmp=$(mktemp)
         printf '# Managed by oneghost — DO NOT EDIT\n%d %d * * * root /bin/bash %s/renew-all.sh --config %s --quiet\n' \
-            "$rmin" "$rh" "$WS_TOOLS_DIR" "$cfg" > "$tmp"
+            "$rmin" "$rh" "$(ws_cron_quote "$WS_TOOLS_DIR")" "$(ws_cron_quote "$cfg")" > "$tmp"
         safe_install "$tmp" /etc/cron.d/webstack-renew 0644
         rm -f "$tmp"
         log_info "非 systemd 环境：已写入 /etc/cron.d/webstack-renew（每日 ${rh}:$(printf '%02d' "$rmin")，来自 RENEW_CHECK_TIME）"

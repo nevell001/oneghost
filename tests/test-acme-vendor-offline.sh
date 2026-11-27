@@ -37,6 +37,7 @@ WS_LOG=$TMP/ws.log; : >"$WS_LOG"
 SRC_CACHE_DIR=$TMP/src
 ACME_HOME=$TMP/acmehome
 mkdir -p "$SRC_CACHE_DIR" "$ACME_HOME"
+declare -A OPT=()
 
 log_info()  { printf 'info:%s\n' "$*" >>"$LOG"; }
 log_warn()  { printf 'warn:%s\n' "$*" >>"$LOG"; }
@@ -175,6 +176,26 @@ ACME_TARBALL_SHA256=$GOOD
 eq '哈希一致时安装成功' "$rc" '0'
 has '记录了校验通过' "$(cat "$LOG")" 'SHA256 校验通过'
 [[ -x $ACME_HOME/acme.sh ]] && ok '安装后 acme.sh 可执行' || bad '安装后未找到 acme.sh'
+
+echo '== 5b) 复用已存在 acme.sh：来源记录 / 版本告警 / 强制重装 =='
+printf '#!/bin/sh\nif [ "${1:-}" = --version ]; then echo v2.0.0; fi\nexit 0\n' >"$ACME_HOME/acme.sh"
+chmod +x "$ACME_HOME/acme.sh"
+: >"$LOG"
+( https_install_acme '' >/dev/null 2>&1 ); rc=$?
+eq '复用已有 acme.sh 返回 0' "$rc" '0'
+[[ -f $ACME_HOME/.oneghost-provenance ]] && ok '生成来源记录文件' || bad '缺少来源记录文件'
+prov=$(cat "$ACME_HOME/.oneghost-provenance" 2>/dev/null)
+has '来源记录版本' "$prov" 'ACME_VERSION=2.0.0'
+has '来源记录哈希' "$prov" 'ACME_SHA256='
+has '版本过旧时告警' "$(cat "$LOG")" '版本过旧'
+hasnt '复用时没有重新下载' "$(cat "$LOG")" '安装 acme.sh（下载到本地后执行'
+
+: >"$LOG"
+OPT[force_reinstall_acme]=1
+( https_install_acme '' >/dev/null 2>&1 ); rc=$?
+eq '显式强制重装返回 0' "$rc" '0'
+has '强制重装确实重新安装' "$(cat "$LOG")" '安装 acme.sh（下载到本地后执行'
+OPT=()
 
 echo '== 6) 单文件兜底同样校验哈希 =='
 rm -rf "$SRC_CACHE_DIR" "$ACME_HOME"; mkdir -p "$SRC_CACHE_DIR" "$ACME_HOME"

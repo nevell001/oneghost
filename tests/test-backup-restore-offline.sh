@@ -111,12 +111,13 @@ reset_backup() {
     chmod 600 "$CRED_SRC"
     : >"$SAFE_INSTALL_LOG"
     DRY_RUN=0; BACKUP_KIND=manual; BACKUP_INCLUDE_SITES=no
+    BACKUP_INCLUDE_CREDS=no; BACKUP_OFFSITE_CMD=''; BACKUP_ENCRYPT_CMD=''
     BACKUP_SKIP_DB=no; BACKUP_SKIP_CONFIG=no; DB_BACKUP_RC=0
 }
 
 echo '== 1) 备份：配置 + 数据库 + 可选站点 + 校验清单 =='
 reset_backup
-BACKUP_INCLUDE_SITES=yes backup_create; rc=$?
+BACKUP_INCLUDE_SITES=yes BACKUP_INCLUDE_CREDS=yes backup_create; rc=$?
 eq '备份返回 0' "$rc" '0'
 [[ -f $WS_BACKUP_DIR/MANIFEST.txt ]] && ok '生成 MANIFEST' || bad '缺少 MANIFEST'
 [[ -f $WS_BACKUP_DIR/.backup-meta ]] && ok '生成 .backup-meta' || bad '缺少 .backup-meta'
@@ -137,7 +138,29 @@ eq '数据库备份权限 600' "$(stat -c %a "$WS_BACKUP_DIR/db/db-test.sql.gz")
 eq '凭据权限 600' "$(stat -c %a "$WS_BACKUP_DIR/db/root-credentials" 2>/dev/null)" '600'
 eq '凭据内容为备份时版本' "$(cat "$WS_BACKUP_DIR/db/root-credentials" 2>/dev/null)" 'DB_ROOT_PASSWORD=test-pass'
 
-echo '== 1b) 站点归档失败：不可当作成功 =='
+echo '== 1a) 默认不把凭据复制进备份 =='
+reset_backup
+BACKUP_INCLUDE_SITES=no backup_create >/dev/null 2>&1
+[[ ! -f $WS_BACKUP_DIR/db/root-credentials ]] && ok '默认未包含 root 凭据' || bad '默认仍复制了 root 凭据'
+eq '元数据记录凭据开关' "$(_backup_meta_get "$WS_BACKUP_DIR/.backup-meta" BACKUP_INCLUDE_CREDS)" 'no'
+
+echo '== 1b) 可选加密 / 离站钩子 =='
+reset_backup
+BACKUP_SKIP_DB=yes BACKUP_SKIP_CONFIG=yes \
+    BACKUP_ENCRYPT_CMD='printf enc >"$BACKUP_DIR/encrypted.marker"' \
+    BACKUP_OFFSITE_CMD='printf off >"$BACKUP_DIR/offsite.marker"' \
+    backup_create; rc=$?
+eq '钩子成功时备份返回 0' "$rc" '0'
+[[ -f $WS_BACKUP_DIR/encrypted.marker && -f $WS_BACKUP_DIR/offsite.marker ]] \
+    && ok '加密 / 离站钩子已执行' || bad '钩子未执行'
+grep -q 'encrypted.marker' "$WS_BACKUP_DIR/SHA256SUMS" \
+    && ok '加密产物已纳入校验清单' || bad '加密产物未纳入校验清单'
+reset_backup
+BACKUP_SKIP_DB=yes BACKUP_SKIP_CONFIG=yes BACKUP_OFFSITE_CMD='exit 7' \
+    backup_create >/dev/null 2>&1; rc=$?
+(( rc != 0 )) && ok '离站钩子失败时备份返回非 0' || bad '离站钩子失败却返回 0'
+
+echo '== 1c) 站点归档失败：不可当作成功 =='
 reset_backup
 : >"$WS_LOG"
 out=$( ( tar() { return 2; }; BACKUP_INCLUDE_SITES=yes backup_create ) 2>&1 ); rc=$?
@@ -152,7 +175,7 @@ out=$( ( tar() { return 2; }; _restore_sites_apply "$WS_BACKUP_DIR/sites.tar.gz"
 (( rc != 0 )) && ok '解压失败时恢复返回非 0' || bad '解压失败仍返回成功'
 has '日志说明解压失败' '站点归档解压失败' "$(cat "$WS_LOG")"
 
-echo '== 1c) 配置备份范围：证书 / ACME / 应用环境 / 状态 =='
+echo '== 1d) 配置备份范围：证书 / ACME / 应用环境 / 状态 =='
 reset_backup
 mkdir -p "$TMP/state-cfg" "$TMP/acme" "$TMP/ssl" "$TMP/appenv"
 targets=$( ( STATE_DIR=$TMP/state-cfg ACME_HOME=$TMP/acme SSL_DIR=$TMP/ssl \
@@ -217,7 +240,7 @@ src=$WS_BACKUP_DIR
 
 echo '== 5) 恢复数据库：dry-run 零写入 / 实际导入 + 恢复前安全备份 =='
 reset_backup
-BACKUP_INCLUDE_SITES=no backup_create >/dev/null 2>&1
+BACKUP_INCLUDE_SITES=no BACKUP_INCLUDE_CREDS=yes backup_create >/dev/null 2>&1
 src=$WS_BACKUP_DIR
 : >"$IMPORT_CAPTURE"
 DRY_RUN=1; WS_BACKUP_DIR=$BACKUP_ROOT/run-20261116-010000; RESTORE_FROM=$src; RESTORE_ONLY=db
@@ -274,7 +297,8 @@ has 'systemd 写 timer' "$BACKUP_UNIT_DIR/webstack-backup.timer" "$(cat "$SAFE_I
 [[ ! -f $BACKUP_CRON_FILE ]] && ok '启用 timer 时清理旧 cron' || bad '旧 cron 残留会双跑'
 svc_src=$(awk -F'\t' -v p="$BACKUP_UNIT_DIR/webstack-backup.service" '$2==p{print $1; exit}' "$SAFE_INSTALL_LOG")
 timer_src=$(awk -F'\t' -v p="$BACKUP_UNIT_DIR/webstack-backup.timer" '$2==p{print $1; exit}' "$SAFE_INSTALL_LOG")
-has 'service 调用 backup' 'oneghost backup' "$(cat "$svc_src" 2>/dev/null)"
+has 'service 调用 backup' 'backup --config' "$(cat "$svc_src" 2>/dev/null)"
+has 'ExecStart 对入口路径做 systemd 引用' 'ExecStart=/bin/bash "' "$(cat "$svc_src" 2>/dev/null)"
 has 'timer 使用 OnCalendar' 'OnCalendar=*-*-* 03:25:00' "$(cat "$timer_src" 2>/dev/null)"
 
 # 切到 cron 前先放旧 timer/service：必须被清掉
@@ -292,6 +316,16 @@ has 'cron 标记 scheduled' 'BACKUP_KIND=scheduled' "$(cat "$cron_src" 2>/dev/nu
 eq 'HH:MM 归一化为 OnCalendar' '*-*-* 03:25:00' "$(_backup_oncalendar)"
 BACKUP_TIME='*-*-* 02:40:00'
 eq '完整 OnCalendar 原样保留' '*-*-* 02:40:00' "$(_backup_oncalendar)"
+BACKUP_TIME='03:99'
+eq '非法 HH:MM 回退默认值' "$(_backup_oncalendar)" '*-*-* 02:40:00'
+BACKUP_TIME='*-*-* 02:40:00; rm -rf /'
+eq '含注入字符的 OnCalendar 被拒绝' "$(_backup_oncalendar)" '*-*-* 02:40:00'
+
+: >"$SAFE_INSTALL_LOG"
+FAKE_SYSTEMD_RC=0 BACKUP_SCHEDULE=yes BACKUP_TIME='03:25' BACKUP_RANDOM_DELAY='30m;rm'
+backup_install_schedule >/dev/null 2>&1
+timer_src=$(awk -F'\t' -v p="$BACKUP_UNIT_DIR/webstack-backup.timer" '$2==p{print $1; exit}' "$SAFE_INSTALL_LOG")
+has '非法 RandomizedDelaySec 回退默认值' 'RandomizedDelaySec=30m' "$(cat "$timer_src" 2>/dev/null)"
 
 echo '== 9) 恢复列表与缺失元数据 =='
 reset_backup

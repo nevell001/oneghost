@@ -136,6 +136,11 @@ vhost_rewrite_setup() {
 # 不跳转时保持原行为（server_name 就是用户给的域名），完全向后兼容。
 VHOST_WWW_REDIRECT_STATE=''
 
+# vhost_php_setup 的结果走全局变量，不再用 $( ) 回传：
+# 命令替换在子 shell 里执行，safe_install / mark_changed 的副作用全部丢失，
+# 失败时 rollback 找不到本次写入的 pool / 片段。函数只负责设置这个变量。
+VHOST_PHP_FRAG=''
+
 vhost_www_redirect_path() {
     printf '%s/www-redirect-%s.conf' "$NGINX_SNIPPET_DIR" "$1"
 }
@@ -215,8 +220,12 @@ EOF
     fi
     # 用户已有目录只接管 Nginx 配置，不递归也不改顶层属主/权限；
     # 否则 --root 指向共享目录时会悄悄改变别人的文件归属。
+    # ACME 同理：只改 acme-challenge 子目录，且必须落在允许的站点目录根下。
+    # 与 nginx 阶段同一把尺子：值不合法就中止，避免带着坏配置继续往下走。
+    ws_guard_acme_webroot "$ACME_WEBROOT" \
+        || die "ACME_WEBROOT 不合法：$ACME_WEBROOT（见上面的 [ERROR]）。请改成 /data/wwwroot、/var/www、/www/wwwroot、/srv/www、/usr/share/nginx/html 及其子目录"
     mkdir -p "$ACME_WEBROOT/.well-known/acme-challenge"
-    chown -R "$RUN_USER:$RUN_GROUP" "$ACME_WEBROOT" 2>/dev/null || true
+    chown -R "$RUN_USER:$RUN_GROUP" "$ACME_WEBROOT/.well-known/acme-challenge" 2>/dev/null || true
     if (( fresh )); then
         log_info "站点目录：$root（属主 $RUN_USER:$RUN_GROUP）"
     else
@@ -235,6 +244,27 @@ vhost_php_limit_mb() {
     esac
     (( n < 16 )) && n=16
     printf '%s' "$n"
+}
+
+# FPM dynamic 进程池参数：默认 2/1/4，可用 PHP_FPM_* 覆盖。
+# 必须满足 min_spare ≤ start_servers ≤ max_spare 且 max_spare ≤ max_children，
+# 否则 php-fpm -t 会直接拒绝配置；这里统一收口，避免站点多时写出坏配置。
+vhost_php_pm_sizes() {
+    local max_children=${1:-4}
+    local start=${PHP_FPM_START_SERVERS:-2}
+    local min=${PHP_FPM_MIN_SPARE_SERVERS:-1}
+    local maxs=${PHP_FPM_MAX_SPARE_SERVERS:-4}
+    [[ $max_children =~ ^[0-9]+$ ]] && (( max_children > 0 )) || max_children=4
+    [[ $start =~ ^[0-9]+$ ]] || start=2
+    [[ $min =~ ^[0-9]+$ ]] || min=1
+    [[ $maxs =~ ^[0-9]+$ ]] || maxs=4
+    (( maxs < min )) && maxs=$min
+    (( start < min )) && start=$min
+    (( start > maxs )) && start=$maxs
+    (( maxs > max_children )) && maxs=$max_children
+    (( min > maxs )) && min=$maxs
+    (( start > maxs )) && start=$maxs
+    printf '%s %s %s\n' "$start" "$min" "$maxs"
 }
 
 # 已存在的脚本托管 pool 数（用于把 FPM 总预算均摊到各站点）
@@ -267,6 +297,38 @@ vhost_php_max_children() {
     printf '%s' "$children"
 }
 
+# 累计 FPM 预算：把各托管 pool 的 pm.max_children 换算成内存占用，
+# 超过 MemTotal 60% 只告警、不中止（站点多时仍允许先跑起来，再按提示调整）。
+# 结果记录在 VHOST_PHP_BUDGET_TOTAL_MB / VHOST_PHP_BUDGET_LIMIT_MB，供调用方展示。
+vhost_php_budget_check() {
+    local phpver=${1:-} dir f n mem_mb limit_mb overhead per
+    local total=0 budget=0 pools=0
+    dir=$(php_pool_dir "$phpver")
+    [[ -d $dir ]] || return 0
+    mem_mb=$(awk '/MemTotal/{print int($2/1024)}' "${WS_MEMINFO_FILE:-/proc/meminfo}" 2>/dev/null || printf 0)
+    [[ $mem_mb =~ ^[0-9]+$ ]] && (( mem_mb > 0 )) || mem_mb=1024
+    limit_mb=$(vhost_php_limit_mb "${PHP_MEMORY_LIMIT:-256M}")
+    overhead=${PHP_FPM_CHILD_OVERHEAD_MB:-24}
+    per=$(( limit_mb + overhead ))
+    for f in "$dir"/*.conf; do
+        [[ -f $f ]] || continue
+        grep -qF "$MANAGED_MARKER" "$f" 2>/dev/null || continue
+        n=$(awk -F'=' '$1 ~ /^pm\.max_children[[:space:]]*$/ { gsub(/[[:space:]]/, "", $2); print $2; exit }' "$f")
+        [[ $n =~ ^[0-9]+$ ]] || continue
+        total=$(( total + n * per ))
+        pools=$(( pools + 1 ))
+    done
+    budget=$(( mem_mb * 60 / 100 ))
+    VHOST_PHP_BUDGET_TOTAL_MB=$total
+    VHOST_PHP_BUDGET_LIMIT_MB=$budget
+    (( pools > 0 )) && log_info "PHP-FPM 累计分配：${pools} 个托管 pool × 每进程约 ${per}MB ≈ ${total}MB（MemTotal 60% 上限 ${budget}MB）"
+    if (( total > budget )); then
+        log_warn "PHP-FPM 累计预算超限：约 ${total}MB > MemTotal 60%（${budget}MB）"
+        log_warn "  这是告警，不中止安装；请减少站点、降低 PHP_MEMORY_LIMIT 或增加内存，避免 OOM"
+    fi
+    return 0
+}
+
 # 站点增减后重算所有托管 pool，保持总预算不随站点数线性膨胀
 vhost_php_rebalance_pools() {
     local phpver=$1 dir f total children cur tmp
@@ -285,6 +347,7 @@ vhost_php_rebalance_pools() {
         rm -f "$tmp"
         log_info "FPM 预算重算：$f pm.max_children ${cur:-?} → $children（共 $total 个托管 pool）"
     done
+    vhost_php_budget_check "$phpver"
 }
 
 # 按站点当前状态重渲染独立 FPM pool（HTTPS 开关变化后必须重跑，否则
@@ -339,17 +402,19 @@ vhost_site_https_enabled() {
 # 生成站点级 PHP-FPM 配置；返回使用的 socket 路径
 vhost_php_setup() {
     local domain=$1 root=$2 phpver=$3 use_pool=$4 fd etc socket
+    VHOST_PHP_FRAG=''
     fd=$(vhost_file_domain "$domain")
     etc=$(dirname "$NGINX_CONF")
 
     if ! php_fpm_present "$phpver"; then
         log_warn "未找到 PHP ${phpver} FPM，站点将按纯静态生成（稍后可执行 install --with php 后重跑 vhost）"
-        printf ''; return 1
+        return 1
     fi
 
     if [[ $use_pool == yes ]]; then
         socket=$(php_socket_path "$fd" "$phpver")
         local tmp pool_file max_children pools secure_line=''
+        local start_servers min_spare max_spare
         # 慢请求阈值：必须正整数秒（request_slowlog_timeout 只接受整数 + 单位）
         local pool_slow_timeout=${PHP_FPM_SLOW_TIMEOUT:-5}
         [[ $pool_slow_timeout =~ ^[0-9]+$ ]] && (( pool_slow_timeout > 0 )) || {
@@ -359,6 +424,7 @@ vhost_php_setup() {
         pool_file="$(php_pool_dir "$phpver")/${fd}.conf"
         pools=$(( $(vhost_php_pool_count "$phpver") + 1 ))
         max_children=$(vhost_php_max_children "$pools")
+        read -r start_servers min_spare max_spare <<<"$(vhost_php_pm_sizes "$max_children")"
         # 站点已有 HTTPS 时强制 cookie 只走加密通道；纯 HTTP 站点不能设，否则登录态失灵
         if vhost_site_https_enabled "$fd"; then
             secure_line='php_admin_flag[session.cookie_secure] = on'
@@ -371,11 +437,19 @@ vhost_php_setup() {
             "PHP_SOCKET=$socket" \
             "WEB_ROOT=$root" \
             "PM_MAX_CHILDREN=$max_children" \
+            "PM_START_SERVERS=$start_servers" \
+            "PM_MIN_SPARE_SERVERS=$min_spare" \
+            "PM_MAX_SPARE_SERVERS=$max_spare" \
             "SESSION_SECURE_LINE=$secure_line" \
             "POOL_NAME_SHORT=$fd" \
             "PHP_SLOW_TIMEOUT=$pool_slow_timeout"
-        safe_install "$tmp" "$pool_file" 0644
+        local rc=0
+        safe_install "$tmp" "$pool_file" 0644 || rc=$?
         rm -f "$tmp"
+        if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+            log_error "站点 PHP-FPM pool 未能写入：$pool_file（目标可能是用户自定义文件）"
+            return 1
+        fi
         log_info "独立 PHP-FPM pool：$pool_file（socket=$socket，pm.max_children=$max_children，共 $pools 个托管 pool）"
         vhost_php_rebalance_pools "$phpver"
     else
@@ -392,8 +466,13 @@ vhost_php_setup() {
     render_tpl "$WS_TPL_DIR/php-location.conf.tpl" "$t" \
         "PHP_SOCKET=$socket" \
         "NGINX_ETC=$etc"
-    safe_install "$t" "$frag" 0644
+    local rc=0
+    safe_install "$t" "$frag" 0644 || rc=$?
     rm -f "$t"
+    if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+        log_error "PHP 站点片段未能写入：$frag（目标可能是用户自定义文件）"
+        return 1
+    fi
 
     # 校验 FPM 配置后再 reload，避免把 PHP 全部站点打挂
     local fpmbin unit
@@ -408,7 +487,8 @@ vhost_php_setup() {
     else
         log_warn '未找到 php-fpm 二进制，跳过 FPM 配置校验（请手工确认）'
     fi
-    printf '%s' "$frag"
+    VHOST_PHP_FRAG=$frag
+    return 0
 }
 
 # 该站点当前是否为 PHP 站点：状态记录优先，其次看现有 vhost 是否引用 PHP 片段。
@@ -546,7 +626,10 @@ vhost_add() {
         if vhost_php_site_in_use "$fd" && ! php_fpm_present "$phpver"; then
             die "站点 $domain 当前是 PHP 站点，但目标 PHP ${phpver} 的 FPM 不可用：已拒绝降级为静态。请先安装 PHP ${phpver}（install --with php --php-version ${phpver}），或确需静态站点时显式传 --static（会先备份现有配置）"
         fi
-        frag=$(vhost_php_setup "$domain" "$root" "$phpver" "$use_pool") || {
+        frag=''
+        if vhost_php_setup "$domain" "$root" "$phpver" "$use_pool"; then
+            frag=$VHOST_PHP_FRAG
+        else
             if vhost_php_site_in_use "$fd"; then
                 rollback_since "$mark"
                 die "站点 $domain 的 PHP ${phpver} 配置生成失败：已拒绝降级为静态并回滚本次写入；请修复 PHP FPM 后重试"
@@ -555,11 +638,10 @@ vhost_add() {
             frag=""
             no_php=1
             rewrite=none
-        }
-        # 返回值必须是「单行、绝对路径、以 .conf 结尾」。vhost_php_setup 用
-        # 命令替换返回片段路径，只要它或它调用的函数往 stdout 打了一行东西，
-        # 拼进 include 就是坏配置——而坏配置会被 nginx -t 拦下，表现为
-        # 「建站失败」而不是「PHP 没启用」，很难定位。这里提前判掉。
+        fi
+        # 路径必须仍是「单行、绝对路径、以 .conf 结尾」。结果改走全局变量后，
+        # 函数自身的 stdout 已不会污染它；这里保留格式校验，防止状态/外部赋值
+        # 把坏路径拼进 include（坏配置会被 nginx -t 拦下，表现为建站失败）。
         if [[ $no_php -ne 1 && -n $frag ]] \
            && ! [[ $frag =~ ^/[^[:space:]]*[.]conf$ ]]; then
             log_error "PHP 片段路径异常（可能被其它输出污染）：${frag//$'\n'/ | }"
@@ -616,8 +698,11 @@ vhost_add() {
         https_render_ssl_params
         # 第一个参数是 server_name：启用裸域跳转时它已是 www.域名，
         # 证书仍然覆盖两个主机名（https 签发时会同时申请 www）。
-        https_render_conf_files "$server_name" "$fd" "$conf" "$HTTPS_SITE_CERT" "$HTTPS_SITE_KEY" \
-            "$root" "$php_include" "$index_line" "$try_line"
+        if ! https_render_conf_files "$server_name" "$fd" "$conf" "$HTTPS_SITE_CERT" "$HTTPS_SITE_KEY" \
+                "$root" "$php_include" "$index_line" "$try_line"; then
+            rollback_since "$mark"
+            die "站点 $domain 的 HTTPS 配置未能写入（目标可能是用户自定义文件）：本次动作已回滚"
+        fi
     else
         # 已是 HTTPS 但证书文件缺失：绝不回退成 HTTP 覆盖，否则 443 会被整段删掉。
         if [[ -f $conf ]] && grep -qE 'listen[[:space:]]+443' "$conf"; then
@@ -634,8 +719,13 @@ vhost_add() {
             "PHP_INCLUDE=$php_include" \
             "INDEX_LINE=$index_line" \
             "TRY_FILES_LINE=$try_line"
-        safe_install "$tmp" "$conf" 0644
+        local _rc=0
+        safe_install "$tmp" "$conf" 0644 || _rc=$?
         rm -f "$tmp"
+        if (( _rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+            rollback_since "$mark"
+            die "站点 $domain 的 vhost 未能写入 $conf（目标可能是用户自定义文件，已保留 .webstack.dist）：本次动作已回滚"
+        fi
     fi
 
     # 裸域跳转块要在主配置落盘之后再生成：它需要读取主配置判断是否已开 HTTPS
@@ -791,7 +881,7 @@ vhost_site_pool_files() {
 
 # 列出服务端上用户创建的库（排除系统库），用于导出前核验与报错提示
 _dbs_site_user_db_list() {
-    local dump pass out
+    local dump pass out rc=0
     dump=$(db_dump_bin 2>/dev/null || printf '')
     [[ -n $dump ]] || return 1
     pass=$(db_cred_password 2>/dev/null || printf '')
@@ -801,10 +891,12 @@ _dbs_site_user_db_list() {
     sock=$(db_socket_opt 2>/dev/null || printf '')
     # shellcheck disable=SC2086
     if [[ -n $pass ]]; then
-        out=$(MYSQL_PWD=$pass "$dump" --protocol=tcp -h127.0.0.1 -P "${DB_PORT:-3306}" -uroot "${args[@]}" 2>/dev/null || printf '')
+        out=$(MYSQL_PWD=$pass "$dump" --protocol=tcp -h127.0.0.1 -P "${DB_PORT:-3306}" \
+            -uroot "${args[@]}" 2>/dev/null) || rc=$?
     else
-        out=$("$dump" $sock --protocol=socket -uroot "${args[@]}" 2>/dev/null || printf '')
+        out=$("$dump" $sock --protocol=socket -uroot "${args[@]}" 2>/dev/null) || rc=$?
     fi
+    (( rc == 0 )) || return 1
     printf '%s' "$out"
 }
 
@@ -835,23 +927,33 @@ _dbs_site_dump_one() {
 vhost_site_export_db() {
     local staging=${1:-} dbs_spec=${2:-}
     [[ -n $staging && -n $dbs_spec ]] || return 1
-    local -a names=()
-    local n
+    local -a names=() given=()
+    local n x found avail
     IFS=',' read -r -a names <<<"$dbs_spec"
     ((${#names[@]})) || return 1
+    for n in "${names[@]}"; do
+        n=${n//[[:space:]]/}
+        [[ -n $n ]] || continue
+        if ! db_ident_ok "$n"; then
+            log_error "数据库名不合法：${n}（只允许字母数字下划线，最长 64）"
+            return 1
+        fi
+        list_contains "${given[*]-}" "$n" || given+=("$n")
+    done
+    ((${#given[@]})) || { log_error '--with-db 里没有有效库名'; return 1; }
+    names=("${given[@]}")
     if ! db_server_present 2>/dev/null; then
         die '指定了 --with-db，但本机没有检测到数据库服务端'
         return 1
     fi
     # 先核验：所有库都必须存在，缺一个就整体中止
-    local avail='' missing=()
-    avail=$(_dbs_site_user_db_list 2>/dev/null || printf '')
+    local missing=()
+    if ! avail=$(_dbs_site_user_db_list 2>/dev/null); then
+        log_error '无法读取服务端数据库列表：拒绝在未核验的情况下导出（避免漏库）'
+        return 1
+    fi
     for n in "${names[@]}"; do
-        n=${n//[[:space:]]/}
-        [[ -n $n ]] || continue
-        if [[ -n $avail ]] && ! grep -qxF "$n" <<<"$avail"; then
-            missing+=("$n")
-        fi
+        grep -qxF -- "$n" <<<"$avail" || missing+=("$n")
     done
     if ((${#missing[@]})); then
         log_error "这些数据库不存在：${missing[*]}"
@@ -865,8 +967,6 @@ vhost_site_export_db() {
     mkdir -p "$staging/db" || return 1
     local ok=0
     for n in "${names[@]}"; do
-        n=${n//[[:space:]]/}
-        [[ -n $n ]] || continue
         if _dbs_site_dump_one "$n" "$staging/db/${n}.sql.gz"; then
             chmod 600 "$staging/db/${n}.sql.gz" 2>/dev/null || true
             log_info "已导出数据库：${n}（$(du -h "$staging/db/${n}.sql.gz" 2>/dev/null | cut -f1)）"
@@ -876,7 +976,7 @@ vhost_site_export_db() {
             return 1
         fi
     done
-    printf 'DATABASES=%s\n' "$(printf '%s' "$dbs_spec" | tr -d ' ')" >>"$staging/SITE-META"
+    printf 'DATABASES=%s\n' "$(IFS=','; printf '%s' "${names[*]}")" >>"$staging/SITE-META"
     (( ok > 0 ))
 }
 
@@ -890,12 +990,16 @@ vhost_site_export_db() {
 #   * 复原走 vhost_add，保证 pool / 伪静态 / 角色与目标机现有实现一致。
 vhost_site_import() {
     local archive=$1 new_domain=${2:-} want_cert=${3:-0} root_override=${4:-}
-    local staging meta domain fd root phpver static rewrite pool
+    local staging meta domain fd root phpver static rewrite pool rc
     [[ -f $archive ]] || die "导入包不存在：$archive"
-    tar tzf "$archive" >/dev/null 2>&1 || die "不是有效的 tar.gz：$archive"
+    ws_tar_validate "$archive"; rc=$?
+    if (( rc == 1 )); then
+        die "导入包包含绝对路径、.. 或危险成员类型（链接/设备/FIFO），拒绝解包：$archive"
+    fi
+    (( rc == 2 )) && die "不是有效的 tar.gz：$archive"
 
     staging=$(mktemp -d "${TMPDIR:-/tmp}/ws-site-import.XXXXXX") || die '无法创建临时目录'
-    if ! tar xzf "$archive" -C "$staging" 2>>"${WS_LOG:-/dev/null}"; then
+    if ! tar xzf "$archive" -C "$staging" --no-same-owner --no-same-permissions 2>>"${WS_LOG:-/dev/null}"; then
         rm -rf -- "$staging"; die "解压失败：$archive"
     fi
     meta="$staging/SITE-META"
@@ -916,7 +1020,10 @@ vhost_site_import() {
     [[ -n $new_domain ]] && { vhost_validate_domain "$new_domain"; domain=$new_domain; renamed=1; }
     vhost_validate_domain "$domain"
     fd=$(vhost_file_domain "$domain")
-    [[ -n $root_override ]] && root=$root_override
+    if [[ -n $root_override ]]; then
+        # 先规范化再校验：/data/wwwroot/x/../etc 之类必须按最终路径判断
+        root=$(realpath -m -- "$root_override" 2>/dev/null) || root=$root_override
+    fi
     if [[ -z $root_override ]] && (( renamed )); then
         root="${WEB_ROOT_BASE%/}/$fd"
     fi
@@ -927,6 +1034,18 @@ vhost_site_import() {
         "${WEB_ROOT_BASE%/}"/*) ;;
         *) root="${WEB_ROOT_BASE%/}/$fd" ;;
     esac
+    ws_guard_site_root "$root" "${WEB_ROOT_BASE:-}" || { rm -rf -- "$staging"; die "站点根目录不安全：$root"; }
+
+    # SITE-META 里是外部输入：PHP 分支必须是本机已安装的版本，不能直接拼进
+    # pool / vhost 路径。纯静态站点不需要 PHP，跳过该白名单。
+    if [[ $static != 1 ]]; then
+        [[ $phpver =~ ^[0-9]+\.[0-9]+$ ]] \
+            || { rm -rf -- "$staging"; die "SITE-META 的 PHP_VERSION 非法：${phpver:-<空>}（必须形如 8.4）"; }
+        if declare -F php_branch_installed >/dev/null 2>&1 && ! php_branch_installed "$phpver"; then
+            rm -rf -- "$staging"
+            die "SITE-META 的 PHP_VERSION=$phpver 不属于本机已安装分支：请先安装该版本，或改用纯静态导入"
+        fi
+    fi
 
     local conf; conf=$(vhost_conf_path "$fd")
     local force_ok=${FORCE:-0}
@@ -951,6 +1070,12 @@ vhost_site_import() {
     [[ $static == 1 ]] && no_php=1
     if [[ -f $staging/files/site.tar.gz ]]; then
         local tf="$staging/files-extract"
+        ws_tar_validate "$staging/files/site.tar.gz"; rc=$?
+        if (( rc == 1 )); then
+            rm -rf -- "$staging"; die "站点文件归档包含绝对路径、.. 或危险成员类型，拒绝解压：$archive"
+        elif (( rc == 2 )); then
+            rm -rf -- "$staging"; die "站点文件归档损坏：$archive"
+        fi
         mkdir -p "$tf" || { rm -rf -- "$staging"; die '无法创建解压目录'; }
         if ! tar xzf "$staging/files/site.tar.gz" -C "$tf" --no-same-owner --no-same-permissions 2>>"${WS_LOG:-/dev/null}"; then
             rm -rf -- "$staging"; die "站点文件解压失败：$archive"
@@ -1044,7 +1169,7 @@ vhost_site_meta_get() {
 # 只导出托管站点；用户自建 vhost 不属于本脚本管辖范围。
 vhost_site_export() {
     local domain=$1 out_dir=${2:-} with_db=${3:-}
-    local fd conf root phpver static rewrite frag pool
+    local fd conf root phpver static rewrite frag pool safe_fd
     local custom certdir stamp out staging
     vhost_validate_domain "$domain"
     fd=$(vhost_file_domain "$domain")
@@ -1059,12 +1184,19 @@ vhost_site_export() {
     frag=$(state_get "vhost-${fd}-php" 2>/dev/null || printf '')
     pool=$(vhost_site_pool_used "$fd")
     custom=$(vhost_rewrite_custom_path "$fd")
-    certdir="${SSL_DIR:-}/$fd"
+    # 证书路径必须显式配置且落在 SSL_DIR 下；SSL_DIR 为空时绝不再拼出 "/<域名>"
+    # 这种根目录路径去 tar/cp。
+    if [[ -z ${SSL_DIR:-} ]]; then
+        die 'SSL_DIR 未配置：拒绝导出证书（请先在 versions.conf 设置 SSL_DIR）'
+    fi
+    certdir=$(ws_guard_ssl_cert_dir "$SSL_DIR" "$SSL_DIR/$fd") \
+        || die "证书目录不安全：${SSL_DIR:-}/$fd"
+    safe_fd=$(printf '%s' "$fd" | tr -c 'A-Za-z0-9._-' '_')
 
     stamp=$(date +%Y%m%d-%H%M%S)
     [[ -n $out_dir ]] || out_dir=${BACKUP_ROOT:-/var/backups/webstack}
     mkdir -p -- "$out_dir" || die "无法创建导出目录：$out_dir"
-    out="$out_dir/site-${fd}-${stamp}.tar.gz"
+    out="$out_dir/site-${safe_fd:-site}-${stamp}.tar.gz"
 
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
         log_info "[dry-run] 将导出站点 $domain 到 $out"
@@ -1316,7 +1448,10 @@ vhost_site_remove() {
     rw=$(vhost_rewrite_snippet_path "$fd")
     custom=$(vhost_rewrite_custom_path "$fd")
     certdir=''
-    [[ -n ${SSL_DIR:-} ]] && certdir="$SSL_DIR/$fd"
+    if [[ -n ${SSL_DIR:-} ]]; then
+        certdir=$(ws_guard_ssl_cert_dir "$SSL_DIR" "$SSL_DIR/$fd") \
+            || die "证书目录不安全，拒绝删除：${SSL_DIR}/$fd"
+    fi
     cert=$(state_get "cert-${fd}" 2>/dev/null || printf '')
 
     log_info "将删除 vhost：$conf"
@@ -1393,8 +1528,15 @@ vhost_site_remove() {
         fi
     fi
 
-    keys=( "vhost-${fd}-root" "vhost-${fd}-php" "vhost-${fd}-static"
-           "vhost-${fd}-rewrite" "vhost-${fd}-phpver" "vhost-${fd}-php-pool" )
+    # 站点状态按 vhost-<文件域>-* 前缀整体清理：除已知的 root/php/static/...
+    # 之外，还要覆盖后来新增的 vhost-<域>-db、vhost-<域>-www-redirect 等键，
+    # 避免删站后残留记录让新站点误用旧库 / 旧跳转设置。
+    local sf
+    for sf in "$STATE_DIR"/state/"vhost-${fd}-"*; do
+        [[ -e $sf || -L $sf ]] || continue
+        rm -f -- "$sf" || log_warn "清理站点状态失败：$sf"
+    done
+    keys=()
     if [[ -n $cert ]]; then
         keys+=( "cert-${fd}" "cert-${fd}-primary" "cert-${fd}-expiry" "cert-${fd}-mode"
                 "cert-${fd}-cert" "cert-${fd}-key" "cert-${fd}-domain" )
@@ -1439,7 +1581,7 @@ site_usage() {
   * 自定义伪静态里已经填写规则时，site remove 会保留该文件；
   * --db 登记该站点用到的数据库（逗号分隔），供 site export --with-db 取默认值；
     --db auto 按域名自动建库（<域名去点>_db）并建用户 / 授权，凭据写到
-    ~/.webstack_site_<库名>.cnf（600，可用 mysql --defaults-file= 直接连）；
+    /root/.webstack/site_<库名>.cnf（目录 700、文件 600，可用 mysql --defaults-file= 直接连）；
   * site export 导出站点文件（排除缓存 / 日志 / 依赖）、托管配置、证书与
     SITE-META 元数据为一个 tar.gz，默认写到 BACKUP_ROOT，可用 --out 指定目录；
     只导出托管站点；--with-db 把指定数据库（逗号分隔）一并打包（系统不记录

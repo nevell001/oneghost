@@ -69,6 +69,15 @@ if [[ -f $CUSTOM ]]; then
     eq "$(stat -c %a "$CUSTOM" 2>/dev/null)" 644 '文件权限为 0644'
 fi
 [[ -f $CDIR/99-webstack.ini ]] && ok '脚本自带的 99-webstack.ini 仍照常生成' || bad '99-webstack.ini 缺失'
+OVR=$CDIR/99-webstack.ini
+grep -qxF 'allow_url_fopen = On' "$OVR" 2>/dev/null \
+    && ok 'allow_url_fopen 默认保持 On（兼容优先）' || bad 'allow_url_fopen 默认值被改动'
+grep -qF '生产建议：不需要 allow_url_fopen 时改为 Off' "$OVR" 2>/dev/null \
+    && ok '注释给出生产建议' || bad '缺少 allow_url_fopen 生产建议'
+grep -qF 'disable_functions = exec,passthru' "$OVR" 2>/dev/null \
+    && ok '提供 disable_functions 建议清单（注释）' || bad '缺少 disable_functions 建议'
+grep -qE '^[[:space:]]*disable_functions[[:space:]]*=' "$OVR" 2>/dev/null \
+    && bad 'disable_functions 不应默认生效' || ok 'disable_functions 默认不生效'
 
 echo '== 1b) 时区：默认不强制，显式配置才写入 =='
 INI=$CDIR/99-webstack.ini

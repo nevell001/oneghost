@@ -265,6 +265,19 @@ RC=$?
 has '启动失败：给出诊断' 'diag:mariadb'
 has '启动失败：提示不影响其余组件' '不影响其余组件'
 
+# 但「接管函数」本身必须如实返回非 0，调用方才能标记 degraded。
+(
+    has_systemd() { return 1; }
+    db_server_present() { return 0; }
+    db_installed_type() { printf mariadb; }
+    db_detect_unit() { printf mariadb; }
+    service_start_soft() { return 1; }
+    db_show_start_failure() { :; }
+    db_adopt_existing mariadb
+) >/dev/null 2>&1
+RC=$?
+(( RC != 0 )) && ok '接管函数：启动失败返回非 0' || bad "接管函数启动失败仍返回 0"
+
 # 已经在运行的既有实例不该被重启（别人的库，重启就是计划外中断）
 : >"$LOG"
 (
