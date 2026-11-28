@@ -441,6 +441,7 @@ HTTPS 选项:
                      postgresql = 只停脚本托管的服务、卸脚本安装的包；数据默认保留；
                      fail2ban = 只停脚本安装的服务、卸脚本安装的包、删托管 jail；
                      webstack = 脚本自身的日志/备份/状态目录（一般放最后）
+                                （OneGhost 早期叫 webstack，范围名沿用旧称以兼容）
                      `uninstall --all` 是 `--with all` 的别名
   --domain NAME      只卸这个站点（可逗号分隔多个）；站点对应的证书会一并移除，
                      否则 vhost 里引用的证书文件消失会导致 nginx -t 失败
