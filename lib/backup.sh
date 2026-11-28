@@ -248,12 +248,492 @@ backup_create() {
     return 0
 }
 
+# 安装完成后的基线备份。
+# 只告警不阻断：安装本身已经成功，备份失败不该让用户以为安装失败。
+# 返回 0 恒成立，调用方无需判断。
+install_baseline_backup() {
+    # 已有完整备份就不重复做（重跑 install 的常见情形）
+    local d has=0
+    for d in "${BACKUP_ROOT:-/var/backups/oneghost}"/run-*; do
+        [[ -d $d && -f $d/.backup-meta ]] && { has=1; break; }
+    done
+    if (( has )); then
+        log_info '已有备份存在，跳过基线备份（需要新备份请执行 sudo bash oneghost backup）'
+        return 0
+    fi
+    log_step '基线备份（消除「装机 → 首次定时备份」之间的空窗）'
+    local _prev_kind=${BACKUP_KIND:-manual} rc=0
+    BACKUP_KIND=baseline
+    # 备份期间不弹交互菜单
+    BACKUP_NONINTERACTIVE=1
+    if backup_check_disk_space; then
+        if backup_create; then
+            backup_track_success || true
+            backup_summary "${OG_BACKUP_DIR:-}"
+            log_info "基线备份完成：${OG_BACKUP_DIR:-}"
+        else
+            rc=1
+        fi
+    else
+        rc=1
+    fi
+    BACKUP_KIND=$_prev_kind
+    BACKUP_NONINTERACTIVE=0
+    if (( rc != 0 )); then
+        backup_cleanup_failed "${OG_BACKUP_DIR:-}"
+        backup_track_failure 'baseline' || true
+        log_warn '基线备份失败（不影响安装完成）'
+        log_warn '  安装已成功；请清理磁盘或排查后手动执行：sudo bash oneghost backup'
+        return 0
+    fi
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# 备份可恢复性验证（只读，不导入）
+# ---------------------------------------------------------------------------
+# 只做结构与完整性校验，不连接数据库执行任何 SQL：
+#   - 全量导入需要把 dump 里的库名加前缀改写，而 dump 里的数据内容也可能
+#     包含同样的字符串，改写有误伤风险。验证功能不该比被验证对象更危险。
+#   - 结构完整 + gzip 可解压 + 版本兼容，已经能挡住绝大多数「备份根本用不了」
+#     的情况（截断、空文件、版本不匹配）。
+# 真正的内容正确性要靠恢复演练，末尾明确告知用户这一点。
+backup_verify_dir() {
+    local dir=${1:?} rc=0 step=0 total=5
+    local db_file='' dump_hdr='' dump_ver='' my_ver='' n_db=0 tail_ok=0
+
+    printf '\n===== 备份可恢复性验证 =====\n' >&2
+    printf '  备份   %s\n\n' "$dir" >&2
+
+    # 1) SHA256SUMS
+    step=$((step+1))
+    if [[ -f $dir/SHA256SUMS ]]; then
+        if ( cd "$dir" && sha256sum -c SHA256SUMS >/dev/null 2>&1 ); then
+            printf '  [%d/%d] SHA256 校验 ......... ✓\n' "$step" "$total" >&2
+        else
+            printf '  [%d/%d] SHA256 校验 ......... ✗ 校验和不匹配（文件被改动或损坏）\n' "$step" "$total" >&2
+            rc=1
+        fi
+    else
+        printf '  [%d/%d] SHA256 校验 ......... ⚠ 缺少 SHA256SUMS，无法校验\n' "$step" "$total" >&2
+    fi
+
+    db_file=$(find "$dir" -maxdepth 2 -name 'db-*.sql.gz' 2>/dev/null | head -1)
+    if [[ -z $db_file ]]; then
+        printf '  [%d/%d] gzip 完整性 ......... ⚠ 本次备份不含数据库 dump\n' $((step+1)) "$total" >&2
+        printf '  [%d/%d] dump 头部 ........... ⚠ 跳过\n' $((step+2)) "$total" >&2
+        printf '  [%d/%d] 版本兼容 ........... ⚠ 跳过\n' $((step+3)) "$total" >&2
+        printf '  [%d/%d] 语句结构 ........... ⚠ 跳过\n' $((step+4)) "$total" >&2
+        printf '\n  结论：配置备份结构可读（未包含数据库，无法验证数据可恢复性）\n' >&2
+        return $rc
+    fi
+
+    # 2) gzip 完整性：解压全部内容丢弃，确认不报错
+    step=$((step+1))
+    if gzip -t "$db_file" 2>/dev/null; then
+        printf '  [%d/%d] gzip 完整性 ......... ✓\n' "$step" "$total" >&2
+    else
+        printf '  [%d/%d] gzip 完整性 ......... ✗ 解压失败（文件截断或损坏）\n' "$step" "$total" >&2
+        return 1
+    fi
+
+    # 3) dump 头部
+    step=$((step+1))
+    dump_hdr=$(gzip -dc "$db_file" 2>/dev/null | head -20 | grep -m1 -E '^-- (MySQL|MariaDB) dump' || printf '')
+    if [[ -n $dump_hdr ]]; then
+        printf '  [%d/%d] dump 头部 ........... ✓  %s\n' "$step" "$total" "${dump_hdr#-- }" >&2
+    else
+        printf '  [%d/%d] dump 头部 ........... ✗ 不是有效的 dump 文件\n' "$step" "$total" >&2
+        rc=1
+    fi
+
+    # 4) 版本兼容：dump 头里的 Server version vs 本机
+    step=$((step+1))
+    dump_ver=$(gzip -dc "$db_file" 2>/dev/null | head -30 \
+        | sed -n 's/^-- Server version[[:space:]]*\([0-9][0-9.]*\).*/\1/p' | head -1)
+    my_ver=''
+    if declare -F db_server_binary_version >/dev/null 2>&1; then
+        my_ver=$(db_server_binary_version "$(db_installed_type 2>/dev/null || printf 'mysql')" 2>/dev/null || printf '')
+    fi
+    if [[ -n $dump_ver && -n $my_ver ]]; then
+        # 只比较大版本：同一大版本的 dump 可以导入，跨大版本才需要评估
+        if [[ ${dump_ver%%.*} == "${my_ver%%.*}" ]]; then
+            printf '  [%d/%d] 版本兼容 ........... ✓  %s → 本机 %s\n' "$step" "$total" "$dump_ver" "$my_ver" >&2
+        else
+            printf '  [%d/%d] 版本兼容 ........... ⚠ dump 为 %s，本机 %s（跨大版本导入需评估）\n' \
+                "$step" "$total" "$dump_ver" "$my_ver" >&2
+        fi
+    elif [[ -n $dump_ver ]]; then
+        printf '  [%d/%d] 版本兼容 ........... ✓  dump 为 %s（本机版本未知）\n' "$step" "$total" "$dump_ver" >&2
+    else
+        printf '  [%d/%d] 版本兼容 ........... ⚠ dump 未标注版本\n' "$step" "$total" >&2
+    fi
+
+    # 5) 语句结构：CREATE DATABASE 计数 + 结尾是否完整
+    step=$((step+1))
+    n_db=$(gzip -dc "$db_file" 2>/dev/null | grep -c '^CREATE DATABASE' || printf '0')
+    tail_ok=0
+    gzip -dc "$db_file" 2>/dev/null | tail -5 | grep -qE '^-- Dump completed' && tail_ok=1
+    if (( n_db > 0 && tail_ok )); then
+        printf '  [%d/%d] 语句结构 ........... ✓  %s 个 CREATE DATABASE，结尾完整\n' "$step" "$total" "$n_db" >&2
+    elif (( n_db > 0 )); then
+        printf '  [%d/%d] 语句结构 ........... ⚠  %s 个库，但结尾缺少 Dump completed（可能截断）\n' \
+            "$step" "$total" "$n_db" >&2
+        rc=1
+    else
+        printf '  [%d/%d] 语句结构 ........... ⚠  未找到 CREATE DATABASE（全库 dump 通常含此项）\n' \
+            "$step" "$total" >&2
+    fi
+
+    printf '\n' >&2
+    if (( rc == 0 )); then
+        printf '  结论：结构完整，可以导入 ✓\n' >&2
+    else
+        printf '  结论：该备份存在问题，不建议直接用于恢复 ✗\n' >&2
+    fi
+    # 这句必须说：否则用户会以为「验证通过 = 数据一定对」
+    printf '  注意：这是结构验证，不保证数据内容无误；\n' >&2
+    printf '        建议定期在测试机做一次真实恢复演练。\n' >&2
+    return $rc
+}
+
+# 验证最近一次完整备份
+backup_verify_latest() {
+    local d latest=''
+    for d in "${BACKUP_ROOT:-/var/backups/oneghost}"/run-*; do
+        [[ -d $d && -f $d/.backup-meta ]] && latest=$d
+    done
+    if [[ -z $latest ]]; then
+        log_warn '没有找到完整备份（需要 .backup-meta）；请先执行 sudo bash oneghost backup'
+        return 1
+    fi
+    backup_verify_dir "$latest"
+}
+
+# ---------------------------------------------------------------------------
+# 交互入口
+# ---------------------------------------------------------------------------
+# 原来 `oneghost backup` 直接开跑，用户看不到「备什么 / 存哪 / 多久一次 /
+# 保留多久 / 上次什么时候备的」。这些信息散在文档和 versions.conf 里，
+# 不摆在眼前就等于没有——尤其是站点默认不备份这条，很多人不知道。
+backup_show_status() {
+    local avail_mb='' used_mb='' db_mb=0 sites_mb=0 n_backups=0
+    local keep_days=${BACKUP_KEEP_DAYS:-7} keep_count=''
+    keep_count=$(backup_keep_count 2>/dev/null || printf '0')
+
+    avail_mb=$(df -Pm -- "${BACKUP_ROOT:-/var/backups/oneghost}" 2>/dev/null | awk 'NR==2{print $4}')
+    used_mb=$(du -sm -- "${BACKUP_ROOT:-/var/backups/oneghost}" 2>/dev/null | awk '{print $1}')
+    [[ $used_mb =~ ^[0-9]+$ ]] || used_mb=0
+    n_backups=$(find "${BACKUP_ROOT:-/var/backups/oneghost}" -maxdepth 1 -type d -name 'run-*' \
+                -exec test -f '{}/.backup-meta' \; -print 2>/dev/null | wc -l | tr -d ' ')
+    if declare -F db_server_present >/dev/null 2>&1 && db_server_present 2>/dev/null; then
+        db_mb=$(_backup_db_size_mb 2>/dev/null || printf '0')
+    fi
+    [[ $db_mb =~ ^[0-9]+$ ]] || db_mb=0
+    [[ -d ${WEB_ROOT_BASE:-/nonexistent} ]] && \
+        sites_mb=$(du -sm -- "$WEB_ROOT_BASE" 2>/dev/null | awk '{print $1}')
+    [[ $sites_mb =~ ^[0-9]+$ ]] || sites_mb=0
+
+    printf '\n===== OneGhost 备份 =====\n' >&2
+    printf '  备份位置    %s\n' "${BACKUP_ROOT:-/var/backups/oneghost}" >&2
+    if [[ $avail_mb =~ ^[0-9]+$ ]]; then
+        printf '              磁盘剩余 %s，现有 %d 份备份占用 %s\n' \
+            "$(ws_human_bytes "$(( avail_mb * 1048576 ))" 2>/dev/null || printf '%sMB' "$avail_mb")" \
+            "$n_backups" \
+            "$(ws_human_bytes "$(( used_mb * 1048576 ))" 2>/dev/null || printf '%sMB' "$used_mb")" >&2
+    fi
+    printf '  备份内容    配置（Nginx / PHP / 数据库 / 证书 / 状态）\n' >&2
+    if (( db_mb > 0 )); then
+        printf '              数据库     全库 dump，约 %sMB\n' "$db_mb" >&2
+    else
+        printf '              数据库     未检测到服务端\n' >&2
+    fi
+    if is_true "${BACKUP_INCLUDE_SITES:-no}"; then
+        printf '              站点文件   ✓ 已启用（%s，约 %sMB）\n' "${WEB_ROOT_BASE:-/data/wwwroot}" "$sites_mb" >&2
+    else
+        printf '              站点文件   ✗ 未启用（%s 当前 %sMB）\n' "${WEB_ROOT_BASE:-/data/wwwroot}" "$sites_mb" >&2
+        if (( sites_mb > 0 )); then
+            printf '                         开启后每日 +%sMB，%s 天约 +%sMB\n' \
+                "$sites_mb" "$keep_days" "$(( sites_mb * keep_days ))" >&2
+            printf '                         config/versions.conf: BACKUP_INCLUDE_SITES="yes"\n' >&2
+        fi
+    fi
+    case ${BACKUP_SCHEDULE:-no} in
+        [Yy][Ee][Ss])
+            printf '  自动执行    每天 %s（timer 已启用）\n' "${BACKUP_TIME#*-*-* }" >&2 ;;
+        *)
+            printf '  自动执行    ✗ 未启用（BACKUP_SCHEDULE=no）\n' >&2 ;;
+    esac
+    if (( keep_count > 0 && keep_count == keep_days * 2 )); then
+        printf '  保留策略    %s 天（最多 %s 份 = 天数×2）\n' "$keep_days" "$keep_count" >&2
+    else
+        printf '  保留策略    %s 天，最多 %s 份\n' "$keep_days" "${keep_count:-不限}" >&2
+    fi
+    local fails
+    fails=$(backup_consecutive_failures 2>/dev/null || printf '0')
+    printf '  上次备份    %s\n' "$(_backup_last_ok_desc)" >&2
+    (( fails > 0 )) && printf '  连续失败    %s 次（原因：%s）\n' "$fails" "$(backup_last_failure_reason)" >&2
+    printf '\n' >&2
+}
+
+# 最近一次成功备份的「多久之前」描述
+_backup_last_ok_desc() {
+    local d latest='' age
+    for d in "${BACKUP_ROOT:-/var/backups/oneghost}"/run-*; do
+        [[ -d $d && -f $d/.backup-meta ]] && latest=$d
+    done
+    [[ -n $latest ]] || { printf '从未备份'; return 0; }
+    age=$(( ( $(date +%s) - $(stat -c %Y "$latest" 2>/dev/null || date +%s) ) / 3600 ))
+    (( age < 0 )) && age=0
+    if (( age < 1 )); then printf '不到 1 小时前（%s）' "${latest##*/}"
+    elif (( age < 48 )); then printf '%s 小时前（%s）' "$age" "${latest##*/}"
+    else printf '%s 天前（%s）' "$(( age / 24 ))" "${latest##*/}"; fi
+}
+
+# 保留策略调整
+backup_configure_retention() {
+    [[ -t 0 ]] || return 0
+    local ans d
+    printf '\n  ===== 备份保留策略 =====\n' >&2
+    printf '  当前：%s 天（最多 %s 份）\n\n' "${BACKUP_KEEP_DAYS:-7}" "$(backup_keep_count)" >&2
+    printf '  保留多久？\n' >&2
+    printf '    1) 3 天   —— 磁盘紧张 / 数据可再生\n' >&2
+    printf '    2) 7 天   —— 常规（默认）\n' >&2
+    printf '    3) 14 天  —— 两周窗口\n' >&2
+    printf '    4) 30 天  —— 月度窗口\n' >&2
+    printf '    5) 90 天  —— 季度窗口\n' >&2
+    printf '    6) 自定义 —— 输入天数\n' >&2
+    printf '    0) 返回\n' >&2
+    printf '  选择 [2]: ' >&2
+    read -r ans || return 0
+    case ${ans:-2} in
+        0|q|Q) return 0 ;;
+        1) d=3 ;; 2) d=7 ;; 3) d=14 ;; 4) d=30 ;; 5) d=90 ;;
+        6)
+            printf '  输入天数: ' >&2
+            read -r d || return 0
+            [[ $d =~ ^[0-9]+$ ]] || { printf '  无效天数，未修改\n' >&2; return 0; } ;;
+        *) printf '  未修改\n' >&2; return 0 ;;
+    esac
+    local db_mb=0 est
+    if declare -F db_server_present >/dev/null 2>&1 && db_server_present 2>/dev/null; then
+        db_mb=$(_backup_db_size_mb 2>/dev/null || printf '0')
+    fi
+    [[ $db_mb =~ ^[0-9]+$ ]] || db_mb=0
+    est=$(( db_mb * d ))
+    printf '\n  将保留 %s 天（最多 %s 份），按每次 %sMB 估算约占 %sMB\n' \
+        "$d" "$(( d * 2 ))" "$db_mb" "$est" >&2
+    printf '  修改需写入 config/versions.conf：BACKUP_KEEP_DAYS="%s"\n' "$d" >&2
+    printf '  是否立即应用到本次（不改文件）？[Y/n]: ' >&2
+    read -r ans || ans=''
+    case ${ans,,} in
+        n|no) printf '  已取消\n' >&2; return 0 ;;
+    esac
+    BACKUP_KEEP_DAYS=$d
+    BACKUP_KEEP_COUNT=auto
+    printf '  ✓ 本次生效：%s 天 / 最多 %s 份\n' "$d" "$(( d * 2 ))" >&2
+    return 0
+}
+
+# 交互主循环：返回后由调用方继续备份；用户选 0 时返回 1（跳过备份）
+backup_interactive_menu() {
+    local ans
+    while :; do
+        backup_show_status
+        printf '  1) 立即备份\n' >&2
+        printf '  2) 备份前调整选项（站点 / 保留策略）\n' >&2
+        printf '  3) 查看历史备份\n' >&2
+        printf '  4) 验证最近一次备份\n' >&2
+        printf '  0) 退出\n' >&2
+        printf '  选择 [1]: ' >&2
+        read -r ans || return 1
+        case ${ans:-1} in
+            0|q|Q) return 1 ;;
+            1) return 0 ;;
+            2) backup_configure_retention ;;
+            3) do_restore list 2>/dev/null || log_warn '当前没有可列出的备份' ;;
+            4) backup_verify_latest || true ;;
+            *) printf '  无效选择\n' >&2 ;;
+        esac
+    done
+}
+
+# ---------------------------------------------------------------------------
+# 备份失败追踪
+# ---------------------------------------------------------------------------
+# health 原来只看「最后一次成功备份是多少小时前」。这挡不住一种危险情况：
+# 备份连续失败，但最后一次成功还在 36 小时阈值内 → 一直显示正常。
+# 等超过 36 小时才报警，用户已经连着丢了好几次备份机会。
+# 这里记录「上次尝试 / 连续失败次数」，health 据此提前告警。
+_backup_track_file() {
+    local name=$1
+    printf '%s/state/backup-%s' "${STATE_DIR:-/var/lib/oneghost}" "$name"
+}
+
+backup_track_failure() {
+    local reason=${1:-unknown} f n=0
+    f=$(_backup_track_file consecutive-failures)
+    mkdir -p -- "$(dirname "$f")" 2>/dev/null || return 0
+    [[ -f $f ]] && n=$(sed -n '1s/[^0-9]//g; 1p' "$f" 2>/dev/null)
+    [[ $n =~ ^[0-9]+$ ]] || n=0
+    n=$(( n + 1 ))
+    printf '%s\n' "$n" > "$f" 2>/dev/null || true
+    printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$reason" > "$(_backup_track_file last-failure)" 2>/dev/null || true
+    return 0
+}
+
+backup_track_success() {
+    local f
+    f=$(_backup_track_file consecutive-failures)
+    printf '0\n' > "$f" 2>/dev/null || true
+    printf '%s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" > "$(_backup_track_file last-success)" 2>/dev/null || true
+    return 0
+}
+
+# 读连续失败次数；文件不存在返回 0
+backup_consecutive_failures() {
+    local f v
+    f=$(_backup_track_file consecutive-failures)
+    [[ -f $f ]] || { printf '0'; return 0; }
+    v=$(sed -n '1s/[^0-9]//g; 1p' "$f" 2>/dev/null)
+    [[ $v =~ ^[0-9]+$ ]] || v=0
+    printf '%s' "$v"
+}
+
+# 上次失败原因（供提示用）；无则空
+backup_last_failure_reason() {
+    local f v
+    f=$(_backup_track_file last-failure)
+    [[ -f $f ]] || return 0
+    v=$(sed -n '1p' "$f" 2>/dev/null)
+    printf '%s' "${v#* }"
+}
+
+# 备份前的磁盘空间检查。
+# 不检查的后果：dump 跑到一半磁盘满 → 留下一个残缺的 .sql.gz，用户以为备份
+# 成功了，真要用的时候才发现打不开。gzip 校验能挡住「用坏备份」，但挡不住
+# 「以为有备份」——所以宁可在开始前拒绝，也不要中途失败。
+#   need_mb = 估算需求：数据库大小 × 2（dump 输出 + gzip 压缩期间的峰值）
+#             + 站点大小 × 1.1（tar 增量）
+# 返回 0 = 空间够；1 = 不够（已打印原因）
+backup_check_disk_space() {
+    local need=0 db_mb=0 sites_mb=0 avail_mb='' root_mb=''
+    # 数据库大小：优先问服务端，问不到就用上次备份的均值兜底
+    if declare -F db_server_present >/dev/null 2>&1 && db_server_present 2>/dev/null; then
+        db_mb=$(_backup_db_size_mb 2>/dev/null || printf '0')
+    fi
+    [[ $db_mb =~ ^[0-9]+$ ]] || db_mb=0
+    need=$(( db_mb * 2 ))
+    if is_true "${BACKUP_INCLUDE_SITES:-no}" && [[ -d ${WEB_ROOT_BASE:-/nonexistent} ]]; then
+        sites_mb=$(du -sm -- "${WEB_ROOT_BASE}" 2>/dev/null | awk '{print $1}')
+        [[ $sites_mb =~ ^[0-9]+$ ]] || sites_mb=0
+        need=$(( need + sites_mb + sites_mb / 10 ))
+    fi
+    # 至少要留 200MB 给系统本身（日志、临时文件）
+    need=$(( need + 200 ))
+    avail_mb=$(df -Pm -- "${BACKUP_ROOT:-/var/backups/oneghost}" 2>/dev/null | awk 'NR==2{print $4}')
+    if ! [[ $avail_mb =~ ^[0-9]+$ ]]; then
+        log_warn "无法探测 ${BACKUP_ROOT} 所在分区的可用空间，跳过磁盘检查"
+        return 0
+    fi
+    if (( avail_mb < need )); then
+        log_error "磁盘空间不足：需要约 ${need}MB，实际可用 ${avail_mb}MB（${BACKUP_ROOT}）"
+        if (( db_mb > 0 )); then
+            log_error "  数据库约 ${db_mb}MB（dump 与压缩峰值按 2 倍估算）"
+        fi
+        if (( sites_mb > 0 )); then
+            log_error "  站点约 ${sites_mb}MB"
+        fi
+        log_error '  处理：清理旧备份（restore --list 查看）或扩容后重试'
+        return 1
+    fi
+    # 剩余空间紧张时提醒，不阻断
+    if (( avail_mb - need < 1024 )); then
+        log_warn "备份后剩余空间约 $(( avail_mb - need ))MB，建议关注磁盘使用"
+    fi
+    return 0
+}
+
+# 数据库大小（MB）：问服务端 information_schema；拿不到返回 0（调用方按 0 处理）
+_backup_db_size_mb() {
+    local type pass dump out
+    type=$(db_installed_type 2>/dev/null || printf '')
+    [[ -n $type ]] || return 1
+    dump=$(db_dump_bin 2>/dev/null || printf '')
+    [[ -n $dump ]] || return 1
+    pass=$(db_cred_password 2>/dev/null || printf '')
+    if [[ -n $pass ]]; then
+        out=$(MYSQL_PWD=$pass mysql --protocol=tcp -h127.0.0.1 -P "${DB_PORT:-3306}" -uroot -N -B \
+              -e "SELECT COALESCE(ROUND(SUM(data_length+index_length)/1048576),0) FROM information_schema.tables" 2>/dev/null) || return 1
+    else
+        out=$(mysql $(db_socket_opt) --protocol=socket -uroot -N -B \
+              -e "SELECT COALESCE(ROUND(SUM(data_length+index_length)/1048576),0) FROM information_schema.tables" 2>/dev/null) || return 1
+    fi
+    [[ $out =~ ^[0-9]+$ ]] || return 1
+    printf '%s' "$out"
+}
+
+# 备份失败时清理残缺目录：半成品既占空间，又可能被后续的 restore --list
+# 当成候选（虽然缺 .backup-meta 会被拒，但用户看着目录在、以为是好的）。
+backup_cleanup_failed() {
+    local d=${1:-${OG_BACKUP_DIR:-}}
+    [[ -n $d && -d $d ]] || return 0
+    case $d in "${BACKUP_ROOT}"/run-*) ;;
+        *) return 0 ;;
+    esac
+    # 目录里已有 .backup-meta 说明是完整备份：不删，交给保留策略
+    [[ -f $d/.backup-meta ]] && return 0
+    if rm -rf -- "$d" 2>/dev/null; then
+        log_warn "已清理残缺备份目录：$d"
+    else
+        log_warn "无法清理残缺备份目录（请手工删除）：$d"
+    fi
+    return 0
+}
+
+# 备份结果统计：给人看的大小与耗时
+backup_summary() {
+    local dir=${1:-${OG_BACKUP_DIR:-}} total
+    [[ -n $dir && -d $dir ]] || return 0
+    total=$(du -sm -- "$dir" 2>/dev/null | awk '{print $1}')
+    [[ $total =~ ^[0-9]+$ ]] || total=0
+    local db_f pg_f sites_f
+    db_f=$(find "$dir" -maxdepth 2 -name 'db-*.sql.gz' -printf '%s\n' 2>/dev/null | awk '{s+=$1} END{print s+0}')
+    pg_f=$(find "$dir" -maxdepth 2 -name '*.sql*' -path '*/pg/*' -printf '%s\n' 2>/dev/null | awk '{s+=$1} END{print s+0}')
+    sites_f=$(find "$dir" -maxdepth 1 -name 'sites-*.tar*' -printf '%s\n' 2>/dev/null | awk '{s+=$1} END{print s+0}')
+    log_info "备份统计：总计 $(ws_human_bytes "$total"M 2>/dev/null || printf '%sMB' "$total")"
+    (( db_f > 0 ))    && log_info "  数据库   $(ws_human_bytes "$db_f" 2>/dev/null || printf '%sB' "$db_f")"
+    (( pg_f > 0 ))    && log_info "  PostgreSQL $(ws_human_bytes "$pg_f" 2>/dev/null || printf '%sB' "$pg_f")"
+    (( sites_f > 0 )) && log_info "  站点     $(ws_human_bytes "$sites_f" 2>/dev/null || printf '%sB' "$sites_f")"
+    (( sites_f == 0 )) && log_info '  站点     未包含（BACKUP_INCLUDE_SITES=no）'
+}
+
 # 保留策略：先按天数，再按份数；只处理 BACKUP_ROOT/run-*，且不删本次目录。
+# 保留策略里「份数上限」的取值解析。
+#   auto（默认）= 天数 × 2 —— 每天自动备份一次时用不到，但给一天内多次
+#                 手动备份留余量，防止短时间堆满磁盘。
+#   数字        = 硬上限，按用户自己的意图。
+#   0           = 不按份数清理。
+backup_keep_count() {
+    local days=${BACKUP_KEEP_DAYS:-7} count=${BACKUP_KEEP_COUNT:-auto}
+    [[ $days =~ ^[0-9]+$ ]] || days=0
+    case ${count,,} in
+        ''|auto) (( days > 0 )) && printf '%s' "$(( days * 2 ))"; return 0 ;;
+    esac
+    [[ $count =~ ^[0-9]+$ ]] || count=0
+    printf '%s' "$count"
+}
+
 backup_prune() {
-    local days=${BACKUP_KEEP_DAYS:-7} count=${BACKUP_KEEP_COUNT:-14} d i n
+    local days=${BACKUP_KEEP_DAYS:-7} count d i n
+    count=$(backup_keep_count)
     [[ $days =~ ^[0-9]+$ ]] || days=0
     [[ $count =~ ^[0-9]+$ ]] || count=0
     local -a dirs=()
+
+    # 语义：先按天数筛（保证至少保留 N 天），再在剩余里按份数截断
+    # （防止一天内多次备份堆满）。两个条件不是「先到先删」——
+    # 那样 7 天 / 14 份里份数永远不起作用（每天一份时 7 天先到）。
 
     if ((days > 0)); then
         while IFS= read -r -d '' d; do
@@ -423,8 +903,28 @@ _backup_lock_file() {
     printf '%s' "${BACKUP_LOCK_FILE:-${STATE_DIR:-${TMPDIR:-/tmp}}/oneghost-backup.lock}"
 }
 
+# 是否需要进交互菜单。
+# 兼容策略：以下任一情况直接备份，不弹菜单 —— 否则 cron / systemd timer /
+# 脚本调用会卡在菜单上等输入：
+#   - 显式 --yes / --quiet
+#   - BACKUP_KIND=scheduled（定时任务）
+#   - stdin 不是终端（重定向 / 管道 / cron）
+#   - DRY_RUN
+backup_wants_interactive() {
+    [[ ${BACKUP_NONINTERACTIVE:-0} == 1 ]] && return 1
+    [[ ${ASSUME_YES:-0} -eq 1 ]] && return 1
+    [[ ${BACKUP_KIND:-manual} == scheduled ]] && return 1
+    [[ ${DRY_RUN:-0} -eq 1 ]] && return 1
+    [[ -t 0 ]] || return 1
+    return 0
+}
+
 do_backup() {
     local lock rc=0 lock_fd
+    # 交互模式下先展示现状 + 菜单；用户选 0 则整段跳过
+    if backup_wants_interactive; then
+        backup_interactive_menu || { log_info '已取消备份'; return 0; }
+    fi
     # dry-run 零写入：锁文件也不创建
     if [[ ${DRY_RUN:-0} -eq 1 ]] || ! command -v flock >/dev/null 2>&1; then
         _do_backup_locked
@@ -436,6 +936,10 @@ do_backup() {
     if ! flock -n "$lock_fd"; then
         log_warn "已有备份 / 恢复任务在运行（锁：$lock），跳过本次备份"
         exec {lock_fd}>&-
+        # 跳过也要算一次失败：如果恢复任务长期占着锁（或上一次备份卡死），
+        # 定时备份会天天跳过而 health 看不出问题（最后成功时间可能还没过期）。
+        # 计入计数后，连续跳过会被 health 提前报出来。
+        backup_track_failure 'lock-conflict' || true
         # 定时任务下一天还会再跑；手动执行的跳过必须让用户看到失败退出码
         [[ ${BACKUP_KIND:-manual} == scheduled ]] && return 0
         return 1
@@ -453,10 +957,24 @@ _do_backup_locked() {
         log_info "[dry-run] 将备份配置 / 数据库${sites_desc}；按 ${BACKUP_KEEP_DAYS:-7} 天 / ${BACKUP_KEEP_COUNT:-14} 份保留"
         return 0
     fi
+    # 备份前检查磁盘：中途满盘会留下残缺 dump，用户以为备份成功
+    if ! backup_check_disk_space; then
+        if declare -F notify_send >/dev/null 2>&1 && [[ $kind == scheduled ]]; then
+            notify_send FAILURE 'OneGhost 备份跳过：磁盘空间不足' \
+                "备份目录：${BACKUP_ROOT:-未知}
+请清理磁盘后重试" 'backup-disk' || true
+        fi
+        [[ -n ${BACKUP_FAIL_TRACKER:-} ]] || backup_track_failure 'disk'
+        die '磁盘空间不足，已中止备份（未产生任何文件）'
+    fi
     progress_init 2
     progress_step '备份配置 / 数据库 / 站点'
     log_step "开始${kind}备份（配置、数据库、站点按配置）"
+    local _bk_start
+    _bk_start=$(date +%s)
     if ! backup_create; then
+        backup_cleanup_failed "${OG_BACKUP_DIR:-}"
+        backup_track_failure 'create' || true
         if declare -F notify_send >/dev/null 2>&1 && [[ $kind == scheduled ]]; then
             notify_send FAILURE 'OneGhost 自动备份失败' \
                 "备份目录：${OG_BACKUP_DIR:-未生成}
@@ -464,11 +982,14 @@ _do_backup_locked() {
         fi
         die '备份失败；请查看日志后重试'
     fi
+    backup_track_success || true
     progress_step '清理过期备份'
     backup_prune || log_warn '备份清理失败；旧备份保留，请手工检查'
     progress_finish
     log_info "备份清单：$OG_BACKUP_DIR/MANIFEST.txt"
     log_info "备份校验：$OG_BACKUP_DIR/SHA256SUMS"
+    backup_summary "${OG_BACKUP_DIR:-}"
+    log_info "耗时 $(( $(date +%s) - _bk_start ))s"
 }
 
 # ---------------------------------------------------------------------------

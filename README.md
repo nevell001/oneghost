@@ -258,11 +258,27 @@ sudo usermod -aG www youruser                    # 之后必须重新登录
 
 | 功能 | 行为 |
 |---|---|
-| `backup` | 配置 + MariaDB / MySQL 全库 + PostgreSQL `pg_dumpall` + 可选站点；生成 `.backup-meta`、`MANIFEST`、`SHA256SUMS`，按天数与份数保留 |
+| `backup` | 交互式入口（显示现状 + 菜单）；配置 + MariaDB / MySQL 全库 + PostgreSQL `pg_dumpall` + 可选站点；生成 `.backup-meta`、`MANIFEST`、`SHA256SUMS`；备份前检查磁盘，失败自动清理残缺目录，完成后给出体积与耗时 |
 | `restore` | 支持 `--list`、`--from`、`--latest-backup`；`--only` 可选 `all`、`db`、`config`、`sites`。恢复前先做安全备份；配置恢复跑 `nginx -t`，失败自动回滚 |
 | `health` | 检查服务、80/443、根分区、内存、证书剩余天数、最近完整备份、待重启标记、托管 PHP / JDK 安全基线；文本或 `--json`；退出码 0 正常 / 1 告警 / 2 严重；同一问题 12 小时告警节流 |
 | 定时任务 | `BACKUP_SCHEDULE=yes` 维护每日备份 timer；`HEALTH_SCHEDULE=yes` 维护每日健康检查 timer |
+| 基线备份 | `install` 成功后自动做一次（已有备份则跳过）；失败只告警，不影响安装结果 |
+| 保留策略 | `BACKUP_KEEP_DAYS` 选保留天数（3/7/14/30/90/自定义）；`BACKUP_KEEP_COUNT=auto` 即天数×2，也可写显式份数。清理语义为「先按天数筛，再按份数截断」 |
+| 失败追踪 | 记录连续失败次数（含锁冲突跳过）；`health` 在连续失败 ≥2 时告警、≥3 时严重 |
 | 系统基线 | `SYSCTL_TUNE`、`SWAP_SIZE`、`AUTO_SECURITY_UPDATES` 写托管配置；卸载只清理托管内容 |
+
+备份可恢复性验证：
+
+```bash
+sudo bash oneghost backup --verify     # 验证最近一次完整备份
+```
+
+只做结构校验（SHA256 → gzip 完整性 → dump 头部 → 版本兼容 → 语句结构），**不连接数据库执行任何 SQL**。
+全量导入需要改写 dump 里的库名，而数据内容可能包含相同字符串，改写有误伤风险——验证功能不该比被验证对象更危险。
+**这是结构验证，不保证数据内容无误**；建议定期在测试机做一次真实恢复演练。
+
+交互入口的兼容策略（不会让 cron / 脚本卡在菜单）：`--yes`、`--quiet`、`BACKUP_KIND=scheduled`、
+`--dry-run`、或 stdin 不是终端时，直接备份不弹菜单。
 
 PHP 安全基线：`health` 按已安装的 PHP-FPM / CLI 分支，对照 `config/security.conf` 的最低修复版本（当前为 8.2.36 / 8.3.37 / 8.4.28 / 8.5.13 / 8.6.0）；低于基线告警，升级后需重启对应 PHP-FPM。
 

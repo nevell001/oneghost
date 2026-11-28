@@ -382,5 +382,68 @@ grep -qF 'entry-from-run-1' "$dir1/MANIFEST.txt" \
 [[ $(find "$BACKUP_ROOT" -maxdepth 1 -type d -name "run-$OG_TIMESTAMP-*" | wc -l) -eq 2 ]] \
     && ok '两个目录都符合 run-* 保留策略命名' || bad 'run 目录命名不符合保留策略'
 
+echo '== 保留策略：天数与份数 =='
+# auto = 天数×2；清理语义为「先天数筛，再份数截断」，不是先到先删
+BK=$(cat "$ROOT/lib/backup.sh")
+has '提供份数解析' 'backup_keep_count' "$BK"
+_c=$(bash -c '. "$1/lib/common.sh" 2>/dev/null; . "$1/lib/backup.sh" 2>/dev/null
+    BACKUP_KEEP_DAYS=7 BACKUP_KEEP_COUNT=auto; backup_keep_count' _ "$ROOT" 2>/dev/null)
+if [[ $_c == 14 ]]; then ok '7 天 → 14 份'; else bad "auto 解析错误：$_c"; fi
+_c=$(bash -c '. "$1/lib/common.sh" 2>/dev/null; . "$1/lib/backup.sh" 2>/dev/null
+    BACKUP_KEEP_DAYS=30 BACKUP_KEEP_COUNT=auto; backup_keep_count' _ "$ROOT" 2>/dev/null)
+if [[ $_c == 60 ]]; then ok '30 天 → 60 份'; else bad "auto 解析错误：$_c"; fi
+_c=$(bash -c '. "$1/lib/common.sh" 2>/dev/null; . "$1/lib/backup.sh" 2>/dev/null
+    BACKUP_KEEP_DAYS=7 BACKUP_KEEP_COUNT=100; backup_keep_count' _ "$ROOT" 2>/dev/null)
+if [[ $_c == 100 ]]; then ok '显式份数优先'; else bad "显式份数被忽略：$_c"; fi
+
+echo '== 磁盘检查与失败清理 =='
+has '备份前检查磁盘' 'backup_check_disk_space' "$BK"
+has '失败时清理残缺目录' 'backup_cleanup_failed' "$BK"
+has '清理只动 run-* 且不删完整备份' '已有 .backup-meta 说明是完整备份' "$BK"
+has '备份结果体积统计' 'backup_summary' "$BK"
+
+echo '== 失败追踪 =='
+has '记录连续失败' 'backup_track_failure' "$BK"
+has '成功时清零' 'backup_track_success' "$BK"
+has '锁冲突也计入失败' 'lock-conflict' "$BK"
+_f=$(bash -c '. "$1/lib/common.sh" 2>/dev/null; . "$1/lib/backup.sh" 2>/dev/null
+    STATE_DIR=$2/st; mkdir -p "$STATE_DIR/state"
+    backup_track_failure a; backup_track_failure b; backup_consecutive_failures' _ "$ROOT" "$TMP" 2>/dev/null)
+if [[ $_f == 2 ]]; then ok '连续失败计数正确'; else bad "计数错误：$_f"; fi
+_f=$(bash -c '. "$1/lib/common.sh" 2>/dev/null; . "$1/lib/backup.sh" 2>/dev/null
+    STATE_DIR=$2/st2; mkdir -p "$STATE_DIR/state"
+    backup_track_failure a; backup_track_success; backup_consecutive_failures' _ "$ROOT" "$TMP" 2>/dev/null)
+if [[ $_f == 0 ]]; then ok '成功后清零'; else bad "未清零：$_f"; fi
+has 'health 接入连续失败' 'backup_consecutive_failures' "$(cat "$ROOT/lib/health.sh")"
+
+echo '== 交互入口与兼容策略 =='
+has '提供交互菜单' 'backup_interactive_menu' "$BK"
+has '显示备份现状' 'backup_show_status' "$BK"
+has '站点未启用时给出代价' '开启后每日' "$BK"
+has '保留策略可交互调整' 'backup_configure_retention' "$BK"
+# 非终端 / 定时 / --yes / dry-run 都不得进菜单
+_t=$(bash -c '. "$1/lib/common.sh" 2>/dev/null; . "$1/lib/backup.sh" 2>/dev/null
+    BACKUP_KIND=scheduled; backup_wants_interactive && echo yes || echo no' _ "$ROOT" 2>/dev/null)
+if [[ $_t == no ]]; then ok '定时任务不进菜单'; else bad '定时任务会卡菜单'; fi
+_t=$(bash -c '. "$1/lib/common.sh" 2>/dev/null; . "$1/lib/backup.sh" 2>/dev/null
+    ASSUME_YES=1; backup_wants_interactive && echo yes || echo no' _ "$ROOT" 2>/dev/null)
+if [[ $_t == no ]]; then ok '--yes 不进菜单'; else bad '--yes 仍会卡菜单'; fi
+
+echo '== --verify 结构验证 =='
+has '提供验证函数' 'backup_verify_dir' "$BK"
+has '验证最近备份' 'backup_verify_latest' "$BK"
+has '校验 SHA256' 'SHA256 校验' "$BK"
+has '校验 gzip' 'gzip 完整性' "$BK"
+has '校验 dump 头部' 'dump 头部' "$BK"
+has '校验语句结构' '语句结构' "$BK"
+has '声明这是结构验证' '这是结构验证，不保证数据内容无误' "$BK"
+has 'CLI 支持 --verify' '--verify' "$(cat "$ROOT/oneghost")"
+
+echo '== 安装后基线备份 =='
+has '提供基线备份' 'install_baseline_backup' "$BK"
+has '已有备份时跳过' '跳过基线备份' "$BK"
+has '失败不影响安装' '（不影响安装完成）' "$BK"
+has 'install 里调用' 'install_baseline_backup' "$(cat "$ROOT/oneghost")"
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

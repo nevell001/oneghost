@@ -180,7 +180,9 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   self-update     更新 OneGhost 方案本身：默认只读检查；--apply 执行、-y 免确认
                   （更新代码/模板后自动 refresh；不装组件、不改站点 vhost）
   refresh         只重建脚本托管的系统级配置（Nginx/PHP/systemd/证书续期），不装组件
-  backup          备份配置、数据库与（可选）站点，按保留策略清理旧备份；不做任何变更
+  backup          备份配置、数据库与（可选）站点，按保留策略清理旧备份；
+                  交互式显示现状（备份内容 / 保留策略 / 上次备份 / 连续失败）；
+                  --verify 验证最近一次备份的结构完整性；--yes/--quiet 跳过菜单
   restore         从备份恢复数据库 / 配置 / 站点；默认全部，需输入 yes（-y 需配合 --force）
   check           仅做系统前提 / 权限 / 依赖检测
   mirror          镜像加速：状态 / 候选探测 / 切换档位 / 恢复系统源
@@ -665,6 +667,8 @@ while (($#)); do
         --apply)          OPT[self_update_apply]=1; shift ;;
         --rollback)       OPT[rollback]=1; shift ;;
         --backup-db)      OPT[backup_db]=1; shift ;;
+        --verify)         OPT[backup_verify]=1; shift ;;
+        --quiet)          OG_QUIET=1; BACKUP_NONINTERACTIVE=1; shift ;;
         config)
                           # 配置子命令自成一个参数空间：`config show --json` 里的开关
                           # 由 lib/config_cmd.sh 解析，主入口不再把它们当未知选项。
@@ -1893,6 +1897,10 @@ do_install() {
     else
         # 安装成功给一份完整清单：组件版本、路径、账号密码、站点、命令与下一步
         ws_install_report
+        # 基线备份：BACKUP_SCHEDULE 默认 yes，但定时任务要到第二天才第一次跑，
+        # 中间有近 24 小时「装机 → 首次备份」的空窗。刚装完数据量最小、备份最快，
+        # 正好补上这段。失败只告警，不影响安装结果（安装本身已经成功了）。
+        install_baseline_backup
     fi
     return 0                       # 避免最后一条 [[ ]] 返回 1 让脚本整体退出码变成失败
 }
@@ -2443,7 +2451,11 @@ case $ACTION in
         check_prerequisites; log_info '阶段 0 体检 + 前提检查通过' ;;
     backup)
         check_prerequisites
-        do_backup ;;
+        if [[ ${OPT[backup_verify]:-0} -eq 1 ]]; then
+            backup_verify_latest
+        else
+            do_backup
+        fi ;;
     restore)
         RESTORE_FROM=$(opt restore_from)
         RESTORE_ONLY=$(opt restore_only all)

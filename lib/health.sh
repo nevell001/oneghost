@@ -513,6 +513,24 @@ health_check_backup() {
         health_add backup skip '最近备份' '未启用定时备份（BACKUP_SCHEDULE=no）'
         return 0
     fi
+    # 连续失败优先判断：这个信号比「最后成功多久前」更早、更准。
+    # 场景：备份每天失败，但最后一次成功是 30 小时前（未达 36h 告警线）
+    # → 只看时间会一直显示正常，实际已经在丢备份。
+    local _fails=0 _reason=''
+    if declare -F backup_consecutive_failures >/dev/null 2>&1; then
+        _fails=$(backup_consecutive_failures 2>/dev/null || printf '0')
+        [[ $_fails =~ ^[0-9]+$ ]] || _fails=0
+        _reason=$(backup_last_failure_reason 2>/dev/null || printf '')
+    fi
+    if (( _fails >= 3 )); then
+        health_add backup-fail crit '备份连续失败' \
+            "已连续失败 ${_fails} 次（最近原因：${_reason:-未知}）；请检查日志与磁盘"
+        return 0
+    elif (( _fails >= 2 )); then
+        health_add backup-fail warn '备份连续失败' \
+            "已连续失败 ${_fails} 次（最近原因：${_reason:-未知}）"
+    fi
+
     warn=$(_health_int "${HEALTH_BACKUP_WARN_HOURS:-}" 36)
     crit=$(_health_int "${HEALTH_BACKUP_CRIT_HOURS:-}" 72)
     if ! epoch=$(_health_backup_latest_epoch) || [[ -z $epoch ]]; then
