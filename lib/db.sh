@@ -299,14 +299,72 @@ db_stop_running_before_install() {
     return 0
 }
 
+# 判断某个片段目录是否真的会被服务端加载：主配置里必须有 !includedir 指向它。
+# 没有这一行时，写进该目录的文件是「死配置」——服务端根本不读，
+# 而且不报任何错（实测 Rocky 10 + Oracle 官方 mysql-community-server：
+# /etc/my.cnf 只有 [mysqld] 段，没有 includedir，于是脚本写的
+# bind-address / innodb_* / max_connections / 字符集全部静默失效，
+# 数据库实际监听 *:3306、字符集也不是 utf8mb4）。
+db_config_dir_loaded() {
+    local d=${1:?} main
+    [[ -d $d ]] || return 1
+    for main in /etc/my.cnf /etc/mysql/my.cnf; do
+        [[ -r $main ]] || continue
+        grep -qE "^[[:space:]]*!include(dir)?[[:space:]]+${d%/}/?[[:space:]]*$" "$main" 2>/dev/null && return 0
+        # 也接受通配式 include：!includedir /etc/my.cnf.d 之外的变体（含注释符的行不算）
+        grep -qE "^[[:space:]]*!include[[:space:]]+([^[:space:]]*/)?${d##*/}/[^[:space:]]*" "$main" 2>/dev/null && return 0
+    done
+    return 1
+}
+
 db_config_dir() {
-    local d
+    local d best=''
     # DB_CONFIG_DIR 仅用于离线测试注入；生产环境按下面的顺序探测
     [[ -n ${DB_CONFIG_DIR:-} ]] && { printf '%s' "$DB_CONFIG_DIR"; return 0; }
+    # 优先选「主配置真的 include 了」的目录；都不满足时再回落到第一个存在的目录，
+    # 由 db_ensure_config_dir_included 负责把 include 补进主配置。
     for d in /etc/mysql/mariadb.conf.d /etc/mysql/mysql.conf.d /etc/my.cnf.d /etc/mysql/conf.d; do
-        [[ -d $d ]] && { printf '%s' "$d"; return 0; }
+        [[ -d $d ]] || continue
+        [[ -n $best ]] || best=$d
+        if db_config_dir_loaded "$d"; then printf '%s' "$d"; return 0; fi
     done
-    printf '/etc/my.cnf.d'
+    printf '%s' "${best:-/etc/my.cnf.d}"
+}
+
+# 确保片段目录被主配置 include。返回 0 = 已就绪（本来就有或已补上）。
+# 只改 /etc/my.cnf 的 include 行，不动用户已有内容；改动前备份。
+db_ensure_config_dir_included() {
+    local d=${1:?} main=/etc/my.cnf
+    db_config_dir_loaded "$d" && return 0
+    [[ -e $main ]] || return 1
+    [[ -w $main ]] || return 1
+    local bak
+    bak=$(backup_path "$main" 2>/dev/null) || return 1
+    # 插在第一个 [mysqld] 段之后（include 是全局指令，放文件末尾也可，但放段后更直观）
+    local tmp
+    tmp=$(mktemp) || return 1
+    # 插在「第一个 [mysqld] 段结束后、下一个段头之前」；没有下一个段头就追加到末尾。
+    # 不能直接紧跟在 [mysqld] 行后面：那会落在 mysqld 段*内部*，虽然 MySQL 对
+    # !includedir 有特殊解析，但把自己的指令插进用户的选项区容易造成误解和意外。
+    awk -v inc="!includedir ${d}" '
+        BEGIN { inmy=0; done=0; buf="" }
+        function flush_buf() { if (buf != "") { printf "%s", buf; buf="" } }
+        /^[[:space:]]*\[/ {
+            if (inmy && !done) { flush_buf(); print inc; done=1 }
+            inmy = ($0 ~ /^[[:space:]]*\[mysqld\][[:space:]]*$/)
+            if (!inmy) { flush_buf(); print; next }
+        }
+        { if (inmy && !done) buf = buf $0 "\n"; else print }
+        END {
+            if (inmy && !done) { flush_buf(); print inc; done=1 }
+            else if (!done) { print "\n[mysqld]"; print inc }
+        }
+    ' "$main" >"$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+    if cmp -s "$tmp" "$main"; then rm -f "$tmp"; return 1; fi
+    cat "$tmp" >"$main" || { rm -f "$tmp"; return 1; }
+    rm -f "$tmp"
+    log_info "已在 $main 中加入 !includedir $d（原配置未改动，已备份：${bak:-无}）"
+    return 0
 }
 
 # 主配置 + 片段目录，按 MySQL 的读取顺序列出（后面的覆盖前面的）。
@@ -1691,6 +1749,16 @@ db_configure() {
     db_confirm_bind_address || die "非回环数据库绑定未确认：请配置安全组/防火墙后输入 yes，或显式设置 DB_BIND_FORCE=yes / --force"
     dir=$(db_config_dir)
     mkdir -p "$dir"
+    # 写配置之前先确认该目录真的会被服务端加载，否则后面所有参数都是死配置。
+    # 只告警不中止：主配置不可写时，仍然把文件写好，用户可自行加 include。
+    if ! db_config_dir_loaded "$dir"; then
+        if db_ensure_config_dir_included "$dir"; then
+            log_info "已补上配置目录的 include，$dir 下的设置会生效"
+        else
+            log_warn "无法确认 $dir 会被加载（$dir 下的配置可能不生效）：请手工在 /etc/my.cnf 加入"
+            log_warn "  !includedir $dir"
+        fi
+    fi
     target=$dir/99-webstack.cnf
     local _mark=${#WS_CHANGED_DST[@]}
     pool=$(db_buffer_pool)

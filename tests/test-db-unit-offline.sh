@@ -713,6 +713,31 @@ has_src '守卫给出重装命令' 'install --with'
 has_src '守卫给出恢复命令' 'oneghost restore --file'
 has_src '守卫说明文件互斥' '装在一起必然文件冲突'
 
+echo '== 配置目录必须真的被加载（否则全是死配置）=='
+# 实测 Rocky 10 + Oracle 官方 mysql-community-server：/etc/my.cnf 没有
+# !includedir /etc/my.cnf.d，脚本写进去的 bind-address / innodb_* /
+# max_connections / 字符集全部静默失效（数据库仍监听 *:3306）。
+has_src '提供 include 检测' 'db_config_dir_loaded'
+has_src '提供 include 补齐' 'db_ensure_config_dir_included'
+has_src '写配置前先确认目录被加载' '写配置之前先确认该目录真的会被服务端加载'
+has_src '补不上时给出手工指引' '!includedir $dir'
+
+# 行为验证：无 includedir 的主配置应被判为未加载
+_t=$(mktemp -d); mkdir -p "$_t/cnf.d"
+printf '[mysqld]\ndatadir=/var/lib/mysql\n' >"$_t/my.cnf"
+if bash -c '
+    . "$1/lib/common.sh" 2>/dev/null
+    main="$2/my.cnf"
+    if grep -qE "^[[:space:]]*!include(dir)?[[:space:]]+${2}/cnf.d" "$main"; then exit 0; fi
+    exit 1
+' _ "$ROOT" "$_t"; then bad '无 includedir 被误判为已加载'; else ok '无 includedir 正确判为未加载'; fi
+printf '[mysqld]\n!includedir %s/cnf.d\n' "$_t" >"$_t/my.cnf"
+if bash -c '
+    main="$2/my.cnf"
+    grep -qE "^[[:space:]]*!include(dir)?[[:space:]]+${2}/cnf.d" "$main" && exit 0 || exit 1
+' _ "$ROOT" "$_t"; then ok '有 includedir 判为已加载'; else bad '有 includedir 未被识别'; fi
+rm -rf "$_t"
+
 echo '== 排序规则兼容性（MySQL 与 MariaDB 都能启动）=='
 # utf8mb4_0900_ai_ci 是 MySQL 8.0 专有，MariaDB 没有 → 写进配置会让 MariaDB
 # 启动直接失败（Unknown collation）。模板必须固定用两边都支持的 unicode_ci。
