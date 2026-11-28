@@ -598,6 +598,21 @@ printf 'baseurl=https://example.invalid/custom\n' >"$TMP/unknown.repo"
 db_grep '与目标 ${ver} 不一致' '版本不一致时明确拒绝'
 db_grep 'DB_REPO_FORCE_VERSION=1 重跑' '版本不一致时给出重写开关'
 
+echo '== 仓库公钥指纹必须全部配置 =='
+# 实测：MYSQL_KEY_FINGERPRINT 留空时，装 mysql 走到配置官方仓库就报
+# 「未配置指纹，拒绝导入」并中止——用户卡在安装中途，且不知道填什么。
+# 其余 5 个仓库都有默认值，只有 MySQL 空着，属于配置漏项。
+CFG=$(cat "$ROOT/config/versions.conf")
+for _k in MARIADB_KEY_FINGERPRINT MYSQL_KEY_FINGERPRINT NGINX_REPO_KEY_FINGERPRINT \
+          SURY_KEY_FINGERPRINT PGDG_APT_KEY_FINGERPRINT PGDG_RPM_KEY_FINGERPRINT; do
+    _v=$(printf '%s' "$CFG" | sed -n "s/^${_k}=\"\\([^\"]*\\)\"/\\1/p" | head -1)
+    if [[ $_v =~ ^[0-9A-Fa-f]{40}$ ]]; then
+        ok "$_k 已配置"
+    else
+        bad "$_k 缺失或格式不对（值：${_v:-空}）"
+    fi
+done
+
 echo
 printf 'PASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 [[ $FAIL -eq 0 ]]
