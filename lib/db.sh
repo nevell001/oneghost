@@ -92,17 +92,34 @@ db_find_bin() {
 db_client_bin() { db_find_bin mysql mariadb; }
 db_admin_bin()  { db_find_bin mysqladmin mariadb-admin; }
 
+# 服务端包的「任一形态已安装」判定。
+# RHEL 上包名大小写是两种不同的包，且 AppStream 还有版本化命名：
+#   MariaDB-server        ← MariaDB 官方仓库
+#   mariadb-server        ← 发行版 AppStream
+#   mysql-community-server← Oracle 官方仓库
+#   mysql-server          ← 发行版（某些版本 / 某些仓库）
+#   mysql8.4-server       ← AppStream（el10，包名嵌小版本）
+# 只认其中几个会让「另一种形态装的库」完全检测不到——卸载会直接跳过整段、
+# 安装时守卫判定「无既有实例」而放行，最后在事务测试阶段炸开几十行文件冲突。
+# 实测 Rocky 10 反复踩：修了 db_installed_type 一处，db_installed 这处又漏了。
+db_server_pkg_installed() {
+    local p
+    for p in MariaDB-server mariadb-server \
+             mysql-community-server mysql-server mysql8.4-server; do
+        pkg_installed "$p" && return 0
+    done
+    return 1
+}
+
 db_installed() {
     command -v mariadb >/dev/null 2>&1 || command -v mysql >/dev/null 2>&1 || \
-        pkg_installed mariadb-server || pkg_installed mysql-community-server || pkg_installed mysql-server
+        db_server_pkg_installed
 }
 
 # 服务端是否真的装了：db_installed 把「只有客户端」也算已安装，
 # 重置密码这类动作必须区分开，否则会在没有实例的机器上白忙一场。
 db_server_present() {
-    pkg_installed mariadb-server && return 0
-    pkg_installed mysql-community-server && return 0
-    pkg_installed mysql-server && return 0
+    db_server_pkg_installed && return 0
     # 只剩 /etc/init.d 脚本、状态文件或残留数据目录不算服务端：
     # 单元可能来自已卸载的包，systemctl 根本找不到它。
     db_server_bin mariadb >/dev/null 2>&1 && return 0

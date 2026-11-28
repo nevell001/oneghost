@@ -396,7 +396,12 @@ un_plan_db() {
         type=${BASH_REMATCH[1]}; ver=${BASH_REMATCH[2]}
         break
     done
-    [[ -z $type ]] && type=$(pkg_installed mariadb-server && printf mariadb || printf mysql)
+    # 与 db.sh 的 db_server_pkg_installed 同一口径：大小写与版本化包名都要认。
+    # 只认小写 mariadb-server 会让「官方仓库装的大写 MariaDB-server」
+    # 被判成 mysql，进而按 MySQL 包名去卸 —— 一个包都删不掉。
+    [[ -z $type ]] && type=$(db_installed_type 2>/dev/null || printf '')
+    [[ -z $type ]] && type=$(pkg_installed MariaDB-server || pkg_installed mariadb-server \
+        && printf mariadb || printf mysql)
     # 归属判定：状态记录（db-<type>-<ver> 或 db-<type>-unit）才是「本脚本装过」。
     # 手装实例（例如 /usr/local/mysql + 自定义 unit）在上面 db_installed 里会被探测到，
     # 但 uninstall --all 绝不能因此停它的服务、卸它的包 —— 用户的数据/PHP 应用可能还连着它。

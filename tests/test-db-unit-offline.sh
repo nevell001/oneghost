@@ -713,6 +713,36 @@ has_src '守卫给出重装命令' 'install --with'
 has_src '守卫给出恢复命令' 'oneghost restore --file'
 has_src '守卫说明文件互斥' '装在一起必然文件冲突'
 
+echo '== 服务端包判定必须覆盖全部命名形态 =='
+# db_installed 用在下游卸载入口：检测不到 → uninstall 直接跳过整段数据库，
+# 用户以为「已卸载全部组件」，实际一个包都没删（实测 Rocky 10 反复踩）。
+if grep -q '^db_server_pkg_installed()' "$ROOT/lib/db.sh"; then
+    ok '提供统一的服务端包判定'
+else
+    bad '缺少 db_server_pkg_installed'
+fi
+_p=$(bash -c '
+    . "$1/lib/common.sh" 2>/dev/null
+    eval "$(sed -n "/^db_server_pkg_installed()/,/^}/p" "$1/lib/db.sh")"
+    eval "$(sed -n "/^db_installed()/,/^}/p" "$1/lib/db.sh")"
+    pkg_installed() { [[ $1 == MariaDB-server ]]; }
+    db_installed && echo yes || echo no
+' _ "$ROOT" 2>/dev/null)
+if [[ $_p == yes ]]; then
+    ok '大写 MariaDB-server 能被 db_installed 识别'
+else
+    bad "db_installed 漏判大写包（$_p）——卸载会跳过整个数据库段"
+fi
+for _n in mariadb-server mysql-community-server mysql-server mysql8.4-server; do
+    _q=$(PKG_NAME_T="$_n" bash -c '
+        . "$1/lib/common.sh" 2>/dev/null
+        eval "$(sed -n "/^db_server_pkg_installed()/,/^}/p" "$1/lib/db.sh")"
+        pkg_installed() { [[ $1 == "$PKG_NAME_T" ]]; }
+        db_server_pkg_installed && echo yes || echo no
+    ' _ "$ROOT" 2>/dev/null)
+    if [[ $_q == yes ]]; then ok "识别 $_n"; else bad "漏判 $_n"; fi
+done
+
 echo '== 已装数据库类型识别必须兼容大小写 =='
 # RHEL 官方仓库发布 MariaDB-server（大写），AppStream 是 mariadb-server（小写）。
 # db_installed_type 只认小写时，「官方仓库装的 MariaDB」检测不到，
