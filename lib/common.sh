@@ -1664,10 +1664,16 @@ ws_prepare_runtime_dirs() {
         mkdir "$OG_BACKUP_DIR" 2>/dev/null || log_warn '备份目录不可写，回滚能力受限'
     fi
     umask "$old_umask"
-    # 目录 / 日志可能早已存在（旧版本建的 755 / 644）：显式收紧，幂等执行。
-    chmod 750 "$LOG_DIR" "$STATE_DIR" 2>/dev/null || true
+    # 权限口径（按「内容是否敏感」区分，而不是一刀切）：
+    #   日志 755/644 —— 不含凭据（--set 的敏感键已脱敏），按常规日志权限即可，
+    #                  便于运维 / 日志转发代理直接读取，不必 sudo
+    #   状态 755     —— 只是「装过什么」的记录，无凭据
+    #   备份 700     —— 会打包数据库 dump、证书私钥、配置原文，必须仅 root
+    # 之前把日志也收紧到 750/640：既没有实际收益（内容不敏感），又让用户
+    # 无法直接读日志、看不到为什么失败。真正的泄露点（--set 明文）已改为脱敏。
+    chmod 755 "$LOG_DIR" "$STATE_DIR" 2>/dev/null || true
     chmod 700 "$BACKUP_ROOT" "$OG_BACKUP_DIR" 2>/dev/null || true
-    if [[ $OG_LOG != /dev/null ]]; then chmod 640 "$OG_LOG" 2>/dev/null || true; fi
+    if [[ $OG_LOG != /dev/null ]]; then chmod 644 "$OG_LOG" 2>/dev/null || true; fi
     if [[ -d $OG_BACKUP_DIR && ! -f $OG_BACKUP_DIR/MANIFEST.txt ]]; then
         printf '# OneGhost 备份清单  %s\n' "$(date -Iseconds)" > "$OG_BACKUP_DIR/MANIFEST.txt"
         printf '# 原始路径\t备份路径\n' >> "$OG_BACKUP_DIR/MANIFEST.txt"
@@ -1709,7 +1715,15 @@ ws_apply_cli_sets() {
         fi
         printf -v "$key" '%s' "$val"
         OG_SET_KEYS+=("$key")
-        log_info "--set 覆盖：$key=$val（仅本次运行生效）"
+        # 敏感键的值不能进日志：日志会长期留存并被备份，明文密码留在里面
+        # 等于把凭据抄了一份。原来靠「日志 640 only root」兜着，但那是隐藏
+        # 而不是消除——root 之外的审计、备份、日志转发都会带出去。
+        case ${key^^} in
+            *PASSWORD*|*PASSWD*|*SECRET*|*TOKEN*|*_KEY|*KEY_*|*CREDENTIAL*)
+                log_info "--set 覆盖：$key=（已隐藏，${#val} 字符）（仅本次运行生效）" ;;
+            *)
+                log_info "--set 覆盖：$key=$val（仅本次运行生效）" ;;
+        esac
     done
     return 0
 }
