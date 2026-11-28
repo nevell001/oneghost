@@ -1107,6 +1107,12 @@ runtime_install() {
     if [[ $id == jdk && -n $latest_patch ]]; then
         install_ver=$latest_patch
     fi
+    # Maven 依赖的 Java 版本不够时先提醒：装完才发现 mvn 跑不起来，
+    # 用户得自己回头找原因（Maven 的报错是 "UnsupportedClassVersionError"，
+    # 不会直接说「你的 JDK 太旧」）。
+    if [[ $id == maven ]]; then
+        runtime_check_maven_java "$install_ver" || true
+    fi
     cache="${SRC_CACHE_DIR}/${RUNTIME_CACHE_SUBDIR}/${id}-${install_ver}.tar.gz"
     if ! mkdir -p -- "$(dirname "$cache")" 2>/dev/null; then
         _rt_die "无法创建运行时缓存目录：$(dirname "$cache")"
@@ -1316,5 +1322,69 @@ runtime_help_text() {
     printf '                       运行时安装前缀 %s，登录环境脚本目录 %s\n' \
         "${RUNTIME_PREFIX:-}" "${RUNTIME_PROFILE_DIR:-}"
     printf '                       依赖：maven 依赖 jdk（--with maven 会自动补 jdk）\n'
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# Maven ↔ JDK 兼容性
+# ---------------------------------------------------------------------------
+# Maven 自身要求的 Java 版本（来源：maven.apache.org/docs/history.html）：
+#   3.9.x / 3.10.x → Java 8+
+#   4.0.x          → Java 17+（尚未 GA，本脚本未收录）
+# 本脚本可选的 JDK 是 17 / 21 / 25，都满足 3.9/3.10 的要求。
+#
+# 但仍要检查：用户机器上可能已有更老的 java（如发行版自带的 Java 8 或更早），
+# 或者用 --jdk-version 指定了范围外的版本。装完 Maven 才发现跑不起来，
+# 比在选组件时就提示要糟得多。
+maven_min_java_major() {
+    case ${1:-} in
+        3.9.*|3.10.*) printf '8' ;;
+        4.*)          printf '17' ;;
+        *)            printf '8' ;;     # 未知版本按最宽松处理，不误拦
+    esac
+}
+
+# 把 java 版本串归一成主版本号：1.8.0_392 → 8；21.0.13 → 21
+_rt_java_major() {
+    local v=${1:-}
+    [[ -n $v ]] || return 1
+    if [[ $v =~ ^1\.([0-9]+) ]]; then
+        printf '%s' "${BASH_REMATCH[1]}"
+    elif [[ $v =~ ^([0-9]+) ]]; then
+        printf '%s' "${BASH_REMATCH[1]}"
+    else
+        return 1
+    fi
+}
+
+# 返回 0 = 兼容；1 = 不兼容（原因写 stdout，供调用方打印）
+runtime_maven_jdk_compat() {
+    local mver=${1:-} jv=${2:-} need jmajor
+    [[ -n $mver ]] || return 0
+    need=$(maven_min_java_major "$mver")
+    [[ -n $jv ]] || return 0                 # 没有 JDK 信息：交给依赖补齐逻辑处理
+    jmajor=$(_rt_java_major "$jv") || return 0
+    if (( jmajor < need )); then
+        printf 'Maven %s 需要 Java %s+，当前 Java 是 %s' "$mver" "$need" "$jv"
+        return 1
+    fi
+    return 0
+}
+
+# 检查当前生效的 java（PATH 上或 JAVA_HOME）是否满足 Maven 要求；不满足只告警。
+runtime_check_maven_java() {
+    local mver=${1:-} jv='' msg=''
+    [[ -n $mver ]] || return 0
+    if [[ -n ${JAVA_HOME:-} && -x ${JAVA_HOME}/bin/java ]]; then
+        jv=$("${JAVA_HOME}/bin/java" -version 2>&1 | awk -F'"' '/version/ {print $2; exit}')
+    elif command -v java >/dev/null 2>&1; then
+        jv=$(java -version 2>&1 | awk -F'"' '/version/ {print $2; exit}')
+    fi
+    [[ -n $jv ]] || return 0
+    if ! msg=$(runtime_maven_jdk_compat "$mver" "$jv"); then
+        _rt_log_warn "$msg"
+        _rt_log_warn "  Maven 会装上，但执行 mvn 时可能失败；建议同时选 JDK $(maven_min_java_major "$mver") 或更高版本"
+        return 1
+    fi
     return 0
 }

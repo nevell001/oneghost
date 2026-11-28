@@ -856,6 +856,14 @@ draw_component_catalog() {
         done
     fi
     menu_note 'Maven 依赖 JDK：选 Maven 会自动补齐 JDK（本机已有 java 时跳过）。'
+    # Maven 3.9 / 3.10 都只要求 Java 8+，本脚本的 JDK 17/21/25 都满足；
+    # 但用户机器上可能已有更老的 java 被优先使用，这里把要求写出来便于对照。
+    if flag maven; then
+        local _mv _need
+        _mv=$(opt maven_version "$MAVEN_VERSION_DEFAULT")
+        _need=$(maven_min_java_major "$_mv" 2>/dev/null || printf '8')
+        menu_note "Maven ${_mv} 要求 Java ${_need}+；本脚本 JDK 选项目前为 $(opt jdk_version "$JDK_VERSION_DEFAULT")"
+    fi
 
     if flag need_vhost; then
         if flag no_php; then

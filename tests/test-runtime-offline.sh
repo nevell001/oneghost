@@ -732,6 +732,36 @@ echo '== 架构名映射与上游要求一致 =='
 has "$RT" "aarch64|arm64)    printf 'arm64'" 'Node 用 arm64'
 has "$RT" "aarch64|arm64)    printf 'aarch64'" 'JDK 用 aarch64'
 
+echo '== Maven ↔ JDK 版本兼容性 =='
+# 依据 maven.apache.org/docs/history.html：3.9.x / 3.10.x 要求 Java 8+，
+# 4.0.x 要求 Java 17+。本脚本 JDK 选择题 17/21/25 都满足 3.9/3.10。
+has "$RT" 'maven_min_java_major' '提供最低 Java 版本判定'
+has "$RT" '_rt_java_major' '提供 java 版本归一'
+has "$RT" 'runtime_maven_jdk_compat' '提供兼容性判定'
+has "$RT" 'runtime_check_maven_java' '安装时检查当前 java'
+has "$RT" 'v =~ ^1\.([0-9]+)' '正确处理 1.8.0_xxx 形式'
+
+_c=$( . "$ROOT/lib/common.sh" 2>/dev/null; . "$ROOT/lib/runtime.sh" 2>/dev/null
+      printf '%s|' "$(maven_min_java_major 3.9.16)" "$(maven_min_java_major 3.10.2)" \
+                     "$(maven_min_java_major 4.0.0)" "$(_rt_java_major 1.8.0_392)" \
+                     "$(_rt_java_major 21.0.13)" )
+if [[ $_c == '8|8|17|8|21|' ]]; then ok '版本判定实测正确'; else bad "版本判定异常：$_c"; fi
+
+# 兼容 / 不兼容各一例
+if ( . "$ROOT/lib/common.sh" 2>/dev/null; . "$ROOT/lib/runtime.sh" 2>/dev/null
+     runtime_maven_jdk_compat 3.9.16 21.0.13 ) >/dev/null 2>&1; then
+    ok 'Java 21 + Maven 3.9.16 判定兼容'
+else
+    bad 'Java 21 + Maven 3.9.16 应兼容'
+fi
+if ( . "$ROOT/lib/common.sh" 2>/dev/null; . "$ROOT/lib/runtime.sh" 2>/dev/null
+     runtime_maven_jdk_compat 3.9.16 1.7.0 ) >/dev/null 2>&1; then
+    bad 'Java 7 + Maven 3.9.16 应判不兼容'
+else
+    ok 'Java 7 + Maven 3.9.16 判定不兼容'
+fi
+has "$(cat "$ROOT/lib/runtime.sh")" 'Maven 会装上，但执行 mvn 时可能失败' '告警说明后果'
+
 trap - EXIT
 printf '\n===== 汇总：%d passed, %d failed =====\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
