@@ -668,6 +668,7 @@ while (($#)); do
         --rollback)       OPT[rollback]=1; shift ;;
         --backup-db)      OPT[backup_db]=1; shift ;;
         --verify)         OPT[backup_verify]=1; shift ;;
+        --backup-dir)     BACKUP_ROOT=${2:-}; shift 2 ;;
         --quiet)          OG_QUIET=1; BACKUP_NONINTERACTIVE=1; shift ;;
         config)
                           # 配置子命令自成一个参数空间：`config show --json` 里的开关

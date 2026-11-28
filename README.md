@@ -258,7 +258,7 @@ sudo usermod -aG www youruser                    # 之后必须重新登录
 
 | 功能 | 行为 |
 |---|---|
-| `backup` | 交互式入口（显示现状 + 菜单）；配置 + MariaDB / MySQL 全库 + PostgreSQL `pg_dumpall` + 可选站点；生成 `.backup-meta`、`MANIFEST`、`SHA256SUMS`；备份前检查磁盘，失败自动清理残缺目录，完成后给出体积与耗时 |
+| `backup` | 交互式入口（现状 + 菜单）；**可选备份内容**（全部 / 只数据库 / 只站点 / 自定义逐项挑选）、**可选备份位置**（`--backup-dir`）；配置 + 全库或指定库 + PostgreSQL + 指定站点；生成 `.backup-meta`、`MANIFEST`、`SHA256SUMS`；备份前检查磁盘，失败自动清理残缺目录，完成后给出体积与耗时 |
 | `restore` | 支持 `--list`、`--from`、`--latest-backup`；`--only` 可选 `all`、`db`、`config`、`sites`。恢复前先做安全备份；配置恢复跑 `nginx -t`，失败自动回滚 |
 | `health` | 检查服务、80/443、根分区、内存、证书剩余天数、最近完整备份、待重启标记、托管 PHP / JDK 安全基线；文本或 `--json`；退出码 0 正常 / 1 告警 / 2 严重；同一问题 12 小时告警节流 |
 | 定时任务 | `BACKUP_SCHEDULE=yes` 维护每日备份 timer；`HEALTH_SCHEDULE=yes` 维护每日健康检查 timer |
@@ -269,6 +269,23 @@ sudo usermod -aG www youruser                    # 之后必须重新登录
 
 > 备份的设计取舍（为什么保留策略改了语义、为什么 verify 不导入、
 > 为什么站点保持默认不备）见 [docs/backup-design.md](docs/backup-design.md)。
+
+选择性备份（只手动备份可选，定时备份始终全量）：
+
+```
+sudo bash oneghost backup
+  1) 立即备份
+     ↓
+  ===== 选择备份内容 =====
+    1) 全部（配置 + 数据库 + 站点）
+    2) 只备份数据库     → 列出业务库（隐藏 mysql/sys 等系统库）含大小，可多选
+    3) 只备份站点       → 列出站点目录含大小，可多选
+    4) 自定义（逐项挑选）
+```
+
+单库备份用 `mysqldump --databases`（含 `CREATE DATABASE`），恢复时可直连导入。
+范围记录在 `.backup-meta` 的 `BACKUP_DB_SCOPE` / `BACKUP_DB_NAMES` 等字段；
+从选择性备份恢复时会先展示「将覆盖 X、Y，其他库保持现状」并要求确认。
 
 备份可恢复性验证：
 

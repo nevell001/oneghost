@@ -2147,16 +2147,34 @@ db_backup_dump() {
     mkdir -p "$dir" || { log_error "无法创建数据库备份目录：$dir"; return 1; }
     chmod 700 "$dir" 2>/dev/null || true
     file="$dir/db-${type}-$(date +%Y%m%d-%H%M%S).sql.gz"
+    # 备份范围：默认 --all-databases；指定库名时用 --databases（复数）。
+    # 差别很关键：--databases 会生成 CREATE DATABASE 语句，恢复时直接导入即可；
+    # 若用 --database（单数）则只有 USE，目标库不存在时导入会失败。
+    local -a scope=(--all-databases)
+    local -a names=()
+    if [[ -n ${DB_BACKUP_NAMES:-} ]]; then
+        IFS=',' read -r -a names <<<"$DB_BACKUP_NAMES"
+        local _n _keep=()
+        for _n in "${names[@]}"; do
+            _n=${_n// /}
+            [[ -n $_n ]] || continue
+            _keep+=("$_n")
+        done
+        if (( ${#_keep[@]} )); then
+            scope=(--databases "${_keep[@]}")
+            log_info "备份范围：指定 ${#_keep[@]} 个库（${_keep[*]}）"
+        fi
+    fi
     # shellcheck disable=SC2046
     if [[ -n $pass ]]; then
         MYSQL_PWD=$pass "$dump" --protocol=tcp -h127.0.0.1 -P "${DB_PORT:-3306}" -uroot \
             --single-transaction --quick --routines --events --triggers \
-            --default-character-set=utf8mb4 --all-databases 2>>"${OG_LOG:-/dev/null}" \
+            --default-character-set=utf8mb4 "${scope[@]}" 2>>"${OG_LOG:-/dev/null}" \
             | gzip -c >"$file" || rc=$?
     else
         "$dump" $(db_socket_opt) --protocol=socket -uroot \
             --single-transaction --quick --routines --events --triggers \
-            --default-character-set=utf8mb4 --all-databases 2>>"${OG_LOG:-/dev/null}" \
+            --default-character-set=utf8mb4 "${scope[@]}" 2>>"${OG_LOG:-/dev/null}" \
             | gzip -c >"$file" || rc=$?
     fi
     if (( rc != 0 )) || [[ ! -s $file ]]; then

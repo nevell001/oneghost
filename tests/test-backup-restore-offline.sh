@@ -475,5 +475,36 @@ has '已有备份时跳过' '跳过基线备份' "$BK"
 has '失败不影响安装' '（不影响安装完成）' "$BK"
 has 'install 里调用' 'install_baseline_backup' "$(cat "$ROOT/oneghost")"
 
+echo '== 选择性备份 =='
+has '枚举数据库' 'backup_list_databases' "$BK"
+has '枚举站点目录' 'backup_list_sites' "$BK"
+has '隐藏系统库' "performance_schema','mysql','sys" "$BK"
+has '跳过 ACME 与隐藏目录' '_acme) continue' "$BK"
+has '内容选择菜单' 'backup_choose_content' "$BK"
+has '位置选择菜单' 'backup_choose_location' "$BK"
+has '单库用 --databases' 'scope=(--databases' "$(cat "$ROOT/lib/db.sh")"
+# --databases（复数）生成 CREATE DATABASE；--database（单数）不会
+if grep -q '\-\-database "' "$BK" || grep -q '\-\-database "' "$(cat "$ROOT/lib/db.sh")"; then
+    bad '误用 --database（单数，无建库语句）'
+else
+    ok '未误用 --database 单数'
+fi
+has '元数据记录库范围' 'BACKUP_DB_SCOPE=' "$BK"
+has '元数据记录站点范围' 'BACKUP_SITES_SCOPE=' "$BK"
+has '恢复展示范围' '_restore_show_scope' "$BK"
+has '范围提示不覆盖其他库' '其他数据库不会被修改' "$BK"
+# 站点选择不能写成 ${BACKUP_SEL_SITES:-}（默认 0 会永久压住 INCLUDE_SITES）
+if grep -q '_want_sites=${BACKUP_SEL_SITES:-}' "$BK"; then
+    bad '站点选择仍用默认 0 覆盖配置项'
+else
+    ok '站点选择优先级正确'
+fi
+_sb=$(mktemp -d)
+mkdir -p "$_sb"/{a.com,b.com,_acme,.hid}
+_s=$(bash -c '. "$1/lib/common.sh" 2>/dev/null; . "$1/lib/backup.sh" 2>/dev/null
+    WEB_ROOT_BASE=$2; backup_list_sites | cut -f1 | tr "\n" " "' _ "$ROOT" "$_sb" 2>/dev/null)
+if [[ $_s == "a.com b.com " ]]; then ok '站点枚举过滤正确'; else bad "站点枚举异常：[$_s]"; fi
+rm -rf "$_sb"
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

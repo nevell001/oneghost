@@ -67,6 +67,33 @@ _backup_sites_archive() {
     local -a ex=() pats=()
     local x
     [[ -d $WEB_ROOT_BASE ]] || return 0
+    # 指定站点时只打包这些目录（仍从 $WEB_ROOT_BASE 相对打包，
+    # 保持与全量备份相同的归档结构，恢复逻辑不用区分两种形态）。
+    # BACKUP_SITE_NAMES 可能是数组（菜单选的）或逗号串（测试/外部注入），两种都接受
+    local _site_sel=''
+    if declare -p BACKUP_SITE_NAMES >/dev/null 2>&1; then
+        _site_sel="${BACKUP_SITE_NAMES[*]:-}"
+    fi
+    _site_sel=${_site_sel//,/ }
+    if [[ -n ${_site_sel// /} ]]; then
+        local -a picks=()
+        local _n
+        IFS=$' \t' read -r -a picks <<<"$_site_sel"
+        local -a members=()
+        for _n in "${picks[@]}"; do
+            _n=${_n// /}
+            [[ -n $_n ]] || continue
+            [[ -d $WEB_ROOT_BASE/$_n ]] || { log_error "站点目录不存在：$WEB_ROOT_BASE/$_n"; return 1; }
+            members+=("./$_n")
+        done
+        if (( ${#members[@]} )); then
+            log_info "站点范围：指定 ${#members[@]} 个目录（${members[*]}）"
+            tar -czf "$out" -C "$WEB_ROOT_BASE" "${members[@]}" >>"${OG_LOG:-/dev/null}" 2>&1 \
+                || { log_error "站点归档失败：$WEB_ROOT_BASE"; return 1; }
+            printf '%s' "$out"
+            return 0
+        fi
+    fi
     # read -a 只按空白拆分，不做路径展开；全局 shopt nullglob 下
     # `for x in */cache/*` 会被展开成零个词，导致排除规则静默丢失。
     read -r -a pats <<<"${BACKUP_SITE_EXCLUDES:-}"
@@ -97,6 +124,26 @@ _backup_write_meta() {
     local kind=$1 db_file=${2:-} pg_file=${3:-} sites_file=${4:-} count
     count=$(awk -F'\t' '!/^#/ && NF >= 3 { n++ } END { print n + 0 }' \
         "$OG_BACKUP_DIR/MANIFEST.txt" 2>/dev/null || printf '0')
+    # 记录本次备份的「范围」，恢复时据此告诉用户会覆盖什么、什么不动。
+    # 全量备份时 *_SCOPE=all 且名字为空，恢复行为与以前完全一致。
+    local _bmeta_db_scope='all' _bmeta_db_names='' _bmeta_sites_scope='all'
+    local _bmeta_sites_names='' _bmeta_config=1
+    if [[ -n ${DB_BACKUP_NAMES:-} ]]; then
+        _bmeta_db_scope='selected'
+        _bmeta_db_names="${DB_BACKUP_NAMES// /}"
+    fi
+    local _site_sel2=''
+    if declare -p BACKUP_SITE_NAMES >/dev/null 2>&1; then
+        _site_sel2="${BACKUP_SITE_NAMES[*]:-}"
+    fi
+    _site_sel2=${_site_sel2// /,}
+    _site_sel2=${_site_sel2//,,/,}
+    if [[ -n ${_site_sel2//,/} ]]; then
+        _bmeta_sites_scope='selected'
+        _bmeta_sites_names="${_site_sel2#,}"
+        _bmeta_sites_names="${_bmeta_sites_names%,}"
+    fi
+    [[ ${BACKUP_SEL_CONFIG:-1} == 0 ]] && _bmeta_config=0
     cat >"$OG_BACKUP_DIR/.backup-meta" <<EOF
 BACKUP_FORMAT=1
 BACKUP_CREATED_AT="$(date -Iseconds)"
@@ -108,6 +155,11 @@ BACKUP_PG_FILE="$pg_file"
 BACKUP_SITES_FILE="$sites_file"
 BACKUP_INCLUDE_SITES="${BACKUP_INCLUDE_SITES:-no}"
 BACKUP_INCLUDE_CREDS="${BACKUP_INCLUDE_CREDS:-no}"
+BACKUP_DB_SCOPE="${_bmeta_db_scope}"
+BACKUP_DB_NAMES="${_bmeta_db_names}"
+BACKUP_SITES_SCOPE="${_bmeta_sites_scope}"
+BACKUP_SITES_NAMES="${_bmeta_sites_names}"
+BACKUP_CONFIG_INCLUDED="${_bmeta_config}"
 EOF
 }
 
@@ -173,14 +225,16 @@ backup_create() {
     fi
     _backup_init_manifest || { log_error "无法初始化备份目录：$OG_BACKUP_DIR"; return 1; }
 
-    if ! is_true "${BACKUP_SKIP_CONFIG:-no}"; then
+    # BACKUP_SEL_* 来自交互菜单（只手动备份会设置）；未设置时按全量处理，
+    # 定时备份与命令行调用行为不变。
+    if [[ ${BACKUP_SEL_CONFIG:-1} != 0 ]] && ! is_true "${BACKUP_SKIP_CONFIG:-no}"; then
         while IFS= read -r p; do
             [[ -n $p && -e $p ]] || continue
             backup_path "$p" >/dev/null || return 1
         done < <(_backup_config_targets)
     fi
 
-    if ! is_true "${BACKUP_SKIP_DB:-no}"; then
+    if [[ ${BACKUP_SEL_DB:-1} != 0 ]] && ! is_true "${BACKUP_SKIP_DB:-no}"; then
         if ! db_backup_dump "$OG_BACKUP_DIR/db" '数据库备份'; then
             log_error '数据库备份失败；配置备份保留在当前目录，但本次备份不完整'
             return 1
@@ -217,7 +271,17 @@ backup_create() {
         fi
     fi
 
-    if is_true "${BACKUP_INCLUDE_SITES:-no}"; then
+    # 站点是否备份：菜单选择优先，没选过（未初始化）时看配置项。
+    # 注意不能写成 ${BACKUP_SEL_SITES:-}——它被初始化为 0（全局默认），
+    # 那样只要没人走过菜单，BACKUP_INCLUDE_SITES=yes 就永远被忽略，
+    # 站点静默不备份（实测：定时备份丢站点文件就是这么来的）。
+    local _want_sites=0
+    if [[ -n ${BACKUP_SEL_SITES_SET:-} ]]; then
+        _want_sites=${BACKUP_SEL_SITES:-0}
+    elif is_true "${BACKUP_INCLUDE_SITES:-no}"; then
+        _want_sites=1
+    fi
+    if (( _want_sites )); then
         sites_file=$(_backup_sites_archive) || {
             log_error "站点目录备份失败：$WEB_ROOT_BASE"
             return 1
@@ -536,6 +600,196 @@ backup_configure_retention() {
     return 0
 }
 
+# 从列表里多选：参数是 "名称<TAB>MB" 的行；结果写入全局 BACKUP_PICK_NAMES
+# 返回 0 = 有选择；1 = 用户取消
+BACKUP_PICK_NAMES=()
+_backup_pick_from_list() {
+    local title=${1:?} empty_hint=${2:-没有可选项}
+    local -a names=() sizes=()
+    local line ans i n total=0
+    BACKUP_PICK_NAMES=()
+    while IFS=$'\t' read -r line; do
+        [[ -n $line ]] || continue
+        names+=("${line%%$'\t'*}")
+        sizes+=("${line##*$'\t'}")
+        total=$(( total + ${line##*$'\t'} ))
+    done < <("$3")
+
+    if (( ${#names[@]} == 0 )); then
+        printf '   %s\n' "$empty_hint" >&2
+        return 1
+    fi
+    printf '\n  ===== %s =====\n' "$title" >&2
+    for i in "${!names[@]}"; do
+        printf '    %d) %-28s %sMB\n' "$((i+1))" "${names[$i]}" "${sizes[$i]}" >&2
+    done
+    printf '    a) 全部（共 %sMB）\n' "$total" >&2
+    printf '    0) 返回\n' >&2
+    printf '  选择一个或多个（序号用逗号分隔，如 1,3）：' >&2
+    # 必须从终端读，不能从标准输入：上面的 `while ... done < <(...)` 占用了
+    # stdin，管道的后续输入会被那个循环吃掉，read 拿到的是空串
+    # （实测：选 2 再选 1，结果永远为空）。交互场景下 /dev/tty 一定可用；
+    # 非交互场景根本进不到这里。
+    if [[ -t 0 ]]; then
+        read -r ans < /dev/tty || return 1
+    else
+        read -r ans || return 1
+    fi
+    case ${ans,,} in
+        0|q) return 1 ;;
+        a|all|全部)
+            BACKUP_PICK_NAMES=("${names[@]}"); return 0 ;;
+    esac
+    local -a picks=()
+    IFS=',' read -r -a picks <<<"$ans"
+    local p
+    for p in "${picks[@]}"; do
+        p=${p// /}
+        [[ $p =~ ^[0-9]+$ ]] || continue
+        (( p >= 1 && p <= ${#names[@]} )) || continue
+        BACKUP_PICK_NAMES+=("${names[$((p-1))]}")
+    done
+    (( ${#BACKUP_PICK_NAMES[@]} )) || { printf '  未选择任何项\n' >&2; return 1; }
+    return 0
+}
+
+# 选择备份位置。只改本次运行的 BACKUP_ROOT，不写配置文件。
+# 返回 0 = 继续；1 = 取消（保持原目录）
+backup_choose_location() {
+    [[ -t 0 ]] || return 0
+    local ans dir avail
+    printf '\n  ===== 备份位置 =====\n' >&2
+    printf '  当前：%s\n' "${BACKUP_ROOT:-/var/backups/oneghost}" >&2
+    avail=$(df -Pm -- "${BACKUP_ROOT:-/var/backups/oneghost}" 2>/dev/null | awk 'NR==2{print $4}')
+    [[ $avail =~ ^[0-9]+$ ]] && printf '        磁盘剩余 %sGB\n' "$(( avail / 1024 ))" >&2
+    printf '    1) 使用当前目录\n' >&2
+    printf '    2) 指定其他目录\n' >&2
+    printf '    0) 返回\n' >&2
+    printf '  选择 [1]: ' >&2
+    read -r ans || return 1
+    case ${ans:-1} in
+        0|q) return 1 ;;
+        1) return 0 ;;
+        2) ;;
+        *) return 1 ;;
+    esac
+    printf '  输入目录（绝对路径，如 /data/backups）: ' >&2
+    read -r dir || return 1
+    [[ -n $dir ]] || return 1
+    case $dir in
+        /*) ;;
+        *) printf '  必须是绝对路径\n' >&2; return 1 ;;
+    esac
+    # 护栏：备份目录会被写入、也可能被清理策略删除，绝不能落在系统目录
+    case ${dir%/} in
+        ''|/|/etc|/etc/*|/usr|/usr/*|/bin|/boot|/sbin|/lib|/lib64|/proc|/sys|/dev|/root|/var|/var/log|/var/lib)
+            printf '  拒绝使用系统目录：%s\n' "$dir" >&2
+            printf '  建议用独立的备份盘或 /data/backups 这类目录\n' >&2
+            return 1 ;;
+    esac
+    if [[ ! -d $dir ]]; then
+        printf '  目录不存在，创建？[y/N]: ' >&2
+        read -r ans || ans=''
+        case ${ans,,} in
+            y|yes) mkdir -p -- "$dir" 2>/dev/null || { printf '  创建失败：%s\n' "$dir" >&2; return 1; } ;;
+            *) printf '  已取消\n' >&2; return 1 ;;
+        esac
+    fi
+    [[ -w $dir ]] || { printf '  目录不可写：%s\n' "$dir" >&2; return 1; }
+    avail=$(df -Pm -- "$dir" 2>/dev/null | awk 'NR==2{print $4}')
+    if [[ $avail =~ ^[0-9]+$ ]] && (( avail < 1024 )); then
+        printf '  目标分区剩余仅 %sMB，备份很可能失败\n' "$avail" >&2
+        printf '  仍要继续？[y/N]: ' >&2
+        read -r ans || ans=''
+        case ${ans,,} in y|yes) ;; *) return 1 ;; esac
+    fi
+    BACKUP_ROOT=$dir
+    printf '  ✓ 本次备份写到：%s\n' "$dir" >&2
+    return 0
+}
+
+# 选择备份内容：设置 BACKUP_SEL_DB / BACKUP_SEL_SITES 与 BACKUP_DB_NAMES / BACKUP_SITE_NAMES
+# 返回 0 = 继续备份；1 = 用户取消
+BACKUP_SEL_DB=1
+BACKUP_SEL_CONFIG=1
+BACKUP_SEL_SITES=0
+BACKUP_DB_NAMES=()
+BACKUP_SITE_NAMES=()
+backup_choose_content() {
+    # 只在 backup_interactive_menu 里调用（那里已保证是终端）。
+    # 这里不再重复 -t 0 检查：多余的守卫会让「非交互时静默走全量」这条
+    # 隐性行为更难被发现，也让单元测试必须绕过它。
+    local ans
+    local sites_on=${BACKUP_INCLUDE_SITES:-no}
+    printf '\n  ===== 选择备份内容 =====\n' >&2
+    printf '    1) 全部（配置 + 数据库 + 站点）\n' >&2
+    printf '    2) 只备份数据库\n' >&2
+    printf '    3) 只备份站点\n' >&2
+    printf '    4) 自定义（逐项挑选）\n' >&2
+    printf '    0) 返回\n' >&2
+    printf '  选择 [1]: ' >&2
+    read -r ans || return 1
+    case ${ans:-1} in
+        0|q) return 1 ;;
+        1)
+            BACKUP_SEL_CONFIG=1; BACKUP_SEL_DB=1
+            is_true "$sites_on" && BACKUP_SEL_SITES=1 || BACKUP_SEL_SITES=0
+            if ! is_true "$sites_on"; then
+                printf '  提示：站点备份未启用（BACKUP_INCLUDE_SITES=no），本次只备配置与数据库\n' >&2
+            fi
+            return 0 ;;
+        2)
+            BACKUP_SEL_CONFIG=0; BACKUP_SEL_SITES=0
+            _backup_pick_from_list '选择数据库（隐藏系统库）' \
+                '没有可供备份的业务库（只有系统库）' backup_list_databases || return 1
+            if (( ${#BACKUP_PICK_NAMES[@]} )); then
+                BACKUP_DB_NAMES=("${BACKUP_PICK_NAMES[@]}")
+            fi
+            BACKUP_SEL_DB=1
+            return 0 ;;
+        3)
+            BACKUP_SEL_CONFIG=0; BACKUP_SEL_DB=0
+            _backup_pick_from_list '选择站点目录' \
+                "没有找到站点目录（${WEB_ROOT_BASE:-/data/wwwroot} 为空）" backup_list_sites || return 1
+            BACKUP_SITE_NAMES=("${BACKUP_PICK_NAMES[@]}")
+            BACKUP_SEL_SITES=1
+            return 0 ;;
+        4)
+            printf '\n  包含配置？[Y/n]: ' >&2
+            read -r ans || ans=''
+            case ${ans,,} in n|no) BACKUP_SEL_CONFIG=0 ;; *) BACKUP_SEL_CONFIG=1 ;; esac
+
+            printf '  包含数据库？[Y/n]: ' >&2
+            read -r ans || ans=''
+            case ${ans,,} in
+                n|no) BACKUP_SEL_DB=0 ;;
+                *)
+                    BACKUP_SEL_DB=1
+                    _backup_pick_from_list '选择数据库（隐藏系统库）' \
+                        '没有可供备份的业务库' backup_list_databases \
+                        && BACKUP_DB_NAMES=("${BACKUP_PICK_NAMES[@]}") \
+                        || BACKUP_SEL_DB=0 ;;
+            esac
+
+            printf '  包含站点？[y/N]: ' >&2
+            read -r ans || ans=''
+            case ${ans,,} in
+                y|yes) BACKUP_SEL_SITES=1
+                       _backup_pick_from_list '选择站点目录' \
+                           "没有找到站点目录" backup_list_sites \
+                           && BACKUP_SITE_NAMES=("${BACKUP_PICK_NAMES[@]}") \
+                           || BACKUP_SEL_SITES=0 ;;
+                *) BACKUP_SEL_SITES=0 ;;
+            esac
+            if (( !BACKUP_SEL_CONFIG && !BACKUP_SEL_DB && !BACKUP_SEL_SITES )); then
+                printf '  什么都没选，已取消\n' >&2
+                return 1
+            fi
+            return 0 ;;
+        *) printf '  无效选择\n' >&2; return 1 ;;
+    esac
+}
+
 # 交互主循环：返回后由调用方继续备份；用户选 0 时返回 1（跳过备份）
 backup_interactive_menu() {
     local ans
@@ -550,7 +804,12 @@ backup_interactive_menu() {
         read -r ans || return 1
         case ${ans:-1} in
             0|q|Q) return 1 ;;
-            1) return 0 ;;
+            1)
+               # 走完三选：内容 → 位置 → 确认
+               BACKUP_SEL_SITES_SET=1
+               backup_choose_content || continue
+               backup_choose_location || true
+               return 0 ;;
             2) backup_configure_retention ;;
             3) # do_restore 不接参数：列表模式靠 OPT[restore_list] 判定。
                # 之前写成 do_restore list，参数被忽略 → 走的是恢复流程 →
@@ -661,22 +920,53 @@ backup_check_disk_space() {
 }
 
 # 数据库大小（MB）：问服务端 information_schema；拿不到返回 0（调用方按 0 处理）
-_backup_db_size_mb() {
-    local type pass dump out
-    type=$(db_installed_type 2>/dev/null || printf '')
-    [[ -n $type ]] || return 1
-    dump=$(db_dump_bin 2>/dev/null || printf '')
-    [[ -n $dump ]] || return 1
+# 统一的 SQL 查询入口：返回制表符分隔的行。失败返回 1。
+_backup_sql() {
+    local sql=${1:?} pass
     pass=$(db_cred_password 2>/dev/null || printf '')
     if [[ -n $pass ]]; then
-        out=$(MYSQL_PWD=$pass mysql --protocol=tcp -h127.0.0.1 -P "${DB_PORT:-3306}" -uroot -N -B \
-              -e "SELECT COALESCE(ROUND(SUM(data_length+index_length)/1048576),0) FROM information_schema.tables" 2>/dev/null) || return 1
+        MYSQL_PWD=$pass mysql --protocol=tcp -h127.0.0.1 -P "${DB_PORT:-3306}" -uroot -N -B -e "$sql" 2>/dev/null
     else
-        out=$(mysql $(db_socket_opt) --protocol=socket -uroot -N -B \
-              -e "SELECT COALESCE(ROUND(SUM(data_length+index_length)/1048576),0) FROM information_schema.tables" 2>/dev/null) || return 1
+        mysql $(db_socket_opt) --protocol=socket -uroot -N -B -e "$sql" 2>/dev/null
     fi
+}
+
+_backup_db_size_mb() {
+    local out
+    db_server_present 2>/dev/null || return 1
+    out=$(_backup_sql "SELECT COALESCE(ROUND(SUM(data_length+index_length)/1048576),0) FROM information_schema.tables") || return 1
     [[ $out =~ ^[0-9]+$ ]] || return 1
     printf '%s' "$out"
+}
+
+# 列出可备份的业务库：每行 "库名<TAB>大小MB"。
+# 刻意隐藏 information_schema / performance_schema / mysql / sys —— 这些
+# 不该出现在「选哪个库来备份」的菜单里：选了也没意义（系统库随实例自带），
+# 混在业务库里只会让人误选。
+backup_list_databases() {
+    db_server_present 2>/dev/null || return 0
+    _backup_sql "SELECT table_schema, COALESCE(ROUND(SUM(data_length+index_length)/1048576),0)
+                 FROM information_schema.tables
+                 WHERE table_schema NOT IN ('information_schema','performance_schema','mysql','sys')
+                 GROUP BY table_schema ORDER BY table_schema" 2>/dev/null || return 1
+}
+
+# 列出可备份的站点目录：每行 "目录名<TAB>大小MB"。
+# 只取 $WEB_ROOT_BASE 下的一级目录（一个目录 = 一个站点），跳过隐藏目录
+# 和 ACME 验证目录（后者是证书挑战用的，没有备份价值）。
+backup_list_sites() {
+    local base=${WEB_ROOT_BASE:-/data/wwwroot} d name mb
+    [[ -d $base ]] || return 0
+    for d in "$base"/*/; do
+        [[ -d $d ]] || continue
+        name=${d%/}; name=${name##*/}
+        case $name in
+            .*|_acme) continue ;;
+        esac
+        mb=$(du -sm -- "${d%/}" 2>/dev/null | awk '{print $1}')
+        [[ $mb =~ ^[0-9]+$ ]] || mb=0
+        printf '%s\t%s\n' "$name" "$mb"
+    done
 }
 
 # 备份失败时清理残缺目录：半成品既占空间，又可能被后续的 restore --list
@@ -1289,6 +1579,54 @@ do_restore() {
     return $rc
 }
 
+# 恢复前展示备份范围并确认。全量备份不打扰用户（行为与以前一致）。
+# 返回 0 = 继续；1 = 用户取消
+_restore_show_scope() {
+    local meta=${1:?} only_db=${2:-0} only_sites=${3:-0}
+    local db_scope sites_scope db_names sites_names cfg
+    db_scope=$(_backup_meta_get "$meta" BACKUP_DB_SCOPE || printf 'all')
+    sites_scope=$(_backup_meta_get "$meta" BACKUP_SITES_SCOPE || printf 'all')
+    db_names=$(_backup_meta_get "$meta" BACKUP_DB_NAMES || printf '')
+    sites_names=$(_backup_meta_get "$meta" BACKUP_SITES_NAMES || printf '')
+    cfg=$(_backup_meta_get "$meta" BACKUP_CONFIG_INCLUDED || printf '1')
+
+    local selected=0
+    [[ $db_scope == selected ]] && (( only_db )) && selected=1
+    [[ $sites_scope == selected ]] && (( only_sites )) && selected=1
+    [[ $cfg == 0 ]] && selected=1
+    (( selected )) || return 0        # 全量备份：不打扰
+
+    printf '\n===== 本次备份的范围 =====\n' >&2
+    if (( only_db )); then
+        if [[ $db_scope == selected ]]; then
+            printf '  数据库  只含：%s\n' "${db_names//,/, }" >&2
+            printf '          其他数据库不会被修改，保持当前状态\n' >&2
+        else
+            printf '  数据库  全库\n' >&2
+        fi
+    fi
+    if (( only_sites )); then
+        if [[ $sites_scope == selected ]]; then
+            printf '  站点    只含：%s\n' "${sites_names//,/, }" >&2
+            printf '          其他站点目录不会被修改\n' >&2
+        else
+            printf '  站点    全部\n' >&2
+        fi
+    fi
+    [[ $cfg == 0 ]] && printf '  配置    不含（本次备份只记录了数据）\n' >&2
+    printf '\n' >&2
+
+    # 非交互调用（脚本 / cron）不等待确认：沿用 --yes 的语义
+    if [[ ${ASSUME_YES:-0} -eq 1 ]] || [[ ! -t 0 ]]; then
+        return 0
+    fi
+    local ans
+    printf '  确认按上述范围恢复？输入 yes 继续，其他任意键取消：' >&2
+    read -r ans || return 1
+    [[ $ans == yes ]] || { log_info '已取消恢复'; return 1; }
+    return 0
+}
+
 _do_restore_locked() {
     local dir='' only=${RESTORE_ONLY:-all} only_db=0 only_config=0 only_sites=0
     local meta db_file pg_file sites_file safety pg_port=''
@@ -1327,6 +1665,11 @@ _do_restore_locked() {
     db_file=$(_backup_meta_get "$meta" BACKUP_DB_FILE || printf '')
     pg_file=$(_backup_meta_get "$meta" BACKUP_PG_FILE || printf '')
     sites_file=$(_backup_meta_get "$meta" BACKUP_SITES_FILE || printf '')
+
+    # 选择性备份（只含部分库 / 站点）恢复前必须把范围摆出来：
+    # 用户以为「恢复备份 = 回到备份时的状态」，但这份备份里没有的库
+    # 根本不会被碰，保持现状。不说清楚就会出现「恢复完发现某个库还是旧的」。
+    _restore_show_scope "$meta" "$only_db" "$only_sites" || return 1
 
     if ((only_db)) && [[ -z $db_file && -z $pg_file ]]; then
         log_error '源备份里没有数据库 / PostgreSQL 文件，不能恢复数据库'
