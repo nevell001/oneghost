@@ -688,6 +688,153 @@ mirror_key_applies() {
     return 0
 }
 
+# 组件源连通性自检：一次性把「装机会用到的每个下载源」都测一遍。
+# 与 mirror_check 的分工：那个查的是 apt/yum 仓库候选，这个查的是
+# Nginx 源码 / Node / JDK / Maven / Composer / acme.sh 这些**具体文件**的 URL。
+# 用途：装机前先知道哪个源在当前网络下不通，而不是装到一半才发现。
+mirror_source_check() {
+    printf '\n===== 组件下载源自检（只读，不下载正文）=====\n'
+    local tmo=${MIRROR_PROBE_TIMEOUT:-8}
+    [[ $tmo =~ ^[0-9]+$ ]] || tmo=8
+    printf '  超时 %ss/个；只取响应头，不下载文件\n\n' "$tmo"
+
+    local arch; arch=$(uname -m 2>/dev/null || printf 'x86_64')
+    local ngv=${NGINX_VERSION_DEFAULT:-1.30.8}
+    # Node 的默认值只是主版本号（24），而 URL 需要完整补丁号。
+    # 自检时现查一次上游 index.json；查不到就退回主版本号拼路径
+    # （此时该 URL 必然 404，报告里会显示出来，用户能看到「版本没解析出来」）。
+    local ndv=${NODE_VERSION_DEFAULT:-24}
+    if [[ $ndv =~ ^[0-9]+$ ]]; then
+        # SHASUMS256.txt 只有几十 KB，比 index.json（几 MB）快得多；
+        # 从中取任意一个 node-v<完整版本>- 前缀即可。
+        local _full
+        _full=$(curl -fsSL --max-time 10 \
+                "https://npmmirror.com/mirrors/node/latest-v${ndv}.x/SHASUMS256.txt" 2>/dev/null \
+                | grep -oE "node-v${ndv}\.[0-9]+\.[0-9]+-" | head -1 \
+                | sed -E "s/^node-v//; s/-$//") || _full=''
+        [[ -n $_full ]] && ndv=$_full
+    fi
+    local jdv=${JDK_VERSION_DEFAULT:-21}
+    local mav=${MAVEN_VERSION:-3.9.16}
+    local cv=${COMPOSER_VERSION:-2.11.3}
+
+    # 每组格式：组件名|URL|说明
+    local -a items=()
+    # Nginx：直接展开配置里的镜像模板 + 官方，不用 mirror_raw_candidates
+    # （那个函数依赖 mirror_init 的内部状态，自检命令应当能在任何档位下跑）
+    local u _ngfile="nginx-${ngv}.tar.gz"
+    for u in ${MIRROR_NGINX_URLS:-}; do
+        [[ -n $u ]] || continue
+        items+=("Nginx|${u//%FILE%/$_ngfile}|镜像")
+    done
+    items+=("Nginx|${NGINX_DOWNLOAD_BASE:-https://nginx.org/download}/${_ngfile}|官方")
+
+    items+=("Composer|https://getcomposer.org/download/${cv}/composer.phar|官方")
+    items+=("Composer|https://mirrors.aliyun.com/composer/composer.phar|阿里云（仅最新版）")
+    items+=("Composer|https://mirrors.cloud.tencent.com/composer/composer.phar|腾讯云（仅最新版）")
+
+    case $arch in
+        x86_64|amd64) local na=x64 ;;
+        aarch64|arm64) local na=arm64 ;;
+        *) local na=$arch ;;
+    esac
+    items+=("Node.js|https://npmmirror.com/mirrors/node/v${ndv}/node-v${ndv}-linux-${na}.tar.gz|npmmirror")
+    items+=("Node.js|https://mirrors.huaweicloud.com/nodejs/v${ndv}/node-v${ndv}-linux-${na}.tar.gz|华为云")
+
+    items+=("Maven|https://mirrors.tuna.tsinghua.edu.cn/apache/maven/maven-3/${mav}/binaries/apache-maven-${mav}-bin.tar.gz|清华")
+    items+=("Maven|https://archive.apache.org/dist/maven/maven-3/${mav}/binaries/apache-maven-${mav}-bin.tar.gz|Apache")
+
+    items+=("JDK|https://mirrors.tuna.tsinghua.edu.cn/Adoptium/${jdv}/jdk/${na}/linux/|清华（需解析文件名）")
+    items+=("JDK|https://mirrors.huaweicloud.com/adoptium/${jdv}/jdk/${na}/linux/|华为云")
+
+    items+=("acme.sh|https://get.acme.sh|官方")
+    items+=("acme.sh|https://mirrors.huaweicloud.com/acme.sh/master.zip|华为云")
+
+    local line name url note code ok_n=0 bad_n=0
+    local -a bad_list=()
+    local last_name=''
+    for line in "${items[@]}"; do
+        IFS='|' read -r name url note <<<"$line"
+        [[ -n $url ]] || continue
+        code=$(curl -sS -o /dev/null -w '%{http_code}' -I -L \
+               --connect-timeout "$tmo" --max-time $(( tmo * 3 )) "$url" 2>/dev/null) || code='000'
+        if [[ $code == 200 || $code == 301 || $code == 302 || $code == 403 ]]; then
+            # 403 也算可达（目录列表常被禁），至少说明能连上
+            ok_n=$((ok_n + 1))
+            [[ $name != "$last_name" ]] && { printf '  %-10s\n' "$name"; last_name=$name; }
+            printf '    [ OK ] %-3s %-14s %s\n' "$code" "$note" "${url#https://}"
+        else
+            bad_n=$((bad_n + 1))
+            bad_list+=("$name|$url|$code")
+            [[ $name != "$last_name" ]] && { printf '  %-10s\n' "$name"; last_name=$name; }
+            printf '    [FAIL] %-3s %-14s %s\n' "$code" "$note" "${url#https://}"
+        fi
+    done
+
+    printf '\n  小结：%d 个可达，%d 个不可达\n' "$ok_n" "$bad_n"
+    if (( bad_n == 0 )); then
+        printf '  ✓ 全部可达，安装时不会有下载卡顿\n\n'
+        return 0
+    fi
+
+    # 全部不可达 → 基本可以断定是断网 / DNS 故障，而不是某个源挂了。
+    # 这种时候给「换镜像」「自建源」之类的建议是误导，用户要先解决网络。
+    if (( ok_n == 0 )); then
+        printf '\n  ⚠ 所有源都不可达：本机很可能没有外网，或 DNS 解析失败。\n'
+        printf '    这不是镜像问题，换档位也不会变好。逐项确认：\n'
+        local _dns='' _ip='' _gw=''
+        _dns=$(getent hosts mirrors.aliyun.com 2>/dev/null | head -1 || printf '')
+        if [[ -z $_dns ]]; then
+            printf '      [X] DNS 解析失败（getent hosts mirrors.aliyun.com 无结果）\n'
+            printf '          检查 /etc/resolv.conf，或试试 ping 223.5.5.5 这类纯 IP\n'
+        else
+            printf '      [OK] DNS 可解析：%s\n' "$_dns"
+        fi
+        if declare -F _ws_http_size >/dev/null 2>&1; then
+            _ip=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 6 \
+                  https://mirrors.aliyun.com 2>/dev/null) || _ip='000'
+        fi
+        if [[ ${_ip:-000} == 000 ]]; then
+            printf '      [X] 无法连接 mirrors.aliyun.com（出站被拦 / 代理未配置）\n'
+            printf '          若在代理后面：export https_proxy=http://host:port 后重跑\n'
+        else
+            printf '      [OK] mirrors.aliyun.com 可达（HTTP %s）→ 是个别源的问题，不是断网\n' "$_ip"
+        fi
+        printf '\n    离线安装：把所需压缩包放进 %s 后重跑，脚本会直接使用缓存。\n\n' \
+            "${SRC_CACHE_DIR:-/var/cache/oneghost/src}"
+        return 0
+    fi
+
+    # 按组件汇总：只要该组件**还有**可用源就不用慌
+    printf '\n  按组件看（任一源可达即可）：\n'
+    local comp
+    for comp in Nginx Composer Node.js Maven JDK acme.sh; do
+        local total=0 good=0
+        for line in "${items[@]}"; do
+            [[ ${line%%|*} == "$comp" ]] || continue
+            total=$((total + 1))
+        done
+        for line in "${items[@]}"; do
+            [[ ${line%%|*} == "$comp" ]] || continue
+            u=${line#*|}; u=${u%%|*}
+            local c2
+            c2=$(curl -sS -o /dev/null -w '%{http_code}' -I -L \
+                 --connect-timeout "$tmo" --max-time $(( tmo * 3 )) "$u" 2>/dev/null) || c2='000'
+            [[ $c2 == 200 || $c2 == 301 || $c2 == 302 || $c2 == 403 ]] && good=$((good + 1))
+        done
+        if (( good > 0 )); then
+            printf '    %-10s %d/%d 可用 → 正常\n' "$comp" "$good" "$total"
+        else
+            printf '    %-10s 0/%d 可用 → 该组件将安装失败\n' "$comp" "$total"
+        fi
+    done
+    printf '\n  处理建议：\n'
+    printf '    - 先确认本机能否访问外网：curl -I https://mirrors.aliyun.com\n'
+    printf '    - 换镜像档位再测：bash oneghost mirror --mirror cn --source-check\n'
+    printf '    - 某个源长期不通时，可用 --config 指定自建镜像\n\n'
+    return 0
+}
+
 mirror_check() {
     printf '\n===== 镜像候选探测（只读，不改任何配置）=====\n'
     printf '  当前档位: %s  探活超时: %ss\n' "$MIRROR_PROFILE" "$MIRROR_PROBE_TIMEOUT"

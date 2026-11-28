@@ -156,6 +156,7 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + 数据库 + Node.js /
   app             Node / Java 应用    refresh    重建托管配置
   db-passwd       重置数据库 root 密码
   db-upgrade / db-downgrade          数据库跨大版本升级 / 降级
+  mirror          镜像状态 / 候选探测 / --source-check 组件源连通性自检
 
 常用选项:
   --dry-run       只打印要做什么，不落盘
@@ -245,6 +246,8 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   restore         从备份恢复数据库 / 配置 / 站点；默认全部，需输入 yes（-y 需配合 --force）
   check           仅做系统前提 / 权限 / 依赖检测
   mirror          镜像加速：状态 / 候选探测 / 切换档位 / 恢复系统源
+                  --source-check  一次性检测 Nginx/Composer/Node/Maven/JDK/acme.sh
+                                  各下载源连通性；全不可达时判定断网并给出排查方向（只读）
   config          配置工具：show 查看有效配置与来源 / check 校验 / init 生成副本 /
                   get 取单项 / path 查加载顺序（只读，无需 root）
   --list-versions 打印可选版本清单与支持周期提示（无需 root）
@@ -717,6 +720,7 @@ while (($#)); do
         --mirror-provider)  OPT[mirror_provider]=${2:-}; shift 2 ;;
         --mirror-os-repos)  OPT[mirror_os_repos]=${2:-yes}; shift 2 ;;
         --mirror-check)     OPT[mirror_check]=1; shift ;;
+        --source-check)     OPT[mirror_source_check]=1; shift ;;
         --by-site)          OPT[slow_by_site]=1; shift ;;
         --limit)            OPT[slow_limit]=${2:-}; shift 2 ;;
         --site)             OPT[slow_site]=${2:-}; shift 2 ;;
@@ -1065,7 +1069,8 @@ case $ACTION in
             OG_PREFLIGHT_NEED_ROOT=0
         fi ;;
     mirror)
-        if flag mirror_check && ! flag mirror_restore && [[ -z $(opt mirror) ]]; then
+        if { flag mirror_check || flag mirror_source_check; } \
+           && ! flag mirror_restore && [[ -z $(opt mirror) ]]; then
             OG_PREFLIGHT_NEED_ROOT=0
         else
             OG_PREFLIGHT_NEED_ROOT=1
@@ -2496,6 +2501,8 @@ case $ACTION in
             mirror_restore_all
             state_set mirror-profile off
             log_info '镜像档位已重置为 off'
+        elif flag mirror_source_check; then
+            mirror_source_check
         elif flag mirror_check; then
             mirror_check
         elif [[ -n $(opt mirror) ]]; then

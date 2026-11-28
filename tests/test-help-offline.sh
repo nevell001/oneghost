@@ -45,5 +45,27 @@ echo '== 别名 =='
 [[ $(_h --help --all) == "$FULL" ]] && ok '--help --all 等价' || bad '--help --all 不等价'
 [[ $(_h -h) == "$SHORT" ]] && ok '-h 等价于精简版' || bad '-h 行为不一致'
 
+echo '== 源自检与离线提示 =='
+MK=$(cat "$ROOT/lib/mirror.sh")
+if [[ $MK == *'mirror_source_check'* ]]; then ok '提供源自检函数'; else bad '缺 mirror_source_check'; fi
+if [[ $MK == *'所有源都不可达'* ]]; then ok '有断网判定'; else bad '缺断网判定'; fi
+if [[ $MK == *'DNS 解析失败'* ]]; then ok '区分 DNS 故障'; else bad '未区分 DNS'; fi
+if [[ $MK == *'https_proxy'* ]]; then ok '提示代理配置'; else bad '未提代理'; fi
+if [[ $MK == *'离线安装'* ]]; then ok '给出离线安装路径'; else bad '缺离线方案'; fi
+# 覆盖全部组件源
+for c in Nginx Composer Node.js Maven JDK acme.sh; do
+    # 用 grep -F 避免 |=() 这些字符被 [[ ]] 当成模式
+    if printf '%s\n' "$MK" | grep -qF "items+=(\"${c}|"; then
+        ok "自检覆盖 $c"
+    else
+        bad "自检缺 $c"
+    fi
+done
+# CLI 支持
+OH=$(cat "$ROOT/oneghost")
+if [[ $OH == *'--source-check'* ]]; then ok 'CLI 支持 --source-check'; else bad 'CLI 缺 --source-check'; fi
+# 只读动作，不该要求 root
+if [[ $OH == *'flag mirror_source_check'* ]]; then ok '源自检按只读动作处理'; else bad '源自检未按只读处理'; fi
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
