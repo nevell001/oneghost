@@ -588,7 +588,11 @@ rt_download() {
             size=$(_ws_http_size "$url")
         fi
         [[ ${size:-} =~ ^[0-9]+$ ]] || size=0
-        log_info "下载 ${desc}：$url"
+        # 这是「即将尝试」而不是「已成功」：原来用 log_info 会打 [OK]，
+        # 与紧跟其后的「下载源不可用，尝试下一个」叠在一起，看起来像
+        # 同一个 URL 既成功又失败（实测日志里就是这个观感）。
+        if declare -F log_raw >/dev/null 2>&1; then log_raw STEP "下载 ${desc}：$url"
+        else printf '  [ ..  ] 下载 %s：%s\n' "$desc" "$url" >&2; fi
         rc=0
         if declare -F _ws_run_capture >/dev/null 2>&1; then
             WS_LIVE_KIND=file WS_LIVE_FILE="$part" WS_LIVE_TOTAL="$size" \

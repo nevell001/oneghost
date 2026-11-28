@@ -475,7 +475,13 @@ vhost_php_setup() {
     safe_install "$t" "$frag" 0644 || rc=$?
     rm -f "$t"
     if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
-        log_error "PHP 站点片段未能写入：$frag（目标可能是用户自定义文件）"
+        if [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+            log_error "PHP 站点片段被用户自定义文件挡住：$frag"
+            log_error "  该文件非脚本托管，脚本不覆盖；但 PHP 转发片段写不进去，站点无法执行 PHP。"
+            log_error "  处理：删掉该文件重跑，或手工合并 fastcgi 配置；参考模板：$frag.webstack.dist"
+        else
+            log_error "PHP 站点片段写入失败：$frag（rc=$rc）"
+        fi
         return 1
     fi
 

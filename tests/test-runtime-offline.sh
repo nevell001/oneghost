@@ -717,6 +717,21 @@ for f in lib/db.sh lib/https.sh lib/vhost.sh; do
     fi
 done
 
+echo '== 下载进度日志不应用 [OK] =='
+# 原来「即将尝试」用 log_info（打 [OK]），紧跟一句「下载源不可用」，
+# 同一个 URL 看起来既成功又失败。
+if grep -qF 'log_info "下载 ${desc}：$url"' "$ROOT/lib/runtime.sh"; then
+    bad '尝试下载仍用 log_info（会显示 [OK]）'
+else
+    ok '尝试下载不再用 log_info'
+fi
+has "$RT" 'log_raw STEP "下载 ${desc}' '尝试下载用 STEP 级别'
+
+echo '== 架构名映射与上游要求一致 =='
+# Adoptium 用 aarch64，Node 用 arm64；写反会 404（实测）
+has "$RT" "aarch64|arm64)    printf 'arm64'" 'Node 用 arm64'
+has "$RT" "aarch64|arm64)    printf 'aarch64'" 'JDK 用 aarch64'
+
 trap - EXIT
 printf '\n===== 汇总：%d passed, %d failed =====\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
