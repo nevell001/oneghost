@@ -439,6 +439,15 @@ if [[ -z $_lvl ]]; then ok '容差2：首次失败不告警'; else bad "容差2 
 
 echo '== 交互入口与兼容策略 =='
 has '提供交互菜单' 'backup_interactive_menu' "$BK"
+# 菜单项 3 必须走 OPT[restore_list]，不能传参给 do_restore（它不接参数，
+# 传了会被忽略然后走恢复流程，缺 --from 直接失败退出）
+# 只看非注释行（注释里提到旧写法是正常的）
+if printf '%s\n' "$BK" | grep -v '^[[:space:]]*#' | grep -q 'do_restore list'; then
+    bad '菜单仍用 do_restore list（会走恢复流程并失败）'
+else
+    ok '菜单用 OPT[restore_list] 触发列表'
+fi
+has '列表模式设置标志' 'OPT[restore_list]=1' "$BK"
 has '显示备份现状' 'backup_show_status' "$BK"
 has '站点未启用时给出代价' '开启后每日' "$BK"
 has '保留策略可交互调整' 'backup_configure_retention' "$BK"

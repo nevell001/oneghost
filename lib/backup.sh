@@ -551,7 +551,12 @@ backup_interactive_menu() {
             0|q|Q) return 1 ;;
             1) return 0 ;;
             2) backup_configure_retention ;;
-            3) do_restore list 2>/dev/null || log_warn '当前没有可列出的备份' ;;
+            3) # do_restore 不接参数：列表模式靠 OPT[restore_list] 判定。
+               # 之前写成 do_restore list，参数被忽略 → 走的是恢复流程 →
+               # 缺 --from 直接失败退出（实测点「查看历史备份」脚本就挂了）。
+               OPT[restore_list]=1
+               do_restore || log_warn '列出备份失败，请检查 /var/backups/oneghost 权限'
+               unset 'OPT[restore_list]' ;;
             4) backup_verify_latest || true ;;
             *) printf '  无效选择\n' >&2 ;;
         esac
