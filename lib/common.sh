@@ -1907,11 +1907,25 @@ _ws_config_guard() {
             die "拒绝加载 $label：$f 权限为 $mode（组/其他用户可写），本机其他账户可注入以 root 执行的代码；请执行 chmod go-w $f 后重试（确需放行：WS_ALLOW_UNSAFE_CONFIG=1）"
         fi
     fi
-    if (( EUID == 0 )) && { [[ -z $uid ]] || (( uid != 0 )); }; then
-        if [[ ${WS_ALLOW_UNSAFE_CONFIG:-0} == 1 ]]; then
-            log_warn "$label 属主不是 root（UID ${uid:-未知}）：$f；WS_ALLOW_UNSAFE_CONFIG=1 已放行"
-        else
-            die "拒绝加载 $label：$f 属主不是 root（UID ${uid:-未知}），该用户可改写配置后以 root 执行；请 chown root:root $f 后重试（确需放行：WS_ALLOW_UNSAFE_CONFIG=1）"
+    # 属主判定要与代码信任判定（_ws_source_trust_check）保持同一口径：
+    #   「root」或「触发本次 sudo 的用户」都可接受。
+    # 只认 root 会把 README 推荐的「git clone 到家目录 → sudo bash oneghost」
+    # 整条路径挡死：那样 config/*.conf 的属主就是普通用户。这与之前修过的
+    # 代码信任判定是同一个问题，配置这边漏改了。
+    # 真正要堵的是「同机其他账户能改写」，所以：
+    #   - 组/其他可写            → 拒绝（上面那段已处理）
+    #   - 属主既非 root 也非 sudo 用户 → 拒绝
+    if (( EUID == 0 )) && [[ -n $uid ]] && (( uid != 0 )); then
+        local _cfg_caller=${SUDO_UID:-0}
+        [[ $_cfg_caller =~ ^[0-9]+$ ]] || _cfg_caller=0
+        if (( uid != _cfg_caller )); then
+            if [[ ${WS_ALLOW_UNSAFE_CONFIG:-0} == 1 ]]; then
+                log_warn "$label 属主为 UID $uid（非 root、也非当前 sudo 用户）：$f；WS_ALLOW_UNSAFE_CONFIG=1 已放行"
+            else
+                die "拒绝加载 $label：$f 属主为 UID $uid（既不是 root 也不是当前 sudo 用户），该账户可改写配置后借 sudo 执行；请 chown root:root $f 或 chown 到部署用户后重试（确需放行：WS_ALLOW_UNSAFE_CONFIG=1）"
+            fi
+        elif (( uid != 0 )); then
+            log_debug "$label 属主为当前 sudo 用户（UID $uid）：$f"
         fi
     fi
     return 0

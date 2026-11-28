@@ -238,6 +238,41 @@ done
 has 'README 说明 health 退出码变化' '不再返回 `1`' "$ROOT/README.md"
 has 'README 说明 chmod go-w' 'chmod -R go-w' "$ROOT/README.md"
 
+echo '== 配置守卫与代码守卫同一口径 =='
+# 之前 _ws_config_guard 只认「属主必须是 root」，把
+# 「git clone 到家目录 → sudo bash oneghost」整条路径挡死：
+# 那样 config/*.conf 的属主就是普通用户。代码守卫早已修过，配置这边漏改。
+cfg_eval() { # <属主UID> <权限> <SUDO_UID> <文件>
+    _TE_UID=$1 _TE_MODE=$2 SUDO_UID=$3 bash -c '
+        . "$4/lib/common.sh" 2>/dev/null
+        EUID_REAL=0
+        chown "${_TE_UID}:${_TE_UID}" "$5" 2>/dev/null || chown "$_TE_UID" "$5" 2>/dev/null
+        chmod "$_TE_MODE" "$5"
+        log_debug() { :; }
+        _ws_config_guard "$5" "测试配置" >/dev/null 2>&1
+    ' _ "$1" "$2" "$3" "$ROOT" "$4"
+}
+is_ok() { local n=$1; shift; if "$@" 2>/dev/null; then ok "$n"; else bad "$n（应放行却拒绝了）"; fi; }
+is_no() { local n=$1; shift; if "$@" 2>/dev/null; then bad "$n（应拒绝却放行了）"; else ok "$n"; fi; }
+
+_cfg=$TMP/cfgtest.conf
+: >"$_cfg"
+is_ok '配置：sudo 用户拥有的文件可加载' cfg_eval 1000 644 1000 "$_cfg"
+is_ok '配置：root 拥有的文件可加载' cfg_eval 0 644 1000 "$_cfg"
+is_ok '配置：root 直接登录可加载 root 文件' cfg_eval 0 644 '' "$_cfg"
+is_no '配置：他人属主被拒绝' cfg_eval 2000 644 1000 "$_cfg"
+is_no '配置：root 登录时他人属主被拒绝' cfg_eval 2000 644 '' "$_cfg"
+is_no '配置：组可写被拒绝' cfg_eval 1000 664 1000 "$_cfg"
+
+# 源码层面：不能再出现「属主不是 root」这种一刀切措辞
+if grep -q '属主不是 root（UID' "$ROOT/lib/common.sh"; then
+    bad '配置守卫仍写死「属主不是 root」（会挡死 clone 到家目录 + sudo）'
+else
+    ok '配置守卫不再写死「属主必须是 root」'
+fi
+has '配置守卫读取 SUDO_UID' 'SUDO_UID' "$ROOT/lib/common.sh"
+has '配置守卫提供放行开关' 'WS_ALLOW_UNSAFE_CONFIG' "$ROOT/lib/common.sh"
+
 echo
 printf 'merge-blockers: %d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
