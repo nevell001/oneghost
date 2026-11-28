@@ -522,11 +522,19 @@ health_check_backup() {
         [[ $_fails =~ ^[0-9]+$ ]] || _fails=0
         _reason=$(backup_last_failure_reason 2>/dev/null || printf '')
     fi
-    if (( _fails >= 3 )); then
+    # 容差可配：容差 = 连续失败几次才告警。
+    #   默认 2 —— 偶发的网络抖动 / 磁盘临时满不该立刻告警；
+    #   设 1   —— 严格模式，第一次失败就报（适合对备份要求高的场景）。
+    # 严重级别 = 容差 + 1，保证两级之间有区分度。
+    local _tol _crit_at
+    _tol=$(_health_int "${HEALTH_BACKUP_FAIL_TOLERANCE:-}" 2)
+    (( _tol < 1 )) && _tol=1
+    _crit_at=$(( _tol + 1 ))
+    if (( _fails >= _crit_at )); then
         health_add backup-fail crit '备份连续失败' \
             "已连续失败 ${_fails} 次（最近原因：${_reason:-未知}）；请检查日志与磁盘"
         return 0
-    elif (( _fails >= 2 )); then
+    elif (( _fails >= _tol )); then
         health_add backup-fail warn '备份连续失败' \
             "已连续失败 ${_fails} 次（最近原因：${_reason:-未知}）"
     fi

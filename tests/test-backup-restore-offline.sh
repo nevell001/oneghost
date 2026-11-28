@@ -415,6 +415,27 @@ _f=$(bash -c '. "$1/lib/common.sh" 2>/dev/null; . "$1/lib/backup.sh" 2>/dev/null
     backup_track_failure a; backup_track_success; backup_consecutive_failures' _ "$ROOT" "$TMP" 2>/dev/null)
 if [[ $_f == 0 ]]; then ok '成功后清零'; else bad "未清零：$_f"; fi
 has 'health 接入连续失败' 'backup_consecutive_failures' "$(cat "$ROOT/lib/health.sh")"
+HS=$(cat "$ROOT/lib/health.sh")
+has '容差可配置' 'HEALTH_BACKUP_FAIL_TOLERANCE' "$HS"
+has '严重 = 容差+1' '_crit_at=$(( _tol + 1 ))' "$HS"
+_cfg=$(cat "$ROOT/config/versions.conf")
+if [[ $_cfg == *HEALTH_BACKUP_FAIL_TOLERANCE* ]]; then ok '配置项已暴露'; else bad '缺少 HEALTH_BACKUP_FAIL_TOLERANCE'; fi
+# 行为验证：容差 1 时首次失败就告警
+_lvl=$(bash -c '. "$1/lib/common.sh" 2>/dev/null; . "$1/lib/backup.sh" 2>/dev/null; . "$1/lib/health.sh" 2>/dev/null
+    log_info(){ :; }; log_warn(){ :; }; log_error(){ :; }; BACKUP_SCHEDULE=yes
+    STATE_DIR=$2/tol; rm -rf "$STATE_DIR"; mkdir -p "$STATE_DIR/state"
+    backup_track_failure x
+    health_reset; HEALTH_BACKUP_FAIL_TOLERANCE=1 health_check_backup
+    for i in "${!HEALTH_KEYS[@]}"; do [[ ${HEALTH_KEYS[$i]} == backup-fail ]] && echo "${HEALTH_STATUS[$i]}"; done' _ "$ROOT" "$TMP" 2>/dev/null)
+if [[ $_lvl == warn ]]; then ok '容差1：首次失败即告警'; else bad "容差1 未告警（$_lvl）"; fi
+# 容差 2 时首次失败不告警
+_lvl=$(bash -c '. "$1/lib/common.sh" 2>/dev/null; . "$1/lib/backup.sh" 2>/dev/null; . "$1/lib/health.sh" 2>/dev/null
+    log_info(){ :; }; log_warn(){ :; }; log_error(){ :; }; BACKUP_SCHEDULE=yes
+    STATE_DIR=$2/tol2; rm -rf "$STATE_DIR"; mkdir -p "$STATE_DIR/state"
+    backup_track_failure x
+    health_reset; HEALTH_BACKUP_FAIL_TOLERANCE=2 health_check_backup
+    for i in "${!HEALTH_KEYS[@]}"; do [[ ${HEALTH_KEYS[$i]} == backup-fail ]] && echo "${HEALTH_STATUS[$i]}"; done' _ "$ROOT" "$TMP" 2>/dev/null)
+if [[ -z $_lvl ]]; then ok '容差2：首次失败不告警'; else bad "容差2 误报（$_lvl）"; fi
 
 echo '== 交互入口与兼容策略 =='
 has '提供交互菜单' 'backup_interactive_menu' "$BK"
