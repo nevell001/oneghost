@@ -501,18 +501,6 @@ fail2ban_state_keys() {
     return 0
 }
 
-fail2ban_report_lines() {
-    local ver enabled jails
-    fail2ban_present || return 0
-    ver=$(fail2ban_installed_version 2>/dev/null || printf '')
-    enabled=$(_fail2ban_state_get fail2ban-enabled)
-    jails=$(fail2ban_active_jails 2>/dev/null | tr '\n' ' ' | sed 's/ $//')
-    printf '版本 %s；服务启用=%s；托管 jail=%s\n' \
-        "${ver:-未知}" "${enabled:-未记录}" "$(fail2ban_jail_file)"
-    printf 'jail：%s\n' "${jails:-无}"
-    return 0
-}
-
 # ---------------------------------------------------------------------------
 # 注册 / 帮助
 # ---------------------------------------------------------------------------
@@ -525,9 +513,14 @@ fail2ban_register_components() {
         '' '' '' fail2ban_install 1
     return 0
 }
-
-fail2ban_help_text() {
-    printf '  fail2ban                    随 --with fail2ban 安装发行版包并写托管 jail；\n'
-    printf '                              FAIL2BAN_ENABLE=no（默认）只写配置不启用，开启前检查 SSH 登录方式\n'
+fail2ban_report_lines() {
+    local ver enabled jails
+    fail2ban_present || return 0
+    ver=$(fail2ban_installed_version 2>/dev/null || printf '')
+    enabled=$(_fail2ban_state_get fail2ban-enabled)
+    jails=$(fail2ban_active_jails 2>/dev/null | tr '\n' ' ' | sed 's/ $//')
+    printf '版本 %s；服务启用=%s；托管 jail=%s\n' \
+        "${ver:-未知}" "${enabled:-未记录}" "$(fail2ban_jail_file)"
+    printf 'jail：%s\n' "${jails:-无}"
     return 0
 }

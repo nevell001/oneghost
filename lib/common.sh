@@ -364,12 +364,6 @@ ws_looks_like_html() {
 }
 
 # 是否像 shell 脚本（有 shebang 或 <?php 等已知头）
-ws_looks_like_text_asset() {
-    local f=${1:-}
-    [[ -s $f ]] || return 1
-    head -c 64 "$f" 2>/dev/null | grep -qE '^(#!|<\?php|# |$)'
-}
-
 # 下载后通用体检：是 HTML 就判失败（几乎总是被门户/重定向页替换）
 # 返回 0=可用，1=是 HTML（调用方应换下一个地址）
 ws_reject_html() {
@@ -944,40 +938,6 @@ ensure_base_deps() {
             esac
             die "缺少 Nginx 编译依赖（${lib_bad# }），已在 ./configure 之前中止；按上面提示修复后重跑"
         fi
-    fi
-}
-
-check_disk_space() {
-    local avail
-    avail=$(df -Pm /usr/local 2>/dev/null | awk 'NR==2{print $4}')
-    [[ ${avail:-0} =~ ^[0-9]+$ ]] || return 0
-    (( avail < 2048 )) && log_warn "/usr/local 可用空间仅 ${avail}MB，编译 Nginx + 安装数据库建议 >= 2GB"
-}
-
-check_port_conflict() {
-    local p owner pid comm
-    for p in 80 443; do
-        [[ -n $p ]] || continue
-        owner=$(ws_port_owner "$p" 2>/dev/null) || continue
-        pid=${owner%%|*}; comm=${owner#*|}; comm=${comm#*|}
-        log_warn "端口 $p 已被占用（${comm:-未知进程} pid=$pid）；若不是本脚本管理的 Nginx，请先处理冲突（HTTP-01 需要 80 端口）"
-    done
-    return 0
-}
-
-check_existing_stack() {
-    # 发行版包安装的 nginx 会与源码版争抢 /etc/nginx 与 80 端口，必须显式拦截
-    if pkg_installed nginx && [[ ! -x ${NGINX_PREFIX:-/usr/local/nginx}/sbin/nginx ]]; then
-        die "检测到发行版仓库安装的 nginx 包。请先卸载，或仅执行 install --with php,mariadb；脚本不会自动删除已有软件。"
-    fi
-    if pkg_installed apache2 || pkg_installed httpd; then
-        log_warn "检测到 Apache/httpd，可能占用 80 端口，请自行确认"
-    fi
-    if pkg_installed mariadb-server || pkg_installed mysql-server || pkg_installed mysql-community-server; then
-        log_warn "检测到已安装的数据库服务：本次将跳过安装，绝不重置 root 密码或改写已有 my.cnf"
-    fi
-    if [[ -d /www/server/panel || -d /usr/local/btsoft ]]; then
-        log_warn "检测到其他面板目录，配置路径可能冲突，建议仅在干净机器上使用"
     fi
 }
 
@@ -2344,6 +2304,12 @@ ws_install_report() {
             _cver=$(composer_installed_version 2>/dev/null || printf '已安装')
             if composer_managed 2>/dev/null; then _csrc='本次已就绪'; else _csrc='本机已有、未改动'; fi
             printf '    Composer %s（%s）\n' "$_cver" "$_csrc" >&2
+            # 补一行实际路径：排查「改的是哪个 composer」时版本号不够用
+            local _cbin
+            if declare -F _composer_bin >/dev/null 2>&1; then
+                _cbin=$(_composer_bin 2>/dev/null || printf '')
+                [[ -n $_cbin ]] && printf '             可执行 %s\n' "$_cbin" >&2
+            fi
             printf '             可执行 %s\n' "$(_composer_bin)" >&2
         elif list_contains "${OG_PLAN_COMPS:-}" composer; then
             printf '    Composer 未安装（本次选择安装但未找到，请查看日志）\n' >&2
@@ -2405,7 +2371,15 @@ ws_install_report() {
             _fben=$(state_get fail2ban-enabled 2>/dev/null || printf '')
             if [[ $_fben == yes ]]; then _fbsrc='本次已启用'; else _fbsrc='未启用（只写配置）'; fi
             printf '    fail2ban %s（%s）\n' "$_fbver" "$_fbsrc" >&2
-            printf '             托管 jail %s\n' "$(fail2ban_jail_file)" >&2
+            # 补充运行中的 jail 列表：只写「托管 jail 路径」看不出到底生效了哪些
+            if declare -F fail2ban_report_lines >/dev/null 2>&1; then
+                local _fbl
+                while IFS= read -r _fbl; do
+                    [[ -n $_fbl ]] && printf '             %s\n' "$_fbl" >&2
+                done < <(fail2ban_report_lines 2>/dev/null)
+            else
+                printf '             托管 jail %s\n' "$(fail2ban_jail_file)" >&2
+            fi
         elif list_contains "${OG_PLAN_COMPS:-}" fail2ban; then
             printf '    fail2ban 未安装（本次选择安装但未找到，请查看日志）\n' >&2
         fi

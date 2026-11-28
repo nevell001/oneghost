@@ -45,7 +45,6 @@ menu_phase() {
         printf '\n===== 阶段 %s / 共 3 步交互：%s =====\n' "$1" "$2" >&2
     fi
 }
-menu_head() { menu_phase "$1" "$2"; }
 menu_sub()  { printf '\n  --- %s ---\n' "$*" >&2; }
 menu_note() { printf '  %s\n' "$*" >&2; }
 

@@ -243,13 +243,6 @@ memcached_render_dropin() {
 # ---------------------------------------------------------------------------
 # 服务启停
 # ---------------------------------------------------------------------------
-_memcached_service_active() {
-    local unit
-    unit=$(memcached_unit)
-    command -v systemctl >/dev/null 2>&1 || return 1
-    ws_systemctl_probe is-active --quiet "$unit"
-}
-
 _memcached_stop_disable() {
     local unit
     unit=$(memcached_unit)
@@ -458,11 +451,5 @@ memcached_register_components() {
     fi
     component_register memcached 'Memcached（本地缓存）' service \
         '' '' '' memcached_install 1
-    return 0
-}
-
-memcached_help_text() {
-    printf '  memcached                   随 --with memcached 安装发行版 Memcached，\n'
-    printf '                              写托管 systemd drop-in，只监听 127.0.0.1:11211（禁用 UDP）\n'
     return 0
 }

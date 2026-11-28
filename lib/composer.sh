@@ -60,11 +60,6 @@ _composer_state_get() {
     declare -F state_get >/dev/null 2>&1 || return 0
     state_get "$1"
 }
-_composer_state_has() {
-    declare -F state_has >/dev/null 2>&1 || return 1
-    state_has "$1"
-}
-
 _composer_bin() { printf '%s' "${COMPOSER_BIN:-/usr/local/bin/composer}"; }
 
 _composer_cache_dir() {
@@ -377,16 +372,6 @@ composer_state_keys() {
     return 0
 }
 
-composer_report_lines() {
-    local bin ver
-    composer_present || return 0
-    bin=$(_composer_bin)
-    ver=$(composer_installed_version "$bin" 2>/dev/null || printf '')
-    printf 'Composer %s（%s）\n' "${ver:-版本未知}" "$(composer_managed && printf '本次已就绪' || printf '本机已有、未改动')"
-    printf '  可执行 %s\n' "$bin"
-    return 0
-}
-
 # ---------------------------------------------------------------------------
 # 注册 / 帮助
 # ---------------------------------------------------------------------------
@@ -399,10 +384,12 @@ composer_register_components() {
         composer_version COMPOSER_VERSION_CHOICES COMPOSER_VERSION composer_install 1 php
     return 0
 }
-
-composer_help_text() {
-    printf '  --composer-version V        指定 Composer 版本（需在 COMPOSER_VERSION_CHOICES 内且已配置固定 SHA256）\n'
-    printf '                             安装到 %s；不自动 self-update，升级请改配置后 upgrade --with composer\n' \
-        "${COMPOSER_BIN:-/usr/local/bin/composer}"
+composer_report_lines() {
+    local bin ver
+    composer_present || return 0
+    bin=$(_composer_bin)
+    ver=$(composer_installed_version "$bin" 2>/dev/null || printf '')
+    printf 'Composer %s（%s）\n' "${ver:-版本未知}" "$(composer_managed && printf '本次已就绪' || printf '本机已有、未改动')"
+    printf '  可执行 %s\n' "$bin"
     return 0
 }

@@ -48,4 +48,3 @@ ws_schema_migrate() {
 }
 
 # v1：引入 schema 版本号本身。配置内容由 refresh 按模板重建，无需额外迁移。
-ws_migrate_1() { return 0; }

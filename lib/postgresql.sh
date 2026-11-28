@@ -259,16 +259,6 @@ postgresql_data_dir() {
     esac
 }
 
-postgresql_conf_dir() {
-    case ${OS_FAMILY:-debian} in
-        rhel) printf '%s' "$(postgresql_data_dir)" ;;
-        *)
-            local f
-            f=$(find /etc/postgresql -maxdepth 3 -type f -name postgresql.conf -print 2>/dev/null | head -n1)
-            [[ -n $f ]] && printf '%s' "$(dirname "$f")" || printf '%s' /etc/postgresql ;;
-    esac
-}
-
 postgresql_installed_version() {
     local bin out='' req
     req=$(_postgresql_active_major)
@@ -1097,14 +1087,5 @@ postgresql_register_components() {
     fi
     component_register postgresql 'PostgreSQL（本地数据库）' db \
         postgresql_version POSTGRESQL_VERSION_CHOICES POSTGRESQL_VERSION postgresql_install 1
-    return 0
-}
-
-postgresql_help_text() {
-    printf '  postgresql                  随 --with postgresql 安装 PostgreSQL，默认发行版大版本\n'
-    printf '                              （--postgresql-version auto / 18 / 17 / 16）；显式版本且\n'
-    printf '                              发行版无版本化包时启用 PGDG 官方仓库（公钥按指纹校验）。\n'
-    printf '                              默认只监听 127.0.0.1:5432；不改 pg_hba.conf，跨大版本\n'
-    printf '                              请用 pg_dumpall / restore 迁移\n'
     return 0
 }

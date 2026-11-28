@@ -109,11 +109,6 @@ un_size() { du -sh -- "$1" 2>/dev/null | awk '{print $1}' || printf '?'; }
 
 un_phase() { printf '\n===== 卸载阶段 %s / 共 3 步：%s =====\n' "$1" "$2" >&2; }
 un_note()  { printf '  %s\n' "$*" >&2; }
-un_section() {
-    printf '\n  --- %s ---\n' "$*" >&2
-    return 0
-}
-
 # 登记一项待删内容；path 不重复（同一文件可能被多个 scope 命中，例如主配置在安装前缀里）
 un_add() {
     local kind=$1 scope=$2 path=$3 desc=$4
@@ -131,12 +126,6 @@ is_managed() { [[ -f ${1:-} ]] && grep -qF "$MANAGED_MARKER" "$1" 2>/dev/null; }
 # ---------------------------------------------------------------------------
 # 清点：探测本机由本脚本安装/托管的东西（只读）
 # ---------------------------------------------------------------------------
-un_nginx_versions() {
-    local d f
-    for f in "$STATE_DIR"/state/nginx-*; do
-        [[ -f $f ]] && printf '%s ' "${f##*/nginx-}"
-    done
-}
 un_php_versions() {
     local d out='' v
     for d in /etc/php/*/fpm; do

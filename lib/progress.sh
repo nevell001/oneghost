@@ -131,10 +131,6 @@ _ws_unicode_ok() {
 }
 
 # 截断符：Unicode 模式 …，降级模式 ...
-_ws_ellipsis() {
-    if _ws_unicode_ok; then printf '…'; else printf '...'; fi
-}
-
 # 心跳是否处于「原地刷新」模式：真 tty，或测试钩子强制开启
 _ws_live_mode() {
     [[ -t 2 ]] && return 0

@@ -304,15 +304,6 @@ component_install_one() {
 }
 
 # 依次安装 comps 里出现的组件；遇到失败立即返回非 0（die 场景由 die 收尾）。
-component_install_selected() {
-    local id rc=0
-    while IFS= read -r id; do
-        [[ -n $id ]] || continue
-        component_install_one "$id" || { rc=$?; break; }
-    done < <(component_selected_ids "${1:-}")
-    return $rc
-}
-
 # 可选：帮助 / 文档生成用的行，每行 "id|label|choices|default"
 component_help_rows() {
     local id

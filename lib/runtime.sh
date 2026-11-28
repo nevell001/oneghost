@@ -79,14 +79,6 @@ _rt_env_var() {
         *)     printf '' ;;
     esac
 }
-_rt_main_bin() {
-    case ${1:-} in
-        node)  printf 'node' ;;
-        jdk)   printf 'java' ;;
-        maven) printf 'mvn' ;;
-        *)     printf '' ;;
-    esac
-}
 _rt_links_var() {
     case ${1:-} in
         node)  printf 'RUNTIME_BIN_LINKS_NODE' ;;
