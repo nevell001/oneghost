@@ -56,8 +56,29 @@ notify_webhook() {
             payload=$(printf '{"msgtype":"text","text":{"content":"%s"}}' "$(notify_json_escape "$text")") ;;
         dingtalk)
             [[ -n ${NOTIFY_WEBHOOK_KEYWORD:-} ]] && text="$NOTIFY_WEBHOOK_KEYWORD $text"
-            # 加签需要 timestamp+sign（HMAC-SHA256 + base64 + urlencode），
-            # 由使用者在机器人侧关闭加签或改用 IP 白名单，这里只做关键词兼容。
+            # 加签（可选）：机器人启用了「加签」时，必须在 URL 上追加
+            # &timestamp=<毫秒>&sign=<签名>，否则钉钉返回 310000 sign not match。
+            # 算法：stringToSign = timestamp + "\n" + secret，
+            #       HMAC-SHA256(secret, stringToSign) → base64 → urlencode。
+            # 之前 NOTIFY_WEBHOOK_SECRET 只在 conf 里定义、代码从未读取，
+            # 配了等于没配（钉钉侧照样拒收），属于「配置项存在性谎言」。
+            if [[ -n ${NOTIFY_WEBHOOK_SECRET:-} ]]; then
+                local _ts _sign
+                _ts=$(( $(date +%s) * 1000 ))
+                _sign=$(printf '%s\n%s' "$_ts" "$NOTIFY_WEBHOOK_SECRET" \
+                    | openssl dgst -sha256 -hmac "$NOTIFY_WEBHOOK_SECRET" -binary 2>/dev/null \
+                    | base64 | tr -d '\n')
+                if [[ -n $_sign ]]; then
+                    # base64 结果需 URL 编码：+ / = 在 query 里有特殊含义
+                    _sign=$(printf '%s' "$_sign" | sed -e 's/+/%2B/g' -e 's|/|%2F|g' -e 's/=/%3D/g')
+                    case $NOTIFY_WEBHOOK_URL in
+                        *\?*) NOTIFY_WEBHOOK_URL="${NOTIFY_WEBHOOK_URL}&timestamp=${_ts}&sign=${_sign}" ;;
+                        *)    NOTIFY_WEBHOOK_URL="${NOTIFY_WEBHOOK_URL}?timestamp=${_ts}&sign=${_sign}" ;;
+                    esac
+                else
+                    log_warn '钉钉加签失败（缺 openssl）：本次按未加签发送，机器人若启用加签会被拒收'
+                fi
+            fi
             payload=$(printf '{"msgtype":"text","text":{"content":"%s"}}' "$(notify_json_escape "$text")") ;;
         feishu)
             payload=$(printf '{"msg_type":"text","content":{"text":"%s"}}' "$(notify_json_escape "$text")") ;;

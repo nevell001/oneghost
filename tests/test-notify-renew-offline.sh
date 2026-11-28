@@ -211,5 +211,28 @@ else
     ok 'openssl 不可用：跳过续期成功用例'
 fi
 
+echo '== 钉钉加签（NOTIFY_WEBHOOK_SECRET）=='
+# 之前该配置项只在 conf 里定义、代码从未读取：配了等于没配，
+# 机器人启用加签时照样被拒（310000 sign not match），属「配置项存在性谎言」。
+ns=$(cat "$ROOT/lib/notify.sh")
+has '读取 NOTIFY_WEBHOOK_SECRET' '${NOTIFY_WEBHOOK_SECRET:-}' "$ns"
+has '生成毫秒时间戳' '* 1000' "$ns"
+has 'HMAC-SHA256 签名' 'dgst -sha256 -hmac' "$ns"
+has 'base64 编码' 'base64' "$ns"
+has 'URL 编码 +' 's/+/%2B/g' "$ns"
+has 'URL 编码 =' 's/=/%3D/g' "$ns"
+has '已含查询串时用 &' '*\?*)' "$ns"
+has '缺 openssl 时告警而非静默' '钉钉加签失败' "$ns"
+
+# 算法自检：签名应为 base64 且能正确 URL 编码
+if command -v openssl >/dev/null 2>&1; then
+    _sig=$(printf '%s\n%s' 1600000000000 SECabc123 | openssl dgst -sha256 -hmac SECabc123 -binary 2>/dev/null | base64)
+    _enc=$(printf '%s' "$_sig" | sed -e 's/+/%2B/g' -e 's|/|%2F|g' -e 's/=/%3D/g')
+    if [[ -n $_sig ]]; then ok '签名算法可运行'; else bad '签名算法不可用'; fi
+    case $_enc in *'/'*|*'+'*|*'='*) bad 'URL 编码不完整' ;; *) ok 'URL 编码完整' ;; esac
+else
+    ok '跳过算法自检（环境无 openssl）'
+fi
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
