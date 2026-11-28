@@ -654,7 +654,13 @@ db_mariadb_setup_from_mirror() {
     safe_install "$tmp" "$src" 0644 || rc=$?
     rm -f "$tmp"
     if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
-        log_error "MariaDB 镜像源未能写入：$src（目标可能是用户自定义文件，已保留 .webstack.dist）"
+        if [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+            log_error "MariaDB 镜像源被用户自定义文件挡住：$src"
+            log_error "  该文件非脚本托管（缺管理标记），脚本不覆盖它；但仓库配置写不进去就无法安装。"
+            log_error "  处理：删掉该文件重跑，或手工把镜像地址合并进去后重跑。参考模板：$src.webstack.dist"
+        else
+            log_error "MariaDB 镜像源写入失败：$src（rc=$rc）"
+        fi
         return 1
     fi
     DB_REPO_FILE=$src
@@ -829,7 +835,12 @@ db_mariadb_setup_from_yum() {
     safe_install "$tmp" "$repo_file" 0644 || rc=$?
     rm -f "$tmp"
     if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
-        log_error "MariaDB 仓库文件未能写入：$repo_file（目标可能是用户自定义文件，已保留 .webstack.dist）"
+        if [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+            log_error "MariaDB 仓库文件被用户自定义文件挡住：$repo_file"
+            log_error "  处理：删掉该文件重跑，或手工合并；参考模板：$repo_file.webstack.dist"
+        else
+            log_error "MariaDB 仓库文件写入失败：$repo_file（rc=$rc）"
+        fi
         return 1
     fi
     DB_REPO_FILE=$repo_file
@@ -1061,7 +1072,12 @@ db_repo_setup() {
                     safe_install "$tmp" "$repo_file" 0644 || rc=$?
                     rm -f "$tmp"
                     if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
-                        log_error "MySQL 仓库文件未能写入：$repo_file（目标可能是用户自定义文件，已保留 .webstack.dist）"
+                        if [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+                            log_error "MySQL 仓库文件被用户自定义文件挡住：$repo_file"
+                            log_error "  处理：删掉该文件重跑，或手工合并；参考模板：$repo_file.webstack.dist"
+                        else
+                            log_error "MySQL 仓库文件写入失败：$repo_file（rc=$rc）"
+                        fi
                         return 1
                     fi
                     DB_REPO_SOURCE=$mysql_base
@@ -1331,7 +1347,12 @@ EOF
     safe_install "$tmp" "$file" 0644 || rc=$?
     rm -f "$tmp"
     if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
-        log_error "MySQL 仓库文件未能写入：$file（目标可能是用户自定义文件，已保留 .webstack.dist）"
+        if [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+            log_error "MySQL 仓库文件被用户自定义文件挡住：$file"
+            log_error "  处理：删掉该文件重跑，或手工合并；参考模板：$file.webstack.dist"
+        else
+            log_error "MySQL 仓库文件写入失败：$file（rc=$rc）"
+        fi
         return 1
     fi
     return 0

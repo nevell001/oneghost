@@ -558,7 +558,13 @@ https_render_conf_files() {
     safe_install "$merged" "$conf" 0644 || rc=$?
     rm -f "$tmp_r" "$tmp_s" "$merged"
     if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
-        log_error "HTTPS 站点配置未能写入：$conf（目标可能是用户自定义文件，已保留 .webstack.dist）"
+        if [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+            log_error "HTTPS 站点配置被用户自定义文件挡住：$conf"
+            log_error "  该文件非脚本托管（缺管理标记），脚本不覆盖；但 443 配置写不进去站点就无法启用 HTTPS。"
+            log_error "  处理：删掉该文件重跑，或手工把 443/证书配置合并进去后重跑。参考模板：$conf.webstack.dist"
+        else
+            log_error "HTTPS 站点配置写入失败：$conf（rc=$rc）"
+        fi
         return 1
     fi
     log_info "已生成 80 跳转 + 443 站点：$conf"
@@ -619,7 +625,12 @@ https_render_vhost() {
         safe_install "$merged" "$target" 0644 || rc=$?
         rm -f "$tmp_s" "$merged"
         if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
-            log_error "独立 443 配置未能写入：$target（目标可能是用户自定义文件）"
+            if [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+                log_error "独立 443 配置被用户自定义文件挡住：$target"
+                log_error "  处理：删掉该文件重跑，或手工合并 443 配置；参考模板：$target.webstack.dist"
+            else
+                log_error "独立 443 配置写入失败：$target（rc=$rc）"
+            fi
             return 1
         fi
         log_warn "原 vhost 为用户自定义，未做任何修改：$conf"

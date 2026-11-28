@@ -766,8 +766,14 @@ php_configure() {
     local rc=0
     safe_install "$tmp" "$cdir/99-webstack.ini" 0644 || rc=$?
     rm -f "$tmp"
-    if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
-        log_error "PHP 托管配置未能写入：$cdir/99-webstack.ini（目标可能是用户自定义文件，已保留 .webstack.dist）"
+    # skipped = 目标是用户自定义文件、按约定不覆盖（safe_install 返回 3）。
+    # 这是**正常的保护行为**，不是失败：直接把用户文件当错误上报，
+    # 会让用户看到 [FAIL] 却什么都做错不了（实测 Rocky 10 上整轮安装末尾挂一条）。
+    # 只有 rc 为其它非 0 才是真失败。
+    if [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+        log_warn "保留用户自定义的 ${cdir}/99-webstack.ini（未覆盖；参考模板见同目录 .webstack.dist）"
+    elif (( rc != 0 )); then
+        log_error "PHP 托管配置写入失败：$cdir/99-webstack.ini（rc=$rc）"
         return 1
     fi
 
@@ -778,8 +784,10 @@ php_configure() {
         rc=0
         safe_install "$tmp" "$cdir/10-webstack-opcache.ini" 0644 || rc=$?
         rm -f "$tmp"
-        if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
-            log_error "PHP opcache 配置未能写入：$cdir/10-webstack-opcache.ini（目标可能是用户自定义文件）"
+        if [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+            log_warn "保留用户自定义的 ${cdir}/10-webstack-opcache.ini（未覆盖）"
+        elif (( rc != 0 )); then
+            log_error "PHP opcache 配置写入失败：$cdir/10-webstack-opcache.ini（rc=$rc）"
             return 1
         fi
     else

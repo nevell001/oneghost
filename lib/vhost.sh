@@ -447,7 +447,12 @@ vhost_php_setup() {
         safe_install "$tmp" "$pool_file" 0644 || rc=$?
         rm -f "$tmp"
         if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
-            log_error "站点 PHP-FPM pool 未能写入：$pool_file（目标可能是用户自定义文件）"
+            if [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
+                log_error "站点 PHP-FPM pool 被用户自定义文件挡住：$pool_file"
+                log_error "  处理：删掉该文件重跑，或手工合并 pool 配置；参考模板：$pool_file.webstack.dist"
+            else
+                log_error "站点 PHP-FPM pool 写入失败：$pool_file（rc=$rc）"
+            fi
             return 1
         fi
         log_info "独立 PHP-FPM pool：$pool_file（socket=$socket，pm.max_children=$max_children，共 $pools 个托管 pool）"

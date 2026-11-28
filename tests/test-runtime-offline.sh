@@ -677,6 +677,46 @@ unset -f _rt_jdk_latest_version
 # 清理与汇总
 # ===========================================================================
 rm -rf "$TMP" 2>/dev/null || true
+echo '== Node.js 下载 URL 必须用完整补丁版本 =='
+# 实测 Rocky 10 aarch64：主版本 24 解析出最新补丁 24.22.3 后，只有 ver 被更新，
+# download_ver 仍是 24，于是 URL 拼成 /dist/v24/node-v24-linux-arm64.tar.gz，
+# 四个国内镜像 + 官方源全部 404，安装中断。
+RT=$(cat "$ROOT/lib/runtime.sh")
+has "$RT" 'download_ver=$resolved' 'patch 解析后同步 download_ver'
+# 行为验证：完整版本号拼出的 URL 必须能被上游接受（离线只检查形状）
+if grep -qE '^NODE_URL_TEMPLATE="v%VER%/node-v%VER%-linux-%ARCH%\.tar\.gz"' "$ROOT/config/runtimes.conf"; then
+    ok 'NODE_URL_TEMPLATE 形状正确'
+else
+    bad 'NODE_URL_TEMPLATE 形状异常'
+fi
+# 用 runtime_url 实测，而不是手工 sed（sed 的 %VER% 替换容易只换到第一个）
+_u=$(. "$ROOT/lib/common.sh" 2>/dev/null; . "$ROOT/lib/runtime.sh" 2>/dev/null; \
+     rt_arch() { printf arm64; }; \
+     NODE_URL_TEMPLATE='v%VER%/node-v%VER%-linux-%ARCH%.tar.gz'; \
+     runtime_url node 24.22.3 https://nodejs.org/dist 2>/dev/null)
+has "$_u" 'v24.22.3/node-v24.22.3-linux-arm64.tar.gz' '完整版本拼 URL 正确'
+
+echo '== safe_install 的 skipped 不等于失败 =='
+# PHP 配置目标是用户自定义文件时 safe_install 返回 3（正常保护），
+# 原实现把它当 [FAIL] 上报，让用户以为安装失败却无从下手。
+PHPSRC=$(cat "$ROOT/lib/php.sh")
+has "$PHPSRC" '保留用户自定义的' 'PHP 配置被跳过时按 warn 处理'
+has "$PHPSRC" 'PHP 托管配置写入失败' '真失败仍报 error'
+if grep -q 'PHP 托管配置未能写入' "$ROOT/lib/php.sh"; then
+    bad '仍用「未能写入」描述跳过（误导）'
+else
+    ok '不再把跳过描述成「未能写入」'
+fi
+
+echo '== 必须写入的配置被挡住时，消息要给出处理办法 =='
+for f in lib/db.sh lib/https.sh lib/vhost.sh; do
+    if grep -q '被用户自定义文件挡住' "$ROOT/$f"; then
+        ok "$(basename "$f") 区分「被挡住」与「写入失败」"
+    else
+        bad "$(basename "$f") 未区分 skipped 与失败"
+    fi
+done
+
 trap - EXIT
 printf '\n===== 汇总：%d passed, %d failed =====\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

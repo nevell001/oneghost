@@ -1043,6 +1043,11 @@ runtime_install() {
                 if resolved=$(_rt_resolve_version node "$ver"); then
                     latest_patch=$resolved
                     ver=$resolved
+                    # download_ver 决定下载 URL（v%VER%/node-v%VER%-linux-%ARCH%.tar.gz），
+                    # 必须同步成完整补丁版本。原来只改了 ver 没改 download_ver，
+                    # 于是 URL 拼成 /dist/v24/node-v24-linux-arm64.tar.gz → 全源 404
+                    # （实测 Rocky 10 aarch64：四个镜像 + 官方全部失败）。
+                    download_ver=$resolved
                     log_info "补丁策略 latest：Node.js 主版本 ${orig_ver} → 最新补丁 ${ver}"
                 else
                     log_warn "补丁策略 latest：无法解析 Node.js ${ver} 最新补丁（网络 / 镜像不可用），按已装版本判断"
