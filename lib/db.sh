@@ -3473,7 +3473,9 @@ db_install() {
 
     pkg=$(db_pick_package "$type") || {
         db_diag_missing_pkg "$type" "$ver"
-        # el10 上 MySQL 的失败不是「找不到包」，而是「找到了也装不上」：
+        # 走到这里说明候选包名全都没在仓库里找到。RHEL 9/10 与 Debian/Ubuntu 的
+        # x86_64、以及 RHEL 系的 aarch64 上游都有包；最常见的真实原因是
+        # MariaDB 残留导致的文件冲突（那会走到下面的预检），或仓库没生效。
         die "仓库中找不到 ${type} ${ver} 的服务端包（诊断见上）。版本 / 发行版兼容性见 --list-versions。"
     }
     # 装 MySQL 前必须确认没有 MariaDB 在装：两者提供同一批文件
