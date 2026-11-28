@@ -2555,7 +2555,22 @@ if (( ${OG_MENU_LOOP:-0} == 1 )); then
     else
         printf '\n[ OK ] 动作已完成，返回主菜单（输入 0 或 q 退出）。\n' >&2
     fi
+    # 关闭所有可能被新进程继承的锁 fd，否则 exec 重入后新进程自己跟自己抢锁：
+    #   fd 9            —— self-update 的锁
+    #   OG_MUTATION_LOCK_FD —— db-upgrade / db-downgrade / vhost / https / renew
+    #                         等写操作拿的 install 锁
+    #   OG_INSTALL_LOCK_FD  —— 安装流程的锁
+    # 实测：菜单里第一次 db-upgrade 失败（进程退出码 1 回到菜单）后，第二次选 4
+    # 直接报「另一个 install 正在执行（PID <自己>）」，必须完全退出重进才能用。
+    _ws_close_lock_fd() {
+        local fd=${1:-}
+        [[ $fd =~ ^[0-9]+$ ]] || return 0
+        { exec {fd}>&-; } 2>/dev/null || true
+    }
     { exec 9>&-; } 2>/dev/null || true
+    _ws_close_lock_fd "${OG_MUTATION_LOCK_FD:-}"
+    _ws_close_lock_fd "${OG_INSTALL_LOCK_FD:-}"
+    unset OG_MUTATION_LOCK_FD OG_INSTALL_LOCK_FD
     if (( ${#OG_ARGV[@]} )); then
         exec bash "$SCRIPT_DIR/oneghost" "${OG_ARGV[@]}"
     fi

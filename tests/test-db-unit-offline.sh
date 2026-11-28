@@ -547,7 +547,12 @@ out=$( ( sleep() { :; }; has_systemd() { return 1; }; service() { :; }
          ps() { printf '  123 mariadbd\n'; }
          db_stop_running_before_install; printf 'rc-ok\n' ) 2>&1 )
 if [[ $out != *'rc-ok'* ]]; then ok '无法停止进程时中止安装'; else bad "进程停不掉却继续了：$out"; fi
-has '无法停止时给出 mysqladmin 命令' 'sudo mysqladmin shutdown'
+has '无法停止时给出 mysqladmin 命令' 'sudo mysqladmin -uroot shutdown'
+if grep -qF 'for unit in mysqld mysql mariadb mariadbd' "$ROOT/lib/db.sh"; then
+    ok '停止时覆盖 mysqld 单元'
+else
+    bad '停止循环未覆盖 mysqld'
+fi
 has '无法停止时明确未做安装变更' '未做任何安装变更'
 
 echo '== 10) systemd 惰性探测：不走 check_prerequisites 的动作也能正确判断 =='

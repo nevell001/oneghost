@@ -291,13 +291,20 @@ db_stop_running_before_install() {
     pids=$(db_server_pids)
     [[ -n $pids ]] || return 0
     log_warn "检测到正在运行的数据库进程（PID: $pids）：安装 / 升级数据库包前必须先停掉它"
+    # 单元名要覆盖实际在用的那个：Oracle 官方包是 mysqld.service，
+    # AppStream 与 Debian 系是 mysql.service / mariadb.service。
+    # 只写 mariadb mysql 时，官方包装的实例根本不会被停——
+    # 实测 Rocky 10 + mysql-community-server：这里静默漏停，
+    # 后面 mysqladmin shutdown 又因为配置目录已被移走而找不到 socket，
+    # 最终「数据库进程仍在运行（PID 2355）」直接中止升级。
     if has_systemd; then
-        for unit in mariadb mysql; do
+        for unit in mysqld mysql mariadb mariadbd; do
             db_unit_exists "$unit" || continue
+            log_info "停止数据库服务：$unit" 
             systemctl stop "$unit" >>"$OG_LOG" 2>&1 || true
         done
     else
-        for unit in mariadb mysql; do
+        for unit in mysqld mysql mariadb mariadbd; do
             service "$unit" stop >>"$OG_LOG" 2>&1 || true
         done
     fi
@@ -315,10 +322,21 @@ db_stop_running_before_install() {
         done
     fi
     if [[ -n $pids ]]; then
+        # 最后一步：按 PID 发 SIGTERM（不是 -9）。mysqld 收到 TERM 会走正常
+        # 关闭流程：刷脏页、回滚未提交事务、正常退出。这一步覆盖
+        # 「unit 名不对 / systemd 状态与真实进程不一致」等所有服务管理失效的情形。
+        log_info "服务管理未能停止数据库，改为对 PID $pids 发 SIGTERM（优雅关闭）"
+        for i in $pids; do kill -TERM "$i" 2>/dev/null || true; done
+        for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+            pids=$(db_server_pids); [[ -n $pids ]] || break
+            sleep 1
+        done
+    fi
+    if [[ -n $pids ]]; then
         log_error "数据库进程仍在运行（PID: $pids），安装包无法继续。请先手工停掉再重跑："
-        log_error "  sudo systemctl stop mariadb mysql    # 或"
-        log_error "  sudo mysqladmin shutdown             # 本机 root 走 socket 登录"
-        log_error "  sudo kill $pids                      # 上面都无效时（会中断未完成的事务）"
+        log_error "  sudo systemctl stop mysqld mysql mariadb    # 试遍所有单元名"
+        log_error "  sudo mysqladmin -uroot shutdown             # 本机 root 走 socket 登录"
+        log_error "  sudo kill $pids                             # SIGTERM，仍会中断未完成的事务提交"
         die '存在无法自动停止的数据库进程，未做任何安装变更'
     fi
     log_warn '已停止旧数据库进程，继续安装（数据目录不动）'
