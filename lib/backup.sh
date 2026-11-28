@@ -764,10 +764,17 @@ backup_list_with_detail() {
         elif [[ $db_scope == all ]]; then
             desc+="${desc:+ · }全库"
         fi
+        # 站点：有归档才写「站点」字样；没有就明确写「无站点」。
+        # 只写「配置 · 全库」会让人以为站点也在里面——实际 BACKUP_INCLUDE_SITES=no
+        # 时站点根本没备。恢复时才发现「没有站点归档」，为时已晚。
+        local _sites_file_val
+        _sites_file_val=$(_backup_meta_get "$meta" BACKUP_SITES_FILE 2>/dev/null || printf '')
         if [[ $sites_scope == selected && -n $sites_names ]]; then
             desc+="${desc:+ · }站点:${sites_names//,/,}"
-        elif [[ -n $(_backup_meta_get "$meta" BACKUP_SITES_FILE 2>/dev/null || printf '') ]]; then
+        elif [[ -n $_sites_file_val ]]; then
             desc+="${desc:+ · }全部站点"
+        else
+            desc+="${desc:+ · }无站点"
         fi
         # 时间压缩成 2026-11-28 18:53：原始 ISO 串太长，列表里会挤掉后面的信息
         if [[ $created =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2}) ]]; then
@@ -1804,12 +1811,25 @@ _do_restore_locked() {
     _restore_show_scope "$meta" "$only_db" "$only_sites" || return 1
 
     if ((only_db)) && [[ -z $db_file && -z $pg_file ]]; then
-        log_error '源备份里没有数据库 / PostgreSQL 文件，不能恢复数据库'
-        return 1
+        if [[ $only == db ]]; then
+            log_error '源备份里没有数据库 / PostgreSQL 文件，不能恢复数据库'
+            return 1
+        fi
+        log_info '本次备份不含数据库，跳过数据库恢复'
+        only_db=0
     fi
+    # 「全部恢复」时备份里没有某种内容属于正常（比如站点备份没开），
+    # 应当只跳过那一部分，不能整个中止；只有用户**明确要求**只恢复站点
+    # 而备份里又没有时，才是真的没法执行。
+    # 实测：选「全部恢复」被这里拦下，提示「没有站点归档（BACKUP_INCLUDE_SITES 未开启）」
+    # 然后直接退出——这正是用户最需要恢复的时候，却什么都做不了。
     if ((only_sites)) && [[ -z $sites_file ]]; then
-        log_error '源备份里没有站点归档（备份时 BACKUP_INCLUDE_SITES 未开启）'
-        return 1
+        if [[ $only == sites ]]; then
+            log_error '源备份里没有站点归档（备份时 BACKUP_INCLUDE_SITES 未开启）'
+            return 1
+        fi
+        log_info '本次备份不含站点归档，跳过站点恢复'
+        only_sites=0
     fi
     if ((only_db)) && [[ -n $db_file ]]; then
         db_server_present || { log_error '未检测到数据库服务端：无法恢复数据库'; return 1; }

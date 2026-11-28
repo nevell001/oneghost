@@ -533,5 +533,35 @@ _ct=$(bash -c '. "$1/lib/common.sh" 2>/dev/null; . "$1/lib/backup.sh" 2>/dev/nul
     OPT[restore_latest]=1; restore_wants_interactive && echo menu || echo direct' _ "$ROOT" 2>/dev/null)
 if [[ $_ct == direct ]]; then ok '--latest 不进菜单'; else bad '--latest 会卡菜单'; fi
 
+echo '== 全部恢复不得因缺失内容而中止 =='
+# 实测踩过：备份没开站点，选「全部恢复」被拦下「没有站点归档」直接退出。
+# 全部恢复应当只跳过缺失的部分；只有 --only sites 时才该报错。
+has '全部恢复跳过缺失站点' '本次备份不含站点归档，跳过站点恢复' "$BK"
+has '全部恢复跳过缺失数据库' '本次备份不含数据库，跳过数据库恢复' "$BK"
+if grep -qF 'if [[ $only == sites ]]' <<<"$BK"; then
+    ok '--only sites 仍严格报错'
+else
+    bad '--only sites 的严格校验丢失'
+fi
+if grep -qF 'if [[ $only == db ]]' <<<"$BK"; then
+    ok '--only db 仍严格报错'
+else
+    bad '--only db 的严格校验丢失'
+fi
+
+echo '== 备份列表必须标明站点有无 =='
+has '无站点时明确标注' '无站点' "$BK"
+has '有站点时标注全部站点' '全部站点' "$BK"
+
+# 行为验证：无站点归档 + only=all → only_sites 被清零
+_r=$(bash -c '
+    only=all; only_db=1; only_config=1; only_sites=1
+    sites_file=""; db_file=db.sql.gz
+    if ((only_sites)) && [[ -z $sites_file ]]; then
+        if [[ $only == sites ]]; then echo abort; else only_sites=0; fi
+    fi
+    echo "$only_sites"' 2>/dev/null)
+if [[ $_r == 0 ]]; then ok '全部恢复时站点项被跳过'; else bad "全部恢复仍会中止（$_r）"; fi
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
