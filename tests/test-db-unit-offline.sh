@@ -713,6 +713,27 @@ has_src '守卫给出重装命令' 'install --with'
 has_src '守卫给出恢复命令' 'oneghost restore --file'
 has_src '守卫说明文件互斥' '装在一起必然文件冲突'
 
+echo '== 已装数据库类型识别必须兼容大小写 =='
+# RHEL 官方仓库发布 MariaDB-server（大写），AppStream 是 mariadb-server（小写）。
+# db_installed_type 只认小写时，「官方仓库装的 MariaDB」检测不到，
+# 于是 db_install_type_switch_guard 判定「无既有实例」直接放行，
+# 再装 MySQL 才爆出几十行 file conflicts（实测反复踩过）。
+if grep -q 'pkg_installed MariaDB-server' "$ROOT/lib/db.sh"; then
+    ok '识别大写 MariaDB-server'
+else
+    bad 'db_installed_type 只认小写 mariadb-server'
+fi
+if grep -q 'pkg_installed mariadb-server' "$ROOT/lib/db.sh"; then
+    ok '识别小写 mariadb-server'
+else
+    bad '缺少小写 mariadb-server 判断'
+fi
+if grep -q 'pkg_installed mysql8.4-server' "$ROOT/lib/db.sh"; then
+    ok '识别 appstream mysql8.4-server'
+else
+    bad '缺少 mysql8.4-server 判断'
+fi
+
 echo '== X Protocol 端口必须单独绑定 =='
 # bind-address 不管 33060：实测即使设了 127.0.0.1，`ss -tlnp` 仍显示 *:33060。
 tpl_has_x() { if grep -qF -- "$2" "$ROOT/templates/db-tuning.cnf.tpl"; then ok "$1"; else bad "$1（模板缺：$2）"; fi; }

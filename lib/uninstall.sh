@@ -423,20 +423,32 @@ un_plan_db() {
     done
 
     if [[ $UN_KEEP_PKGS -eq 0 ]]; then
-        pkg=$(state_get "db-${type}-${ver}-pkg")
+        # 记录值 + 实测已装的候选包，两者取并集。
+        # 只按记录卸载是不够的：状态里记的是「服务端包名」（如 MariaDB-server），
+        # 而 MariaDB 官方仓库在 el10 会把 MariaDB-server-compat / -client-compat
+        # 作为依赖装进来，它们同样提供 /usr/bin/mysql、/usr/sbin/mysqld。
+        # 只卸记录值 → 这些 compat 包留下 → 之后装 MySQL 报几十行 file conflicts，
+        # 而用户以为自己「已经卸载干净了」（实测反复踩过）。
+        local _rec _det
+        _rec=$(state_get "db-${type}-${ver}-pkg" 2>/dev/null || printf '')
+        _det=''
+        for c in $(un_db_pkg_candidates); do
+            pkg_installed "$c" && _det="$_det${_det:+ }$c"
+        done
+        pkg=$(printf '%s\n%s\n' "$_rec" "$_det" | tr ' ' '\n' | sed '/^$/d' | sort -u | tr '\n' ' ')
+        pkg=${pkg% }
         if [[ -z $pkg ]]; then
-            for c in $(un_db_pkg_candidates); do
-                pkg_installed "$c" && pkg="$pkg${pkg:+ }$c"
-            done
-            if [[ -z $pkg ]]; then
-                case $type in
-                    mariadb) pkg='mariadb-server' ;;
-                    *)       pkg='mysql-community-server' ;;
-                esac
-                log_info "数据库：没有安装记录，也未探测到已安装的服务端包（仍尝试 $pkg）"
-            else
-                log_info "数据库：没有安装记录，按已安装包探测到：$pkg"
-            fi
+            case $type in
+                mariadb) pkg='mariadb-server' ;;
+                *)       pkg='mysql-community-server' ;;
+            esac
+            log_info "数据库：没有安装记录，也未探测到已安装的服务端包（仍尝试 $pkg）"
+        elif [[ -n $_rec && -n $_det ]]; then
+            log_info "数据库：按记录与实际安装情况卸载：$pkg"
+        elif [[ -n $_rec ]]; then
+            log_info "数据库：按安装记录卸载：$pkg"
+        else
+            log_info "数据库：没有安装记录，按已安装包探测到：$pkg"
         fi
         # 数据库包会带进 mysql-selinux / perl-DBI 等依赖，卸载时要一并清掉
         _un_db_cleanup=1

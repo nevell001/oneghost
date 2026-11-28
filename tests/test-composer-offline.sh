@@ -327,6 +327,10 @@ has "$un_src" 'mysql8.4-server' 'RHEL 含 appstream 的 mysql8.4-*'
 has "$un_src" 'mysql-community-client-plugins' 'Debian 含 mysql-community 全家族'
 # 数据库卸载也要清依赖（mysql-selinux / perl-DBI 这类）
 has "$un_src" '_un_db_cleanup' '数据库卸载触发依赖清理'
+# 卸载必须「记录值 ∪ 实测已装包」：状态里只记服务端包名，
+# 而 MariaDB 官方仓库的 -compat 是依赖包，只按记录卸会残留。
+has "$un_src" '按记录与实际安装情况卸载' '记录值与实测包取并集'
+has "$un_src" 'sort -u' '并集去重'
 # RHEL 侧：官方仓库的包名是大写 MariaDB-server，与发行版 mariadb-server
 # 是**两个不同的包**，只列小写会在官方仓库装的机器上什么都匹配不到。
 has "$un_src" 'MariaDB-server' 'RHEL 包列表含大写 MariaDB-server'

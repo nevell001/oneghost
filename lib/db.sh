@@ -121,8 +121,17 @@ db_installed_type() {
         printf '%s' "${BASH_REMATCH[1]}"
         return 0
     done
-    if pkg_installed mariadb-server; then printf 'mariadb'; return 0; fi
-    if pkg_installed mysql-community-server || pkg_installed mysql-server; then printf 'mysql'; return 0; fi
+    # 包名大小写是两种不同的包：RHEL 官方仓库发布的是 MariaDB-server，
+    # 发行版 AppStream 是 mariadb-server。只认小写会让「官方仓库装的 MariaDB」
+    # 完全检测不到 —— 进而让 db_install_type_switch_guard 判定为「没有既有实例」
+    # 而直接放行，后面再装 MySQL 才爆出几十行 file conflicts（实测反复踩过）。
+    if pkg_installed MariaDB-server || pkg_installed mariadb-server; then
+        printf 'mariadb'; return 0
+    fi
+    if pkg_installed mysql-community-server || pkg_installed mysql-server \
+       || pkg_installed mysql8.4-server; then
+        printf 'mysql'; return 0
+    fi
     u=$(db_detect_unit 2>/dev/null) || u=''
     [[ -n $u ]] || return 1
     if [[ $u == mariadb ]]; then printf 'mariadb'; else printf 'mysql'; fi
