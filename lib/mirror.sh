@@ -621,12 +621,18 @@ mirror_setup_os_repos() {
             rm -f "$tmp"
         done
         if (( changed == 0 )); then
-            log_warn 'RHEL 系系统源多为 metalink/私有源，未做改动；第三方仓库（remi/MariaDB/MySQL）仍走镜像'
+            # 「私有源」在这里指**用户自己机器上的**仓库写法（metalink /
+            # 内网镜像 / 公司仓库），不是 OneGhost 的源——项目不提供任何
+            # 自有仓库，全部指向公开上游或公共镜像。措辞要说清楚，
+            # 否则用户会以为脚本偷偷接了自己的源。
+            log_warn '本机系统源使用 metalink / 自建镜像，不是可直接替换的 baseurl 形式，未做改动'
+            log_warn '  这不影响安装：第三方仓库（Remi / MariaDB / MySQL / PGDG）仍走镜像加速'
+            log_warn '  如需让系统源也走国内镜像，请自行修改 /etc/yum.repos.d/*.repo'
         fi
     fi
 
     if (( changed == 0 )); then
-        log_info '未发现可安全替换的官方系统源（可能已经是国内源或私有源），保持原样'
+        log_info '未发现可安全替换的官方系统源（可能已是国内源或自建源），保持原样'
         return 0
     fi
     if ! mirror_verify_repos "$mark"; then
