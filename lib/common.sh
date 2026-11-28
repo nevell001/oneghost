@@ -1644,8 +1644,10 @@ ws_prepare_runtime_dirs() {
         log_info "dry-run：不创建日志 / 备份 / 状态目录（预演日志：$OG_LOG）"
         return 0
     fi
-    # 日志里有域名、证书路径、数据库名；备份与状态目录还含凭据。
-    # 统一用 027 建目录，避免同机普通用户读取。
+    # 先用 027 建目录（保守起点），再按内容敏感性逐个显式设置：
+    #   备份 700 —— 含 dump、证书私钥、配置原文
+    #   其余 755 —— 日志 / 状态 / 下载缓存都不含凭据，保持常规权限，
+    #               便于运维和日志转发代理直接读取（见下方 chmod 处）
     old_umask=$(umask)
     umask 027
     for d in "$LOG_DIR" "$BACKUP_ROOT" "$STATE_DIR" "$SRC_CACHE_DIR"; do
@@ -1671,7 +1673,7 @@ ws_prepare_runtime_dirs() {
     #   备份 700     —— 会打包数据库 dump、证书私钥、配置原文，必须仅 root
     # 之前把日志也收紧到 750/640：既没有实际收益（内容不敏感），又让用户
     # 无法直接读日志、看不到为什么失败。真正的泄露点（--set 明文）已改为脱敏。
-    chmod 755 "$LOG_DIR" "$STATE_DIR" 2>/dev/null || true
+    chmod 755 "$LOG_DIR" "$STATE_DIR" "$SRC_CACHE_DIR" 2>/dev/null || true
     chmod 700 "$BACKUP_ROOT" "$OG_BACKUP_DIR" 2>/dev/null || true
     if [[ $OG_LOG != /dev/null ]]; then chmod 644 "$OG_LOG" 2>/dev/null || true; fi
     if [[ -d $OG_BACKUP_DIR && ! -f $OG_BACKUP_DIR/MANIFEST.txt ]]; then
