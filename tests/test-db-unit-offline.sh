@@ -713,6 +713,28 @@ has_src '守卫给出重装命令' 'install --with'
 has_src '守卫给出恢复命令' 'oneghost restore --file'
 has_src '守卫说明文件互斥' '装在一起必然文件冲突'
 
+echo '== 排序规则兼容性（MySQL 与 MariaDB 都能启动）=='
+# utf8mb4_0900_ai_ci 是 MySQL 8.0 专有，MariaDB 没有 → 写进配置会让 MariaDB
+# 启动直接失败（Unknown collation）。模板必须固定用两边都支持的 unicode_ci。
+TPL=$(cat "$ROOT/templates/db-tuning.cnf.tpl")
+tpl_has() { if grep -qF -- "$2" <<<"$TPL"; then ok "$1"; else bad "$1（模板里没有：$2）"; fi; }
+tpl_hasnt() { if grep -qF -- "$2" <<<"$TPL"; then bad "$1（不应出现：$2）"; else ok "$1"; fi; }
+tpl_has '使用 utf8mb4_unicode_ci' 'collation-server = utf8mb4_unicode_ci'
+tpl_hasnt '未使用 MariaDB 不支持的 0900 排序规则' 'collation-server = utf8mb4_0900_ai_ci'
+tpl_has '注释说明为何不用 0900' '不要改成 utf8mb4_0900_ai_ci'
+tpl_has '注释给出 0900 的后果' 'Unknown collation'
+
+# 建库语句同样要用通用排序规则
+if grep -q "utf8mb4_0900" <<<"$dbsrc"; then bad '建库语句使用了 0900'; else ok '建库语句未使用 0900'; fi
+
+echo '== 跨产品迁移不由 upgrade/downgrade 处理 =='
+has_src 'db-upgrade 明确拒绝跨产品切换' 'MySQL ↔ MariaDB 切换需备份后重装'
+RD=$(cat "$ROOT/README.md")
+if [[ $RD == *'MySQL ↔ MariaDB 兼容性'* ]]; then ok 'README 有兼容性章节'; else bad 'README 缺兼容性章节'; fi
+for k in caching_sha2_password utf8mb4_0900_ai_ci; do
+  if [[ $RD == *"$k"* ]]; then ok "README 覆盖 ${k}"; else bad "README 缺 ${k}"; fi
+done
+
 echo
 printf ' 结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

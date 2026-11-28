@@ -2,6 +2,13 @@
 # 追加式调优片段：不修改发行版自带 my.cnf，去掉本行后脚本不再覆盖。
 [mysqld]
 character-set-server = utf8mb4
+# 排序规则固定用 utf8mb4_unicode_ci，**不要改成 utf8mb4_0900_ai_ci**：
+#   - utf8mb4_0900_ai_ci 是 MySQL 8.0 新增的，MariaDB 完全没有这个 collation，
+#     写进去会让 MariaDB 启动直接失败（Unknown collation）；
+#   - utf8mb4_unicode_ci 在 MySQL 5.7 / 8.x 与 MariaDB 全系都支持，
+#     是本脚本「同一份配置在两种数据库上都能跑」的前提。
+# 如果你的应用在建表语句里硬编码了 utf8mb4_0900_ai_ci，换到 MariaDB 后会报错，
+# 需要改成 utf8mb4_unicode_ci（排序结果略有差异：0900 基于 UCA 9.0，unicode_ci 基于 4.0）。
 collation-server = utf8mb4_unicode_ci
 bind-address = {{DB_BIND_ADDRESS}}
 innodb_buffer_pool_size = {{DB_INNODB_BUFFER_POOL}}

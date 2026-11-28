@@ -326,6 +326,39 @@ sudo bash oneghost uninstall --purge-all --dry-run
 - 删配置与编译目录前先打包到 `$BACKUP_ROOT/run-<时间戳>/uninstall-*.tar.gz`；含数据删除时即使加了 `-y` 也要再输入 `yes`。
 - 默认保留站点目录、数据库数据与 acme.sh 本体；证书属于站点 / `https` 托管范围，随对应范围删除；`--purge-all` 才会连 acme.sh 一起清空，并先还原被镜像加速改写的系统源。
 
+## MySQL ↔ MariaDB 兼容性
+
+两者共享大量 SQL 语法，但**不是版本号一一对应**。按 GA 时间看，MySQL 8.0（2018-04）
+与 MariaDB 10.3～10.5 同期；本脚本可选的 MariaDB 10.11 / 11.4 / 11.8 / 12.3
+在语法层面都已覆盖 8.0 的常用特性（CTE、窗口函数、JSON 函数、生成列、不可见列）。
+
+**切换前必须检查这三个差异**，它们比 SQL 语法更容易咬人：
+
+| 差异 | 影响 | 处理 |
+|---|---|---|
+| `caching_sha2_password` | MySQL 8.x 默认认证插件，MariaDB 不支持 | 迁移后把账号改成 `mysql_native_password` 或 MariaDB 的 `ed25519`；应用连接串同步调整 |
+| `utf8mb4_0900_ai_ci` | MySQL 8.0 新增的排序规则，**MariaDB 完全没有** | 建表 / 建库语句里出现它会导致 MariaDB 报 `Unknown collation`；改成 `utf8mb4_unicode_ci` |
+| 原子 DDL | MySQL 8.0 特性，MariaDB 部分支持 | 不影响日常 SQL，只影响崩溃恢复行为；有强一致性要求时评估 |
+
+本脚本生成的 `db-tuning.cnf` 固定用 `utf8mb4_unicode_ci`，正是为了让同一份配置在
+两种数据库上都能启动——**不要改成 `utf8mb4_0900_ai_ci`**，否则在 MariaDB 上会直接起不来。
+
+迁移前的自查：
+
+```bash
+# 1) 找出用了 0900 排序规则的库表
+SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_COLLATION
+FROM information_schema.TABLES
+WHERE TABLE_COLLATION LIKE '%0900%';
+
+# 2) 找出用 caching_sha2_password 的账号
+SELECT user, host, plugin FROM mysql.user WHERE plugin = 'caching_sha2_password';
+```
+
+> 从 MySQL 8.0 迁到 MariaDB 属于跨产品迁移，本脚本的 `db-upgrade` / `db-downgrade`
+> 只管同一产品内的跨大版本，**不处理产品间迁移**。正确路径是：`backup` 逻辑备份 →
+> 卸载旧产品 → 安装新产品 → `restore` 导入，并在导入前按上表改掉不兼容的定义。
+
 ## 自检与排错
 
 ```bash
