@@ -659,10 +659,10 @@ backup_choose_location() {
     [[ -t 0 ]] || return 0
     local ans dir avail
     printf '\n  ===== 备份位置 =====\n' >&2
-    printf '  当前：%s\n' "${BACKUP_ROOT:-/var/backups/oneghost}" >&2
+    printf '  默认：%s\n' "${BACKUP_ROOT:-/var/backups/oneghost}" >&2
     avail=$(df -Pm -- "${BACKUP_ROOT:-/var/backups/oneghost}" 2>/dev/null | awk 'NR==2{print $4}')
     [[ $avail =~ ^[0-9]+$ ]] && printf '        磁盘剩余 %sGB\n' "$(( avail / 1024 ))" >&2
-    printf '    1) 使用当前目录\n' >&2
+    printf '    1) 使用默认目录\n' >&2
     printf '    2) 指定其他目录\n' >&2
     printf '    0) 返回\n' >&2
     printf '  选择 [1]: ' >&2
