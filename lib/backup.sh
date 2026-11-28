@@ -496,23 +496,24 @@ backup_configure_retention() {
     local ans d
     printf '\n  ===== 备份保留策略 =====\n' >&2
     printf '  当前：%s 天（最多 %s 份）\n\n' "${BACKUP_KEEP_DAYS:-7}" "$(backup_keep_count)" >&2
+    # 只留两个最常用的预设 + 自定义：选项一多反而选不出来。
+    # 14/30/90 天这些完全可以用「自定义」输入。
     printf '  保留多久？\n' >&2
     printf '    1) 3 天   —— 磁盘紧张 / 数据可再生\n' >&2
     printf '    2) 7 天   —— 常规（默认）\n' >&2
-    printf '    3) 14 天  —— 两周窗口\n' >&2
-    printf '    4) 30 天  —— 月度窗口\n' >&2
-    printf '    5) 90 天  —— 季度窗口\n' >&2
-    printf '    6) 自定义 —— 输入天数\n' >&2
+    printf '    3) 自定义 —— 输入天数\n' >&2
     printf '    0) 返回\n' >&2
     printf '  选择 [2]: ' >&2
     read -r ans || return 0
     case ${ans:-2} in
         0|q|Q) return 0 ;;
-        1) d=3 ;; 2) d=7 ;; 3) d=14 ;; 4) d=30 ;; 5) d=90 ;;
-        6)
-            printf '  输入天数: ' >&2
+        1) d=3 ;;
+        2) d=7 ;;
+        3)
+            printf '  输入保留天数（正整数）: ' >&2
             read -r d || return 0
-            [[ $d =~ ^[0-9]+$ ]] || { printf '  无效天数，未修改\n' >&2; return 0; } ;;
+            [[ $d =~ ^[0-9]+$ ]] || { printf '  无效天数，未修改\n' >&2; return 0; }
+            (( d >= 1 )) || { printf '  天数至少为 1，未修改\n' >&2; return 0; } ;;
         *) printf '  未修改\n' >&2; return 0 ;;
     esac
     local db_mb=0 est
