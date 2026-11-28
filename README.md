@@ -148,7 +148,7 @@ sudo bash oneghost install --with nginx --nginx-method repo --nginx-version 1.30
 | 备份 / 恢复 | `sudo bash oneghost backup`、`restore --list`、`restore --latest-backup --only db --dry-run` |
 | 状态 / 健康 | `bash oneghost status`、`status --json`、`bash oneghost health`、`health --json` |
 | 卸载 | `sudo bash oneghost uninstall --with all --dry-run`、`uninstall --all`、`uninstall --purge-all --dry-run` |
-| 完整帮助 | `bash oneghost --help`、`--list-versions`、`config show --sources` |
+| 帮助 | `bash oneghost --help`（精简，一屏看完）、`--help all`（完整）、`--list-versions`、`config show --sources` |
 
 ## 交互向导与选项关系
 
@@ -509,7 +509,8 @@ tests/
 - [启动流程与阶段说明](docs/startup-flow.md)
 - [迭代路线图](docs/roadmap.md)
 - [全项目审计报告](docs/audit-2026-11-11.md)
-- 完整选项：`bash oneghost --help`、`bash oneghost --list-versions`
+- 帮助：`bash oneghost --help` 精简版（约 40 行）／`--help all` 完整版
+- 完整选项：`bash oneghost --help all`、`bash oneghost --list-versions`
 - 自检项：`bash tools/selfcheck.sh --list`
 
 ## 许可证

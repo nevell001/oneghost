@@ -131,7 +131,66 @@ _ws_on_exit() {
 }
 trap '_ws_on_exit' EXIT
 
+# 精简帮助：一屏看完。详细内容走 --help all（保持原来的完整说明）。
+usage_short() {
+    cat <<'EOF'
+OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + 数据库 + Node.js / JDK / Maven + 站点 + HTTPS）
+
+  用法   sudo bash oneghost [动作] [选项]
+  无动作  进入主菜单（安装 / 卸载 / 升级 / 数据库升降级 / 更新方案）
+
+常用动作:
+  install         安装或修改组件（默认动作）
+  status          查看版本、服务状态、站点与证书到期日
+  health          健康检查（退出码 0 正常 / 1 告警 / 2 严重）
+  vhost           创建站点            site       站点管理（list/show/set/remove）
+  https           启用 HTTPS          renew      续期证书
+  backup          备份                restore    恢复（带菜单）
+  upgrade         同分支补丁升级      version-check  版本体检
+  uninstall       卸载                self-update    更新 OneGhost 自身
+
+维护与诊断:
+  preflight       只读环境体检        check      前提 / 权限 / 依赖检测
+  logs            日志查看            slow       慢查询聚合
+  top-sites       站点资源统计        tasks      自定义定时任务
+  app             Node / Java 应用    refresh    重建托管配置
+  db-passwd       重置数据库 root 密码
+  db-upgrade / db-downgrade          数据库跨大版本升级 / 降级
+
+常用选项:
+  --dry-run       只打印要做什么，不落盘
+  -y, --yes       跳过交互确认
+  --force         允许覆盖非托管配置
+  --no-progress   关闭进度条
+  --set KEY=VALUE 临时覆盖配置项（仅本次）
+  --config FILE   指定配置副本
+  -V, --version   版本信息
+  --help all      完整说明
+
+示例:
+  sudo bash oneghost                          # 主菜单
+  sudo bash oneghost status                   # 看现状
+  sudo bash oneghost install --with nginx,php,mysql
+  sudo bash oneghost vhost --domain example.com --php 8.4
+  sudo bash oneghost https --domain example.com --email you@example.com
+  sudo bash oneghost backup                   # 备份（带菜单）
+
+  只读动作（status / health / check / preflight / logs / slow 等）无需 root。
+  更多：sudo bash oneghost --help all
+EOF
+}
+
+# --help 默认给精简版；--help all / --help --all 给完整版。
+# 精简版一屏能看完，用户先知道「能做什么」；要细节再要。
 usage() {
+    case ${1:-} in
+        all|--all|-a|full) usage_full ;;
+        *) usage_short ;;
+    esac
+}
+
+# 完整帮助：--help all 时使用（内容与以前一致）
+usage_full() {
     cat <<'EOF'
 OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.js / JDK / Maven + 站点 + HTTPS）
 
@@ -582,6 +641,8 @@ declare -a TASKS_ARGS=()    # tasks 子命令的原始参数（由 lib/tasks.sh 
 ACTION=""
 CONFIG_FILE="$OG_CONFIG_DIR/versions.conf"
 WANT_HELP=0
+HELP_SCOPE=''
+: "${HELP_SCOPE:=}"
 WANT_LIST=0
 WANT_LATEST=0
 WANT_VERSION=0
@@ -630,7 +691,13 @@ while (($#)); do
         exit 2
     fi
     case $1 in
-        -h|--help)        WANT_HELP=1; shift ;;
+        -h|--help)
+                          WANT_HELP=1; shift
+                          # --help all / --help --all / -h full → 完整说明
+                          case ${1:-} in
+                              all|--all|-a|full) HELP_SCOPE=$1; shift ;;
+                              *) HELP_SCOPE= ;;
+                          esac ;;
         -V|--version)     WANT_VERSION=1; shift ;;
         --list-versions)  WANT_LIST=1; shift ;;
         --latest)         WANT_LATEST=1; shift ;;
@@ -742,7 +809,7 @@ while (($#)); do
     esac
 done
 
-(( WANT_HELP )) && { usage; exit 0; }
+(( WANT_HELP )) && { usage "${HELP_SCOPE:-}"; exit 0; }
 
 # --version：不需要 root、不读配置，直接给出可复制的版本指纹（服务器上最常见的问题
 # 是「其实在跑旧代码」，这里和启动横幅使用同一套 git 指纹）。
