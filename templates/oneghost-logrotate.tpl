@@ -2,7 +2,7 @@
 # 脚本日志：按天保留 30 份
 # 这些文件由脚本以 >> 追加写，没有 reopen 接口；copytruncate 在截断瞬间可能丢行。
 # 能改成「写新文件 / reopen」的日志见下方 PHP-FPM 段。
-{{LOG_DIR}}/webstack-*.log {
+{{LOG_DIR}}/oneghost-*.log {
     daily
     rotate 30
     missingok

@@ -27,7 +27,7 @@ declare -A OPT=()
 PKG_MGR=apt
 DRY_RUN=0
 LOG_LEVEL=ERROR
-WS_LOG=$TMP/log; : >"$WS_LOG"
+OG_LOG=$TMP/log; : >"$OG_LOG"
 for k in nginx-1.30.6 php-8.4 php-8.4-pkgs db-mysql-8.4 db-mysql-8.4-pkg db-mysql-8.4-unit \
          runtime-node-24.22.2 runtime-jdk-21.0.13 runtime-maven-3.9.16 redis-pkg redis-8.0.2; do
     printf 'x\n' >"$STATE_DIR/state/$k"

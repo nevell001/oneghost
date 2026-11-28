@@ -3,7 +3,7 @@
 # tests/test-memcached-offline.sh —— Memcached：配置 / drop-in / 端口 / 归属
 # ---------------------------------------------------------------------------
 # 不联网、不需要 root、不写系统目录：
-#   * MEMCACHED_DROPIN / STATE_DIR / WS_LOG / WS_BACKUP_DIR 全部指向 mktemp 目录；
+#   * MEMCACHED_DROPIN / STATE_DIR / OG_LOG / OG_BACKUP_DIR 全部指向 mktemp 目录；
 #   * 包管理器、服务启停、端口探测全部打桩；
 #   * 假 memcached 二进制只输出版本号，用于版本探测与归属展示。
 # 覆盖：
@@ -65,7 +65,7 @@ no_path()  { if [[ -e $2 ]]; then bad "$1（不应存在：$2）"; else ok "$1";
 echo '== 0) config/versions.conf =='
 eq "$MEMCACHED_PKG" 'memcached' '默认软件包'
 eq "$MEMCACHED_UNIT" 'memcached' '默认 unit'
-eq "$MEMCACHED_DROPIN" '/etc/systemd/system/memcached.service.d/99-webstack.conf' '默认 drop-in 路径'
+eq "$MEMCACHED_DROPIN" '/etc/systemd/system/memcached.service.d/99-oneghost.conf' '默认 drop-in 路径'
 eq "$MEMCACHED_BIND_ADDRESS" '127.0.0.1' '默认只监听回环'
 eq "$MEMCACHED_PORT" '11211' '默认端口 11211'
 eq "$MEMCACHED_MEMORY_MB" '64' '默认内存 64 MB'
@@ -74,15 +74,15 @@ eq "$MEMCACHED_MAX_CONNECTIONS" '1024' '默认最大连接 1024'
 # ===========================================================================
 # 隔离环境
 # ===========================================================================
-export MEMCACHED_DROPIN="$TMP/etc/systemd/system/memcached.service.d/99-webstack.conf"
+export MEMCACHED_DROPIN="$TMP/etc/systemd/system/memcached.service.d/99-oneghost.conf"
 export STATE_DIR="$TMP/state"
-export WS_LOG="$TMP/webstack.log"
-export WS_BACKUP_DIR="$TMP/backup"
-mkdir -p "$TMP/bin" "$STATE_DIR/state" "$WS_BACKUP_DIR"
-: >"$WS_LOG"
+export OG_LOG="$TMP/oneghost.log"
+export OG_BACKUP_DIR="$TMP/backup"
+mkdir -p "$TMP/bin" "$STATE_DIR/state" "$OG_BACKUP_DIR"
+: >"$OG_LOG"
 DRY_RUN=0
 FORCE=0
-WS_QUIET=0
+OG_QUIET=0
 LOG_LEVEL=INFO
 declare -A OPT=()
 opt() { printf '%s' "${OPT[$1]-${2-}}"; }
@@ -148,7 +148,7 @@ reset_env() {
     DEBIAN_ACCOUNT=0
     MEMCACHED_PKG='memcached'
     MEMCACHED_UNIT='memcached'
-    MEMCACHED_DROPIN="$TMP/etc/systemd/system/memcached.service.d/99-webstack.conf"
+    MEMCACHED_DROPIN="$TMP/etc/systemd/system/memcached.service.d/99-oneghost.conf"
     MEMCACHED_BIND_ADDRESS='127.0.0.1'
     MEMCACHED_PORT='11211'
     MEMCACHED_MEMORY_MB='64'
@@ -200,12 +200,12 @@ MEMCACHED_UNIT='memcached'
 MEMCACHED_DROPIN='relative/path.conf'
 out=$(memcached_validate_config 2>&1); rc=$?
 eq "$rc" '1' '相对 drop-in 路径被拒绝'
-MEMCACHED_DROPIN="$TMP/etc/systemd/system/memcached.service.d/99-webstack.conf"
-MEMCACHED_DROPIN="$TMP/etc/systemd/system/other.service.d/99-webstack.conf"
+MEMCACHED_DROPIN="$TMP/etc/systemd/system/memcached.service.d/99-oneghost.conf"
+MEMCACHED_DROPIN="$TMP/etc/systemd/system/other.service.d/99-oneghost.conf"
 out=$(memcached_validate_config 2>&1); rc=$?
 eq "$rc" '1' 'drop-in 与 unit 不匹配被拒绝'
 has "$out" 'memcached.service.d' '提示 drop-in 必须位于对应 unit 目录'
-MEMCACHED_DROPIN="$TMP/etc/systemd/system/memcached.service.d/99-webstack.conf"
+MEMCACHED_DROPIN="$TMP/etc/systemd/system/memcached.service.d/99-oneghost.conf"
 memcached_validate_config && ok '恢复默认后重新通过校验' || bad '恢复默认后仍未通过校验'
 
 # ===========================================================================
@@ -374,7 +374,7 @@ CFG=$(cat "$ROOT/config/versions.conf" 2>/dev/null || true)
 UN=$(cat "$ROOT/lib/uninstall.sh" 2>/dev/null || true)
 CM=$(cat "$ROOT/lib/common.sh" 2>/dev/null || true)
 WZ=$(cat "$ROOT/lib/wizard.sh" 2>/dev/null || true)
-CP=$(cat "$ROOT/tools/webstack-completion.bash" 2>/dev/null || true)
+CP=$(cat "$ROOT/tools/oneghost-completion.bash" 2>/dev/null || true)
 CC=$(cat "$ROOT/lib/config_cmd.sh" 2>/dev/null || true)
 HL=$(cat "$ROOT/lib/health.sh" 2>/dev/null || true)
 UP=$(cat "$ROOT/lib/upgrade.sh" 2>/dev/null || true)

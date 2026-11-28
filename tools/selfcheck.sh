@@ -13,19 +13,19 @@
 #     再按文件名顺序执行 tests/*.sh（每个用当前 bash，工作目录固定为仓库根）。
 #   * 汇总：每个脚本的 PASS/FAIL 行、解析出的断言数、耗时；全部通过 exit 0，
 #     任一失败 exit 1。
-#   * 环境隔离：执行每个测试前统一清掉 COLUMNS / WS_PROGRESS_WIDTH /
-#     WS_ASCII_BAR / WS_TRACE / WS_NO_PROGRESS / NO_COLOR，理由见 run_test 注释。
+#   * 环境隔离：执行每个测试前统一清掉 COLUMNS / OG_PROGRESS_WIDTH /
+#     OG_ASCII_BAR / OG_TRACE / OG_NO_PROGRESS / NO_COLOR，理由见 run_test 注释。
 #   * 不做 sudo、不联网、不写系统目录；只有 mktemp 临时目录，退出时自动清理。
 #   * 非 Linux 或 bash < 4.2 仍会继续跑（测试本身要求 bash 4.2+），只给 WARN。
 #   * 可用环境变量：
-#       WS_SELFCHECK_TEST_TIMEOUT  单个测试超时秒数（默认 900，0 = 不超时）
+#       OG_SELFCHECK_TEST_TIMEOUT  单个测试超时秒数（默认 900，0 = 不超时）
 #       TMPDIR                     临时目录位置（默认 /tmp）
 # ===========================================================================
 # 解释器守卫（POSIX 语法，位于所有 bash 特性之前）
 if [ -z "${BASH_VERSION:-}" ]; then
     if [ -r "$0" ] && command -v bash >/dev/null 2>&1 \
-       && [ "${WEBSTACK_REEXEC:-}" != "$0" ]; then
-        export WEBSTACK_REEXEC="$0"
+       && [ "${ONEGHOST_REEXEC:-}" != "$0" ]; then
+        export ONEGHOST_REEXEC="$0"
         exec bash "$0" "$@"
     fi
     printf '%s\n' '[FAIL] selfcheck 只能用 bash 运行：bash tools/selfcheck.sh' >&2
@@ -60,7 +60,7 @@ OneGhost 一键自检：bash -n 全量语法检查 + 依次运行 tests/*.sh + �
 说明:
   * 只读、不联网、不写系统目录；临时文件用 mktemp，退出时清理。
   * 目标机首次部署前建议至少跑一遍：bash tools/selfcheck.sh
-  * 单个测试超时可用 WS_SELFCHECK_TEST_TIMEOUT=秒数 调整（默认 900，0=不超时）。
+  * 单个测试超时可用 OG_SELFCHECK_TEST_TIMEOUT=秒数 调整（默认 900，0=不超时）。
 EOF
 }
 
@@ -96,7 +96,7 @@ for f in tests/*.sh; do
     [[ -f $f ]] && TESTS+=("$f")
 done
 
-TEST_TIMEOUT="${WS_SELFCHECK_TEST_TIMEOUT:-900}"
+TEST_TIMEOUT="${OG_SELFCHECK_TEST_TIMEOUT:-900}"
 [[ $TEST_TIMEOUT =~ ^[0-9]+$ ]] || TEST_TIMEOUT=900
 HAS_TIMEOUT=0
 command -v timeout >/dev/null 2>&1 && HAS_TIMEOUT=1
@@ -118,8 +118,8 @@ is_slow() {
 #   所以这里显式清掉这些变量，保证「本机 / CI / 容器」结果一致。
 run_test() {
     local t=$1 out=$2
-    local -a unset_env=(-u COLUMNS -u WS_PROGRESS_WIDTH -u WS_ASCII_BAR
-                        -u WS_TRACE -u WS_NO_PROGRESS -u NO_COLOR)
+    local -a unset_env=(-u COLUMNS -u OG_PROGRESS_WIDTH -u OG_ASCII_BAR
+                        -u OG_TRACE -u OG_NO_PROGRESS -u NO_COLOR)
     if (( HAS_TIMEOUT )) && (( TEST_TIMEOUT > 0 )); then
         timeout "$TEST_TIMEOUT" env "${unset_env[@]}" bash "$t" >"$out" 2>&1
     else
@@ -163,7 +163,7 @@ fi
 # ---------------------------------------------------------------------------
 # 运行准备
 # ---------------------------------------------------------------------------
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/webstack-selfcheck.XXXXXX" 2>/dev/null)" || {
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/oneghost-selfcheck.XXXXXX" 2>/dev/null)" || {
     printf '[FAIL] 无法创建临时目录（TMPDIR=%s）\n' "${TMPDIR:-/tmp}" >&2
     exit 1
 }
@@ -280,7 +280,7 @@ else
             FAILED_NAMES+=("$t")
             printf '  [FAIL] %-44s 退出码 %s  断言 %s/%s  用时 %ss\n' "$t" "$rc" "$a_pass" "$a_fail" "$dt"
             if (( rc == 124 )); then
-                printf '         超时（>%ss）：可用 WS_SELFCHECK_TEST_TIMEOUT=0 关闭超时后重试\n' "$TEST_TIMEOUT"
+                printf '         超时（>%ss）：可用 OG_SELFCHECK_TEST_TIMEOUT=0 关闭超时后重试\n' "$TEST_TIMEOUT"
             fi
             printf '         最近失败行：\n'
             grep -aE 'FAIL|失败|错误|Error|error' "$out" 2>/dev/null | tail -n 10 | sed -e 's/^/           /' || true

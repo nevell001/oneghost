@@ -151,7 +151,7 @@ _rt_resolve_version() {
     [[ $ver =~ ^[0-9]+$ ]] || { printf '%s' "$ver"; return 0; }
     arch=$(rt_arch node) || arch=''
     [[ -n $arch ]] || { printf '%s' "$ver"; return 0; }
-    tmp=$(mktemp "${TMPDIR:-/tmp}/webstack-node-latest.XXXXXX" 2>/dev/null) || {
+    tmp=$(mktemp "${TMPDIR:-/tmp}/oneghost-node-latest.XXXXXX" 2>/dev/null) || {
         _rt_log_warn '无法创建临时文件，无法解析 Node.js 主版本'
         return 1
     }
@@ -233,7 +233,7 @@ runtime_arg_name() {
 runtime_home() { printf '%s/%s/current' "${RUNTIME_PREFIX%/}" "${1:-}"; }
 runtime_bin_dir() { printf '%s/bin' "$(runtime_home "${1:-}")"; }
 runtime_configured_profile() {
-    printf '%s/webstack-%s.sh' "${RUNTIME_PROFILE_DIR%/}" "${1:-}"
+    printf '%s/oneghost-%s.sh' "${RUNTIME_PROFILE_DIR%/}" "${1:-}"
 }
 
 # current 软链存在 = 已安装（-e 会跟随软链，悬空链接视为未安装）
@@ -243,7 +243,7 @@ runtime_present() {
     [[ -e "${RUNTIME_PREFIX%/}/${id}/current" ]]
 }
 
-# 版本探测：优先读安装时写的 .webstack-version，其次执行 bin 探测。
+# 版本探测：优先读安装时写的 .oneghost-version，其次执行 bin 探测。
 # 输出不带换行；探测失败输出空（调用方据此判断是否需要安装）。
 runtime_detect() {
     local id=${1:-} home='' mark='' out='' ver='' bin=''
@@ -252,7 +252,7 @@ runtime_detect() {
         *) return 1 ;;
     esac
     home=$(runtime_home "$id")
-    mark="$home/.webstack-version"
+    mark="$home/.oneghost-version"
     if [[ -f $mark ]]; then
         ver=$(head -n 1 "$mark" 2>/dev/null | tr -d '[:space:]')
         if [[ -n $ver ]]; then
@@ -424,7 +424,7 @@ _rt_jdk_latest_version() {
     local ver=${1:-} arch='' tmp='' url='' rec='' out=''
     [[ -n $ver ]] || return 1
     arch=$(rt_arch jdk) || return 1
-    tmp=$(mktemp "${TMPDIR:-/tmp}/webstack-jdk-latest.XXXXXX" 2>/dev/null) || return 1
+    tmp=$(mktemp "${TMPDIR:-/tmp}/oneghost-jdk-latest.XXXXXX" 2>/dev/null) || return 1
     url="${JDK_ASSETS_BASE%/}/latest/${ver}/hotspot?architecture=${arch}&image_type=jdk&os=linux"
     if _rt_fetch_text "$url" "$tmp"; then
         # release_name 才是安装包对应的补丁版本（如 jdk-25.0.5.1+2）；
@@ -448,7 +448,7 @@ _rt_jdk_latest_version() {
 _rt_jdk_asset_name() {
     local ver=${1:-} arch=${2:-} tmp='' url='' name='' exact=${3:-}
     [[ -n $ver && -n $arch ]] || return 1
-    tmp=$(mktemp "${TMPDIR:-/tmp}/webstack-jdk-asset.XXXXXX" 2>/dev/null) || return 1
+    tmp=$(mktemp "${TMPDIR:-/tmp}/oneghost-jdk-asset.XXXXXX" 2>/dev/null) || return 1
     # exact=完整构建名（如 21.0.13.1+2）时按 release_name 精确查询：安全基线抬版本后
     # 必须真的下到该构建，不能又回到 latest（latest 不一定是修复版）。
     if [[ -n $exact ]]; then
@@ -474,7 +474,7 @@ _rt_jdk_asset_name() {
         local base
         for base in ${JDK_MIRROR_BASES:-}; do
             [[ -n $base ]] || continue
-            tmp=$(mktemp "${TMPDIR:-/tmp}/webstack-jdk-list.XXXXXX" 2>/dev/null) || continue
+            tmp=$(mktemp "${TMPDIR:-/tmp}/oneghost-jdk-list.XXXXXX" 2>/dev/null) || continue
             if _rt_fetch_text "${base%/}/${ver}/jdk/${arch}/linux/" "$tmp"; then
                 name=$(grep -oE 'OpenJDK[^"<>]*\.tar\.gz' "$tmp" 2>/dev/null | sort -V | tail -n1 || true)
             fi
@@ -595,13 +595,13 @@ rt_download() {
         else printf '  [ ..  ] 下载 %s：%s\n' "$desc" "$url" >&2; fi
         rc=0
         if declare -F _ws_run_capture >/dev/null 2>&1; then
-            WS_LIVE_KIND=file WS_LIVE_FILE="$part" WS_LIVE_TOTAL="$size" \
-            WS_CMD_LABEL="下载 ${desc}" \
+            OG_LIVE_KIND=file OG_LIVE_FILE="$part" OG_LIVE_TOTAL="$size" \
+            OG_CMD_LABEL="下载 ${desc}" \
                 _ws_run_capture curl -fsSL -L --retry 2 --connect-timeout 15 \
                     --max-time 1800 -o "$part" "$url" || rc=$?
         else
             curl -fsSL -L --retry 2 --connect-timeout 15 --max-time 1800 \
-                -o "$part" "$url" >>"${WS_LOG:-/dev/null}" 2>&1 || rc=$?
+                -o "$part" "$url" >>"${OG_LOG:-/dev/null}" 2>&1 || rc=$?
         fi
         if (( rc == 0 )) && [[ -s $part ]]; then
             if ! mv -f -- "$part" "$dest" 2>/dev/null; then
@@ -635,7 +635,7 @@ _rt_fetch_text() {
             -o "$out" "$url" || rc=$?
     else
         curl -fsSL -L --connect-timeout 10 --max-time 120 \
-            -o "$out" "$url" >>"${WS_LOG:-/dev/null}" 2>&1 || rc=$?
+            -o "$out" "$url" >>"${OG_LOG:-/dev/null}" 2>&1 || rc=$?
     fi
     (( rc == 0 )) && [[ -s $out ]]
 }
@@ -685,7 +685,7 @@ _rt_verify_node() {
         return 0
     fi
     name="node-v${ver}-linux-${arch}.tar.gz"
-    tmp=$(mktemp "${TMPDIR:-/tmp}/webstack-node-sums.XXXXXX" 2>/dev/null) || {
+    tmp=$(mktemp "${TMPDIR:-/tmp}/oneghost-node-sums.XXXXXX" 2>/dev/null) || {
         _rt_log_warn '无法创建临时文件，跳过 Node.js 校验'
         return 0
     }
@@ -733,7 +733,7 @@ _rt_verify_node() {
 _rt_verify_maven() {
     local ver=${1:-} file=${2:-} tmp='' base='' url='' fetched=0
     local want='' got=''
-    tmp=$(mktemp "${TMPDIR:-/tmp}/webstack-maven-sums.XXXXXX" 2>/dev/null) || {
+    tmp=$(mktemp "${TMPDIR:-/tmp}/oneghost-maven-sums.XXXXXX" 2>/dev/null) || {
         _rt_log_warn '无法创建临时文件，跳过 Maven 校验'
         return 0
     }
@@ -790,7 +790,7 @@ _rt_verify_jdk() {
     fi
     base=${JDK_ASSETS_BASE:-https://api.adoptium.net/v3/assets}
     url="${base%/}/latest/${ver}/hotspot?architecture=${arch}&image_type=jdk&os=linux"
-    tmp=$(mktemp "${TMPDIR:-/tmp}/webstack-jdk-sums.XXXXXX" 2>/dev/null) || {
+    tmp=$(mktemp "${TMPDIR:-/tmp}/oneghost-jdk-sums.XXXXXX" 2>/dev/null) || {
         _rt_verify_unavailable '无法创建临时文件，无法查 JDK 校验和' && return 0
         return 1
     }
@@ -892,13 +892,13 @@ _rt_link_bins() {
     return 0
 }
 
-# 渲染 templates/profile.d.tpl → ${RUNTIME_PROFILE_DIR}/webstack-<id>.sh（0644）
+# 渲染 templates/profile.d.tpl → ${RUNTIME_PROFILE_DIR}/oneghost-<id>.sh（0644）
 _rt_render_profile() {
     local id=${1:-} home=${2:-} profile=${3:-} envvar='' label='' tpl='' tmp=''
     envvar=$(_rt_env_var "$id")
     [[ -n $envvar ]] || { _rt_log_warn "未知运行时，无法生成环境脚本：$id"; return 1; }
     label=$(_rt_label "$id")
-    tpl="${WS_TPL_DIR:-${WS_ROOT:-.}/templates}/profile.d.tpl"
+    tpl="${OG_TPL_DIR:-${OG_ROOT:-.}/templates}/profile.d.tpl"
     if [[ ! -f $tpl ]]; then
         _rt_log_warn "缺少环境脚本模板：$tpl"
         return 1
@@ -911,7 +911,7 @@ _rt_render_profile() {
         _rt_log_warn "无法创建环境脚本目录：$(dirname "$profile")"
         return 1
     fi
-    tmp=$(mktemp "${TMPDIR:-/tmp}/webstack-profile.XXXXXX" 2>/dev/null) || {
+    tmp=$(mktemp "${TMPDIR:-/tmp}/oneghost-profile.XXXXXX" 2>/dev/null) || {
         _rt_log_warn '无法创建临时文件，无法生成环境脚本'
         return 1
     }
@@ -935,11 +935,11 @@ _rt_render_profile() {
         return 1
     fi
     rm -f -- "$tmp" 2>/dev/null || true
-    # safe_install 对「无托管标记的用户文件」只写 .webstack.dist、不覆盖：此时
+    # safe_install 对「无托管标记的用户文件」只写 .oneghost.dist、不覆盖：此时
     # 运行时装好了但 PATH/JAVA_HOME 不会生效。必须明确告警，不能假装成功。
     if [[ -f $profile ]] && ! grep -qF "${MANAGED_MARKER:-Managed by oneghost}" "$profile" 2>/dev/null; then
         _rt_log_warn "环境脚本未被接管（已存在且无托管标记）：$profile"
-        _rt_log_warn "  参考模板在 ${profile}.webstack.dist；手工合并后重新登录，或加 --force 覆盖用户文件"
+        _rt_log_warn "  参考模板在 ${profile}.oneghost.dist；手工合并后重新登录，或加 --force 覆盖用户文件"
         return 0
     fi
     log_info "已写入登录环境脚本：$profile"
@@ -1161,13 +1161,13 @@ runtime_install() {
     }
     rc=0
     if declare -F _ws_run_capture >/dev/null 2>&1; then
-        WS_CMD_LABEL="解压 ${label} ${ver}" WS_LIVE_KIND=tail \
+        OG_CMD_LABEL="解压 ${label} ${ver}" OG_LIVE_KIND=tail \
             _ws_run_capture tar -xzf "$cache" -C "$tmpdir" --strip-components=1 \
                 --no-same-owner --no-same-permissions || rc=$?
     else
         tar -xzf "$cache" -C "$tmpdir" --strip-components=1 \
             --no-same-owner --no-same-permissions \
-            >>"${WS_LOG:-/dev/null}" 2>&1 || rc=$?
+            >>"${OG_LOG:-/dev/null}" 2>&1 || rc=$?
     fi
     if (( rc != 0 )); then
         rm -rf -- "$tmpdir" 2>/dev/null || true
@@ -1187,9 +1187,9 @@ runtime_install() {
         _rt_die "无法设置安装目录权限：$tmpdir"
         return 1
     fi
-    if ! printf '%s\n' "$install_ver" > "$tmpdir/.webstack-version" 2>/dev/null; then
+    if ! printf '%s\n' "$install_ver" > "$tmpdir/.oneghost-version" 2>/dev/null; then
         rm -rf -- "$tmpdir" 2>/dev/null || true
-        _rt_die "无法写入版本标记：$tmpdir/.webstack-version"
+        _rt_die "无法写入版本标记：$tmpdir/.oneghost-version"
         return 1
     fi
 

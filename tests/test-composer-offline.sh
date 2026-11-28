@@ -83,15 +83,15 @@ has "$COMPOSER_VERSION_CHOICES" '2.11.3' '版本选项包含固定版本'
 export COMPOSER_BIN="$TMP/bin/composer"
 export SRC_CACHE_DIR="$TMP/cache"
 export STATE_DIR="$TMP/state"
-export WS_LOG="$TMP/webstack.log"
-: >"$WS_LOG"
+export OG_LOG="$TMP/oneghost.log"
+: >"$OG_LOG"
 COMPOSER_VERSION=2.11.2
 COMPOSER_SHA256=$(printf '0%.0s' {1..64})
 DRY_RUN=0
 FORCE=0
-WS_QUIET=0
+OG_QUIET=0
 LOG_LEVEL=INFO
-WS_PLAN_COMPS='composer'
+OG_PLAN_COMPS='composer'
 declare -A OPT=()
 opt() { printf '%s' "${OPT[$1]-${2-}}"; }
 
@@ -263,7 +263,7 @@ SW=$(cat "$ROOT/oneghost" 2>/dev/null || true)
 CFG=$(cat "$ROOT/config/versions.conf" 2>/dev/null || true)
 UN=$(cat "$ROOT/lib/uninstall.sh" 2>/dev/null || true)
 UP=$(cat "$ROOT/lib/upgrade.sh" 2>/dev/null || true)
-CP=$(cat "$ROOT/tools/webstack-completion.bash" 2>/dev/null || true)
+CP=$(cat "$ROOT/tools/oneghost-completion.bash" 2>/dev/null || true)
 WZ=$(cat "$ROOT/lib/wizard.sh" 2>/dev/null || true)
 CM=$(cat "$ROOT/lib/common.sh" 2>/dev/null || true)
 # 只验证模块在加载列表里，不锁定相邻顺序：顺序会随模块增删变化，

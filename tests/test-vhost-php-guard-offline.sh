@@ -42,18 +42,18 @@ NGINX_LOG_DIR=$TMP/nginx/log
 mkdir -p "$NGINX_VHOST_DIR" "$NGINX_SNIPPET_DIR" "$NGINX_LOG_DIR" "$WEB_ROOT_BASE"
 NGINX_BIN=$TMP/nginx/nginx
 : >"$NGINX_BIN"; chmod +x "$NGINX_BIN"
-WS_TPL_DIR=$ROOT/templates
-WS_LOG=$TMP/ws.log
-: >"$WS_LOG"
+OG_TPL_DIR=$ROOT/templates
+OG_LOG=$TMP/ws.log
+: >"$OG_LOG"
 REWRITE_DEFAULT=wordpress
-WS_CHANGED_DST=()
-WS_CHANGED_BAK=()
-WS_BACKUP_DIR=$TMP/backup
-mkdir -p "$WS_BACKUP_DIR"
+OG_CHANGED_DST=()
+OG_CHANGED_BAK=()
+OG_BACKUP_DIR=$TMP/backup
+mkdir -p "$OG_BACKUP_DIR"
 
-log_info()  { printf 'info:%s\n'  "$*" >>"$WS_LOG"; }
-log_warn()  { printf 'warn:%s\n'  "$*" >>"$WS_LOG"; }
-log_error() { printf 'error:%s\n' "$*" >>"$WS_LOG"; }
+log_info()  { printf 'info:%s\n'  "$*" >>"$OG_LOG"; }
+log_warn()  { printf 'warn:%s\n'  "$*" >>"$OG_LOG"; }
+log_error() { printf 'error:%s\n' "$*" >>"$OG_LOG"; }
 log_step()  { :; }
 log_debug() { :; }
 progress_step() { :; }
@@ -67,7 +67,7 @@ vhost_ensure_root() { mkdir -p "$2"; }
 vhost_rewrite_custom_setup() { :; }
 nginx_test_and_reload() { return 0; }
 service_ctl() { printf 'service:%s:%s\n' "$1" "$2" >>"$TMP/services"; }
-rollback_since() { printf 'rollback:%s\n' "$1" >>"$WS_LOG"; }
+rollback_since() { printf 'rollback:%s\n' "$1" >>"$OG_LOG"; }
 
 # 生成 PHP 站点配置的桩：成功时写片段并输出路径，失败时返回 1
 PHP_SETUP_OK=1
@@ -81,7 +81,7 @@ vhost_php_setup() {
     return 0
 }
 
-has() { if grep -qF -- "$2" "$WS_LOG" 2>/dev/null; then ok "$1"; else bad "$1（日志：$(tr '\n' ' ' <"$WS_LOG")）"; fi; }
+has() { if grep -qF -- "$2" "$OG_LOG" 2>/dev/null; then ok "$1"; else bad "$1（日志：$(tr '\n' ' ' <"$OG_LOG")）"; fi; }
 
 echo '== 1) 新建站点 + PHP 不可用：允许降级为静态 =='
 PHP_FPM_AVAILABLE=0
@@ -107,7 +107,7 @@ EOF
 state_set 'vhost-old.example.com-rewrite' wordpress
 before=$(cksum "$oldconf")
 PHP_FPM_AVAILABLE=0
-: >"$WS_LOG"
+: >"$OG_LOG"
 ( vhost_add old.example.com "$WEB_ROOT_BASE/old.example.com" 8.4 0 yes wordpress ) \
     >"$TMP/old.out" 2>&1
 rc=$?
@@ -139,7 +139,7 @@ state_set 'vhost-fail.example.com-php' "$NGINX_SNIPPET_DIR/php-fail.example.com.
 state_set 'vhost-fail.example.com-static' 0
 PHP_FPM_AVAILABLE=1
 PHP_SETUP_OK=0
-: >"$WS_LOG"
+: >"$OG_LOG"
 ( vhost_add fail.example.com "$WEB_ROOT_BASE/fail.example.com" 8.4 0 yes wordpress ) \
     >"$TMP/fail.out" 2>&1
 rc=$?
@@ -158,7 +158,7 @@ state_set 'vhost-switch.example.com-static' 0
 state_set 'vhost-switch.example.com-phpver' 8.3
 PHP_FPM_AVAILABLE=1
 PHP_SETUP_OK=1
-: >"$WS_LOG"
+: >"$OG_LOG"
 : >"$TMP/services"
 ( vhost_add switch.example.com "$WEB_ROOT_BASE/switch.example.com" 8.4 0 yes wordpress ) \
     >"$TMP/switch.out" 2>&1
@@ -199,7 +199,7 @@ cat >"$pollconf" <<'EOF'
 server { listen 80; }
 EOF
 before_poll=$(cksum "$pollconf")
-: >"$WS_LOG"
+: >"$OG_LOG"
 ( vhost_add poll.example.com "$WEB_ROOT_BASE/poll.example.com" 8.4 0 yes wordpress ) \
     >"$TMP/poll.out" 2>&1
 if [[ $? -eq 0 ]]; then
@@ -215,7 +215,7 @@ grep -q "include .*php-poll[.]example[.]com[.]conf" "$pollconf" \
 
 # 6b) 新站点：同样不受额外 stdout 影响
 newconf=$NGINX_VHOST_DIR/fresh.example.com.conf
-: >"$WS_LOG"
+: >"$OG_LOG"
 ( vhost_add fresh.example.com "$WEB_ROOT_BASE/fresh.example.com" 8.4 0 yes wordpress ) \
     >"$TMP/fresh.out" 2>&1
 if [[ -f $newconf ]]; then

@@ -32,13 +32,13 @@ fi
 : "${PGDG_APT_BASE:=https://apt.postgresql.org/pub/repos/apt}"
 : "${PGDG_APT_KEY_URL:=https://www.postgresql.org/media/keys/ACCC4CF8.asc}"
 : "${PGDG_APT_KEY_FINGERPRINT:=B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8}"
-: "${PGDG_KEYRING:=/usr/share/keyrings/pgdg-webstack.gpg}"
-: "${PGDG_APT_LIST:=/etc/apt/sources.list.d/webstack-pgdg.list}"
+: "${PGDG_KEYRING:=/usr/share/keyrings/pgdg-oneghost.gpg}"
+: "${PGDG_APT_LIST:=/etc/apt/sources.list.d/oneghost-pgdg.list}"
 : "${PGDG_RPM_BASE:=https://download.postgresql.org/pub/repos/yum}"
 : "${PGDG_RPM_KEY_URL:=https://download.postgresql.org/pub/repos/yum/keys/PGDG-RPM-GPG-KEY-RHEL}"
 : "${PGDG_RPM_KEY_FINGERPRINT:=D4BF08AE67A0B4C7A1DBCCD240BCA2B408B40D20}"
 : "${PGDG_RPM_KEY_FILE:=/etc/pki/rpm-gpg/RPM-GPG-KEY-PGDG}"
-: "${PGDG_YUM_REPO:=/etc/yum.repos.d/webstack-pgdg.repo}"
+: "${PGDG_YUM_REPO:=/etc/yum.repos.d/oneghost-pgdg.repo}"
 
 # ---------------------------------------------------------------------------
 # 小工具：公共库缺失时优雅降级（测试可只 source 本文件）
@@ -498,7 +498,7 @@ postgresql_start() {
             status=${line%%|*}
             [[ -n $req && $ver != "$req" ]] && continue
             [[ $status == online ]] && continue
-            pg_ctlcluster "$ver" "$cluster" start >>"${WS_LOG:-/dev/null}" 2>&1 || true
+            pg_ctlcluster "$ver" "$cluster" start >>"${OG_LOG:-/dev/null}" 2>&1 || true
         done < <(postgresql_clusters)
         port=$(postgresql_running_port)
         postgresql_ready "$port" && return 0
@@ -522,14 +522,14 @@ postgresql_restart() {
             status=${line%%|*}
             [[ -n $req && $ver != "$req" ]] && continue
             [[ $status == online ]] || continue
-            pg_ctlcluster "$ver" "$cluster" restart >>"${WS_LOG:-/dev/null}" 2>&1 || rc=1
+            pg_ctlcluster "$ver" "$cluster" restart >>"${OG_LOG:-/dev/null}" 2>&1 || rc=1
         done < <(postgresql_clusters)
     fi
     if (( rc != 0 )) || { [[ ${OS_FAMILY:-debian} != debian ]] || ! command -v pg_ctlcluster >/dev/null 2>&1; }; then
         if command -v systemctl >/dev/null 2>&1 && declare -F has_systemd >/dev/null 2>&1 && has_systemd; then
-            systemctl restart "$unit" >>"${WS_LOG:-/dev/null}" 2>&1 || rc=1
+            systemctl restart "$unit" >>"${OG_LOG:-/dev/null}" 2>&1 || rc=1
         elif command -v service >/dev/null 2>&1; then
-            service "$unit" restart >>"${WS_LOG:-/dev/null}" 2>&1 || rc=1
+            service "$unit" restart >>"${OG_LOG:-/dev/null}" 2>&1 || rc=1
         fi
     fi
     postgresql_wait_ready "${1:-30}"
@@ -585,11 +585,11 @@ _postgresql_download() {
     fi
     if command -v curl >/dev/null 2>&1; then
         curl -fsSL --retry 2 --retry-delay 1 --connect-timeout 10 --max-time 120 \
-            -o "$dest" "$url" >>"${WS_LOG:-/dev/null}" 2>&1
+            -o "$dest" "$url" >>"${OG_LOG:-/dev/null}" 2>&1
         return $?
     fi
     if command -v wget >/dev/null 2>&1; then
-        wget -q -O "$dest" "$url" >>"${WS_LOG:-/dev/null}" 2>&1
+        wget -q -O "$dest" "$url" >>"${OG_LOG:-/dev/null}" 2>&1
         return $?
     fi
     _postgresql_warn '未找到 curl / wget，无法下载仓库公钥'
@@ -649,7 +649,7 @@ _postgresql_apt_repo_setup() {
                 return 1
             fi
         fi
-        if ! gpg --dearmor -o "$PGDG_KEYRING" "$keytmp" >>"${WS_LOG:-/dev/null}" 2>&1; then
+        if ! gpg --dearmor -o "$PGDG_KEYRING" "$keytmp" >>"${OG_LOG:-/dev/null}" 2>&1; then
             rm -f "$keytmp" "$PGDG_KEYRING"
             _postgresql_die 'PGDG 公钥 dearmor 失败（检查 gnupg）'
             return 1
@@ -751,11 +751,11 @@ _postgresql_yum_repo_setup() {
     _postgresql_state_set postgresql-pgdg-yum-repo "$PGDG_YUM_REPO"
     # RHEL 8/9 的 AppStream 模块会挡住 PGDG 版本化包；RHEL 10 没有 modules，失败可忽略
     if [[ ${PKG_MGR:-} == dnf ]] && command -v dnf >/dev/null 2>&1; then
-        dnf -qy module disable postgresql >>"${WS_LOG:-/dev/null}" 2>&1 || true
-        dnf -q clean metadata >>"${WS_LOG:-/dev/null}" 2>&1 || true
+        dnf -qy module disable postgresql >>"${OG_LOG:-/dev/null}" 2>&1 || true
+        dnf -q clean metadata >>"${OG_LOG:-/dev/null}" 2>&1 || true
     elif command -v yum >/dev/null 2>&1; then
-        yum -qy module disable postgresql >>"${WS_LOG:-/dev/null}" 2>&1 || true
-        yum -q clean metadata >>"${WS_LOG:-/dev/null}" 2>&1 || true
+        yum -qy module disable postgresql >>"${OG_LOG:-/dev/null}" 2>&1 || true
+        yum -q clean metadata >>"${OG_LOG:-/dev/null}" 2>&1 || true
     fi
     return 0
 }
@@ -989,7 +989,7 @@ postgresql_backup_dump() {
         _postgresql_warn 'PostgreSQL 未就绪，无法生成一致的逻辑备份'
         return 1
     fi
-    [[ -n $dir ]] || dir="${WS_BACKUP_DIR:-${BACKUP_ROOT:-/root}/backups}/postgresql"
+    [[ -n $dir ]] || dir="${OG_BACKUP_DIR:-${BACKUP_ROOT:-/root}/backups}/postgresql"
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
         _postgresql_info "[dry-run] 将备份 PostgreSQL 到 $dir（$dump，端口 $port）"
         return 0
@@ -1005,17 +1005,17 @@ postgresql_backup_dump() {
     local -a args=(--clean --if-exists --exclude-database=postgres \
         --exclude-database=template0 --exclude-database=template1)
     if [[ ${EUID:-0} -eq 0 ]] && command -v runuser >/dev/null 2>&1; then
-        runuser -u postgres -- "$dump" "${args[@]}" -p "$port" 2>>"${WS_LOG:-/dev/null}" \
+        runuser -u postgres -- "$dump" "${args[@]}" -p "$port" 2>>"${OG_LOG:-/dev/null}" \
             | sed -e '/^DROP ROLE IF EXISTS postgres;$/d' -e '/^CREATE ROLE postgres;$/d' \
             | gzip -c >"$file" || rc=$?
     else
-        "$dump" "${args[@]}" -p "$port" 2>>"${WS_LOG:-/dev/null}" \
+        "$dump" "${args[@]}" -p "$port" 2>>"${OG_LOG:-/dev/null}" \
             | sed -e '/^DROP ROLE IF EXISTS postgres;$/d' -e '/^CREATE ROLE postgres;$/d' \
             | gzip -c >"$file" || rc=$?
     fi
     if (( rc != 0 )) || [[ ! -s $file ]]; then
         rm -f -- "$file" 2>/dev/null || true
-        _postgresql_warn "PostgreSQL 备份失败（$dump 退出码 $rc）；详见 ${WS_LOG:-日志}"
+        _postgresql_warn "PostgreSQL 备份失败（$dump 退出码 $rc）；详见 ${OG_LOG:-日志}"
         return 1
     fi
     chmod 600 "$file" 2>/dev/null || true
@@ -1037,9 +1037,9 @@ postgresql_restore_file() {
         || _postgresql_warn '无法断开现有数据库连接；恢复可能因活跃连接中止'
     _postgresql_info "导入 PostgreSQL 备份：$file（端口 $port）"
     if [[ ${EUID:-0} -eq 0 ]] && command -v runuser >/dev/null 2>&1; then
-        gzip -dc -- "$file" | runuser -u postgres -- psql -X -p "$port" -v ON_ERROR_STOP=1 -d postgres >>"${WS_LOG:-/dev/null}" 2>&1
+        gzip -dc -- "$file" | runuser -u postgres -- psql -X -p "$port" -v ON_ERROR_STOP=1 -d postgres >>"${OG_LOG:-/dev/null}" 2>&1
     else
-        gzip -dc -- "$file" | psql -X -p "$port" -v ON_ERROR_STOP=1 -d postgres >>"${WS_LOG:-/dev/null}" 2>&1
+        gzip -dc -- "$file" | psql -X -p "$port" -v ON_ERROR_STOP=1 -d postgres >>"${OG_LOG:-/dev/null}" 2>&1
     fi
     if ((${PIPESTATUS[1]} != 0)); then
         _postgresql_warn 'PostgreSQL 恢复失败；详见日志'

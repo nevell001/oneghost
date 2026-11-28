@@ -3,7 +3,7 @@
 # tests/test-postgresql-offline.sh —— PostgreSQL：配置 / 安装 / 备份 / 卸载
 # ---------------------------------------------------------------------------
 # 不联网、不需要 root、不写系统目录：
-#   * STATE_DIR / WS_LOG / WS_BACKUP_DIR / POSTGRESQL_PHP_ETC 全指向 mktemp；
+#   * STATE_DIR / OG_LOG / OG_BACKUP_DIR / POSTGRESQL_PHP_ETC 全指向 mktemp；
 #   * 包管理器、服务启停、SQL、版本与端口探测全部打桩；
 #   * 不执行真实 pg_ctlcluster / psql / pg_dumpall。
 # 覆盖：
@@ -68,14 +68,14 @@ has 'PHP 扩展清单包含 pgsql' 'pgsql' "$PHP_EXT_CHOICES"
 # 隔离环境
 # ===========================================================================
 export STATE_DIR="$TMP/state"
-export WS_LOG="$TMP/webstack.log"
-export WS_BACKUP_DIR="$TMP/backup"
+export OG_LOG="$TMP/oneghost.log"
+export OG_BACKUP_DIR="$TMP/backup"
 export POSTGRESQL_PHP_ETC="$TMP/php"
 export PG_DUMP_ARGS_LOG="$TMP/dump.args"
-mkdir -p "$TMP/bin" "$STATE_DIR/state" "$WS_BACKUP_DIR" "$TMP/pgdata" "$POSTGRESQL_PHP_ETC"
-: >"$WS_LOG"
+mkdir -p "$TMP/bin" "$STATE_DIR/state" "$OG_BACKUP_DIR" "$TMP/pgdata" "$POSTGRESQL_PHP_ETC"
+: >"$OG_LOG"
 DRY_RUN=0
-WS_QUIET=0
+OG_QUIET=0
 LOG_LEVEL=INFO
 OS_FAMILY=debian
 OS_CODENAME=trixie
@@ -103,9 +103,9 @@ KEY_FP_LOG=$TMP/key-fingerprint.log
 DOWNLOAD_LOG=$TMP/download.log
 PGDG_DIR=$TMP/pgdg
 PGDG_KEYRING=$PGDG_DIR/pgdg.gpg
-PGDG_APT_LIST=$PGDG_DIR/webstack-pgdg.list
+PGDG_APT_LIST=$PGDG_DIR/oneghost-pgdg.list
 PGDG_RPM_KEY_FILE=$PGDG_DIR/RPM-GPG-KEY-PGDG
-PGDG_YUM_REPO=$PGDG_DIR/webstack-pgdg.repo
+PGDG_YUM_REPO=$PGDG_DIR/oneghost-pgdg.repo
 mkdir -p "$PGDG_DIR"
 : >"$PKG_LOG"; : >"$SVC_LOG"; : >"$SQL_LOG"; : >"$KEY_FP_LOG"; : >"$DOWNLOAD_LOG"
 
@@ -225,8 +225,8 @@ chmod +x "$TMP/bin/pg_dumpall"
 
 reset_pg() {
     rm -f "$PKG_FLAG" "$PRESENT_FLAG" "$READY_FLAG"
-    rm -rf "$STATE_DIR/state" "$TMP/pgdata" "$TMP/php" "$WS_BACKUP_DIR" "$PGDG_DIR"
-    mkdir -p "$STATE_DIR/state" "$TMP/pgdata" "$TMP/php" "$WS_BACKUP_DIR" "$PGDG_DIR"
+    rm -rf "$STATE_DIR/state" "$TMP/pgdata" "$TMP/php" "$OG_BACKUP_DIR" "$PGDG_DIR"
+    mkdir -p "$STATE_DIR/state" "$TMP/pgdata" "$TMP/php" "$OG_BACKUP_DIR" "$PGDG_DIR"
     : >"$PKG_LOG"; : >"$SVC_LOG"; : >"$SQL_LOG"; : >"$TMP/php.log"; : >"$TMP/cluster.log"
     : >"$TMP/psql.log"; : >"$TMP/pkg-available.log"; : >"$KEY_FP_LOG"; : >"$DOWNLOAD_LOG"
     : >"$PG_DUMP_ARGS_LOG"
@@ -245,9 +245,9 @@ reset_pg() {
     REPO_FLAG=''
     KEY_FP_MODE=ok
     PGDG_KEYRING=$PGDG_DIR/pgdg.gpg
-    PGDG_APT_LIST=$PGDG_DIR/webstack-pgdg.list
+    PGDG_APT_LIST=$PGDG_DIR/oneghost-pgdg.list
     PGDG_RPM_KEY_FILE=$PGDG_DIR/RPM-GPG-KEY-PGDG
-    PGDG_YUM_REPO=$PGDG_DIR/webstack-pgdg.repo
+    PGDG_YUM_REPO=$PGDG_DIR/oneghost-pgdg.repo
     APT_UPDATED=0
 }
 
@@ -661,11 +661,11 @@ has '卸载 RPM 公钥' "file|postgresql|$PGDG_RPM_KEY_FILE|" "$items"
 has '卸载版本化包' 'pkg|postgresql|postgresql-16|' "$items"
 
 echo '== 22) 接线：CLI / 健康 / 升级 / 备份 / 配置 / 向导 / 补全 =='
-has 'webstack 组件清单' 'postgresql' "$(grep -- '--with, --components' "$ROOT/oneghost")"
-has 'webstack 模块循环' 'postgresql' "$(grep '^for m in ' "$ROOT/oneghost")"
-has 'webstack 注册调用' 'postgresql_register_components' "$(grep -F 'postgresql_register_components' "$ROOT/oneghost")"
-has 'webstack 状态行' 'postgresql_status_line' "$(cat "$ROOT/oneghost")"
-has 'webstack 计划区' 'PostgreSQL:' "$(cat "$ROOT/oneghost")"
+has 'oneghost 组件清单' 'postgresql' "$(grep -- '--with, --components' "$ROOT/oneghost")"
+has 'oneghost 模块循环' 'postgresql' "$(grep '^for m in ' "$ROOT/oneghost")"
+has 'oneghost 注册调用' 'postgresql_register_components' "$(grep -F 'postgresql_register_components' "$ROOT/oneghost")"
+has 'oneghost 状态行' 'postgresql_status_line' "$(cat "$ROOT/oneghost")"
+has 'oneghost 计划区' 'PostgreSQL:' "$(cat "$ROOT/oneghost")"
 has 'preflight 现状' 'PostgreSQL 现状' "$(cat "$ROOT/lib/preflight.sh")"
 has 'health 服务检查' 'service-postgresql' "$(cat "$ROOT/lib/health.sh")"
 has 'common 安装汇总' 'PostgreSQL 未安装' "$(cat "$ROOT/lib/common.sh")"
@@ -683,9 +683,9 @@ has 'wizard 询问版本' 'wizard_pick_version' "$(sed -n '/^configure_postgresq
 has 'wizard 记录版本选项' 'OPT[postgresql_version]' "$(cat "$ROOT/lib/wizard.sh")"
 has 'CLI 版本参数' '--postgresql-version' "$(cat "$ROOT/oneghost")"
 has 'CLI 版本校验' 'PostgreSQL 版本' "$(cat "$ROOT/oneghost")"
-has '补全版本参数' '--postgresql-version' "$(cat "$ROOT/tools/webstack-completion.bash")"
+has '补全版本参数' '--postgresql-version' "$(cat "$ROOT/tools/oneghost-completion.bash")"
 has '配置默认版本键' 'POSTGRESQL_VERSION="auto"' "$(cat "$ROOT/config/versions.conf")"
-has '补全清单' 'postgresql' "$(grep '_WEBSTACK_COMPONENTS_DEFAULT=' "$ROOT/tools/webstack-completion.bash")"
+has '补全清单' 'postgresql' "$(grep '_ONEGHOST_COMPONENTS_DEFAULT=' "$ROOT/tools/oneghost-completion.bash")"
 
 echo
 printf 'postgresql 离线测试：PASS=%d FAIL=%d\n' "$PASS" "$FAIL"

@@ -24,7 +24,7 @@ for m in nginx php vhost mirror; do
 done
 
 DRY_RUN=1
-WS_LOG=''
+OG_LOG=''
 MIRROR_PROFILE=off
 MIRROR_OS_REPOS=yes
 MIRROR_PROVIDER=auto

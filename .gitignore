@@ -7,7 +7,7 @@ config/local.conf
 *.cred
 *.secret
 *_token.txt
-webstack-state/
+oneghost-state/
 state/
 
 # ===== 备份 / 临时文件 / 日志 =====
@@ -16,8 +16,8 @@ state/
 *.tmp
 *.bak
 *.orig
-*.webstack-orig
-*.webstack.dist
+*.oneghost-orig
+*.oneghost.dist
 .run/
 
 # ===== 打包产物（Release 里提供，不进仓库）=====
@@ -38,3 +38,8 @@ desktop.ini
 *.swp
 *.swo
 *~
+
+# 旧命名（OneGhost 前身 webstack）的残留文件，同样忽略
+webstack-state/
+*.webstack-orig
+*.webstack.dist

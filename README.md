@@ -1,10 +1,18 @@
 # OneGhost
 
-> 品牌名：**OneGhost**，当前版本 **1.2.0**。主命令为 `oneghost`
-> （1.1.0 起由 `webstack.sh` 更名，旧命令保留为转发入口）。
-> systemd 单元、运行目录、托管标记与配置键仍沿用 `webstack` 命名——这些是
-> 已部署机器上的实际路径，改名会破坏现有安装，因此保持不动。
-> 旧命令 `webstack.sh` 保留为转发入口，脚本中写死的旧名称无需立即修改。
+> 品牌名：**OneGhost**，当前版本 **1.3.0**。主命令为 `oneghost`。
+>
+> **1.3.0 起命名全量统一**：目录、systemd 单元、配置文件、环境变量前缀
+> （`WS_*` → `OG_*`、`WEBSTACK_*` → `ONEGHOST_*`）都改为 `oneghost`。
+> 已部署的机器首次用新版本运行时，会**自动把旧路径迁移到新路径**
+> （`/var/lib/webstack` → `/var/lib/oneghost` 等），迁移记录写在
+> `$STATE_DIR/state/renamed_from_webstack`，只做一次、可重复执行。
+> 迁移只移动脚本自己的东西，不碰用户数据。
+>
+> **升级注意**：
+> - 如果你的 `config/versions.conf` 里写过 `WS_` 开头的自定义配置，需改成 `OG_`
+> - 用 `WEBSTACK_<KEY>=... oneghost config show` 方式覆盖配置的，前缀改 `ONEGHOST_`
+> - 旧命令 `webstack.sh` 保留为转发入口，后续版本移除
 
 类 oneinstack 的 Web 运行环境部署脚本。面向全新或半全新的 Linux 服务器，用「配置文件 + 模板」描述目标状态：Nginx + PHP-FPM + MySQL/MariaDB/PostgreSQL、Node.js / JDK / Maven、Redis / Memcached、Composer、站点与 HTTPS、备份 / 健康检查，以及可选的 fail2ban。
 
@@ -66,13 +74,13 @@
 | JDK | [Adoptium Temurin](https://adoptium.net/temurin/releases/)、[assets API](https://api.adoptium.net/v3/assets) | `JDK_DOWNLOAD_BASES` | 预编译 Temurin；通过 assets API 校验 sha256（可关） |
 | Maven | [archive.apache.org/dist](https://archive.apache.org/dist/) | `MAVEN_DOWNLOAD_BASES` | 官方二进制 + `.sha512` |
 | Composer | [getcomposer.org/download](https://getcomposer.org/download/) | `COMPOSER_DOWNLOAD_BASE` | 固定版本 phar + 固定 SHA256；不自动 self-update |
-| Redis（源码 8/7） | [download.redis.io/releases](https://download.redis.io/releases/) | `REDIS_SOURCE_BASES` | 固定源码包 SHA256；独立 `redis-webstack` 服务 |
+| Redis（源码 8/7） | [download.redis.io/releases](https://download.redis.io/releases/) | `REDIS_SOURCE_BASES` | 固定源码包 SHA256；独立 `redis-oneghost` 服务 |
 | acme.sh | [GitHub v3.1.7](https://github.com/acmesh-official/acme.sh/releases/tag/v3.1.7) | `ACME_TARBALL_URL` / `MIRROR_ACME_*` | `vendor/` 固定副本 + SHA256；Gitee 镜像兜底；不使用下载即执行管道 |
 | 版本 / EOL | [endoflife.date](https://endoflife.date/) | `lib/version_check.sh` | 只读查询；无 jq 依赖 |
 | PostgreSQL（显式大版本） | [apt.postgresql.org](https://apt.postgresql.org/)、[yum.postgresql.org](https://download.postgresql.org/pub/repos/yum/) | `POSTGRESQL_VERSION` / `PGDG_*` / `MIRROR_PGDG_*` | 发行版仓库没有版本化包时才启用 PGDG；apt / RPM 公钥导入前按固定指纹校验 |
 | 系统包 | 发行版仓库 | apt / dnf | fail2ban、Memcached 与编译依赖都走发行版仓库；PostgreSQL 默认仍用发行版包 |
 
-国内镜像默认关闭（`MIRROR_PROFILE=off`）。可选候选包括 [USTC](https://mirrors.ustc.edu.cn/)、[TUNA](https://mirrors.tuna.tsinghua.edu.cn/)、[Aliyun](https://mirrors.aliyun.com/)、[华为云](https://repo.huaweicloud.com/)、[腾讯云](https://mirrors.cloud.tencent.com/)、[搜狐](https://mirrors.sohu.com/)、[npmmirror](https://npmmirror.com/mirrors/node)。完整 URL 模板见 [config/mirrors.conf](config/mirrors.conf)：每个候选先探活，失败自动回落官方上游；系统源只做白名单域名替换，并保留 `*.webstack-orig`。
+国内镜像默认关闭（`MIRROR_PROFILE=off`）。可选候选包括 [USTC](https://mirrors.ustc.edu.cn/)、[TUNA](https://mirrors.tuna.tsinghua.edu.cn/)、[Aliyun](https://mirrors.aliyun.com/)、[华为云](https://repo.huaweicloud.com/)、[腾讯云](https://mirrors.cloud.tencent.com/)、[搜狐](https://mirrors.sohu.com/)、[npmmirror](https://npmmirror.com/mirrors/node)。完整 URL 模板见 [config/mirrors.conf](config/mirrors.conf)：每个候选先探活，失败自动回落官方上游；系统源只做白名单域名替换，并保留 `*.oneghost-orig`。
 
 ## 环境要求
 
@@ -86,7 +94,7 @@
 
 ```bash
 # 0) 上传后进入目录（保持 *.sh 为 LF 行尾）
-cd /opt/webstack
+cd /opt/oneghost
 
 # 1) 一键自检：bash -n + 全部离线测试（不需要 root、不联网）
 bash tools/selfcheck.sh            # --list / --fast / --stop-on-fail
@@ -160,8 +168,8 @@ sudo bash oneghost install --with nginx --nginx-method repo --nginx-version 1.30
 
 ```bash
 # 生成 600 权限的本地配置副本
-bash oneghost config init /etc/webstack-conf
-sudo bash oneghost --config /etc/webstack-conf/versions.conf install --all
+bash oneghost config init /etc/oneghost-conf
+sudo bash oneghost --config /etc/oneghost-conf/versions.conf install --all
 
 # 推荐：在配置目录写只含覆盖键的 local.conf（被 .gitignore 排除，self-update 不会动）
 cat > config/local.conf <<'EOF'
@@ -181,13 +189,13 @@ bash oneghost config show --sources
 
 | 项目 | 位置 / 做法 |
 |---|---|
-| PHP ini | 不改编发行版 `php.ini`；只写 `10-webstack-opcache.ini` 与 `99-webstack.ini`。自定义写同目录的 `zz-webstack-custom.ini`，已存在永不覆盖 |
+| PHP ini | 不改编发行版 `php.ini`；只写 `10-oneghost-opcache.ini` 与 `99-oneghost.ini`。自定义写同目录的 `zz-oneghost-custom.ini`，已存在永不覆盖 |
 | 站点目录属主 | 站点目录属于 `www:www`。Nginx worker（`nginx.conf` 的 `user`）、PHP-FPM pool（`user`/`group`）、目录属主**三者同身份**才不会 403。用 `sudo` 传文件会让新文件变 `root:root`，PHP 随即写不进去；用 `vhost --domain X --fix-owner` 递归改回（`--dry-run` 先看影响范围）。想改成"属主是你自己"见下节 |
 | 站点伪静态 | 预设规则在 `rewrite-<域名>.conf`（托管，勿改）。`--rewrite` 可选 `wordpress` / `thinkphp` / `laravel` / `other` / `none` |
 | 伪静态自写 | `other` 生成带 8 类示例的模板，去掉行首 `#` 即生效；另有一份 `rewrite-<域名>-custom.conf`（只生成一次，永不覆盖）|
 | 站点级限制 | `open_basedir`、`error_log`、慢日志走对应 PHP-FPM pool，不写全局 ini |
-| 凭据 | 数据库密码落 `/root/.webstack_db_credentials`（600）；webhook 地址属于凭据，不要提交到公开仓库；填了真实地址后执行 `chmod 600 config/notify.conf`（`config check` 会对宽松权限告警），发送时 URL 走 600 临时 curl 配置，不出现在 `ps` 命令行 |
-| 代码属主（root 运行） | `sudo` 下运行时会检查代码目录与 `lib/common.sh`：**符号链接一律拒绝**；**组/其他可写一律拒绝**；属主必须是 root 或触发 `sudo` 的那个用户。`git clone` 到家目录再 `sudo bash oneghost ...` 属于合法用法。Debian/Ubuntu 默认 `umask 002` 会 clone 出组可写文件，先执行 `chmod -R go-w .`。确需绕过（如仓库由第三方账户维护）：`WS_ALLOW_UNSAFE_CODE=1 sudo -E bash oneghost ...`（普通 `sudo` 不保留环境变量，必须加 `-E`） |
+| 凭据 | 数据库密码落 `/root/.oneghost_db_credentials`（600）；webhook 地址属于凭据，不要提交到公开仓库；填了真实地址后执行 `chmod 600 config/notify.conf`（`config check` 会对宽松权限告警），发送时 URL 走 600 临时 curl 配置，不出现在 `ps` 命令行 |
+| 代码属主（root 运行） | `sudo` 下运行时会检查代码目录与 `lib/common.sh`：**符号链接一律拒绝**；**组/其他可写一律拒绝**；属主必须是 root 或触发 `sudo` 的那个用户。`git clone` 到家目录再 `sudo bash oneghost ...` 属于合法用法。Debian/Ubuntu 默认 `umask 002` 会 clone 出组可写文件，先执行 `chmod -R go-w .`。确需绕过（如仓库由第三方账户维护）：`OG_ALLOW_UNSAFE_CODE=1 sudo -E bash oneghost ...`（普通 `sudo` 不保留环境变量，必须加 `-E`） |
 
 ### 本批次引入的行为变更
 
@@ -385,15 +393,15 @@ bash tools/check-versions.sh --json       # 机器可读
 
 - 依赖分必需 / 仅编译 Nginx 需要 / 可选三档；可选依赖装不上只告警，不中止。
 - 包名按发行版多候选回落（如 `pkgconfig → pkgconf-pkg-config`），失败时回显 dnf / apt 原始报错与下一步。
-- 国内镜像导致仓库 404 时加 `--no-mirror` 重跑；被改写的系统源会保留 `*.webstack-orig`，失败按阶段还原。
+- 国内镜像导致仓库 404 时加 `--no-mirror` 重跑；被改写的系统源会保留 `*.oneghost-orig`，失败按阶段还原。
 - Nginx 编译依赖缺失时，Debian / Ubuntu 装 `libpcre2-dev zlib1g-dev libssl-dev`，RHEL 系装 `pcre2-devel zlib-devel openssl-devel`。
-- 装到一半失败：修好原因后重跑同一条命令即可，已完成的组件按状态标记跳过，用户配置不会覆盖；完整日志在 `/var/log/webstack/`。
+- 装到一半失败：修好原因后重跑同一条命令即可，已完成的组件按状态标记跳过，用户配置不会覆盖；完整日志在 `/var/log/oneghost/`。
 
 ## 目录结构
 
 ```text
 oneghost                    主入口：参数解析、动作分发、交互向导、config 子命令入口
-webstack.sh                 兼容入口：转发到 oneghost（旧脚本无需改动）
+oneghost.sh                 兼容入口：转发到 oneghost（旧脚本无需改动）
 VERSION                     方案版本号
 README.md                   项目说明
 LICENSE                     MIT 许可证
@@ -412,7 +420,7 @@ templates/
   22 个配置模板：Nginx 主配置、vhost、SSL、ACME、FPM pool、PHP ini、伪静态、
   systemd unit、日志轮转、数据库调优、登录环境脚本
 tools/
-  renew-all.sh reset-db-password.sh selfcheck.sh sync-acme.sh webstack-completion.bash
+  renew-all.sh reset-db-password.sh selfcheck.sh sync-acme.sh oneghost-completion.bash
 vendor/
   acme.sh acme.sh.sha256 acme.sh-v3.1.7.tar.gz acme.sh-v3.1.7.tar.gz.sha256 acme.sh.version LICENSE.acme.sh README.md
 tests/
@@ -428,16 +436,16 @@ tests/
 | **Mid** | Node.js / JDK / Maven 仅适配 Linux x64 / aarch64；无 musl / Alpine、armv7 / 32 位适配，不支持的架构会明确报错。JDK 的 SHA256 校验默认开启（多一次 Adoptium assets API 请求）；内网无法访问该 API 时可关闭校验或降低严格模式。 |
 | **Mid** | sury / ondrej / remi / repo.mysql.com 的 URL 与包名随发行版变化；脚本逐包探测，缺包告警跳过。MySQL 9.7 仓库在部分发行版尚未提供。RHEL 系写 MySQL yum 源时会校验公钥有效期与签名 UID，失效时从镜像或官方目录索引挑最新有效公钥。 |
 | **Mid** | MariaDB 12.3 的官方 `mariadb_repo_setup` 依赖 `dlm.mariadb.com`；国内网络解析不了时，`--mirror cn` 会直写国内镜像 APT 源并导入官方签名公钥。RHEL 衍生版不跑 repo_setup，而是映射 EL 主版本后直接写托管 yum 源。 |
-| **Low** | Redis `auto` 走发行版仓库；RHEL 10 起发行版用 Valkey 替代 Redis（协议兼容），脚本自动选择可用包。源码版使用独立服务 `redis-webstack` 与 `/var/lib/redis-webstack`，不自动迁移发行版数据。 |
+| **Low** | Redis `auto` 走发行版仓库；RHEL 10 起发行版用 Valkey 替代 Redis（协议兼容），脚本自动选择可用包。源码版使用独立服务 `redis-oneghost` 与 `/var/lib/redis-oneghost`，不自动迁移发行版数据。 |
 | **Low** | Memcached 无认证，托管 drop-in 强制只监听回环地址并关闭 UDP；PostgreSQL 只通过 `ALTER SYSTEM` 追加 `listen_addresses` / `port`，不改 `postgresql.conf` / `pg_hba.conf`，需要远程访问时请自行配置并放行防火墙。 |
 | **Low** | 运行时升级只替换目标版本目录与 `current` 软链，旧版本目录不自动清理；`/etc/profile.d` 环境脚本只对加载它的登录 shell 生效，zsh 等环境需手动 `source` 才能获得 `JAVA_HOME` / `MAVEN_HOME`（命令由 `/usr/local/bin` 软链兜底）。 |
 | **Low** | `health` 的 JDK 安全基线只检查本脚本托管的 `/usr/local/jdk/*` 目录与 `current`，不扫描系统其它 Java 进程、应用自带 JRE 或容器内运行时；基线数据随方案版本更新，不自动联网拉取 CVE。 |
 | **Low** | `--force` 会覆盖无托管标记的用户配置（仍先备份）；Ubuntu 的 ondrej PPA 无可靠国内镜像，启用 `cn` 时改用 sury；`config show` 只展示内置的已知键，其它变量用 `config get KEY`。 |
-| **Low** | Nginx `repo` 模式需要完整补丁号；官方仓库只保留当前可见的包版本。仓库裁剪目标版本时会失败并列出可用版本，可改版本、切回 `source` 或显式开启 `NGINX_SOURCE_FALLBACK=yes`。首次接管发行版主配置会备份为 `nginx.conf.webstack-pkg-orig`。 |
+| **Low** | Nginx `repo` 模式需要完整补丁号；官方仓库只保留当前可见的包版本。仓库裁剪目标版本时会失败并列出可用版本，可改版本、切回 `source` 或显式开启 `NGINX_SOURCE_FALLBACK=yes`。首次接管发行版主配置会备份为 `nginx.conf.oneghost-pkg-orig`。 |
 | **Low** | `health` 的 PHP 安全基线只检查本机已安装的 PHP-FPM / CLI 分支，不检查容器内独立 PHP 或应用自带运行时；基线数据随方案版本更新。 |
 | **Mid** | `site import` 不会自动导入数据库：归档里的 `db/*.sql.gz` 只解出到备份目录并打印恢复命令，覆盖目标库是不可逆操作，必须由管理员执行。导入默认不覆盖已存在站点或非空根目录（需 `--force`），证书默认不恢复（域名可能已变，用 `--with-cert`）。站点里的绝对路径按目标机的 `WEB_ROOT_BASE` 重新落位。 |
 | **Mid** | `upgrade --rollback` 只按快照降级**软件包**：node / JDK / Maven 与源码编译组件不走包管理器，需手工重装旧版本；数据库与 Redis 的**数据目录不还原**，若新版本已迁移数据文件，必须从备份恢复数据。旧版本若已从仓库缓存清除，降级会失败并如实报错。快照只保留最近一次 `upgrade` 的起点版本。 |
-| **Low** | `slow` 的数据库慢查询按 SQL 里的 `/* site:<域名> */` 注释聚合；系统无法自动得知站点与库的关系，**应用侧必须自带该标记**，否则归入「未标记」。站点名由 PHP-FPM pool 的 `env[WEBSTACK_SITE]` 提供。未标记比例高时先检查应用是否加了注释，而不是怀疑采集。 |
+| **Low** | `slow` 的数据库慢查询按 SQL 里的 `/* site:<域名> */` 注释聚合；系统无法自动得知站点与库的关系，**应用侧必须自带该标记**，否则归入「未标记」。站点名由 PHP-FPM pool 的 `env[ONEGHOST_SITE]` 提供。未标记比例高时先检查应用是否加了注释，而不是怀疑采集。 |
 | **Low** | JDK `pin` 依赖 Adoptium 当前可解析的构建；历史精确补丁若已不在 latest/feature API 中会失败并提示改用主版本，不能伪造下载地址。PHP `pin` 只锁定 cli/fpm/common/mysql 等核心包，PECL / 扩展版本仍独立。 |
 
 ## 文档

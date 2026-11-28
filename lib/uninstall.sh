@@ -61,7 +61,7 @@ UN_FORBIDDEN=(
 UN_PROTECTED_ROOTS=(/etc /usr /boot /bin /sbin /lib /lib64 /root)
 UN_MANAGED_PATHS=(
     /etc/nginx /etc/php /etc/php-fpm.d /etc/mysql /etc/my.cnf.d /etc/redis
-    /etc/webstack /etc/apt /etc/yum.repos.d /etc/systemd /etc/cron.d
+    /etc/oneghost /etc/apt /etc/yum.repos.d /etc/systemd /etc/cron.d
     /etc/logrotate.d /etc/fail2ban /etc/sysctl.d /etc/profile.d /etc/dnf
     /usr/local /usr/share /usr/lib /usr/lib64
     /root/.acme.sh
@@ -184,8 +184,8 @@ un_pkg_owns_file() {
 # 镜像加速改写过的系统源原始副本；--purge-all 先还原再删除它们
 un_mirror_orig_files() {
     local orig
-    for orig in "$UN_APT_SOURCES.webstack-orig" "$UN_APT_SOURCES_D"/*.webstack-orig \
-                "$UN_YUM_REPOS_D"/*.webstack-orig; do
+    for orig in "$UN_APT_SOURCES.oneghost-orig" "$UN_APT_SOURCES_D"/*.oneghost-orig \
+                "$UN_YUM_REPOS_D"/*.oneghost-orig; do
         [[ -f $orig ]] && printf '%s\n' "$orig"
     done
 }
@@ -220,8 +220,8 @@ un_plan_nginx() {
             un_keep "$unit（无托管标记：你自己写的 unit，保留；如仍指向 $NGINX_BIN，卸载后它起不来）"
         fi
     fi
-    if [[ -f /etc/logrotate.d/webstack-nginx ]]; then
-        un_add file "$scope" /etc/logrotate.d/webstack-nginx '日志轮转规则（脚本托管）'
+    if [[ -f /etc/logrotate.d/oneghost-nginx ]]; then
+        un_add file "$scope" /etc/logrotate.d/oneghost-nginx '日志轮转规则（脚本托管）'
     fi
     if [[ -f $NGINX_CONF ]]; then
         if is_managed "$NGINX_CONF"; then
@@ -291,7 +291,7 @@ un_plan_nginx() {
 un_plan_php() {
     local scope=php ver pkgs p f
     # PHP 的 apt 源属于 php scope（以前错放在 db scope，只卸 PHP 时源文件会残留）
-    f="$UN_APT_SOURCES_D/webstack-php.list"
+    f="$UN_APT_SOURCES_D/oneghost-php.list"
     [[ -f $f ]] && is_managed "$f" && un_add file "$scope" "$f" 'PHP 软件仓库定义（脚本托管）'
     # 公钥只在确认由本脚本导入时删：php_repo_setup 会登记状态，老版本没记录的保留
     f=$UN_PHP_KEYRING
@@ -325,7 +325,7 @@ un_plan_php() {
         local cdir pdir f
         cdir=$(php_conf_dir "$ver")
         pdir=$(php_pool_dir "$ver")
-        for f in "$cdir/99-webstack.ini" "$cdir/10-webstack-opcache.ini"; do
+        for f in "$cdir/99-oneghost.ini" "$cdir/10-oneghost-opcache.ini"; do
             is_managed "$f" && un_add file "$scope" "$f" "PHP ${ver} 托管 ini"
         done
         for f in "$pdir"/*.conf; do
@@ -427,9 +427,9 @@ un_plan_db() {
         log_warn '数据库：找不到服务单元（可能已停用或只能手工停止）'
     fi
 
-    # 仓库文件：webstack-php.list 属于 PHP scope，这里只处理数据库自己的源
-    for f in "$UN_APT_SOURCES_D/mariadb.list" "$UN_YUM_REPOS_D/webstack-mysql.repo" \
-             "$UN_YUM_REPOS_D/webstack-mariadb.repo"; do
+    # 仓库文件：oneghost-php.list 属于 PHP scope，这里只处理数据库自己的源
+    for f in "$UN_APT_SOURCES_D/mariadb.list" "$UN_YUM_REPOS_D/oneghost-mysql.repo" \
+             "$UN_YUM_REPOS_D/oneghost-mariadb.repo"; do
         [[ -f $f ]] && is_managed "$f" && un_add file "$scope" "$f" '脚本托管的软件仓库定义'
     done
 
@@ -571,9 +571,9 @@ un_plan_renew_schedule() {
         un_keep '证书自动续期定时器：仍有其他证书需要续期，保留'
         return 0
     fi
-    if [[ -f $UN_UNIT_DIR/webstack-renew.timer || -f $UN_UNIT_DIR/webstack-renew.service \
-       || -f $UN_CRON_DIR/webstack-renew ]]; then
-        un_add unit https webstack-renew '停止并删除证书自动续期定时器（已无证书需要续期）'
+    if [[ -f $UN_UNIT_DIR/oneghost-renew.timer || -f $UN_UNIT_DIR/oneghost-renew.service \
+       || -f $UN_CRON_DIR/oneghost-renew ]]; then
+        un_add unit https oneghost-renew '停止并删除证书自动续期定时器（已无证书需要续期）'
         UN_STATES+=('renew-last-run')
     fi
     return 0
@@ -582,7 +582,7 @@ un_plan_renew_schedule() {
 # 系统基线：只清理脚本托管的那一份 sysctl / swap / 自动安全更新配置。
 # 用户自己的 sysctl 文件、fstab 条目与 dnf/apt 配置不在清单里。
 un_plan_baseline() {
-    local scope=webstack f
+    local scope=oneghost f
     if ! declare -F sysbase_apply_all >/dev/null 2>&1; then
         un_keep '系统基线模块未加载，本次跳过 sysctl / swap / 自动安全更新（不会误删）'
         return 0
@@ -605,18 +605,18 @@ un_plan_baseline() {
 }
 
 un_plan_storage() {
-    local scope=webstack
-    if [[ -f /etc/logrotate.d/webstack-core ]]; then
-        un_add file "$scope" /etc/logrotate.d/webstack-core '日志轮转规则（脚本托管）'
+    local scope=oneghost
+    if [[ -f /etc/logrotate.d/oneghost-core ]]; then
+        un_add file "$scope" /etc/logrotate.d/oneghost-core '日志轮转规则（脚本托管）'
     fi
-    if [[ -f $UN_UNIT_DIR/webstack-health.timer || -f $UN_UNIT_DIR/webstack-health.service ]]; then
-        un_add unit "$scope" webstack-health '停止并删除健康检查定时器'
+    if [[ -f $UN_UNIT_DIR/oneghost-health.timer || -f $UN_UNIT_DIR/oneghost-health.service ]]; then
+        un_add unit "$scope" oneghost-health '停止并删除健康检查定时器'
     fi
-    if [[ -f $UN_UNIT_DIR/webstack-backup.timer || -f $UN_UNIT_DIR/webstack-backup.service ]]; then
-        un_add unit "$scope" webstack-backup '停止并删除备份定时器'
+    if [[ -f $UN_UNIT_DIR/oneghost-backup.timer || -f $UN_UNIT_DIR/oneghost-backup.service ]]; then
+        un_add unit "$scope" oneghost-backup '停止并删除备份定时器'
     fi
-    [[ -f $UN_CRON_DIR/webstack-backup ]] && \
-        un_add file "$scope" "$UN_CRON_DIR/webstack-backup" '备份定时任务（cron）'
+    [[ -f $UN_CRON_DIR/oneghost-backup ]] && \
+        un_add file "$scope" "$UN_CRON_DIR/oneghost-backup" '备份定时任务（cron）'
     if (( UN_PURGE_BACKUP )); then
         [[ -d $LOG_DIR ]] && un_add wipedir "$scope" "$LOG_DIR" '脚本日志目录'
         [[ -d $BACKUP_ROOT ]] && un_add wipedir "$scope" "$BACKUP_ROOT" '配置备份目录（含本次卸载前的备份）'
@@ -650,7 +650,7 @@ un_plan_build() {
     UN_ITEMS=(); UN_KEEP=(); UN_ACME=(); UN_STATES=(); UN_CERT_FDS=(); UN_SEEN='|'
 
     if list_contains "${UN_SCOPES[*]-}" all; then
-        UN_SCOPES=(nginx php db site https runtime composer redis memcached postgresql fail2ban webstack)
+        UN_SCOPES=(nginx php db site https runtime composer redis memcached postgresql fail2ban oneghost)
     fi
     # 只给了 --domain 没给 --with：按「卸这个站点」处理
     if ((${#UN_SCOPES[@]} == 0)) && [[ -n $(opt domain) ]]; then
@@ -708,7 +708,7 @@ un_plan_build() {
     if list_contains "${UN_SCOPES[*]-}" https || ((${#UN_CERT_FDS[@]})); then
         un_plan_renew_schedule
     fi
-    if list_contains "${UN_SCOPES[*]-}" webstack; then
+    if list_contains "${UN_SCOPES[*]-}" oneghost; then
         un_plan_storage
         un_plan_baseline
     fi
@@ -735,7 +735,7 @@ un_plan_redis() {
     fi
     if redis_source_mode 2>/dev/null; then
         # 源码版：停独立服务，删托管 unit / 配置 / 安装前缀；数据保留
-        unit=$(redis_source_service 2>/dev/null || printf '%s' "${REDIS_SOURCE_SERVICE:-redis-webstack}")
+        unit=$(redis_source_service 2>/dev/null || printf '%s' "${REDIS_SOURCE_SERVICE:-redis-oneghost}")
         [[ -n $unit ]] && un_add unit "$scope" "$unit" '停止并禁用源码版 Redis 服务'
         [[ -f /etc/systemd/system/${unit}.service ]] && \
             un_add file "$scope" "/etc/systemd/system/${unit}.service" 'Redis 源码版 systemd 单元（脚本托管）'
@@ -787,7 +787,7 @@ un_plan_runtime() {
         done < <(runtime_state_keys "$rid" 2>/dev/null)
         # 双重判定：状态记录可能陈旧（装过之后用户又手工替换成自己的安装）。
         # 只有 current 下存在本脚本写入的版本标记，才认为是托管安装。
-        rt_marker="${RUNTIME_PREFIX:-/usr/local}/${rid}/current/.webstack-version"
+        rt_marker="${RUNTIME_PREFIX:-/usr/local}/${rid}/current/.oneghost-version"
         if (( rt_managed )) && [[ ! -f $rt_marker ]]; then
             log_warn "运行时 ${rid}：有状态记录但缺少 ${rt_marker}（可能已手工替换安装）→ 按非托管处理，保留"
             rt_managed=0
@@ -796,7 +796,7 @@ un_plan_runtime() {
             # 只有真的存在路径时才提示「保留」；干净机器上不要为三个没装的运行时刷屏
             local rt_any=0
             [[ -e "${RUNTIME_PREFIX:-/usr/local}/${rid}" || -L "${RUNTIME_PREFIX:-/usr/local}/${rid}" ]] && rt_any=1
-            [[ -e "${RUNTIME_PROFILE_DIR:-/etc/profile.d}/webstack-${rid}.sh" ]] && rt_any=1
+            [[ -e "${RUNTIME_PROFILE_DIR:-/etc/profile.d}/oneghost-${rid}.sh" ]] && rt_any=1
             (( rt_any )) && un_keep "运行时 $(component_label "$rid" 2>/dev/null || printf '%s' "$rid")：检测到 ${RUNTIME_PREFIX:-/usr/local}/${rid} 等路径，但不是本脚本安装 → 保留（不删目录 / 环境脚本 / 命令软链）"
             continue
         fi
@@ -1115,11 +1115,11 @@ un_render_plan() {
 un_archive() {
     local p=$1 out base
     base=$(printf '%s' "${p#/}" | tr '/' '_')
-    out="$WS_BACKUP_DIR/uninstall-${base}.tar.gz"
-    mkdir -p "$WS_BACKUP_DIR" 2>/dev/null || return 1
+    out="$OG_BACKUP_DIR/uninstall-${base}.tar.gz"
+    mkdir -p "$OG_BACKUP_DIR" 2>/dev/null || return 1
     # 归档里可能含 TLS 私钥、acme.sh 账户密钥、数据库凭据：umask 077 建包并 chmod 600，
     # 避免默认 0644 让同机其他用户直接读走私钥。
-    ( umask 077; tar czf "$out" -C "$(dirname "$p")" "$(basename "$p")" ) >>"${WS_LOG:-/dev/null}" 2>&1 || return 1
+    ( umask 077; tar czf "$out" -C "$(dirname "$p")" "$(basename "$p")" ) >>"${OG_LOG:-/dev/null}" 2>&1 || return 1
     chmod 600 "$out" 2>/dev/null || true
     printf '%s' "$out"
     return 0
@@ -1163,7 +1163,7 @@ un_rm_dir() {
         log_info "[dry-run] 将删除目录：$p（$desc）"
         return 0
     fi
-    if (( archive )) && [[ -n ${WS_BACKUP_DIR:-} ]]; then
+    if (( archive )) && [[ -n ${OG_BACKUP_DIR:-} ]]; then
         if tar_out=$(un_archive "$p"); then
             log_info "已打包备份：$tar_out"
         else
@@ -1222,8 +1222,8 @@ un_pkg_remove() {
     fi
     log_info "卸载软件包：${avail[*]}（$desc）"
     # apt/dnf 卸载过程可能几十秒：把日志末行显示在心跳里，用户能看出在下包/解包/跑 postrm
-    WS_CMD_LABEL="卸载软件包：${avail[*]}"
-    WS_LIVE_KIND=tail
+    OG_CMD_LABEL="卸载软件包：${avail[*]}"
+    OG_LIVE_KIND=tail
     case ${PKG_MGR:-} in
         dnf|yum) _ws_run_capture "${PKG_MGR:-}" remove -y "${avail[@]}" || rc=$? ;;
         apt)
@@ -1253,15 +1253,15 @@ un_pkg_remove() {
         case ${PKG_MGR:-} in
             apt)
                 log_info '清理不再需要的依赖（apt-get autoremove）'
-                WS_CMD_LABEL='清理不再需要的依赖'
-                WS_LIVE_KIND=tail
+                OG_CMD_LABEL='清理不再需要的依赖'
+                OG_LIVE_KIND=tail
                 _ws_run_capture env DEBIAN_FRONTEND=noninteractive apt-get autoremove -y \
                     || log_warn 'apt-get autoremove 未完全成功（不影响卸载结果，可稍后手工执行）'
                 ;;
             dnf)
                 log_info '清理不再需要的依赖（dnf remove --unneeded）'
-                WS_CMD_LABEL='清理不再需要的依赖'
-                WS_LIVE_KIND=tail
+                OG_CMD_LABEL='清理不再需要的依赖'
+                OG_LIVE_KIND=tail
                 if ! _ws_run_capture "${PKG_MGR}" remove -y --unneeded 2>/dev/null; then
                     # dnf5 没有 --unneeded：先查再删
                     local _unneed=''
@@ -1313,14 +1313,14 @@ un_execute() {
         pin_release_pkg php || log_warn 'PHP 版本锁定释放失败，请手工检查 apt preferences / dnf versionlock'
     fi
 
-    # 先把镜像加速改写的系统源还原：--purge-all 随后会把 *.webstack-orig 一起删掉，
+    # 先把镜像加速改写的系统源还原：--purge-all 随后会把 *.oneghost-orig 一起删掉，
     # 顺序反了就没有可还原的原件了
     if (( UN_PURGE_ALL )); then
         progress_step '恢复被镜像加速改写的系统软件源'
         if [[ $DRY_RUN -eq 1 ]]; then
-            log_info '[dry-run] 将还原 *.webstack-orig 并刷新包索引'
+            log_info '[dry-run] 将还原 *.oneghost-orig 并刷新包索引'
         elif ! mirror_restore_all; then
-            log_warn '部分系统软件源恢复失败：对应的 *.webstack-orig 本次保留，不删除'
+            log_warn '部分系统软件源恢复失败：对应的 *.oneghost-orig 本次保留，不删除'
             un_keep_restore_failed_orig
         fi
     fi
@@ -1395,9 +1395,9 @@ un_summary() {
     n=0
     printf '\n===== 卸载结果 =====\n' >&2
     printf '  已处理条目：%d\n' "$((${#UN_ITEMS[@]}))" >&2
-    printf '  日志      ：%s\n' "${WS_LOG:-未初始化}" >&2
+    printf '  日志      ：%s\n' "${OG_LOG:-未初始化}" >&2
     if (( UN_PURGE_BACKUP == 0 )) && (( DRY_RUN == 0 )); then
-        printf '  备份      ：%s（本次删除前的配置备份已在此）\n' "${WS_BACKUP_DIR:-}" >&2
+        printf '  备份      ：%s（本次删除前的配置备份已在此）\n' "${OG_BACKUP_DIR:-}" >&2
     fi
     if ((${#UN_FAILED[@]})); then
         printf '\n  [WARN] 以下步骤未成功，请手工处理：\n' >&2
@@ -1631,8 +1631,8 @@ un_init_from_cli() {
                 site|vhost|sites) UN_SCOPES+=(site) ;;
                 https|cert|certs) UN_SCOPES+=(https) ;;
                 all)    UN_SCOPES+=(all) ;;
-                stack|webstack) UN_SCOPES+=(webstack) ;;
-                *) die "未知卸载范围：$token（可用：nginx php mysql mariadb node jdk maven composer redis memcached postgresql fail2ban runtime site https all webstack）" ;;
+                stack|oneghost) UN_SCOPES+=(oneghost) ;;
+                *) die "未知卸载范围：$token（可用：nginx php mysql mariadb node jdk maven composer redis memcached postgresql fail2ban runtime site https all oneghost）" ;;
             esac
         done
         IFS=$' \t\n'

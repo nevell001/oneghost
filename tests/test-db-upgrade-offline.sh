@@ -25,7 +25,7 @@ before() {
 . "$ROOT/lib/db.sh"
 
 STATE_DIR=$TMP/state; mkdir -p "$STATE_DIR/state"
-WS_BACKUP_DIR=$TMP/backups/run; mkdir -p "$WS_BACKUP_DIR"
+OG_BACKUP_DIR=$TMP/backups/run; mkdir -p "$OG_BACKUP_DIR"
 DB_CRED_FILE=$TMP/cred
 DB_PORT=3306
 LOG_LEVEL=ERROR
@@ -223,7 +223,7 @@ not_has "$ACTS" 'rpm-remove' 'MySQL 不先卸旧包'
 eq "$(cat "$STATE_DIR/state/db-mysql-9.7" 2>/dev/null)" '9.7' '写入新版本状态'
 eq "$(cat "$STATE_DIR/state/db-mysql-9.7-pkg" 2>/dev/null)" 'mysql-community-server' '写入新包名状态'
 [[ ! -e $STATE_DIR/state/db-mysql-8.4 ]] && ok '清理旧版本状态' || bad '旧版本状态残留'
-gzip -t "$WS_BACKUP_DIR/db-pre-upgrade/db-pre.sql.gz" 2>/dev/null && ok '升级前备份可解压' || bad '升级前备份损坏'
+gzip -t "$OG_BACKUP_DIR/db-pre-upgrade/db-pre.sql.gz" 2>/dev/null && ok '升级前备份可解压' || bad '升级前备份损坏'
 has "$out" '数据库已升级' '输出升级完成'
 
 echo '== 9) MariaDB：启动后执行 mariadb-upgrade，仍写新状态 =='

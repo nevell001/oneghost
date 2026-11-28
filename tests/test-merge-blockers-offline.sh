@@ -76,13 +76,13 @@ else
     ok '入口守卫不再写死「属主必须是 root」'
 fi
 has '入口守卫说明调用者判定' 'SUDO_UID' "$ROOT/oneghost"
-has '入口守卫提供放行开关' 'WS_ALLOW_UNSAFE_CODE' "$ROOT/oneghost"
+has '入口守卫提供放行开关' 'OG_ALLOW_UNSAFE_CODE' "$ROOT/oneghost"
 has '函数版守卫同一套判据' '_ws_trust_caller_uid' "$ROOT/lib/common.sh"
 # 放行开关只针对属主/权限，符号链接始终拒绝
 if bash -c '
     . "$1/lib/common.sh"
     ln -sfn /etc/hostname "$2/esc.conf"
-    WS_ALLOW_UNSAFE_CODE=1 bash -c "
+    OG_ALLOW_UNSAFE_CODE=1 bash -c "
         . \"\$1/lib/common.sh\"
         die(){ exit 9; }
         log_warn(){ :; }
@@ -93,9 +93,9 @@ if bash -c '
     : # 非 root 时守卫直接放行，无法断言；下面用静态检查兜底
 fi
 if sed -n '/^_ws_source_guard()/,/^}/p' "$ROOT/lib/common.sh" | grep -q '是符号链接'; then
-    ok '符号链接即使开着 WS_ALLOW_UNSAFE_CODE 也不放行'
+    ok '符号链接即使开着 OG_ALLOW_UNSAFE_CODE 也不放行'
 else
-    bad 'WS_ALLOW_UNSAFE_CODE 会连符号链接一起放行'
+    bad 'OG_ALLOW_UNSAFE_CODE 会连符号链接一起放行'
 fi
 
 # ---------------------------------------------------------------------------
@@ -108,27 +108,27 @@ ACME_HOME=$TMP/acme
 SSL_DIR=$TMP/ssl
 APP_ENV_DIR=$TMP/apps
 NGINX_CONF=$TMP/nginx/nginx.conf
-REDIS_SOURCE_CONF=/etc/redis/webstack.conf
+REDIS_SOURCE_CONF=/etc/redis/oneghost.conf
 
 allowed()  { if _restore_path_allowed "$1"; then ok "允许恢复 $1"; else bad "应允许恢复 $1"; fi; }
 denied()   { if _restore_path_allowed "$1"; then bad "应拒绝 $1"; else ok "拒绝 $1"; fi; }
 
 # _backup_config_targets 会登记的默认路径
-allowed /etc/redis/webstack.conf
+allowed /etc/redis/oneghost.conf
 allowed /etc/mysql/my.cnf
 allowed /etc/php/8.4/fpm/php.ini
 allowed /etc/nginx/nginx.conf
 # 脚本 backup_path / safe_install 过的系统路径
 allowed /etc/pki/rpm-gpg/RPM-GPG-KEY-mysql-current
 allowed /etc/pki/rpm-gpg/MariaDB-Server-GPG-KEY
-allowed /etc/yum.repos.d/webstack-nginx.repo
-allowed /etc/apt/sources.list.d/webstack-php.list
+allowed /etc/yum.repos.d/oneghost-nginx.repo
+allowed /etc/apt/sources.list.d/oneghost-php.list
 allowed /etc/apt/sources.list.d/mariadb.list
-allowed /etc/systemd/system/webstack-health.timer
+allowed /etc/systemd/system/oneghost-health.timer
 allowed /etc/valkey/valkey.conf
 allowed /etc/memcached.conf
-allowed /etc/sysctl.d/99-webstack.conf
-allowed /etc/fail2ban/jail.d/99-webstack.local
+allowed /etc/sysctl.d/99-oneghost.conf
+allowed /etc/fail2ban/jail.d/99-oneghost.local
 # 配置里显式指定的目录
 allowed "$TMP/ssl/example.com/privkey.pem"
 allowed "$TMP/nginx/conf.d/example.com.conf"
@@ -136,7 +136,7 @@ allowed "$TMP/nginx/conf.d/example.com.conf"
 denied /etc/shadow
 denied /etc/passwd
 denied /etc/sudoers
-denied /etc/sudoers.d/webstack
+denied /etc/sudoers.d/oneghost
 denied /etc/ssh/sshd_config
 denied /var/lib/mysql/ibdata1
 denied /etc/foo
@@ -230,7 +230,7 @@ fi
 
 # ---------------------------------------------------------------------------
 echo '== 4) 行为变更写进 README =='
-for kw in 'WS_ALLOW_UNSAFE_CODE' 'DB_BIND_FORCE' 'REDIS_MAXMEMORY' \
+for kw in 'OG_ALLOW_UNSAFE_CODE' 'DB_BIND_FORCE' 'REDIS_MAXMEMORY' \
           'REDIS_REQUIREPASS' 'BACKUP_INCLUDE_CREDS' 'NGINX_WORKER_CONNECTIONS' \
           'NGINX_LIMIT_ENABLE'; do
     has "README 记录了 $kw" "$kw" "$ROOT/README.md"
@@ -271,7 +271,7 @@ else
     ok '配置守卫不再写死「属主必须是 root」'
 fi
 has '配置守卫读取 SUDO_UID' 'SUDO_UID' "$ROOT/lib/common.sh"
-has '配置守卫提供放行开关' 'WS_ALLOW_UNSAFE_CONFIG' "$ROOT/lib/common.sh"
+has '配置守卫提供放行开关' 'OG_ALLOW_UNSAFE_CONFIG' "$ROOT/lib/common.sh"
 
 echo
 printf 'merge-blockers: %d passed, %d failed\n' "$PASS" "$FAIL"

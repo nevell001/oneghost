@@ -36,11 +36,11 @@ command -v cygpath >/dev/null 2>&1 && TMP=$(cygpath -u "$TMP")
 trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
 
 STATE_DIR=$TMP/state
-WS_DB_STATE_DIR=$STATE_DIR/state
-WS_DB_UNIT_DIRS=$TMP/units
-WS_PHP_ETC=$TMP/php
+OG_DB_STATE_DIR=$STATE_DIR/state
+OG_DB_UNIT_DIRS=$TMP/units
+OG_PHP_ETC=$TMP/php
 FAKE_BIN=$TMP/bin
-mkdir -p "$WS_DB_STATE_DIR" "$WS_DB_UNIT_DIRS" "$WS_PHP_ETC" "$FAKE_BIN"
+mkdir -p "$OG_DB_STATE_DIR" "$OG_DB_UNIT_DIRS" "$OG_PHP_ETC" "$FAKE_BIN"
 PATH=$FAKE_BIN:$PATH
 export PATH
 
@@ -69,14 +69,14 @@ chmod +x "$FAKE_BIN"/mariadb "$FAKE_BIN"/mysql "$FAKE_BIN"/systemctl
 export FAKE_DB_ACTIVE=inactive FAKE_DB_ENABLED=disabled
 
 reset_db() {
-    rm -rf "$WS_DB_STATE_DIR" "$WS_DB_UNIT_DIRS"
-    mkdir -p "$WS_DB_STATE_DIR" "$WS_DB_UNIT_DIRS"
+    rm -rf "$OG_DB_STATE_DIR" "$OG_DB_UNIT_DIRS"
+    mkdir -p "$OG_DB_STATE_DIR" "$OG_DB_UNIT_DIRS"
     FAKE_PKG=''
-    WS_DB_CLIENTS='ws-no-such-client'
+    OG_DB_CLIENTS='ws-no-such-client'
     export FAKE_DB_ACTIVE=inactive FAKE_DB_ENABLED=disabled
-    WS_ENV_DB_TYPE=''; WS_ENV_DB_VER=''; WS_ENV_DB_UNIT=''; WS_ENV_DB_SRC=''
-    WS_ENV_DB_SERVER=no; WS_ENV_DB_CLIENT=no; WS_ENV_DB_DATADIR=''
-    WS_ENV_DB_ACTIVE=''; WS_ENV_DB_ENABLED=''
+    OG_ENV_DB_TYPE=''; OG_ENV_DB_VER=''; OG_ENV_DB_UNIT=''; OG_ENV_DB_SRC=''
+    OG_ENV_DB_SERVER=no; OG_ENV_DB_CLIENT=no; OG_ENV_DB_DATADIR=''
+    OG_ENV_DB_ACTIVE=''; OG_ENV_DB_ENABLED=''
 }
 
 echo '== 1) 版本文本解析 =='
@@ -90,96 +90,96 @@ eq '无法解析时输出为空' "$out" ''
 (( RC != 0 )) && ok '无法解析时返回非 0' || bad "无法解析时应返回非 0，实际 $RC"
 
 echo '== 2) 服务单元探测 =='
-: >"$WS_DB_UNIT_DIRS/mariadb.service"
+: >"$OG_DB_UNIT_DIRS/mariadb.service"
 eq '只有 mariadb 单元 → mariadb' "$(_ws_db_find_unit mariadb)" 'mariadb'
 eq 'mysql 类型回落到唯一的 mariadb 单元' "$(_ws_db_find_unit mysql)" 'mariadb'
-: >"$WS_DB_UNIT_DIRS/mysqld.service"
+: >"$OG_DB_UNIT_DIRS/mysqld.service"
 eq 'mysql 类型优先 mysqld' "$(_ws_db_find_unit mysql)" 'mysqld'
 eq 'mariadb 类型优先 mariadb' "$(_ws_db_find_unit mariadb)" 'mariadb'
-rm -f "$WS_DB_UNIT_DIRS"/*.service
+rm -f "$OG_DB_UNIT_DIRS"/*.service
 out=$(_ws_db_find_unit mariadb); RC=$?
 eq '没有单元时输出为空' "$out" ''
 (( RC != 0 )) && ok '没有单元时返回非 0' || bad "没有单元时应返回非 0，实际 $RC"
 
 echo '== 3) 数据库现状采集 =='
 reset_db
-: >"$WS_DB_STATE_DIR/db-mariadb-11.8"
+: >"$OG_DB_STATE_DIR/db-mariadb-11.8"
 SRV_FAKE=$TMP/srvbin/mariadbd
 mkdir -p "${SRV_FAKE%/*}"
 printf '#!/usr/bin/env bash\nprintf "mariadbd  Ver 11.8.2-MariaDB\\n"\n' >"$SRV_FAKE"
 chmod +x "$SRV_FAKE"
-WS_DB_SERVER_BINS=$SRV_FAKE
+OG_DB_SERVER_BINS=$SRV_FAKE
 _ws_probe_db_state
-eq '状态记录 → 类型' "$WS_ENV_DB_TYPE" 'mariadb'
-eq '状态记录 → 版本' "$WS_ENV_DB_VER" '11.8'
+eq '状态记录 → 类型' "$OG_ENV_DB_TYPE" 'mariadb'
+eq '状态记录 → 版本' "$OG_ENV_DB_VER" '11.8'
 # 只有状态记录 + 二进制、没有 systemd unit / init.d / 包 => 属于卸载残留。
 # 这种残骸起不来也管不了，报成「已有实例」会让用户以为数据库还在跑
 # （实测 Debian 13 卸载后重装：体检显示有 MariaDB 12.3，实际连 unit 都没有）。
-eq '状态记录 + 二进制但无 unit → 判为残留' "$WS_ENV_DB_SRC" 'residual'
-eq '状态记录 + 二进制但无 unit → 不算服务端' "$WS_ENV_DB_SERVER" 'no'
+eq '状态记录 + 二进制但无 unit → 判为残留' "$OG_ENV_DB_SRC" 'residual'
+eq '状态记录 + 二进制但无 unit → 不算服务端' "$OG_ENV_DB_SERVER" 'no'
 # 光有 unit 仍然不够：必须「包已安装」或「数据目录非空」才算可用实例。
-: >"$WS_DB_UNIT_DIRS/mariadb.service"
+: >"$OG_DB_UNIT_DIRS/mariadb.service"
 _ws_probe_db_state
-eq '只有 unit、无包无数据 → 仍判残留' "$WS_ENV_DB_SRC" 'residual'
-eq '只有 unit、无包无数据 → 不算服务端' "$WS_ENV_DB_SERVER" 'no'
+eq '只有 unit、无包无数据 → 仍判残留' "$OG_ENV_DB_SRC" 'residual'
+eq '只有 unit、无包无数据 → 不算服务端' "$OG_ENV_DB_SERVER" 'no'
 # 补上数据目录才算真正的可用实例
 DATADIR_FAKE=$TMP/datadir-mysql
 mkdir -p "$DATADIR_FAKE" && : >"$DATADIR_FAKE/ibdata1"
-WS_DB_DATADIRS=$DATADIR_FAKE
+OG_DB_DATADIRS=$DATADIR_FAKE
 _ws_probe_db_state
-eq '有 unit + 数据目录 → 服务端存在' "$WS_ENV_DB_SERVER" 'yes'
-WS_DB_DATADIRS=/var/lib/mysql
+eq '有 unit + 数据目录 → 服务端存在' "$OG_ENV_DB_SERVER" 'yes'
+OG_DB_DATADIRS=/var/lib/mysql
 rm -rf "$DATADIR_FAKE"
-rm -f "$WS_DB_UNIT_DIRS/mariadb.service"
-unset WS_DB_SERVER_BINS
+rm -f "$OG_DB_UNIT_DIRS/mariadb.service"
+unset OG_DB_SERVER_BINS
 
 reset_db
 FAKE_PKG=mariadb-server
-WS_DB_CLIENTS=mariadb
+OG_DB_CLIENTS=mariadb
 _ws_probe_db_state
-eq '只有服务端包 → 类型' "$WS_ENV_DB_TYPE" 'mariadb'
-eq '只有服务端包 → 来源' "$WS_ENV_DB_SRC" 'pkg'
-eq '只有服务端包 → 服务端存在' "$WS_ENV_DB_SERVER" 'yes'
-eq '没有状态记录时用客户端补版本' "$WS_ENV_DB_VER" '11.8'
+eq '只有服务端包 → 类型' "$OG_ENV_DB_TYPE" 'mariadb'
+eq '只有服务端包 → 来源' "$OG_ENV_DB_SRC" 'pkg'
+eq '只有服务端包 → 服务端存在' "$OG_ENV_DB_SERVER" 'yes'
+eq '没有状态记录时用客户端补版本' "$OG_ENV_DB_VER" '11.8'
 
 reset_db
-: >"$WS_DB_UNIT_DIRS/mariadb.service"
+: >"$OG_DB_UNIT_DIRS/mariadb.service"
 _ws_probe_db_state
-eq '只有服务单元 → 类型' "$WS_ENV_DB_TYPE" 'mariadb'
-eq '只有服务单元 → 来源判残留' "$WS_ENV_DB_SRC" 'residual'
-eq '只有服务单元 → 单元名' "$WS_ENV_DB_UNIT" 'mariadb'
-eq '只有服务单元（无包 / 二进制）→ 不算服务端' "$WS_ENV_DB_SERVER" 'no'
+eq '只有服务单元 → 类型' "$OG_ENV_DB_TYPE" 'mariadb'
+eq '只有服务单元 → 来源判残留' "$OG_ENV_DB_SRC" 'residual'
+eq '只有服务单元 → 单元名' "$OG_ENV_DB_UNIT" 'mariadb'
+eq '只有服务单元（无包 / 二进制）→ 不算服务端' "$OG_ENV_DB_SERVER" 'no'
 
 # 包卸载后常见：unit / init.d 残留 + 数据目录还在，必须提示而不是当成已有实例。
 reset_db
-: >"$WS_DB_UNIT_DIRS/mariadb.service"
+: >"$OG_DB_UNIT_DIRS/mariadb.service"
 RESID=$TMP/residual-mysql
 mkdir -p "$RESID/old"
 printf 'x\n' >"$RESID/old/data"
 RESID_CNF=$TMP/residual.cnf
 printf '[mysqld]\ndatadir=%s\n' "$RESID" >"$RESID_CNF"
-WS_DB_CONFIG_FILE=$RESID_CNF
-WS_DB_SERVER_BINS=$TMP/no-such-mariadbd
+OG_DB_CONFIG_FILE=$RESID_CNF
+OG_DB_SERVER_BINS=$TMP/no-such-mariadbd
 _ws_probe_db_state
-eq '残留 unit + 数据目录 → 不算服务端' "$WS_ENV_DB_SERVER" 'no'
-eq '残留数据目录仍被记录' "$WS_ENV_DB_DATADIR" "$RESID"
-unset WS_DB_CONFIG_FILE WS_DB_SERVER_BINS
+eq '残留 unit + 数据目录 → 不算服务端' "$OG_ENV_DB_SERVER" 'no'
+eq '残留数据目录仍被记录' "$OG_ENV_DB_DATADIR" "$RESID"
+unset OG_DB_CONFIG_FILE OG_DB_SERVER_BINS
 
 reset_db
-WS_DB_CLIENTS=mariadb
+OG_DB_CLIENTS=mariadb
 _ws_probe_db_state
-eq '只有客户端 → 客户端标记' "$WS_ENV_DB_CLIENT" 'yes'
-eq '只有客户端 → 不算服务端' "$WS_ENV_DB_SERVER" 'no'
-eq '只有客户端 → 类型只作提示' "$WS_ENV_DB_TYPE" 'mariadb'
-eq '只有客户端 → 来源标记' "$WS_ENV_DB_SRC" 'client'
+eq '只有客户端 → 客户端标记' "$OG_ENV_DB_CLIENT" 'yes'
+eq '只有客户端 → 不算服务端' "$OG_ENV_DB_SERVER" 'no'
+eq '只有客户端 → 类型只作提示' "$OG_ENV_DB_TYPE" 'mariadb'
+eq '只有客户端 → 来源标记' "$OG_ENV_DB_SRC" 'client'
 
 reset_db
-: >"$WS_DB_STATE_DIR/db-mysql-8.4"
+: >"$OG_DB_STATE_DIR/db-mysql-8.4"
 FAKE_PKG=mariadb-server
-: >"$WS_DB_UNIT_DIRS/mariadb.service"
+: >"$OG_DB_UNIT_DIRS/mariadb.service"
 _ws_probe_db_state
-eq '状态记录优先于包名与单元' "$WS_ENV_DB_TYPE" 'mysql'
-eq '状态记录版本优先' "$WS_ENV_DB_VER" '8.4'
+eq '状态记录优先于包名与单元' "$OG_ENV_DB_TYPE" 'mysql'
+eq '状态记录版本优先' "$OG_ENV_DB_VER" '8.4'
 
 echo '== 3b) 手装 MySQL：版本看服务端二进制，datadir 看 my.cnf =='
 reset_db
@@ -190,17 +190,17 @@ cat >"$SRV_BIN/mysqld" <<'EOS'
 printf 'mysqld  Ver 8.4.6 for Linux on aarch64 (MySQL Community Server - GPL)\n'
 EOS
 chmod +x "$SRV_BIN/mysqld"
-: >"$WS_DB_UNIT_DIRS/mysqld.service"
+: >"$OG_DB_UNIT_DIRS/mysqld.service"
 CNF=$TMP/my.cnf
 mkdir -p "$TMP/mysql-data"
 printf '[mysqld]\ndatadir=%s\nsocket=%s/mysql.sock\n' "$TMP/mysql-data" "$TMP/mysql-data" >"$CNF"
-WS_DB_SERVER_BINS=$SRV_BIN/mysqld
-WS_DB_CONFIG_FILE=$CNF
-WS_DB_CLIENTS=mariadb          # 发行版旧客户端（11.8）不该盖掉服务端版本
+OG_DB_SERVER_BINS=$SRV_BIN/mysqld
+OG_DB_CONFIG_FILE=$CNF
+OG_DB_CLIENTS=mariadb          # 发行版旧客户端（11.8）不该盖掉服务端版本
 _ws_probe_db_state
-eq '手装实例 → 类型按单元名' "$WS_ENV_DB_TYPE" 'mysql'
-eq '版本取 mysqld 而不是发行版客户端' "$WS_ENV_DB_VER" '8.4'
-eq 'datadir 从 my.cnf 读取' "$WS_ENV_DB_DATADIR" "$TMP/mysql-data"
+eq '手装实例 → 类型按单元名' "$OG_ENV_DB_TYPE" 'mysql'
+eq '版本取 mysqld 而不是发行版客户端' "$OG_ENV_DB_VER" '8.4'
+eq 'datadir 从 my.cnf 读取' "$OG_ENV_DB_DATADIR" "$TMP/mysql-data"
 
 CLIENT_BIN=$TMP/mysqlbin
 mkdir -p "$CLIENT_BIN"
@@ -210,21 +210,21 @@ printf 'mysql  Ver 9.9.9 for Linux on aarch64\n'
 EOS
 chmod +x "$CLIENT_BIN/mysql"
 eq '客户端不在 PATH 也能发现' \
-   "$( PATH=/usr/bin:/bin WS_DB_CLIENT_DIRS=$CLIENT_BIN WS_DB_CLIENTS=mysql _ws_db_client_bin )" "$CLIENT_BIN/mysql"
+   "$( PATH=/usr/bin:/bin OG_DB_CLIENT_DIRS=$CLIENT_BIN OG_DB_CLIENTS=mysql _ws_db_client_bin )" "$CLIENT_BIN/mysql"
 eq '按客户端目录探测版本' \
-   "$( PATH=/usr/bin:/bin WS_DB_CLIENT_DIRS=$CLIENT_BIN WS_DB_CLIENTS=mysql _ws_db_client_ver )" '9.9'
-unset WS_DB_SERVER_BINS WS_DB_CONFIG_FILE
+   "$( PATH=/usr/bin:/bin OG_DB_CLIENT_DIRS=$CLIENT_BIN OG_DB_CLIENTS=mysql _ws_db_client_ver )" '9.9'
+unset OG_DB_SERVER_BINS OG_DB_CONFIG_FILE
 
 echo '== 4) 运行 / 自启状态归一 =='
 reset_db
-: >"$WS_DB_UNIT_DIRS/mariadb.service"
+: >"$OG_DB_UNIT_DIRS/mariadb.service"
 export FAKE_DB_ACTIVE=active FAKE_DB_ENABLED=enabled
 _ws_probe_db_state
-eq '运行状态 active' "$WS_ENV_DB_ACTIVE" 'active'
-eq '自启状态 enabled' "$WS_ENV_DB_ENABLED" 'enabled'
+eq '运行状态 active' "$OG_ENV_DB_ACTIVE" 'active'
+eq '自启状态 enabled' "$OG_ENV_DB_ENABLED" 'enabled'
 export FAKE_DB_ACTIVE='System has not been booted with systemd'
 _ws_probe_db_state
-eq '无法识别的输出归为 unknown' "$WS_ENV_DB_ACTIVE" 'unknown'
+eq '无法识别的输出归为 unknown' "$OG_ENV_DB_ACTIVE" 'unknown'
 
 echo '== 5) 清单处置动作 =='
 reset_db
@@ -247,19 +247,19 @@ eq '本脚本已装同版本 → 已就绪' \
 
 echo '== 6) 阶段 0 报告文案 =='
 stub_env() {
-    WS_ENV_OS_FILE=/etc/os-release; WS_ENV_OS_NAME='Test Linux'; WS_ENV_OS_ID=debian
-    WS_ENV_OS_VER=13; WS_ENV_OS_CODENAME=trixie; WS_ENV_OS_FAMILY=debian; WS_ENV_OS_TESTED=yes
-    WS_ENV_PKG_MGR=apt; WS_ENV_ARCH=aarch64; WS_ENV_KERNEL='Linux aarch64'
-    WS_ENV_BASH=${BASH_VERSION:-5.2}; WS_ENV_USER=root; WS_ENV_UID=0; WS_ENV_GID=0
-    WS_ENV_EUID=0; WS_ENV_SUDO='已是 root'; WS_ENV_INIT='systemd（运行中）'
-    WS_ENV_WRITE_ETC=yes; WS_ENV_WRITE_LOCAL=yes; WS_ENV_DISK_MB=8192; WS_ENV_MEM_MB=4096
-    WS_ENV_BUSY_PORTS=''; WS_ENV_CORE_MISSING=''; WS_ENV_BUILD_MISSING=''
-    WS_ENV_NGINX_PKG=no; WS_ENV_NGINX_SRC=no; WS_ENV_NGINX_VER=''
-    WS_ENV_PHP_FPM=''; WS_ENV_PHP_CLI_VER=''
-    WS_ENV_DB_SERVER=no; WS_ENV_DB_CLIENT=no; WS_ENV_DB_TYPE=''; WS_ENV_DB_VER=''
-    WS_ENV_DB_UNIT=''; WS_ENV_DB_SRC=''; WS_ENV_DB_ACTIVE=''; WS_ENV_DB_ENABLED=''
-    WS_ENV_DB_PKG=''; WS_ENV_DB_DATADIR=''
-    WS_ENV_APACHE=no; WS_ENV_PANEL=no; WS_ENV_TIME_SYNC=yes
+    OG_ENV_OS_FILE=/etc/os-release; OG_ENV_OS_NAME='Test Linux'; OG_ENV_OS_ID=debian
+    OG_ENV_OS_VER=13; OG_ENV_OS_CODENAME=trixie; OG_ENV_OS_FAMILY=debian; OG_ENV_OS_TESTED=yes
+    OG_ENV_PKG_MGR=apt; OG_ENV_ARCH=aarch64; OG_ENV_KERNEL='Linux aarch64'
+    OG_ENV_BASH=${BASH_VERSION:-5.2}; OG_ENV_USER=root; OG_ENV_UID=0; OG_ENV_GID=0
+    OG_ENV_EUID=0; OG_ENV_SUDO='已是 root'; OG_ENV_INIT='systemd（运行中）'
+    OG_ENV_WRITE_ETC=yes; OG_ENV_WRITE_LOCAL=yes; OG_ENV_DISK_MB=8192; OG_ENV_MEM_MB=4096
+    OG_ENV_BUSY_PORTS=''; OG_ENV_CORE_MISSING=''; OG_ENV_BUILD_MISSING=''
+    OG_ENV_NGINX_PKG=no; OG_ENV_NGINX_SRC=no; OG_ENV_NGINX_VER=''
+    OG_ENV_PHP_FPM=''; OG_ENV_PHP_CLI_VER=''
+    OG_ENV_DB_SERVER=no; OG_ENV_DB_CLIENT=no; OG_ENV_DB_TYPE=''; OG_ENV_DB_VER=''
+    OG_ENV_DB_UNIT=''; OG_ENV_DB_SRC=''; OG_ENV_DB_ACTIVE=''; OG_ENV_DB_ENABLED=''
+    OG_ENV_DB_PKG=''; OG_ENV_DB_DATADIR=''
+    OG_ENV_APACHE=no; OG_ENV_PANEL=no; OG_ENV_TIME_SYNC=yes
     _ws_repo_count() { printf '1'; }
 }
 report() { preflight_check report-only 2>&1; }
@@ -272,9 +272,9 @@ has "$out" 'Nginx 现状' '报告包含 Nginx 现状'
 has "$out" 'PHP 现状' '报告包含 PHP 现状'
 
 stub_env
-WS_ENV_DB_SERVER=yes WS_ENV_DB_TYPE=mariadb WS_ENV_DB_VER=11.8
-WS_ENV_DB_SRC=state WS_ENV_DB_UNIT=mariadb WS_ENV_DB_PKG=mariadb-server
-WS_ENV_DB_ACTIVE=active WS_ENV_DB_ENABLED=enabled
+OG_ENV_DB_SERVER=yes OG_ENV_DB_TYPE=mariadb OG_ENV_DB_VER=11.8
+OG_ENV_DB_SRC=state OG_ENV_DB_UNIT=mariadb OG_ENV_DB_PKG=mariadb-server
+OG_ENV_DB_ACTIVE=active OG_ENV_DB_ENABLED=enabled
 out=$(report) || true
 has "$out" 'MariaDB 11.8' '报告写出版本'
 has "$out" '本脚本安装记录' '报告点明来源'
@@ -284,8 +284,8 @@ has "$out" '自启=是' '报告写出开机自启'
 hasnt "$out" '已有实例当前未运行' '运行中的实例不误报 WARN'
 
 stub_env
-WS_ENV_DB_SERVER=yes WS_ENV_DB_TYPE=mariadb WS_ENV_DB_VER=11.8
-WS_ENV_DB_UNIT=mariadb WS_ENV_DB_ACTIVE=inactive WS_ENV_DB_ENABLED=disabled
+OG_ENV_DB_SERVER=yes OG_ENV_DB_TYPE=mariadb OG_ENV_DB_VER=11.8
+OG_ENV_DB_UNIT=mariadb OG_ENV_DB_ACTIVE=inactive OG_ENV_DB_ENABLED=disabled
 out=$(report) || true
 has "$out" '运行=未运行' '未运行时状态可见'
 has "$out" '自启=否' '未设自启时状态可见'
@@ -299,18 +299,18 @@ else
 fi
 
 stub_env
-WS_ENV_DB_CLIENT=yes
+OG_ENV_DB_CLIENT=yes
 out=$(report) || true
 has "$out" '只检测到 mysql / mariadb 客户端' '只有客户端时不冒充服务端'
 
 stub_env
-WS_ENV_DB_DATADIR=$TMP/residual-mysql
+OG_ENV_DB_DATADIR=$TMP/residual-mysql
 out=$(report) || true
 has "$out" '检测到残留数据目录' '残留数据目录单独提示'
 has "$out" '不要直接用低版本安装覆盖' '残留数据目录给出保护建议'
 
 stub_env
-WS_ENV_NGINX_PKG=yes WS_ENV_NGINX_SRC=no
+OG_ENV_NGINX_PKG=yes OG_ENV_NGINX_SRC=no
 out=$(report) || true
 has "$out" '[FAIL]' '仓库版 nginx 仍按硬性冲突处理'
 has "$out" '已有软件' '冲突项点名已有软件'
@@ -326,7 +326,7 @@ printf '# %s\n' "$MANAGED_MARKER" >"$NGINX_CONF"
 _ws_nginx_source_installed && ok '二进制 + 托管标记即识别为源码版' \
     || bad 'NGINX_BIN 存在且有托管标记时应识别为源码版'
 stub_env
-WS_ENV_NGINX_SRC=yes WS_ENV_NGINX_VER=1.30.6
+OG_ENV_NGINX_SRC=yes OG_ENV_NGINX_VER=1.30.6
 out=$(report) || true
 has "$out" '本脚本源码版 1.30.6' '报告把源码版 Nginx 写清楚'
 hasnt "$out" '[FAIL]' '源码版存在时不误判为「已有软件」冲突'

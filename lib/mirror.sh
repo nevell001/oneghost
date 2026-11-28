@@ -12,7 +12,7 @@ fi
 #  1) 默认关闭。不显式 --mirror cn/auto，就完全不改机器、不做额外网络探测。
 #  2) 镜像只是「候选」：逐 URL 探活 + 下载失败自动回落官方上游。镜像站挂了、
 #     路径变了、版本没同步，都不会让部署失败，最多是慢一点。
-#  3) 系统软件源只做白名单域名替换；先留 <原文件>.webstack-orig，改完立刻
+#  3) 系统软件源只做白名单域名替换；先留 <原文件>.oneghost-orig，改完立刻
 #     刷新包索引，失败自动还原原始文件，绝不留下一个装不上包的坏源。
 #  4) 诊断一律走 stderr，stdout 只返回 URL / 路径，避免污染命令替换。
 # ===========================================================================
@@ -41,8 +41,8 @@ declare -gA MIRROR_URLS MIRROR_OFFICIAL MIRROR_PROBE
 declare -gA MIRROR_PROBE_CACHE MIRROR_CHOSEN
 MIRROR_URLS=() MIRROR_OFFICIAL=() MIRROR_PROBE=()
 MIRROR_PROBE_CACHE=() MIRROR_CHOSEN=()
-: "${WS_MIRROR_ORIG_FILES:=}"
-WS_MIRROR_ORIG_FILES=()
+: "${OG_MIRROR_ORIG_FILES:=}"
+OG_MIRROR_ORIG_FILES=()
 declare -g MIRROR_USED_URL
 MIRROR_USED_URL=""
 MIRROR_KEYS="nginx sury_key sury_base remi_rpm remi_base mariadb_setup mariadb_apt mariadb_yum mysql_apt mysql_yum mysql_key pgdg_key pgdg_apt pgdg_rpm_key pgdg_rpm acme acme_single"
@@ -77,7 +77,7 @@ mirror_resolve_auto() {
     [[ -n $t ]] || t=999
     if awk -v t="$t" -v th="${MIRROR_AUTO_LATENCY}" 'BEGIN{exit !(t+0 > th+0)}'; then res=cn; fi
     # 只读动作 / dry-run 不写探测缓存：status 不能因为「跑了一次」就改了系统或状态目录
-    if [[ ${DRY_RUN:-0} -eq 0 && ${WS_READONLY_RUN:-0} -eq 0 ]]; then
+    if [[ ${DRY_RUN:-0} -eq 0 && ${OG_READONLY_RUN:-0} -eq 0 ]]; then
         state_set mirror-auto "$now $res"
     fi
     printf '%s' "$res"
@@ -121,13 +121,13 @@ mirror_load_table() {
     mirror_register acme_single "${MIRROR_ACME_SINGLE_URLS:-}" "${MIRROR_ACME_SINGLE_OFFICIAL:-}" ''
 }
 
-# WS_MIRROR_CLI 由主入口在解析到 --mirror 时设置；档位会持久化到 state 目录
+# OG_MIRROR_CLI 由主入口在解析到 --mirror 时设置；档位会持久化到 state 目录
 mirror_init() {
     local saved
-    if [[ -n ${WS_MIRROR_CLI:-} ]]; then
-        MIRROR_PROFILE=$WS_MIRROR_CLI
+    if [[ -n ${OG_MIRROR_CLI:-} ]]; then
+        MIRROR_PROFILE=$OG_MIRROR_CLI
         # dry-run 不落盘：预演把档位持久化了，正式运行时用户会莫名沿用「预演时选过」的设置
-        if [[ ${DRY_RUN:-0} -eq 1 || ${WS_READONLY_RUN:-0} -eq 1 ]]; then
+        if [[ ${DRY_RUN:-0} -eq 1 || ${OG_READONLY_RUN:-0} -eq 1 ]]; then
             log_info "镜像档位 ${MIRROR_PROFILE} 仅本次生效，不写状态文件（dry-run / 只读动作）"
         else
             state_set mirror-profile "$MIRROR_PROFILE"
@@ -140,7 +140,7 @@ mirror_init() {
     case ${MIRROR_PROFILE,,} in
         off|none|no|0|disable*) MIRROR_PROFILE=off ;;
         auto)
-            if [[ ${WS_READONLY_RUN:-0} -eq 1 ]]; then
+            if [[ ${OG_READONLY_RUN:-0} -eq 1 ]]; then
                 # status / check 只读：不做上游延迟探测（既慢又可能在弱网下卡 8 秒）
                 log_info '只读动作：跳过 auto 延迟探测（档位保持 auto）'
             else
@@ -181,11 +181,11 @@ mirror_probe_url() {
     if ! is_true "${MIRROR_PROBE_ENABLED}"; then
         rc=0
     elif curl -fsSIL --connect-timeout 3 --max-time "${MIRROR_PROBE_TIMEOUT}" \
-            -o /dev/null "$url" >>"${WS_LOG:-/dev/null}" 2>&1; then
+            -o /dev/null "$url" >>"${OG_LOG:-/dev/null}" 2>&1; then
         rc=0
     # 部分镜像站拒绝 HEAD，退回 Range GET（只取 1 字节，max-time 兜底防整包下载）
     elif curl -fsSL --connect-timeout 3 --max-time "${MIRROR_PROBE_TIMEOUT}" \
-            --range 0-0 -o /dev/null "$url" >>"${WS_LOG:-/dev/null}" 2>&1; then
+            --range 0-0 -o /dev/null "$url" >>"${OG_LOG:-/dev/null}" 2>&1; then
         rc=0
     else
         rc=1
@@ -217,8 +217,8 @@ mirror_candidates() {
 
 # 择优结果落盘：mirror_pick 常在 $(...) 子 shell 中运行，内存数组传不回主进程
 mirror_note_chosen() {
-    local k=$1 v=$2 d="${STATE_DIR:-/var/lib/webstack}/mirror-chosen"
-    [[ ${DRY_RUN:-0} -eq 1 || ${WS_READONLY_RUN:-0} -eq 1 ]] && return 0
+    local k=$1 v=$2 d="${STATE_DIR:-/var/lib/oneghost}/mirror-chosen"
+    [[ ${DRY_RUN:-0} -eq 1 || ${OG_READONLY_RUN:-0} -eq 1 ]] && return 0
     mkdir -p "$d" 2>/dev/null || return 0
     printf '%s\n' "$v" > "$d/$k" 2>/dev/null || true
 }
@@ -228,7 +228,7 @@ mirror_note_chosen() {
 # 而镜像站 0.1 秒内即可连上、传输快 20~70 倍。测速失败返回非 0。
 mirror_time_limited() {
     local url=$1 cap=${2:-${MIRROR_SPEED_CAP_TIME}} t
-    [[ ${DRY_RUN:-0} -eq 1 || ${WS_READONLY_RUN:-0} -eq 1 ]] && t=0
+    [[ ${DRY_RUN:-0} -eq 1 || ${OG_READONLY_RUN:-0} -eq 1 ]] && t=0
     if [[ -z ${t:-} ]]; then
         t=$(curl -fsSL --connect-timeout 3 --max-time "$cap" \
                 --range "0-$(( MIRROR_SPEED_WINDOW - 1 ))" \
@@ -331,11 +331,11 @@ mirror_download() {
         log_info "下载 $label：$u"
         # 心跳里显示真实下载进度：先问远端大小，再原地刷新已下载字节 / 百分比 / 速度。
         # 非终端（CI / 重定向）不额外发 HEAD 请求，保持原行为。
-        WS_LIVE_KIND=file
-        WS_LIVE_FILE="${dest}.part"
-        WS_LIVE_LABEL="下载 $label"
-        WS_LIVE_TOTAL=0
-        progress_supported && WS_LIVE_TOTAL=$(_ws_http_size "$u")
+        OG_LIVE_KIND=file
+        OG_LIVE_FILE="${dest}.part"
+        OG_LIVE_LABEL="下载 $label"
+        OG_LIVE_TOTAL=0
+        progress_supported && OG_LIVE_TOTAL=$(_ws_http_size "$u")
         if _ws_run_capture curl -fsSL --retry "${MIRROR_DOWNLOAD_RETRY}" --retry-delay 1 \
                 --connect-timeout 10 --max-time "${MIRROR_DOWNLOAD_TIMEOUT}" \
                 -o "${dest}.part" "$u" \
@@ -379,10 +379,10 @@ mirror_os_base() {
     esac
 }
 
-# 本脚本改写过的 .webstack-orig 登记表：mirror_restore_all 只恢复这里记录的文件，
-# 不再用 glob 扫描 /etc 下所有 *.webstack-orig（可能来自其它工具或旧实验）。
+# 本脚本改写过的 .oneghost-orig 登记表：mirror_restore_all 只恢复这里记录的文件，
+# 不再用 glob 扫描 /etc 下所有 *.oneghost-orig（可能来自其它工具或旧实验）。
 mirror_registry_file() {
-    printf '%s/mirror-orig-files' "${STATE_DIR:-/var/lib/webstack}"
+    printf '%s/mirror-orig-files' "${STATE_DIR:-/var/lib/oneghost}"
 }
 
 mirror_register_orig() {
@@ -399,7 +399,7 @@ mirror_register_orig() {
 mirror_replace_file() {
     local src=$1 dst=$2 tmp=''
     [[ -f $src ]] || return 1
-    tmp=$(mktemp "${dst}.webstack-tmp.XXXXXX" 2>/dev/null) || {
+    tmp=$(mktemp "${dst}.oneghost-tmp.XXXXXX" 2>/dev/null) || {
         log_warn "无法在目标目录创建临时文件：$dst"
         return 1
     }
@@ -416,10 +416,10 @@ mirror_replace_file() {
     return 0
 }
 
-# 留一份 .webstack-orig（同名保留 = 可反复恢复），并登记到常规备份清单
+# 留一份 .oneghost-orig（同名保留 = 可反复恢复），并登记到常规备份清单
 mirror_backup_repo_file() {
-    local f=$1 orig="${1}.webstack-orig" tmp
-    [[ ${DRY_RUN:-0} -eq 1 || ${WS_READONLY_RUN:-0} -eq 1 ]] && return 1
+    local f=$1 orig="${1}.oneghost-orig" tmp
+    [[ ${DRY_RUN:-0} -eq 1 || ${OG_READONLY_RUN:-0} -eq 1 ]] && return 1
     [[ -f $f ]] || return 1
     if [[ ! -f $orig ]]; then
         tmp="${orig}.tmp.$$"
@@ -429,7 +429,7 @@ mirror_backup_repo_file() {
             return 1
         fi
     fi
-    WS_MIRROR_ORIG_FILES+=("$f")
+    OG_MIRROR_ORIG_FILES+=("$f")
     mirror_register_orig "$orig"
     backup_path "$f" >/dev/null 2>&1 || true
     printf '%s' "$orig"
@@ -438,7 +438,7 @@ mirror_backup_repo_file() {
 # 把文件里的官方仓库前缀替换成镜像前缀；无匹配时不动文件
 mirror_rewrite_repo_file() {
     local f=$1 off=$2 mir=$3 orig tmp lit
-    [[ ${DRY_RUN:-0} -eq 1 || ${WS_READONLY_RUN:-0} -eq 1 ]] && return 0
+    [[ ${DRY_RUN:-0} -eq 1 || ${OG_READONLY_RUN:-0} -eq 1 ]] && return 0
     [[ -f $f ]] || return 1
     grep -qF "$off" "$f" 2>/dev/null || { log_debug "未匹配官方前缀，跳过：$f"; return 0; }
     [[ $off == "$mir" ]] && return 0
@@ -460,27 +460,27 @@ mirror_rewrite_repo_file() {
 # 恢复本次会话中从 start 下标起被改写的文件
 mirror_restore_from() {
     local start=${1:-0} i f orig
-    if [[ ${DRY_RUN:-0} -eq 1 || ${WS_READONLY_RUN:-0} -eq 1 ]]; then
+    if [[ ${DRY_RUN:-0} -eq 1 || ${OG_READONLY_RUN:-0} -eq 1 ]]; then
         log_info '[dry-run] 将还原本阶段改写的源文件；本次不改写任何文件'
         return 0
     fi
     (( start < 0 )) && start=0
-    for ((i=start; i<${#WS_MIRROR_ORIG_FILES[@]}; i++)); do
-        f=${WS_MIRROR_ORIG_FILES[$i]}
-        orig="$f.webstack-orig"
+    for ((i=start; i<${#OG_MIRROR_ORIG_FILES[@]}; i++)); do
+        f=${OG_MIRROR_ORIG_FILES[$i]}
+        orig="$f.oneghost-orig"
         if [[ -f $orig ]]; then
             mirror_replace_file "$orig" "$f" && log_warn "已还原原始源文件：$f"
         fi
     done
 }
 
-# 全局恢复：只恢复本脚本登记过的 .webstack-orig，供 mirror --restore 与
-# 「切换回 off」使用。不能扫描 /etc 下所有 *.webstack-orig：其它工具或旧实验
+# 全局恢复：只恢复本脚本登记过的 .oneghost-orig，供 mirror --restore 与
+# 「切换回 off」使用。不能扫描 /etc 下所有 *.oneghost-orig：其它工具或旧实验
 # 留下的文件一旦被误当成原件，会用错误内容覆盖当前源。
 mirror_restore_all() {
     local reg orig f found=0 failed=0
     MIRROR_RESTORE_FAILED=()
-    if [[ ${DRY_RUN:-0} -eq 1 || ${WS_READONLY_RUN:-0} -eq 1 ]]; then
+    if [[ ${DRY_RUN:-0} -eq 1 || ${OG_READONLY_RUN:-0} -eq 1 ]]; then
         log_info '[dry-run] 将恢复本脚本登记过的源文件；本次不改写任何文件'
         return 0
     fi
@@ -491,13 +491,13 @@ mirror_restore_all() {
     fi
     while IFS= read -r orig; do
         [[ -n $orig ]] || continue
-        # 登记表只接受 /etc 下的 *.webstack-orig，防止被篡改后恢复任意路径。
+        # 登记表只接受 /etc 下的 *.oneghost-orig，防止被篡改后恢复任意路径。
         case $orig in
-            /etc/*.webstack-orig) ;;
+            /etc/*.oneghost-orig) ;;
             *) log_warn "登记表中有非法路径，已忽略：$orig"; continue ;;
         esac
         [[ -f $orig ]] || continue
-        f=${orig%.webstack-orig}
+        f=${orig%.oneghost-orig}
         if mirror_replace_file "$orig" "$f" 2>/dev/null; then
             log_info "已恢复：$f（备份保留在 $orig）"
             found=$((found + 1))
@@ -513,12 +513,12 @@ mirror_restore_all() {
     fi
     # 恢复后强制刷新索引
     case ${PKG_MGR:-} in
-        apt) APT_UPDATED=0; apt-get update -qq >>"${WS_LOG:-/dev/null}" 2>&1 || \
+        apt) APT_UPDATED=0; apt-get update -qq >>"${OG_LOG:-/dev/null}" 2>&1 || \
                  log_warn '恢复后 apt 索引刷新失败，请手工执行 apt-get update' ;;
-        dnf|yum) "${PKG_MGR:-}" makecache -y >>"${WS_LOG:-/dev/null}" 2>&1 || \
+        dnf|yum) "${PKG_MGR:-}" makecache -y >>"${OG_LOG:-/dev/null}" 2>&1 || \
                  log_warn "恢复后 ${PKG_MGR:-} makecache 失败，请手工处理" ;;
     esac
-    # 调用方（--purge-all）必须知道哪些原件没还原成功：这些 *.webstack-orig
+    # 调用方（--purge-all）必须知道哪些原件没还原成功：这些 *.oneghost-orig
     # 一旦跟着删除，原系统源就永久丢失了。
     (( failed )) && return 1
     return 0
@@ -530,10 +530,10 @@ mirror_verify_repos() {
     case ${PKG_MGR:-} in
         apt)
             APT_UPDATED=0
-            apt-get update -qq >>"${WS_LOG:-/dev/null}" 2>&1 || ok=0
+            apt-get update -qq >>"${OG_LOG:-/dev/null}" 2>&1 || ok=0
             ;;
         dnf|yum)
-            "${PKG_MGR:-}" makecache -y --setopt=timeout=60 --setopt=retries=2 >>"${WS_LOG:-/dev/null}" 2>&1 || ok=0
+            "${PKG_MGR:-}" makecache -y --setopt=timeout=60 --setopt=retries=2 >>"${OG_LOG:-/dev/null}" 2>&1 || ok=0
             ;;
         *) return 0 ;;
     esac
@@ -555,11 +555,11 @@ mirror_setup_os_repos() {
         return 0
     }
     # dry-run 绝不改写系统源：这里一旦落盘，预演结束后机器会一直指向镜像站
-    if [[ ${DRY_RUN:-0} -eq 1 || ${WS_READONLY_RUN:-0} -eq 1 ]]; then
+    if [[ ${DRY_RUN:-0} -eq 1 || ${OG_READONLY_RUN:-0} -eq 1 ]]; then
         log_info "[dry-run] 将把系统软件源切换到国内镜像（$(mirror_os_base)），本次不改写任何文件"
         return 0
     fi
-    local base f tmp mark=${#WS_MIRROR_ORIG_FILES[@]} changed=0 orig
+    local base f tmp mark=${#OG_MIRROR_ORIG_FILES[@]} changed=0 orig
     base=$(mirror_os_base)
     log_step "配置系统软件源国内镜像（$base，仅替换发行版官方域名）"
 
@@ -634,7 +634,7 @@ mirror_setup_os_repos() {
         MIRROR_OS_REPOS=no
         return 1
     fi
-    log_info "系统源镜像生效（改写了 $changed 个文件，原始副本 *.webstack-orig 已保留）"
+    log_info "系统源镜像生效（改写了 $changed 个文件，原始副本 *.oneghost-orig 已保留）"
     return 0
 }
 
@@ -648,7 +648,7 @@ mirror_status() {
     printf '  供应商      : %s  系统源替换: %s\n' "${MIRROR_PROVIDER}" "${MIRROR_OS_REPOS}"
     printf '  实际选用    :\n'
     local k f found=0
-    for f in "${STATE_DIR:-/var/lib/webstack}"/mirror-chosen/*; do
+    for f in "${STATE_DIR:-/var/lib/oneghost}"/mirror-chosen/*; do
         [[ -f $f ]] || continue
         printf '    %-14s → %s\n' "$(basename "$f")" "$(cat "$f")"
         found=$((found + 1))

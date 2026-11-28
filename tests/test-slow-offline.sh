@@ -8,7 +8,7 @@
 #   3) 最慢查询按耗时降序，站点归属正确；
 #   4) PHP-FPM 慢请求按 pool 文件统计；
 #   5) 日志不存在 / 不可读时明确报错，不静默返回空；
-#   6) FPM 池模板注入 WEBSTACK_SITE（站点标识来源）。
+#   6) FPM 池模板注入 ONEGHOST_SITE（站点标识来源）。
 #
 # 全程不联网、不需要 root、不碰真实数据库与 PHP。
 # 用法：bash tests/test-slow-offline.sh
@@ -32,10 +32,10 @@ eq()  { if [[ ${1:-} == "${2:-}" ]]; then ok "$3"; else bad "$3（期望：${2:-
 # shellcheck disable=SC1091
 . "$ROOT/lib/slow.sh"
 
-WS_LOG=$TMP/log; : >"$WS_LOG"
-log_info()  { printf 'info:%s\n'  "$*" >>"$WS_LOG"; }
-log_warn()  { printf 'warn:%s\n'  "$*" >>"$WS_LOG"; }
-log_error() { printf 'error:%s\n' "$*" >>"$WS_LOG"; }
+OG_LOG=$TMP/log; : >"$OG_LOG"
+log_info()  { printf 'info:%s\n'  "$*" >>"$OG_LOG"; }
+log_warn()  { printf 'warn:%s\n'  "$*" >>"$OG_LOG"; }
+log_error() { printf 'error:%s\n' "$*" >>"$OG_LOG"; }
 log_debug() { :; }
 
 # 与 MySQL / MariaDB 实际输出一致：站点注释在 SQL 行（即 # Query_time 之后）
@@ -122,15 +122,15 @@ FPM
 eq "$(grep -c 'script_filename =' "$TMP/fpm-slow.log")" '2' 'FPM slowlog 计数规则可用'
 
 echo '== 5) 日志缺失 / 不可读明确报错 =='
-: >"$WS_LOG"
+: >"$OG_LOG"
 _slow_check_readable "$TMP/nosuch.log" '测试日志' 2>/dev/null || true
-has "$(cat "$WS_LOG")" '不存在' '缺失文件有告警'
+has "$(cat "$OG_LOG")" '不存在' '缺失文件有告警'
 # 不可读：用一个权限 000 的文件（root 下读得动，跳过该断言）
 if [[ $(id -u) -ne 0 ]]; then
     : >"$TMP/noread.log"; chmod 000 "$TMP/noread.log"
-    : >"$WS_LOG"
+    : >"$OG_LOG"
     _slow_check_readable "$TMP/noread.log" '测试日志' 2>/dev/null || true
-    has "$(cat "$WS_LOG")" '不可读' '不可读文件有明确错误'
+    has "$(cat "$OG_LOG")" '不可读' '不可读文件有明确错误'
     chmod 644 "$TMP/noread.log"
 else
     ok '不可读检查（root 下跳过）'
@@ -144,10 +144,10 @@ fi
 
 echo '== 6) FPM 池注入站点标识 =='
 tpl=$(cat "$ROOT/templates/php-fpm-pool.conf.tpl")
-has "$tpl" 'env[WEBSTACK_SITE]' 'pool 模板注入 WEBSTACK_SITE'
+has "$tpl" 'env[ONEGHOST_SITE]' 'pool 模板注入 ONEGHOST_SITE'
 # 该行必须是生效配置（不是注释）
 active=$(grep -v '^[[:space:]]*;' "$ROOT/templates/php-fpm-pool.conf.tpl")
-has "$active" 'env[WEBSTACK_SITE]' 'WEBSTACK_SITE 是生效行'
+has "$active" 'env[ONEGHOST_SITE]' 'ONEGHOST_SITE 是生效行'
 # 渲染后不应残留占位符
 printf '%s\n' "$tpl" | grep -q '{{POOL_NAME_SHORT}}' && ok '模板含 POOL_NAME_SHORT 占位符' || bad '模板缺 POOL_NAME_SHORT 占位符'
 vhost=$(cat "$ROOT/lib/vhost.sh")
@@ -231,7 +231,7 @@ echo '== 7) CLI 注册与只读 =='
 echo '== 7) CLI 注册与只读 =='
 sw=$(cat "$ROOT/oneghost")
 has "$sw" 'migrations selfupdate slow tasks logs' '主入口加载 slow 模块'
-has "$sw" 'status|health|check|version-check|slow|logs|top-sites) WS_READONLY_RUN=1' 'slow 标记为只读'
+has "$sw" 'status|health|check|version-check|slow|logs|top-sites) OG_READONLY_RUN=1' 'slow 标记为只读'
 has "$sw" '|status|health|slow|logs|top-sites|backup|' 'slow 已注册为动作'
 has "$sw" 'do_slow' '主入口分发 do_slow'
 has "$(_slow_usage_text)" '--by-site' '用法说明含 --by-site'

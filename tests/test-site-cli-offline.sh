@@ -55,18 +55,18 @@ RUN_USER=www
 RUN_GROUP=www
 NGINX_BIN=$TMP/nginx/nginx
 SSL_DIR=$TMP/ssl
-WS_BACKUP_DIR=$TMP/backups
-WS_TPL_DIR=$ROOT/templates
-WS_LOG=$TMP/ws.log
-: >"$WS_LOG"
+OG_BACKUP_DIR=$TMP/backups
+OG_TPL_DIR=$ROOT/templates
+OG_LOG=$TMP/ws.log
+: >"$OG_LOG"
 mkdir -p "$NGINX_VHOST_DIR" "$NGINX_SNIPPET_DIR" "$NGINX_LOG_DIR" "$WEB_ROOT_BASE" \
-         "$SSL_DIR" "$WS_BACKUP_DIR" "$ACME_WEBROOT"
+         "$SSL_DIR" "$OG_BACKUP_DIR" "$ACME_WEBROOT"
 : >"$NGINX_BIN"; chmod +x "$NGINX_BIN"
 REWRITE_DEFAULT=wordpress
 
-log_info()  { printf 'info:%s\n'  "$*" >>"$WS_LOG"; }
-log_warn()  { printf 'warn:%s\n'  "$*" >>"$WS_LOG"; }
-log_error() { printf 'error:%s\n' "$*" >>"$WS_LOG"; }
+log_info()  { printf 'info:%s\n'  "$*" >>"$OG_LOG"; }
+log_warn()  { printf 'warn:%s\n'  "$*" >>"$OG_LOG"; }
+log_error() { printf 'error:%s\n' "$*" >>"$OG_LOG"; }
 log_step()  { :; }
 log_debug() { :; }
 progress_init() { :; }
@@ -190,11 +190,11 @@ has "$out" '需要 --domain' '缺少域名提示明确'
 echo '== 3) 非托管站点一律不接管 =='
 mkdir -p "$SSL_DIR"
 printf 'server { listen 80; }\n' >"$NGINX_VHOST_DIR/user.example.com.conf"
-: >"$WS_LOG"
+: >"$OG_LOG"
 ( vhost_site_show user.example.com ) >/dev/null 2>&1
 rc=$?
 [[ $rc -ne 0 ]] && ok 'show 拒绝非托管站点' || bad 'show 不应接管非托管站点'
-has "$(cat "$WS_LOG")" '没有托管标记' 'show 说明缺少托管标记'
+has "$(cat "$OG_LOG")" '没有托管标记' 'show 说明缺少托管标记'
 ( vhost_site_set user.example.com '' '' '' '' '' ) >/dev/null 2>&1
 rc=$?
 [[ $rc -ne 0 ]] && ok 'set 拒绝非托管站点' || bad 'set 不应接管非托管站点'
@@ -215,7 +215,7 @@ mkdir -p "$WEB_ROOT_BASE/rm.example.com"; printf 'app\n' >"$WEB_ROOT_BASE/rm.exa
 out=$(site_cmd_main remove --domain rm.example.com --dry-run 2>&1)
 rc=$?
 [[ $rc -eq 0 ]] && ok 'remove --dry-run 返回 0' || bad "dry-run 应返回 0（实际 $rc）"
-has "$(cat "$WS_LOG")" '[dry-run]' 'dry-run 有明确提示'
+has "$(cat "$OG_LOG")" '[dry-run]' 'dry-run 有明确提示'
 [[ -f $NGINX_VHOST_DIR/rm.example.com.conf ]] && ok 'dry-run 不动 vhost' || bad 'dry-run 删了 vhost'
 [[ -d $SSL_DIR/rm.example.com ]] && ok 'dry-run 不动证书目录' || bad 'dry-run 删了证书目录'
 DRY_RUN=0
@@ -226,7 +226,7 @@ rc=$?
 [[ -f $NGINX_VHOST_DIR/rm.example.com.conf ]] && ok '取消后 vhost 保留' || bad '取消后 vhost 被删'
 
 ASSUME_YES=1
-: >"$WS_LOG"
+: >"$OG_LOG"
 site_cmd_main remove --domain rm.example.com >"$TMP/rm.out" 2>&1
 rc=$?
 [[ $rc -eq 0 ]] && ok 'remove 返回 0' || bad "remove 应返回 0（实际 $rc）"
@@ -237,31 +237,31 @@ rc=$?
 [[ ! -f $NGINX_SNIPPET_DIR/rewrite-rm.example.com-custom.conf ]] && ok '空的自定义伪静态已删除' || bad '空自定义伪静态残留'
 [[ -d $WEB_ROOT_BASE/rm.example.com ]] && ok '站点根目录默认保留' || bad '默认删除了站点目录'
 [[ ! -d $SSL_DIR/rm.example.com ]] && ok '证书目录已删除' || bad '证书目录残留'
-[[ -f $WS_BACKUP_DIR/site-cert-rm.example.com.tar.gz ]] && ok '证书目录已打包备份' || bad '证书目录未备份'
+[[ -f $OG_BACKUP_DIR/site-cert-rm.example.com.tar.gz ]] && ok '证书目录已打包备份' || bad '证书目录未备份'
 for k in root php static rewrite phpver php-pool cert; do
     [[ ! -f $STATE_DIR/state/$(state_key "vhost-rm.example.com-$k") && \
        ! -f $STATE_DIR/state/$(state_key "cert-rm.example.com-$k") ]] \
         && ok "状态键已清理：$k" || bad "状态键残留：$k"
 done
-has "$(cat "$WS_LOG")" '续期记录保留' '提示 acme.sh 续期记录仍在'
+has "$(cat "$OG_LOG")" '续期记录保留' '提示 acme.sh 续期记录仍在'
 
 echo '== 5) 已填写规则的自定义伪静态保留 =='
 mk_site keep.example.com 8.4 0 wordpress no
 printf 'rewrite ^/old /new permanent;\n' >"$NGINX_SNIPPET_DIR/rewrite-keep.example.com-custom.conf"
-: >"$WS_LOG"
+: >"$OG_LOG"
 site_cmd_main remove --domain keep.example.com >/dev/null 2>&1
 [[ -f $NGINX_SNIPPET_DIR/rewrite-keep.example.com-custom.conf ]] && ok '有规则的自定义伪静态保留' \
     || bad '误删了用户写的自定义伪静态'
-has "$(cat "$WS_LOG")" '保留' '日志说明保留原因'
+has "$(cat "$OG_LOG")" '保留' '日志说明保留原因'
 
 echo '== 6) nginx 校验失败：按备份还原本次删除 =='
 mk_site fail.example.com 8.4 0 wordpress yes
 NGINX_TEST_OK=1
-: >"$WS_LOG"
+: >"$OG_LOG"
 ( vhost_site_remove fail.example.com 0 ) >/dev/null 2>&1
 rc=$?
 [[ $rc -ne 0 ]] && ok '校验失败时中止' || bad '校验失败应中止'
-has "$(cat "$WS_LOG")" '已还原' '失败后按备份还原'
+has "$(cat "$OG_LOG")" '已还原' '失败后按备份还原'
 [[ -f $NGINX_VHOST_DIR/fail.example.com.conf ]] && ok 'vhost 已还原' || bad 'vhost 未还原'
 [[ -f $NGINX_SNIPPET_DIR/php-fail.example.com.conf ]] && ok 'PHP 片段已还原' || bad 'PHP 片段未还原'
 [[ -f $NGINX_SNIPPET_DIR/rewrite-fail.example.com.conf ]] && ok '伪静态片段已还原' || bad '伪静态片段未还原'
@@ -276,24 +276,24 @@ rc=$?
 [[ -d $WEB_ROOT_BASE/purge.example.com ]] && ok '取消后站点目录保留' || bad '取消后目录被删'
 [[ -f $NGINX_VHOST_DIR/purge.example.com.conf ]] && ok '取消后配置保留' || bad '取消后配置被删'
 
-: >"$WS_LOG"
+: >"$OG_LOG"
 ( ASSUME_YES=1 FORCE=1 vhost_site_remove purge.example.com 1 ) >/dev/null 2>&1
 rc=$?
 [[ $rc -eq 0 ]] && ok '--force 跳过输入并删除' || bad "--force 删除应成功（实际 $rc）"
 [[ ! -d $WEB_ROOT_BASE/purge.example.com ]] && ok '站点目录已删除' || bad '站点目录残留'
-[[ -f $WS_BACKUP_DIR/site-purge.example.com.tar.gz ]] && ok '删除前已打包站点目录' \
+[[ -f $OG_BACKUP_DIR/site-purge.example.com.tar.gz ]] && ok '删除前已打包站点目录' \
     || bad '站点目录未打包'
-has "$(cat "$WS_LOG")" '已删除站点根目录' '日志记录目录删除与备份路径'
+has "$(cat "$OG_LOG")" '已删除站点根目录' '日志记录目录删除与备份路径'
 
 echo '== 8) --purge-dir 拒绝越界路径 =='
 mk_site outside.example.com 8.4 0 wordpress no
 mkdir -p "$TMP/outside/site"
 state_set 'vhost-outside.example.com-root' "$TMP/outside/site"
-: >"$WS_LOG"
+: >"$OG_LOG"
 ( ASSUME_YES=1 FORCE=1 vhost_site_remove outside.example.com 1 ) >/dev/null 2>&1
 rc=$?
 [[ $rc -ne 0 ]] && ok '越界路径被拒绝' || bad '越界路径不应删除'
-has "$(cat "$WS_LOG")" '拒绝' '越界拒绝原因写明'
+has "$(cat "$OG_LOG")" '拒绝' '越界拒绝原因写明'
 [[ -f $NGINX_VHOST_DIR/outside.example.com.conf ]] && ok '拒绝后 vhost 保留' || bad '拒绝前已删 vhost'
 [[ -d $TMP/outside/site ]] && ok '越界目录未删除' || bad '删除了越界目录'
 
@@ -365,9 +365,9 @@ fi
 DRY_RUN=1
 mkdir -p "$TMP/export-dry"
 # log_info 在测试里写日志文件，dry-run 的说明要去日志里核对
-: >"$WS_LOG"
+: >"$OG_LOG"
 vhost_site_export export.test "$TMP/export-dry" >/dev/null 2>&1
-has "$(cat "$WS_LOG")" '将导出站点' 'dry-run 说明将导出'
+has "$(cat "$OG_LOG")" '将导出站点' 'dry-run 说明将导出'
 eq "$(find "$TMP/export-dry" -name '*.tar.gz' | wc -l | tr -d ' ')" '0' 'dry-run 不生成归档'
 DRY_RUN=0
 
@@ -550,8 +550,8 @@ db_exists() { return 1; }
 db_user_exists() { return 1; }
 db_random_password() { printf 'FixedPass123!'; }
 HOME=$TMP
-# 凭据目录必须固定、忽略 HOME；测试里用可写的临时目录代替 /root/.webstack。
-WEBSTACK_CRED_DIR=$TMP/creds
+# 凭据目录必须固定、忽略 HOME；测试里用可写的临时目录代替 /root/.oneghost。
+ONEGHOST_CRED_DIR=$TMP/creds
 
 # 库名生成与白名单
 eq "$(db_site_default_name example.com)" 'example_com_db' '域名生成库名'
@@ -573,7 +573,7 @@ if grep -q "'%'" "$PROV_SQL"; then bad '用户来源包含通配 %'; else ok '�
 # 凭据文件：固定目录（700）+ 文件 600，且含必要字段
 CRED="$TMP/creds/site_site_autodb2_test.cnf"
 eq "$(stat -c %a "$TMP/creds" 2>/dev/null)" '700' '凭据目录权限 700'
-[[ ! -e "$TMP/.webstack_site_site_autodb2_test.cnf" ]] && ok '凭据不再写到 HOME' || bad '凭据仍写到 HOME'
+[[ ! -e "$TMP/.oneghost_site_site_autodb2_test.cnf" ]] && ok '凭据不再写到 HOME' || bad '凭据仍写到 HOME'
 [[ -f $CRED ]] && ok '凭据文件已生成' || bad '凭据文件未生成'
 eq "$(stat -c %a "$CRED" 2>/dev/null)" '600' '凭据文件权限 600'
 has "$(cat "$CRED" 2>/dev/null)" 'database=site_autodb2_test' '凭据含库名'
@@ -634,13 +634,13 @@ out=$(bash "$ROOT/oneghost" site list 2>&1)
 rc=$?
 [[ $rc -eq 0 ]] && ok 'site list 退出码 0' || bad "site list 应以只读方式运行（实际 $rc）"
 has "$out" '域名' '主入口 site list 打印的仍是站点表'
-WEBSTACK_TEXT=$(cat "$ROOT/oneghost" 2>/dev/null || true)
-COMPLETION_TEXT=$(cat "$ROOT/tools/webstack-completion.bash" 2>/dev/null || true)
-has "$WEBSTACK_TEXT" 'SITE_ARGS=("$@")' '主入口捕获 SITE_ARGS'
-has "$WEBSTACK_TEXT" 'site_cmd_main "${SITE_ARGS[@]}"' '主入口分发 site_cmd_main'
-has "$WEBSTACK_TEXT" '_ws_site_readonly' 'site list/show 无需 root'
+ONEGHOST_TEXT=$(cat "$ROOT/oneghost" 2>/dev/null || true)
+COMPLETION_TEXT=$(cat "$ROOT/tools/oneghost-completion.bash" 2>/dev/null || true)
+has "$ONEGHOST_TEXT" 'SITE_ARGS=("$@")' '主入口捕获 SITE_ARGS'
+has "$ONEGHOST_TEXT" 'site_cmd_main "${SITE_ARGS[@]}"' '主入口分发 site_cmd_main'
+has "$ONEGHOST_TEXT" '_ws_site_readonly' 'site list/show 无需 root'
 has "$COMPLETION_TEXT" 'export' '补全含 export 子命令'
-has "$COMPLETION_TEXT" '_WEBSTACK_SITE_EXPORT_OPTS="--domain --out --with-db --dry-run"' '补全含 export 选项（含 --with-db）'
+has "$COMPLETION_TEXT" '_ONEGHOST_SITE_EXPORT_OPTS="--domain --out --with-db --dry-run"' '补全含 export 选项（含 --with-db）'
 has "$COMPLETION_TEXT" 'vhost site app' '补全含 site 动作'
 
 echo

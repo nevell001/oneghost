@@ -22,14 +22,14 @@ not_has() { case ${1:-} in *"$2"*) bad "$3（不应出现：$2）" ;; *) ok "$3"
 
 STATE_DIR=$TMP/state; mkdir -p "$STATE_DIR/state"
 BACKUP_ROOT=$TMP/backups
-WS_BACKUP_DIR=$TMP/backups/20261115-120000
-WS_LOG=$TMP/log; : >"$WS_LOG"
+OG_BACKUP_DIR=$TMP/backups/20261115-120000
+OG_LOG=$TMP/log; : >"$OG_LOG"
 DB_CRED_FILE=$TMP/cred
 DB_PORT=3306
 LOG_LEVEL=ERROR
 DRY_RUN=0
 DB_CLIENT_DIRS=$TMP/bin
-mkdir -p "$TMP/bin" "$WS_BACKUP_DIR"
+mkdir -p "$TMP/bin" "$OG_BACKUP_DIR"
 
 DUMP_ARGS=$TMP/dump-args
 DUMP_ENV=$TMP/dump-env
@@ -108,7 +108,7 @@ echo '== 6) 升级计划含数据库：确认后先备份再执行 =='
 declare -A OPT=()
 ASSUME_YES=1
 PKG_MGR=apt
-WS_BACKUP_DIR=$TMP/up
+OG_BACKUP_DIR=$TMP/up
 : >"$TMP/backup-calls"; : >"$TMP/up-actions"
 upgrade_plan() { UP_ACTIONS=('db|mariadb|12.3|12.4|mariadb-server'); }
 upgrade_apply() { printf 'apply\n' >>"$TMP/up-actions"; }

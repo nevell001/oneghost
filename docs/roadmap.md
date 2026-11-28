@@ -29,7 +29,7 @@
 **交付**
 - `lib/backup.sh`：配置 + 数据库 + 可选站点统一备份，生成 `MANIFEST.txt` / `.backup-meta` / `SHA256SUMS`。
 - 保留策略：`BACKUP_KEEP_DAYS` / `BACKUP_KEEP_COUNT`，只处理 `BACKUP_ROOT/run-*`。
-- 定时任务：`BACKUP_SCHEDULE=yes` 时由 `install` / `refresh` 维护 `webstack-backup.timer`，cron 兜底。
+- 定时任务：`BACKUP_SCHEDULE=yes` 时由 `install` / `refresh` 维护 `oneghost-backup.timer`，cron 兜底。
 - `restore`：`--list` / `--from` / `--latest-backup` / `--only all|db|config|sites`；恢复前安全备份，配置恢复跑 `nginx -t` 并失败回滚。
 - 安全：备份目录 700；清单 / 哈希 / 数据库 / 站点 600；恢复交互输入 `yes`，`-y` 需配合 `--force`。
 
@@ -45,7 +45,7 @@ BACKUP_SITE_EXCLUDES="_acme */cache/* */logs/* */node_modules/* */vendor/bundle/
 
 **验证**
 - 离线：`tests/test-backup-restore-offline.sh`（49 项）；全量 1831 项通过。
-- Smoke：Rocky 10 容器真实入口备份 → 删表 → `restore --only db` → 数据回读；`webstack-backup.timer` 可 enable，手动启动 service 生成 `BACKUP_KIND=scheduled` 备份并通过 SHA256。
+- Smoke：Rocky 10 容器真实入口备份 → 删表 → `restore --only db` → 数据回读；`oneghost-backup.timer` 可 enable，手动启动 service 生成 `BACKUP_KIND=scheduled` 备份并通过 SHA256。
 - 未验证：大数据量 / 大站点目录的备份时长与磁盘占用、跨版本配置恢复、纯 cron 主机的实际触发。
 
 ## 迭代 2：健康检查与告警（已完成）
@@ -53,9 +53,9 @@ BACKUP_SITE_EXCLUDES="_acme */cache/* */logs/* */node_modules/* */vendor/bundle/
 **交付**
 - `lib/health.sh`：Nginx / PHP-FPM / DB / Redis 服务、80/443、根分区、内存、证书剩余天数、最近完整备份、待重启标记。未安装组件记 SKIP；已安装未运行记严重；unit 缺失记告警。
 - 输出：文本 `[ OK ] / [WARN] / [FAIL] / [SKIP]` 与 `--json`（`status` / `exit_code` / `generated_at` / `checks[]`）；退出码 `0` 正常、`1` 告警、`2` 严重。
-- 只读：`health` 走 `WS_READONLY_RUN=1`，不创建日志 / 备份 / 状态目录，无需 root。
+- 只读：`health` 走 `OG_READONLY_RUN=1`，不创建日志 / 备份 / 状态目录，无需 root。
 - 告警：告警 / 严重项复用 `notify_send`，按 `health-<检查项>` 节流，同一问题 12 小时（`NOTIFY_THROTTLE_SECONDS`）不重复推送。
-- 定时：`install` / `refresh` 维护 `webstack-health.service` + `webstack-health.timer`（`Persistent=true`、随机延迟），无 systemd 时告警跳过；卸载 `webstack` 范围清除单元。
+- 定时：`install` / `refresh` 维护 `oneghost-health.service` + `oneghost-health.timer`（`Persistent=true`、随机延迟），无 systemd 时告警跳过；卸载 `oneghost` 范围清除单元。
 - 接线：CLI 帮助 / 动作分发 / 只读白名单、`selfupdate` 的 `refresh`、`uninstall` 计划、bash 补全。
 
 **配置**
@@ -77,13 +77,13 @@ HEALTH_BACKUP_CRIT_HOURS="72"
 **验证**
 - 离线：新增 `tests/test-health-offline.sh`（97 项：阈值与退出码 / JSON / 服务缺失与停止 / 证书与备份过期 / 告警节流键 / 只读不建目录 / timer 安装与无 systemd 降级）；`test-config-cmd-offline.sh` 的 JSON 项数更新为 54。全量 **61 个文件 / 33 个脚本 / 1928 项断言全部通过**。
 - 实测（开发机）：`bash oneghost health` 输出文本报告、退出码 1（存在未生成备份的告警项）；`--json` 输出合法 JSON，`status=warning` / `exit_code=1`。
-- 未验证：真实 systemd 容器内停服后退出码 2 与 webhook 实投（本机 Docker Hub 拉取超时；离线测试已用桩覆盖停止服务 → 严重 → `notify_send` 的同一路径），`systemctl start webstack-health.service` 的实机触发。
+- 未验证：真实 systemd 容器内停服后退出码 2 与 webhook 实投（本机 Docker Hub 拉取超时；离线测试已用桩覆盖停止服务 → 严重 → `notify_send` 的同一路径），`systemctl start oneghost-health.service` 的实机触发。
 
 ## 迭代 3：系统基线（已完成）
 
 **交付**
 - `lib/sysbaseline.sh`：sysctl / swap / 自动安全更新，install 与 refresh 共用；每项失败只告警，不阻断组件安装。
-- sysctl：托管 `/etc/sysctl.d/99-webstack.conf`（`vm.overcommit_memory=1`、`net.core.somaxconn=65535`、`fs.file-max=1048576`、`vm.swappiness=10`）并立即 `sysctl -p`；用户同名文件无托管标记时只写 `.webstack.dist`。
+- sysctl：托管 `/etc/sysctl.d/99-oneghost.conf`（`vm.overcommit_memory=1`、`net.core.somaxconn=65535`、`fs.file-max=1048576`、`vm.swappiness=10`）并立即 `sysctl -p`；用户同名文件无托管标记时只写 `.oneghost.dist`。
 - swap：`SWAP_SIZE` 非空时 `fallocate`（失败退回 `dd`）+ `mkswap` + `swapon`，fstab 写一条带托管标记的记录；重复执行不重复写，托管条目重复时去重；用户 swap 条目 / swapfile 不动。
 - 安全更新：`AUTO_SECURITY_UPDATES=yes` 时安装 `unattended-upgrades` / `dnf-automatic`，只做安全更新、不自动重启；Debian 写托管 apt drop-in，RHEL 写托管配置 + systemd drop-in（不改发行版 `/etc/dnf/automatic.conf`）；脚本启用的 timer 与原本已启用的分开记录。
 - health：新增 `updates` 检查，启用自动安全更新后用本地索引提示待安装的安全更新。
@@ -106,7 +106,7 @@ AUTO_SECURITY_UPDATES="no"
 **交付**
 - `lib/composer.sh`：可选组件 `composer`，注册在 PHP 之后（依赖 `php`）；固定完整版本 + `COMPOSER_SHA256`，下载后强制校验，哈希不符立即中止并删除坏缓存。
 - 安装：下载到 `${SRC_CACHE_DIR}/composer/composer-<ver>.phar`，命中缓存先核对哈希；复制到目标目录临时文件 → 执行 `--version` 自检 → 原子替换 `/usr/local/bin/composer`，失败不破坏已有版本。
-- 幂等与归属：已托管且版本 / 哈希吻合直接跳过；用户自装的同版本文件保留、不接管、不写状态；`--force` 覆盖前先备份为 `<bin>.webstack.bak.<时间戳>`。
+- 幂等与归属：已托管且版本 / 哈希吻合直接跳过；用户自装的同版本文件保留、不接管、不写状态；`--force` 覆盖前先备份为 `<bin>.oneghost.bak.<时间戳>`。
 - 升级：不自动 `self-update`；`upgrade --with composer` 只按配置把托管文件重钉到 `COMPOSER_VERSION`，非托管 / 已被 self-update 修改的实例跳过。
 - 卸载：`uninstall --with composer` 仅在 `state/composer-bin` 路径一致且哈希或版本仍吻合时删除那一个文件；缓存保留，非托管文件保留并在清单点名。
 - 接线：`oneghost` 的 `--with` / `--composer-version` / 帮助 / 模块加载 / 注册 / 状态 / 计划 / `--list-versions`；`upgrade`、`uninstall`（含向导第 8 项与 `all` 范围）、安装完成汇总、`config show|check|path`、Tab 补全。
@@ -135,20 +135,20 @@ sudo bash oneghost uninstall --with composer --dry-run
 ## 迭代 5：Node / Java 应用服务（已完成）
 
 **交付**
-- `lib/app.sh`：新 `app` 动作 `add|list|remove`，类型 `jar` / `node`；生成 `webstack-<name>.service` 与 `/etc/webstack/apps/<name>.env`。
-- unit：`WorkingDirectory` / `EnvironmentFile` / `ExecStart` / `Restart=always` / `RestartSec=3s`；stdout/stderr 写 journald，`SyslogIdentifier=webstack-<name>`；env 记录 `APP_NAME` / `APP_PORT`（640，unit 644）。
+- `lib/app.sh`：新 `app` 动作 `add|list|remove`，类型 `jar` / `node`；生成 `oneghost-<name>.service` 与 `/etc/oneghost/apps/<name>.env`。
+- unit：`WorkingDirectory` / `EnvironmentFile` / `ExecStart` / `Restart=always` / `RestartSec=3s`；stdout/stderr 写 journald，`SyslogIdentifier=oneghost-<name>`；env 记录 `APP_NAME` / `APP_PORT`（640，unit 644）。
 - 端口：写盘前用 `ss` / `netstat` 检查；被其他进程或另一个已托管应用（即使未启动）占用时拒绝并显示占用者；本应用自己的旧服务占着同一端口时允许更新并 `restart`。
 - 校验：名称（小写字母/数字/`-`/`_`，32 字符）、端口 1-65535、入口/工作目录/解释器均为存在且可用的绝对路径；全部在写入前完成。
 - 安全：只写托管文件；非托管 unit / env 默认拒绝，`--force` 覆盖前备份；启动失败摘掉 enable 软链并按本次写入回滚；dry-run 零写入。
 - 卸载边界：`app remove` 只 `disable --now` 并删除带托管标记的 unit / env 与状态；应用目录、数据、日志保留；非托管 unit 拒绝删除，手工改过标记的 env 保留。
-- 归属区分：`app list/remove` 用 `# webstack-app-type=` 识别应用 unit，不会误删 `webstack-renew.service` 等其它托管服务。
+- 归属区分：`app list/remove` 用 `# oneghost-app-type=` 识别应用 unit，不会误删 `oneghost-renew.service` 等其它托管服务。
 - 接线：`oneghost` 的 `app` 参数空间 / 只读白名单（`app list` 无需 root）/ 模块加载 / 分发 / 帮助 / `status` 列表；Tab 补全（子命令 / 选项 / 类型）。
 
 **验收**
 ```bash
 sudo bash oneghost app add --type jar --name demo --jar /opt/demo/app.jar --port 8080
-systemctl status webstack-demo
-journalctl -u webstack-demo -f
+systemctl status oneghost-demo
+journalctl -u oneghost-demo -f
 sudo bash oneghost app remove --name demo --dry-run
 ```
 
@@ -158,7 +158,7 @@ sudo bash oneghost app remove --name demo --dry-run
 ## 迭代 6：fail2ban（已完成）
 
 **范围**
-- 安装 fail2ban，写托管 `jail.d/99-webstack.local`。
+- 安装 fail2ban，写托管 `jail.d/99-oneghost.local`。
 - 默认只启用 `sshd` 与 `nginx-http-auth` / `nginx-limit-req`；`ignoreip` 从配置读取。
 - 默认 `FAIL2BAN_ENABLE=no`，开启前确认 SSH 登录方式，避免锁死。
 
@@ -193,7 +193,7 @@ sudo bash oneghost uninstall --with fail2ban --dry-run
 
 **实现**
 - `lib/memcached.sh`：`MEMCACHED_PKG` / `MEMCACHED_UNIT` / `MEMCACHED_DROPIN` / `MEMCACHED_BIND_ADDRESS` / `MEMCACHED_PORT` / `MEMCACHED_MEMORY_MB` / `MEMCACHED_MAX_CONNECTIONS`。绑定地址只接受 `127.*` / `::1`；端口、内存、连接数、unit、包名与 drop-in 路径均在写入前校验。
-- drop-in：`/etc/systemd/system/memcached.service.d/99-webstack.conf`（0644，带托管标记）。`ExecStart=` 清空后写 `-m <MB> -p <端口> -l <回环地址> -c <连接数> -U 0`，`Restart=on-failure`；不改写 `/etc/memcached.conf` / `/etc/sysconfig/memcached`。
+- drop-in：`/etc/systemd/system/memcached.service.d/99-oneghost.conf`（0644，带托管标记）。`ExecStart=` 清空后写 `-m <MB> -p <端口> -l <回环地址> -c <连接数> -U 0`，`Restart=on-failure`；不改写 `/etc/memcached.conf` / `/etc/sysconfig/memcached`。
 - 归属：`memcached-pkg` / `memcached-dropin` / `memcached-unit` / `memcached-version`。重跑只更新托管 drop-in 并重启；本机已有实例只确保服务在跑，不写 drop-in、不接管。端口被其它进程占用时拒绝，占用者就是 memcached 自身时允许 restart 接管。
 - 回滚：drop-in 写入后启动失败，删除本次写入的 drop-in、停用服务、清状态并 `daemon-reload`。
 - 接线：`oneghost` 模块加载 / 注册 / 安装计划 / `status` / `--list-versions` / 帮助；`health` 的 `service-memcached`；`upgrade --with memcached`；`uninstall --with memcached`（含 `all` 与向导第 10 项）；`config show|check`（JSON 项数 75）；`preflight` 现状；Tab 补全；安装汇总。

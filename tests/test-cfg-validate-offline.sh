@@ -73,7 +73,7 @@ NGINX_LOG_DIR=$TMP/log/nginx
 WEB_ROOT_BASE=$TMP/www
 ACME_WEBROOT=$TMP/www/_acme
 SSL_DIR=$TMP/ssl
-LOG_DIR=$TMP/log/webstack
+LOG_DIR=$TMP/log/oneghost
 BACKUP_ROOT=$TMP/backup
 STATE_DIR=$TMP/state
 SRC_CACHE_DIR=$TMP/cache
@@ -90,7 +90,7 @@ expect_rc '主配置与站点配置目录同目录 → 冲突' 1 cfg_crosscheck
 NGINX_CONF=$TMP/nginx/conf/nginx.conf
 LOG_DIR=$TMP/state
 expect_rc '两个配置项指向同一目录 → 冲突' 1 cfg_crosscheck
-LOG_DIR=$TMP/log/webstack
+LOG_DIR=$TMP/log/oneghost
 
 echo '== 4) 手误路径识别 =='
 mkdir -p "$TMP/usr/local"

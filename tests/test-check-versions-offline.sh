@@ -76,7 +76,7 @@ eq '未知选项退出码' "$rc" '2'
 has "$out" '未知选项' '未知选项给出提示'
 
 echo '== 5) JSON 输出 =='
-out=$(WS_CHECK_TIMEOUT=1 "$TOOL" --json nginx 2>/dev/null)
+out=$(OG_CHECK_TIMEOUT=1 "$TOOL" --json nginx 2>/dev/null)
 has "$out" '"results":[' 'JSON 有 results 数组'
 has "$out" '"name":"nginx"' 'JSON 含组件名'
 # 不依赖 python3：selfcheck 跑在 debian:bookworm-slim 里，默认没有 python3，

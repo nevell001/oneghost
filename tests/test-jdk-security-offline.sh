@@ -49,7 +49,7 @@ printf 'processor\t: 0\nflags\t\t: avx512f avx512bw avx512vbmi bmi2\n' >"$JDK_SE
 setup_jdk() {
     local ver=$1 name=${2:-$1}
     mkdir -p "$RUNTIME_PREFIX/jdk/$name"
-    printf '%s\n' "$ver" >"$RUNTIME_PREFIX/jdk/$name/.webstack-version"
+    printf '%s\n' "$ver" >"$RUNTIME_PREFIX/jdk/$name/.oneghost-version"
 }
 
 clear_jdk() {

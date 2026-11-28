@@ -6,7 +6,7 @@
 #       当前用户身份与权限等基础信息，判断是否满足安装前置条件。
 # 约定：
 #   * 本文件顶层只定义函数与默认值，不输出、不创建目录、不装包、不改软件源；
-#   * ws_probe_env()  只采集事实到 WS_ENV_*，不做判定、不退出；
+#   * ws_probe_env()  只采集事实到 OG_ENV_*，不做判定、不退出；
 #   * preflight_check() 才展示报告并判定，便于 preflight 只读动作与离线复测复用；
 #   * 任一硬性条件不满足 → 打印「实测值 / 原因 / 影响 / 建议」并以退出码 3 终止，
 #     此时尚未创建目录、尚未写入任何配置、尚未进入任何交互；
@@ -18,9 +18,9 @@ if [ -z "${BASH_VERSION:-}" ]; then
     exit 1
 fi
 
-WS_PRECHECK_DONE=0
-WS_PREFLIGHT_NEED_ROOT=${WS_PREFLIGHT_NEED_ROOT:-1}
-WS_PREFLIGHT_INTERACTIVE=${WS_PREFLIGHT_INTERACTIVE:-0}
+OG_PRECHECK_DONE=0
+OG_PREFLIGHT_NEED_ROOT=${OG_PREFLIGHT_NEED_ROOT:-1}
+OG_PREFLIGHT_INTERACTIVE=${OG_PREFLIGHT_INTERACTIVE:-0}
 
 declare -ga PF_FAIL_ITEM=()  PF_FAIL_REASON=()  PF_FAIL_FIX=()
 declare -ga PF_WARN_ITEM=()  PF_WARN_REASON=() PF_WARN_FIX=()
@@ -117,14 +117,14 @@ _ws_tmo() {
 # 个别机器上 systemctl / 数据库客户端可能卡住，不能让「体检」变成「卡死」。
 # 路径与命令名都可通过变量覆盖，离线测试用临时目录复现各类本机状态。
 
-_ws_db_state_dir() { printf '%s' "${WS_DB_STATE_DIR:-${STATE_DIR:-/var/lib/webstack}/state}"; }
+_ws_db_state_dir() { printf '%s' "${OG_DB_STATE_DIR:-${STATE_DIR:-/var/lib/oneghost}/state}"; }
 _ws_db_unit_dirs() {
     # shellcheck disable=SC2086
-    printf '%s\n' ${WS_DB_UNIT_DIRS:-/etc/systemd/system /usr/lib/systemd/system /lib/systemd/system /run/systemd/system}
+    printf '%s\n' ${OG_DB_UNIT_DIRS:-/etc/systemd/system /usr/lib/systemd/system /lib/systemd/system /run/systemd/system}
 }
 _ws_db_clients() {
     # shellcheck disable=SC2086
-    printf '%s\n' ${WS_DB_CLIENTS:-mariadb mysql}
+    printf '%s\n' ${OG_DB_CLIENTS:-mariadb mysql}
 }
 
 _ws_db_unit_candidates() {
@@ -170,7 +170,7 @@ _ws_db_ver_text() {
 # 手装实例的客户端在 /usr/local/mysql/bin 这类目录，sudo 的 PATH 里通常没有。
 _ws_db_client_dirs() {
     # shellcheck disable=SC2086
-    printf '%s\n' ${WS_DB_CLIENT_DIRS:-/usr/local/mysql/bin /usr/local/mariadb/bin /opt/mysql/bin /opt/mariadb/bin /usr/local/bin /usr/bin}
+    printf '%s\n' ${OG_DB_CLIENT_DIRS:-/usr/local/mysql/bin /usr/local/mariadb/bin /opt/mysql/bin /opt/mariadb/bin /usr/local/bin /usr/bin}
 }
 
 _ws_db_client_paths() {
@@ -208,7 +208,7 @@ _ws_db_client_ver() {
 # 比发行版客户端（可能是另一个大版本）更可信。
 _ws_db_server_bins() {
     # shellcheck disable=SC2086
-    printf '%s\n' ${WS_DB_SERVER_BINS:-/usr/local/mysql/bin/mysqld /usr/local/mariadb/bin/mariadbd /usr/sbin/mysqld /usr/sbin/mariadbd /usr/local/sbin/mysqld /usr/local/sbin/mariadbd}
+    printf '%s\n' ${OG_DB_SERVER_BINS:-/usr/local/mysql/bin/mysqld /usr/local/mariadb/bin/mariadbd /usr/sbin/mysqld /usr/sbin/mariadbd /usr/local/sbin/mysqld /usr/local/sbin/mariadbd}
 }
 
 # 单元文件 / init.d 脚本可能是包卸载后的残留；服务端存在必须有可执行二进制或包记录。
@@ -231,11 +231,11 @@ _ws_db_server_ver() {
     return 1
 }
 
-# 主配置 + 片段目录（后面的覆盖前面的）；WS_DB_CONFIG_FILE 供离线测试注入。
+# 主配置 + 片段目录（后面的覆盖前面的）；OG_DB_CONFIG_FILE 供离线测试注入。
 _ws_db_config_files() {
     local d f
-    if [[ -n ${WS_DB_CONFIG_FILE:-} ]]; then
-        printf '%s\n' "$WS_DB_CONFIG_FILE"
+    if [[ -n ${OG_DB_CONFIG_FILE:-} ]]; then
+        printf '%s\n' "$OG_DB_CONFIG_FILE"
         return 0
     fi
     printf '%s\n' /etc/my.cnf /etc/mysql/my.cnf
@@ -344,8 +344,8 @@ _ws_probe_db_state() {
     #   mariadb-server-core（ii）+ /usr/sbin/mariadbd + 状态记录，
     #   mariadb-server 是 rc、/var/lib/mysql 已删，这种残骸起来必失败。
     local _datadir_present='' _d
-    # 测试可覆盖：WS_DB_DATADIRS（空格分隔）
-    for _d in ${WS_DB_DATADIRS:-/var/lib/mysql /var/lib/mariadb}; do
+    # 测试可覆盖：OG_DB_DATADIRS（空格分隔）
+    for _d in ${OG_DB_DATADIRS:-/var/lib/mysql /var/lib/mariadb}; do
         if [[ -d $_d ]] && [[ -n $(find "$_d" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) ]]; then
             _datadir_present=1; break
         fi
@@ -385,15 +385,15 @@ _ws_probe_db_state() {
         done
     fi
 
-    WS_ENV_DB_TYPE=$type
-    WS_ENV_DB_VER=$ver
-    WS_ENV_DB_UNIT=$unit
-    WS_ENV_DB_SRC=$src
-    WS_ENV_DB_SERVER=$server
-    WS_ENV_DB_CLIENT=$client
-    WS_ENV_DB_DATADIR=$datadir
-    WS_ENV_DB_ACTIVE=$(_ws_db_unit_state "$unit")
-    WS_ENV_DB_ENABLED=$(_ws_db_unit_enabled "$unit")
+    OG_ENV_DB_TYPE=$type
+    OG_ENV_DB_VER=$ver
+    OG_ENV_DB_UNIT=$unit
+    OG_ENV_DB_SRC=$src
+    OG_ENV_DB_SERVER=$server
+    OG_ENV_DB_CLIENT=$client
+    OG_ENV_DB_DATADIR=$datadir
+    OG_ENV_DB_ACTIVE=$(_ws_db_unit_state "$unit")
+    OG_ENV_DB_ENABLED=$(_ws_db_unit_enabled "$unit")
     return 0
 }
 
@@ -420,12 +420,12 @@ _ws_nginx_version() {
 
 _ws_php_fpm_versions() {
     local d v
-    for d in "${WS_PHP_ETC:-/etc/php}"/*/fpm; do
+    for d in "${OG_PHP_ETC:-/etc/php}"/*/fpm; do
         [[ -d $d ]] || continue
         printf '%s\n' "$(basename "$(dirname "$d")")"
     done
     # RHEL 系（remi）只有一个 php-fpm，版本跟当前 php 二进制一致
-    if [[ -f ${WS_PHP_FPM_CONF:-/etc/php-fpm.conf} ]]; then
+    if [[ -f ${OG_PHP_FPM_CONF:-/etc/php-fpm.conf} ]]; then
         v=$(php -v 2>/dev/null | head -n1 | grep -oE '[0-9]+\.[0-9]+' | head -n1) || v=''
         printf '%s\n' "${v:-php-fpm}"
     fi
@@ -447,7 +447,7 @@ _ws_state_cn() {
 }
 
 _ws_repo_lines() {
-    local mgr=${WS_ENV_PKG_MGR:-unknown} out='' flags f
+    local mgr=${OG_ENV_PKG_MGR:-unknown} out='' flags f
     case $mgr in
         dnf|yum)
             for flags in '-C' ''; do
@@ -496,16 +496,16 @@ _ws_repo_count() {
 # ---------------------------------------------------------------------------
 ws_probe_env() {
     local osfile='' line key val fam='' d c p tmp
-    for osfile in "${WEBSTACK_OS_RELEASE_FILE:-/etc/os-release}" /etc/os-release /usr/lib/os-release; do
+    for osfile in "${ONEGHOST_OS_RELEASE_FILE:-/etc/os-release}" /etc/os-release /usr/lib/os-release; do
         [[ -n $osfile && -r $osfile ]] && break
         osfile=''
     done
-    WS_ENV_OS_FILE=$osfile
-    WS_ENV_OS_ID=unknown
-    WS_ENV_OS_NAME=unknown
-    WS_ENV_OS_VER=0
-    WS_ENV_OS_CODENAME=''
-    WS_ENV_OS_LIKE=''
+    OG_ENV_OS_FILE=$osfile
+    OG_ENV_OS_ID=unknown
+    OG_ENV_OS_NAME=unknown
+    OG_ENV_OS_VER=0
+    OG_ENV_OS_CODENAME=''
+    OG_ENV_OS_LIKE=''
     if [[ -n $osfile ]]; then
         # 逐行取值而不 source：os-release 里可能出现带空格 / 引号的值
         while IFS= read -r line || [[ -n $line ]]; do
@@ -513,123 +513,123 @@ ws_probe_env() {
             key=${line%%=*}; val=${line#*=}
             val=${val#\"}; val=${val%\"}; val=${val#\'}; val=${val%\'}
             case $key in
-                ID)               WS_ENV_OS_ID=$val ;;
-                NAME)             WS_ENV_OS_NAME=$val ;;
-                VERSION_ID)       WS_ENV_OS_VER=$val ;;
-                VERSION_CODENAME) WS_ENV_OS_CODENAME=$val ;;
-                ID_LIKE)          WS_ENV_OS_LIKE=$val ;;
+                ID)               OG_ENV_OS_ID=$val ;;
+                NAME)             OG_ENV_OS_NAME=$val ;;
+                VERSION_ID)       OG_ENV_OS_VER=$val ;;
+                VERSION_CODENAME) OG_ENV_OS_CODENAME=$val ;;
+                ID_LIKE)          OG_ENV_OS_LIKE=$val ;;
             esac
         done < "$osfile"
     fi
 
-    case "${WS_ENV_OS_ID,,} ${WS_ENV_OS_LIKE,,}" in
+    case "${OG_ENV_OS_ID,,} ${OG_ENV_OS_LIKE,,}" in
         *debian*|*ubuntu*) fam=debian ;;
         *rhel*|*fedora*|*centos*|*rocky*|*almalinux*|*ol*) fam=rhel ;;
         *) fam='' ;;
     esac
-    WS_ENV_OS_FAMILY=$fam
-    WS_ENV_OS_TESTED=no
-    case "${WS_ENV_OS_ID,,}:${WS_ENV_OS_VER}" in
+    OG_ENV_OS_FAMILY=$fam
+    OG_ENV_OS_TESTED=no
+    case "${OG_ENV_OS_ID,,}:${OG_ENV_OS_VER}" in
         debian:11|debian:12|debian:13|ubuntu:22.04|ubuntu:24.04|ubuntu:26.04| \
         rhel:8*|rhel:9*|rocky:8*|rocky:9*|rocky:10*|almalinux:8*|almalinux:9*| \
-        centos:8*|centos:9*|ol:8*|ol:9*|fedora:*) WS_ENV_OS_TESTED=yes ;;
+        centos:8*|centos:9*|ol:8*|ol:9*|fedora:*) OG_ENV_OS_TESTED=yes ;;
     esac
 
-    WS_ENV_KERNEL=$(uname -srm 2>/dev/null || printf 'unknown')
-    WS_ENV_ARCH=$(uname -m 2>/dev/null || printf 'unknown')
-    WS_ENV_BASH="${BASH_VERSINFO[0]:-0}.${BASH_VERSINFO[1]:-0}.${BASH_VERSINFO[2]:-0}"
-    WS_ENV_USER=$(id -un 2>/dev/null || printf 'unknown')
-    WS_ENV_UID=$(id -u 2>/dev/null || printf '%s' "$EUID")
-    WS_ENV_GID=$(id -g 2>/dev/null || printf '0')
-    WS_ENV_EUID=$EUID
-    WS_ENV_HOME=${HOME:-unknown}
+    OG_ENV_KERNEL=$(uname -srm 2>/dev/null || printf 'unknown')
+    OG_ENV_ARCH=$(uname -m 2>/dev/null || printf 'unknown')
+    OG_ENV_BASH="${BASH_VERSINFO[0]:-0}.${BASH_VERSINFO[1]:-0}.${BASH_VERSINFO[2]:-0}"
+    OG_ENV_USER=$(id -un 2>/dev/null || printf 'unknown')
+    OG_ENV_UID=$(id -u 2>/dev/null || printf '%s' "$EUID")
+    OG_ENV_GID=$(id -g 2>/dev/null || printf '0')
+    OG_ENV_EUID=$EUID
+    OG_ENV_HOME=${HOME:-unknown}
 
     if (( EUID == 0 )); then
-        WS_ENV_SUDO='已是 root'
+        OG_ENV_SUDO='已是 root'
     elif command -v sudo >/dev/null 2>&1; then
-        if sudo -n true >/dev/null 2>&1; then WS_ENV_SUDO='可免密 sudo'
-        else WS_ENV_SUDO='已装 sudo，需输入密码'; fi
+        if sudo -n true >/dev/null 2>&1; then OG_ENV_SUDO='可免密 sudo'
+        else OG_ENV_SUDO='已装 sudo，需输入密码'; fi
     else
-        WS_ENV_SUDO='未安装 sudo'
+        OG_ENV_SUDO='未安装 sudo'
     fi
 
-    if command -v apt-get >/dev/null 2>&1; then WS_ENV_PKG_MGR=apt
-    elif command -v dnf >/dev/null 2>&1;    then WS_ENV_PKG_MGR=dnf
-    elif command -v yum >/dev/null 2>&1;    then WS_ENV_PKG_MGR=yum
-    else WS_ENV_PKG_MGR=unknown; fi
+    if command -v apt-get >/dev/null 2>&1; then OG_ENV_PKG_MGR=apt
+    elif command -v dnf >/dev/null 2>&1;    then OG_ENV_PKG_MGR=dnf
+    elif command -v yum >/dev/null 2>&1;    then OG_ENV_PKG_MGR=yum
+    else OG_ENV_PKG_MGR=unknown; fi
 
     if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
-        WS_ENV_INIT='systemd（运行中）'
+        OG_ENV_INIT='systemd（运行中）'
     elif command -v systemctl >/dev/null 2>&1; then
-        WS_ENV_INIT='systemd（未运行）'
+        OG_ENV_INIT='systemd（未运行）'
     else
-        WS_ENV_INIT='sysvinit / 其他'
+        OG_ENV_INIT='sysvinit / 其他'
     fi
 
-    WS_ENV_WRITE_ETC=no;   [[ -w /etc ]]        && WS_ENV_WRITE_ETC=yes
-    WS_ENV_WRITE_LOCAL=no; [[ -w /usr/local ]]  && WS_ENV_WRITE_LOCAL=yes
+    OG_ENV_WRITE_ETC=no;   [[ -w /etc ]]        && OG_ENV_WRITE_ETC=yes
+    OG_ENV_WRITE_LOCAL=no; [[ -w /usr/local ]]  && OG_ENV_WRITE_LOCAL=yes
 
-    WS_ENV_DISK_MB=0
+    OG_ENV_DISK_MB=0
     d=$(df -Pm /usr/local 2>/dev/null | awk 'NR==2{print $4}')
     [[ ${d:-} =~ ^[0-9]+$ ]] || d=$(df -Pm / 2>/dev/null | awk 'NR==2{print $4}')
-    [[ ${d:-} =~ ^[0-9]+$ ]] && WS_ENV_DISK_MB=$d
+    [[ ${d:-} =~ ^[0-9]+$ ]] && OG_ENV_DISK_MB=$d
 
-    WS_ENV_MEM_MB=0
+    OG_ENV_MEM_MB=0
     if [[ -r /proc/meminfo ]]; then
         tmp=$(awk '/MemTotal/{printf "%d", $2/1024}' /proc/meminfo 2>/dev/null)
-        [[ ${tmp:-} =~ ^[0-9]+$ ]] && WS_ENV_MEM_MB=$tmp
+        [[ ${tmp:-} =~ ^[0-9]+$ ]] && OG_ENV_MEM_MB=$tmp
     fi
 
-    WS_ENV_BUSY_PORTS=''
+    OG_ENV_BUSY_PORTS=''
     for p in 80 443; do
-        _ws_port_busy "$p" && WS_ENV_BUSY_PORTS="$WS_ENV_BUSY_PORTS $(_ws_port_desc "$p")"
+        _ws_port_busy "$p" && OG_ENV_BUSY_PORTS="$OG_ENV_BUSY_PORTS $(_ws_port_desc "$p")"
     done
-    WS_ENV_BUSY_PORTS=${WS_ENV_BUSY_PORTS# }
+    OG_ENV_BUSY_PORTS=${OG_ENV_BUSY_PORTS# }
 
-    WS_ENV_CORE_MISSING=''
+    OG_ENV_CORE_MISSING=''
     for c in awk sed grep df id uname date cat tr sort head install cp mkdir chmod; do
-        command -v "$c" >/dev/null 2>&1 || WS_ENV_CORE_MISSING="$WS_ENV_CORE_MISSING $c"
+        command -v "$c" >/dev/null 2>&1 || OG_ENV_CORE_MISSING="$OG_ENV_CORE_MISSING $c"
     done
-    WS_ENV_CORE_MISSING=${WS_ENV_CORE_MISSING# }
-    WS_ENV_BUILD_MISSING=''
+    OG_ENV_CORE_MISSING=${OG_ENV_CORE_MISSING# }
+    OG_ENV_BUILD_MISSING=''
     for c in curl wget make gcc openssl; do
-        command -v "$c" >/dev/null 2>&1 || WS_ENV_BUILD_MISSING="$WS_ENV_BUILD_MISSING $c"
+        command -v "$c" >/dev/null 2>&1 || OG_ENV_BUILD_MISSING="$OG_ENV_BUILD_MISSING $c"
     done
-    WS_ENV_BUILD_MISSING=${WS_ENV_BUILD_MISSING# }
+    OG_ENV_BUILD_MISSING=${OG_ENV_BUILD_MISSING# }
 
-    WS_ENV_NGINX_PKG=no
-    _ws_pkg_installed nginx && WS_ENV_NGINX_PKG=yes
-    WS_ENV_NGINX_SRC=no
-    _ws_nginx_source_installed && WS_ENV_NGINX_SRC=yes
-    WS_ENV_NGINX_VER=$(_ws_nginx_version 2>/dev/null) || WS_ENV_NGINX_VER=''
+    OG_ENV_NGINX_PKG=no
+    _ws_pkg_installed nginx && OG_ENV_NGINX_PKG=yes
+    OG_ENV_NGINX_SRC=no
+    _ws_nginx_source_installed && OG_ENV_NGINX_SRC=yes
+    OG_ENV_NGINX_VER=$(_ws_nginx_version 2>/dev/null) || OG_ENV_NGINX_VER=''
 
-    WS_ENV_PHP_FPM=''
+    OG_ENV_PHP_FPM=''
     tmp=$(_ws_php_fpm_versions 2>/dev/null | tr '\n' ' ') || tmp=''
-    WS_ENV_PHP_FPM=${tmp% }
-    WS_ENV_PHP_CLI_VER=''
+    OG_ENV_PHP_FPM=${tmp% }
+    OG_ENV_PHP_CLI_VER=''
     if command -v php >/dev/null 2>&1; then
         tmp=$(_ws_tmo 5 php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;' 2>/dev/null) || tmp=''
-        [[ $tmp =~ ^[0-9]+\.[0-9]+$ ]] && WS_ENV_PHP_CLI_VER=$tmp
+        [[ $tmp =~ ^[0-9]+\.[0-9]+$ ]] && OG_ENV_PHP_CLI_VER=$tmp
     fi
 
-    WS_ENV_DB_PKG=''
+    OG_ENV_DB_PKG=''
     for c in mariadb-server mysql-server mysql-community-server; do
-        _ws_pkg_installed "$c" && WS_ENV_DB_PKG="$WS_ENV_DB_PKG $c"
+        _ws_pkg_installed "$c" && OG_ENV_DB_PKG="$OG_ENV_DB_PKG $c"
     done
-    WS_ENV_DB_PKG=${WS_ENV_DB_PKG# }
+    OG_ENV_DB_PKG=${OG_ENV_DB_PKG# }
     _ws_probe_db_state
 
-    WS_ENV_APACHE=no
-    { _ws_pkg_installed apache2 || _ws_pkg_installed httpd; } && WS_ENV_APACHE=yes
-    WS_ENV_PANEL=no
-    [[ -d /www/server/panel || -d /usr/local/btsoft ]] && WS_ENV_PANEL=yes
+    OG_ENV_APACHE=no
+    { _ws_pkg_installed apache2 || _ws_pkg_installed httpd; } && OG_ENV_APACHE=yes
+    OG_ENV_PANEL=no
+    [[ -d /www/server/panel || -d /usr/local/btsoft ]] && OG_ENV_PANEL=yes
 
-    WS_ENV_TIME_SYNC=unknown
+    OG_ENV_TIME_SYNC=unknown
     if command -v timedatectl >/dev/null 2>&1; then
         if text_has_i 'synchronized: yes' "$(timedatectl 2>/dev/null)"; then
-            WS_ENV_TIME_SYNC=yes
+            OG_ENV_TIME_SYNC=yes
         else
-            WS_ENV_TIME_SYNC=no
+            OG_ENV_TIME_SYNC=no
         fi
     fi
     return 0
@@ -660,14 +660,14 @@ preflight_check() {
     printf '  %s\n' '----------------------------------------------------------------------------' >&2
 
     # 1) 发行版
-    osline="$WS_ENV_OS_NAME ($WS_ENV_OS_ID $WS_ENV_OS_VER${WS_ENV_OS_CODENAME:+, $WS_ENV_OS_CODENAME}) / ${WS_ENV_OS_FAMILY:-未识别} 系 / $WS_ENV_PKG_MGR"
-    if [[ -z $WS_ENV_OS_FILE ]]; then
+    osline="$OG_ENV_OS_NAME ($OG_ENV_OS_ID $OG_ENV_OS_VER${OG_ENV_OS_CODENAME:+, $OG_ENV_OS_CODENAME}) / ${OG_ENV_OS_FAMILY:-未识别} 系 / $OG_ENV_PKG_MGR"
+    if [[ -z $OG_ENV_OS_FILE ]]; then
         pf_fail '发行版' '无法读取 /etc/os-release 与 /usr/lib/os-release' \
             '仅支持 Debian/Ubuntu 与 RHEL 系；请确认系统文件完整，或换用受支持的发行版。'
-    elif [[ -z $WS_ENV_OS_FAMILY ]]; then
-        pf_fail '发行版' "$WS_ENV_OS_ID $WS_ENV_OS_VER 不在支持清单内" \
+    elif [[ -z $OG_ENV_OS_FAMILY ]]; then
+        pf_fail '发行版' "$OG_ENV_OS_ID $OG_ENV_OS_VER 不在支持清单内" \
             '支持 Debian 11/12/13、Ubuntu 22.04/24.04、RHEL 8/9 及兼容发行版、Fedora；不支持 Alpine / Arch / SUSE。'
-    elif [[ $WS_ENV_OS_TESTED == no ]]; then
+    elif [[ $OG_ENV_OS_TESTED == no ]]; then
         pf_warn '发行版' "$osline（该版本未列入已验证清单）" \
             '可继续，但第三方仓库包名可能不同；建议先在预发布机试跑。'
     else
@@ -675,18 +675,18 @@ preflight_check() {
     fi
 
     # 2) 处理器架构与内核
-    case $WS_ENV_ARCH in
-        x86_64|aarch64|arm64) pf_ok '处理器架构' "$WS_ENV_ARCH  /  $WS_ENV_KERNEL" ;;
-        *) pf_fail '处理器架构' "$WS_ENV_ARCH 不在支持清单（x86_64 / aarch64 / arm64）内" \
+    case $OG_ENV_ARCH in
+        x86_64|aarch64|arm64) pf_ok '处理器架构' "$OG_ENV_ARCH  /  $OG_ENV_KERNEL" ;;
+        *) pf_fail '处理器架构' "$OG_ENV_ARCH 不在支持清单（x86_64 / aarch64 / arm64）内" \
                '第三方 PHP/DB 仓库与源码编译参数只在这三类架构上验证过；请换用 x86_64 或 ARM64 主机。' ;;
     esac
 
     # 3) 当前用户身份与权限
-    identity="$WS_ENV_USER (uid=$WS_ENV_UID, gid=$WS_ENV_GID, euid=$WS_ENV_EUID) / $WS_ENV_SUDO"
+    identity="$OG_ENV_USER (uid=$OG_ENV_UID, gid=$OG_ENV_GID, euid=$OG_ENV_EUID) / $OG_ENV_SUDO"
     if (( EUID != 0 )); then
-        if [[ ${WS_PREFLIGHT_NEED_ROOT:-1} -eq 1 && $mode != report-only ]]; then
+        if [[ ${OG_PREFLIGHT_NEED_ROOT:-1} -eq 1 && $mode != report-only ]]; then
             pf_fail '用户与权限' "$identity —— 当前动作需要 root 权限" \
-                "请改用 root 运行：sudo bash ${WS_ROOT}/oneghost <动作> [选项]（status / check / preflight 只读动作除外）。"
+                "请改用 root 运行：sudo bash ${OG_ROOT}/oneghost <动作> [选项]（status / check / preflight 只读动作除外）。"
         else
             pf_warn '用户与权限' "$identity —— 只读体检无需 root" \
                 '执行安装 / 修改类动作时必须切换到 root；脚本会在权限检查处直接中止。'
@@ -698,18 +698,18 @@ preflight_check() {
     # 4) 解释器
     if (( ${BASH_VERSINFO[0]:-0} > 4 )) || \
        { (( ${BASH_VERSINFO[0]:-0} == 4 )) && (( ${BASH_VERSINFO[1]:-0} >= 2 )); }; then
-        pf_ok '解释器' "bash $WS_ENV_BASH（要求 >= 4.2）"
+        pf_ok '解释器' "bash $OG_ENV_BASH（要求 >= 4.2）"
     else
-        pf_fail '解释器' "bash $WS_ENV_BASH 过低" \
+        pf_fail '解释器' "bash $OG_ENV_BASH 过低" \
             '脚本使用关联数组、declare -g、${var,,} 等 bash 4.2+ 特性；请先升级 bash 或用 bash 运行而非 sh。'
     fi
 
     # 5) 包管理器与初始化系统
-    if [[ $WS_ENV_PKG_MGR == unknown ]]; then
+    if [[ $OG_ENV_PKG_MGR == unknown ]]; then
         pf_fail '包管理器' '未找到 apt-get / dnf / yum' \
             '请确认是受支持的发行版且包管理器已安装；脚本不会在未知包管理器上猜测包名。'
     else
-        pf_ok '包管理器' "$WS_ENV_PKG_MGR  /  init=$WS_ENV_INIT"
+        pf_ok '包管理器' "$OG_ENV_PKG_MGR  /  init=$OG_ENV_INIT"
         repos=$(_ws_repo_count)
         if (( repos == 0 )); then
             pf_warn '软件仓库' '未检测到启用的软件仓库（或元数据为空）' \
@@ -718,16 +718,16 @@ preflight_check() {
             pf_ok '软件仓库' "已启用 ${repos} 个仓库"
         fi
     fi
-    [[ $WS_ENV_INIT == 'systemd（运行中）' ]] || \
-        pf_warn '初始化系统' "$WS_ENV_INIT" \
+    [[ $OG_ENV_INIT == 'systemd（运行中）' ]] || \
+        pf_warn '初始化系统' "$OG_ENV_INIT" \
             '无运行中的 systemd 时，服务开机自启与证书续期会降级为 service + @reboot cron；功能可用但需自行核验。'
 
     # 6) 关键目录写权限
     if (( EUID == 0 )); then
-        if [[ $WS_ENV_WRITE_ETC == yes && $WS_ENV_WRITE_LOCAL == yes ]]; then
+        if [[ $OG_ENV_WRITE_ETC == yes && $OG_ENV_WRITE_LOCAL == yes ]]; then
             pf_ok '目录写权限' '/etc 可写  /  /usr/local 可写'
         else
-            pf_fail '目录写权限' "/etc 可写=$WS_ENV_WRITE_ETC，/usr/local 可写=$WS_ENV_WRITE_LOCAL" \
+            pf_fail '目录写权限' "/etc 可写=$OG_ENV_WRITE_ETC，/usr/local 可写=$OG_ENV_WRITE_LOCAL" \
                 '请检查只读文件系统、容器挂载与 SELinux 策略；安装需要写入这两处。'
         fi
     else
@@ -735,20 +735,20 @@ preflight_check() {
     fi
 
     # 7) 磁盘与内存
-    if (( WS_ENV_DISK_MB < 1024 )); then
-        pf_fail '磁盘空间' "/usr/local 可用 ${WS_ENV_DISK_MB}MB，低于 1024MB 底线" \
+    if (( OG_ENV_DISK_MB < 1024 )); then
+        pf_fail '磁盘空间' "/usr/local 可用 ${OG_ENV_DISK_MB}MB，低于 1024MB 底线" \
             '请清理磁盘或扩容；编译 Nginx + 安装数据库至少需要 2GB 可用空间。'
-    elif (( WS_ENV_DISK_MB < 2048 )); then
-        pf_warn '磁盘空间' "/usr/local 可用 ${WS_ENV_DISK_MB}MB" \
+    elif (( OG_ENV_DISK_MB < 2048 )); then
+        pf_warn '磁盘空间' "/usr/local 可用 ${OG_ENV_DISK_MB}MB" \
             '低于建议值 2048MB；源码编译中途可能空间不足，建议先扩容。'
     else
-        pf_ok '磁盘空间' "/usr/local 可用 ${WS_ENV_DISK_MB}MB"
+        pf_ok '磁盘空间' "/usr/local 可用 ${OG_ENV_DISK_MB}MB"
     fi
-    if (( WS_ENV_MEM_MB > 0 && WS_ENV_MEM_MB < 1024 )); then
-        pf_warn '物理内存' "${WS_ENV_MEM_MB}MB" \
+    if (( OG_ENV_MEM_MB > 0 && OG_ENV_MEM_MB < 1024 )); then
+        pf_warn '物理内存' "${OG_ENV_MEM_MB}MB" \
             '低于 1GB：编译 Nginx 或数据库启动可能失败，可在阶段 1 把「编译并发数」设为 1。'
-    elif (( WS_ENV_MEM_MB > 0 )); then
-        pf_ok '物理内存' "${WS_ENV_MEM_MB}MB"
+    elif (( OG_ENV_MEM_MB > 0 )); then
+        pf_ok '物理内存' "${OG_ENV_MEM_MB}MB"
     else
         pf_warn '物理内存' '无法读取 /proc/meminfo' \
             '无法预估编译并发；若内存较小，请在阶段 1 把「编译并发数」设为 1。'
@@ -800,7 +800,7 @@ preflight_check() {
         case $selinux in
             Enforcing)
                 selbool=$(syssec_selinux_db_boolean 2>/dev/null || printf 'unknown')
-                if [[ $WS_ENV_DB_SERVER == yes && $selbool == off ]]; then
+                if [[ $OG_ENV_DB_SERVER == yes && $selbool == off ]]; then
                     pf_warn 'SELinux' 'Enforcing，且 httpd_can_network_connect_db=off' \
                         'PHP-FPM 可能无法连接本机数据库；安装时会自动执行 setsebool -P httpd_can_network_connect_db on'
                 elif [[ $selbool == unknown ]]; then
@@ -817,14 +817,14 @@ preflight_check() {
     fi
 
     # 9) 必需命令 / 可自动补齐的编译依赖
-    if [[ -n $WS_ENV_CORE_MISSING ]]; then
-        pf_fail '核心命令' "缺少：$WS_ENV_CORE_MISSING" \
+    if [[ -n $OG_ENV_CORE_MISSING ]]; then
+        pf_fail '核心命令' "缺少：$OG_ENV_CORE_MISSING" \
             '这些是脚本自身运行必需的工具，请先手工安装后重试。'
     else
         pf_ok '核心命令' '齐备（awk/sed/grep/df/id/uname/date/install 等）'
     fi
-    if [[ -n $WS_ENV_BUILD_MISSING ]]; then
-        pf_warn '编译依赖' "缺少：$WS_ENV_BUILD_MISSING" \
+    if [[ -n $OG_ENV_BUILD_MISSING ]]; then
+        pf_warn '编译依赖' "缺少：$OG_ENV_BUILD_MISSING" \
             '不阻断：清单确认后脚本会自动安装基础依赖；若软件源不可用请预先安装。'
     else
         pf_ok '编译依赖' 'curl / wget / make / gcc / openssl 齐备'
@@ -833,63 +833,63 @@ preflight_check() {
     # 10) 已有组件现状：只读清点，安装阶段据此决定「新装 / 跳过 / 升级 / 沿用」。
     #     数据库单列，写明类型、版本、服务单元、运行状态与开机自启 ——
     #     「本机已经有实例」必须在装包之前就知道，而不是装完才靠接管逻辑兜底。
-    if [[ $WS_ENV_NGINX_PKG == yes && $WS_ENV_NGINX_SRC == no ]]; then
+    if [[ $OG_ENV_NGINX_PKG == yes && $OG_ENV_NGINX_SRC == no ]]; then
         if [[ $(opt nginx_method "${NGINX_METHOD:-source}") == repo ]]; then
-            pf_ok 'Nginx 现状' "官方仓库版${WS_ENV_NGINX_VER:+ ${WS_ENV_NGINX_VER}}（${NGINX_BIN:-/usr/sbin/nginx}；NGINX_METHOD=repo 将安装精确版本）"
+            pf_ok 'Nginx 现状' "官方仓库版${OG_ENV_NGINX_VER:+ ${OG_ENV_NGINX_VER}}（${NGINX_BIN:-/usr/sbin/nginx}；NGINX_METHOD=repo 将安装精确版本）"
         else
             pf_fail '已有软件' '检测到发行版仓库安装的 nginx 包，且未发现本脚本编译的 Nginx' \
                 '源码版会与仓库版争抢 /etc/nginx 与 80 端口：请先卸载仓库版，或改用 NGINX_METHOD=repo，或本次只装 php / 数据库；脚本不会自动删除已有软件。'
         fi
-    elif [[ $WS_ENV_NGINX_SRC == yes ]]; then
-        pf_ok 'Nginx 现状' "本脚本源码版${WS_ENV_NGINX_VER:+ ${WS_ENV_NGINX_VER}}（${NGINX_BIN:-/usr/sbin/nginx}）"
-    elif [[ $WS_ENV_NGINX_PKG == yes ]]; then
-        pf_ok 'Nginx 现状' "发行版仓库版${WS_ENV_NGINX_VER:+ ${WS_ENV_NGINX_VER}}（${NGINX_BIN:-/usr/sbin/nginx}）"
+    elif [[ $OG_ENV_NGINX_SRC == yes ]]; then
+        pf_ok 'Nginx 现状' "本脚本源码版${OG_ENV_NGINX_VER:+ ${OG_ENV_NGINX_VER}}（${NGINX_BIN:-/usr/sbin/nginx}）"
+    elif [[ $OG_ENV_NGINX_PKG == yes ]]; then
+        pf_ok 'Nginx 现状' "发行版仓库版${OG_ENV_NGINX_VER:+ ${OG_ENV_NGINX_VER}}（${NGINX_BIN:-/usr/sbin/nginx}）"
     else
         pf_ok 'Nginx 现状' '未安装'
     fi
 
-    if [[ -n $WS_ENV_PHP_FPM ]]; then
-        pf_ok 'PHP 现状' "已装 PHP-FPM：${WS_ENV_PHP_FPM// /、}"
-    elif [[ -n $WS_ENV_PHP_CLI_VER ]]; then
-        pf_warn 'PHP 现状' "仅检测到 PHP CLI ${WS_ENV_PHP_CLI_VER}，未找到 PHP-FPM" \
+    if [[ -n $OG_ENV_PHP_FPM ]]; then
+        pf_ok 'PHP 现状' "已装 PHP-FPM：${OG_ENV_PHP_FPM// /、}"
+    elif [[ -n $OG_ENV_PHP_CLI_VER ]]; then
+        pf_warn 'PHP 现状' "仅检测到 PHP CLI ${OG_ENV_PHP_CLI_VER}，未找到 PHP-FPM" \
             '本次选择 php 时会安装对应版本的 PHP-FPM 与扩展；只用 CLI 的场景可忽略。'
     else
         pf_ok 'PHP 现状' '未安装 PHP'
     fi
 
-    if [[ $WS_ENV_DB_SERVER == yes ]]; then
-        case $WS_ENV_DB_TYPE in
+    if [[ $OG_ENV_DB_SERVER == yes ]]; then
+        case $OG_ENV_DB_TYPE in
             mariadb) db_label='MariaDB' ;;
             mysql)   db_label='MySQL' ;;
             *)       db_label='数据库' ;;
         esac
-        dbdesc="$db_label${WS_ENV_DB_VER:+ $WS_ENV_DB_VER}"
-        [[ $WS_ENV_DB_SRC == state ]] && dbdesc="$dbdesc（本脚本安装记录）"
-        [[ -n $WS_ENV_DB_UNIT ]] && dbdesc="$dbdesc  服务=$WS_ENV_DB_UNIT"
-        dbdesc="$dbdesc  运行=$(_ws_state_cn "$WS_ENV_DB_ACTIVE")  自启=$(_ws_state_cn "$WS_ENV_DB_ENABLED")"
-        [[ -n $WS_ENV_DB_DATADIR ]] && dbdesc="$dbdesc  数据目录=$WS_ENV_DB_DATADIR"
-        [[ -n $WS_ENV_DB_PKG ]] && dbdesc="$dbdesc  包=$WS_ENV_DB_PKG"
-        if [[ $WS_ENV_DB_ACTIVE == active ]]; then
+        dbdesc="$db_label${OG_ENV_DB_VER:+ $OG_ENV_DB_VER}"
+        [[ $OG_ENV_DB_SRC == state ]] && dbdesc="$dbdesc（本脚本安装记录）"
+        [[ -n $OG_ENV_DB_UNIT ]] && dbdesc="$dbdesc  服务=$OG_ENV_DB_UNIT"
+        dbdesc="$dbdesc  运行=$(_ws_state_cn "$OG_ENV_DB_ACTIVE")  自启=$(_ws_state_cn "$OG_ENV_DB_ENABLED")"
+        [[ -n $OG_ENV_DB_DATADIR ]] && dbdesc="$dbdesc  数据目录=$OG_ENV_DB_DATADIR"
+        [[ -n $OG_ENV_DB_PKG ]] && dbdesc="$dbdesc  包=$OG_ENV_DB_PKG"
+        if [[ $OG_ENV_DB_ACTIVE == active ]]; then
             pf_ok '数据库现状' "$dbdesc"
             # 运行中但没设自启：常见于「以前执行过卸载 / 手工 start 过」的机器，
             # 重启后会静默停库，属于安装前就该知道的事。
-            if [[ $WS_ENV_DB_ENABLED == disabled ]]; then
-                pf_warn '数据库自启' "数据库正在运行，但未设置开机自启（unit=$WS_ENV_DB_UNIT）" \
-                    "如需重启后仍可用：sudo systemctl enable ${WS_ENV_DB_UNIT:-mysqld}（或确认这是有意为之）"
+            if [[ $OG_ENV_DB_ENABLED == disabled ]]; then
+                pf_warn '数据库自启' "数据库正在运行，但未设置开机自启（unit=$OG_ENV_DB_UNIT）" \
+                    "如需重启后仍可用：sudo systemctl enable ${OG_ENV_DB_UNIT:-mysqld}（或确认这是有意为之）"
             fi
         else
             pf_warn '数据库现状' "$dbdesc" \
                 '已有实例当前未运行：若本次安装数据库，脚本只会确保它启动，绝不重置 root 密码或改写 my.cnf；若本次不装数据库，请自行启动后再使用。'
         fi
-    elif [[ $WS_ENV_DB_SRC == residual ]]; then
+    elif [[ $OG_ENV_DB_SRC == residual ]]; then
         # 有二进制 / 状态记录，但没有 systemd unit 或 init.d：属于卸载残留，
         # 既起不来也管不了。必须明确说出来，否则用户会以为数据库还在。
-        pf_warn '数据库现状' "检测到 ${WS_ENV_DB_TYPE:-数据库}${WS_ENV_DB_VER:+ $WS_ENV_DB_VER} 的残留（有二进制或状态记录，但无 systemd unit / init.d 脚本）" \
+        pf_warn '数据库现状' "检测到 ${OG_ENV_DB_TYPE:-数据库}${OG_ENV_DB_VER:+ $OG_ENV_DB_VER} 的残留（有二进制或状态记录，但无 systemd unit / init.d 脚本）" \
             '这份残留无法启动也无法管理：本次选择数据库时会按全新安装处理（不会复用残留数据）；如需保留旧数据，先备份数据目录再重装。'
-    elif [[ -n $WS_ENV_DB_DATADIR && -n $(find "$WS_ENV_DB_DATADIR" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) ]]; then
-        pf_warn '数据库现状' "检测到残留数据目录 ${WS_ENV_DB_DATADIR}，但未找到服务端（包 / 二进制 / unit）" \
+    elif [[ -n $OG_ENV_DB_DATADIR && -n $(find "$OG_ENV_DB_DATADIR" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) ]]; then
+        pf_warn '数据库现状' "检测到残留数据目录 ${OG_ENV_DB_DATADIR}，但未找到服务端（包 / 二进制 / unit）" \
             '数据可能来自已卸载的旧实例，数据字典版本可能更高：不要直接用低版本安装覆盖。先备份并恢复原版本服务端，或移走数据目录后重装。'
-    elif [[ $WS_ENV_DB_CLIENT == yes ]]; then
+    elif [[ $OG_ENV_DB_CLIENT == yes ]]; then
         pf_warn '数据库现状' '只检测到 mysql / mariadb 客户端，没有服务端与数据目录' \
             '本次选择数据库时会从官方仓库安装服务端；现有客户端不受影响。'
     else
@@ -946,17 +946,17 @@ preflight_check() {
         fi
     fi
 
-    if [[ $WS_ENV_APACHE == yes ]]; then
+    if [[ $OG_ENV_APACHE == yes ]]; then
         pf_warn 'Web 服务冲突' '检测到 Apache/httpd' \
             'Apache 会占用 80/443，且配置目录与 Nginx 不同：启用 Nginx 前请先停用或卸载 Apache。'
     fi
-    if [[ $WS_ENV_PANEL == yes ]]; then
+    if [[ $OG_ENV_PANEL == yes ]]; then
         pf_warn '控制面板' '检测到宝塔等面板目录（/www/server/panel 或 /usr/local/btsoft）' \
             '面板自带 Nginx / PHP / MySQL 与独立配置路径，混装容易互相覆盖：建议在干净机器上使用本脚本。'
     fi
 
     # 11) 系统时钟
-    case $WS_ENV_TIME_SYNC in
+    case $OG_ENV_TIME_SYNC in
         yes) pf_ok '系统时钟' '已同步（timedatectl）' ;;
         no)  pf_warn '系统时钟' '未同步（timedatectl: synchronized: no）' \
                  'ACME 证书签发对时间敏感，建议启用 chrony / systemd-timesyncd 后重试。' ;;
@@ -980,7 +980,7 @@ preflight_check() {
         exit 3
     fi
 
-    WS_PRECHECK_DONE=1
+    OG_PRECHECK_DONE=1
     if (( nw > 0 )); then
         printf '\n[WARN] 体检通过，但有 %d 项提醒（不阻断）：\n' "$nw" >&2
         for ((i=0; i<nw; i++)); do
@@ -992,7 +992,7 @@ preflight_check() {
     fi
 
     # 交互暂停点：让用户看得完报告，并提供明确的取消入口
-    if [[ $mode == normal && ${ASSUME_YES:-0} -eq 0 && ${WS_PREFLIGHT_INTERACTIVE:-0} -eq 1 ]]; then
+    if [[ $mode == normal && ${ASSUME_YES:-0} -eq 0 && ${OG_PREFLIGHT_INTERACTIVE:-0} -eq 1 ]]; then
         if (( nw > 0 )); then
             # 提醒项不阻断：回车默认继续。之前的 [y/N] 让用户读报告时顺手一回车
             # 就把整个向导取消了；真正的取消入口在阶段 3，风险由那一关兜底。

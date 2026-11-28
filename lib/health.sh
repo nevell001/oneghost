@@ -184,7 +184,7 @@ health_check_services() {
         if declare -F db_detect_unit >/dev/null 2>&1; then
             unit=$(db_detect_unit 2>/dev/null || true)
         fi
-        [[ -n $unit ]] || unit=${WS_ENV_DB_UNIT:-}
+        [[ -n $unit ]] || unit=${OG_ENV_DB_UNIT:-}
         if [[ -z $unit ]]; then
             health_add service-db warn '数据库服务' '已安装但未找到服务单元'
         elif (( sysd == 0 )); then
@@ -772,12 +772,12 @@ _health_oncalendar() {
 health_remove_schedule() {
     local unitd changed=0
     unitd=$(_health_unit_dir)
-    if [[ -f $unitd/webstack-health.timer || -f $unitd/webstack-health.service ]]; then
+    if [[ -f $unitd/oneghost-health.timer || -f $unitd/oneghost-health.service ]]; then
         if has_systemd; then
-            run_nofail systemctl disable --now webstack-health.timer || true
-            run_nofail systemctl stop webstack-health.service || true
+            run_nofail systemctl disable --now oneghost-health.timer || true
+            run_nofail systemctl stop oneghost-health.service || true
         fi
-        rm -f -- "$unitd/webstack-health.timer" "$unitd/webstack-health.service"
+        rm -f -- "$unitd/oneghost-health.timer" "$unitd/oneghost-health.service"
         changed=1
     fi
     if (( changed )); then
@@ -788,7 +788,7 @@ health_remove_schedule() {
 }
 
 health_install_schedule() {
-    local cfg=${CONFIG_FILE:-$WS_CONFIG_DIR/versions.conf} unitd tmp
+    local cfg=${CONFIG_FILE:-$OG_CONFIG_DIR/versions.conf} unitd tmp
     if [[ -f $cfg ]]; then
         cfg=$(readlink -f -- "$cfg" 2>/dev/null || printf '%s' "$cfg")
     fi
@@ -820,9 +820,9 @@ Type=oneshot
 TimeoutStartSec=300
 Nice=10
 IOSchedulingClass=best-effort
-ExecStart=/bin/bash $(ws_systemd_quote "$WS_ROOT/oneghost") health --config $(ws_systemd_quote "$cfg") --no-progress
+ExecStart=/bin/bash $(ws_systemd_quote "$OG_ROOT/oneghost") health --config $(ws_systemd_quote "$cfg") --no-progress
 EOF
-    safe_install "$tmp" "$unitd/webstack-health.service" 0644 || [[ $? -eq 3 ]] || { rm -f "$tmp"; return 1; }
+    safe_install "$tmp" "$unitd/oneghost-health.service" 0644 || [[ $? -eq 3 ]] || { rm -f "$tmp"; return 1; }
     rm -f "$tmp"
 
     tmp=$(mktemp) || return 1
@@ -835,19 +835,19 @@ Description=Schedule OneGhost health check
 OnCalendar=$(_health_oncalendar)
 RandomizedDelaySec=$rdelay
 Persistent=true
-Unit=webstack-health.service
+Unit=oneghost-health.service
 
 [Install]
 WantedBy=timers.target
 EOF
-    safe_install "$tmp" "$unitd/webstack-health.timer" 0644 || [[ $? -eq 3 ]] || { rm -f "$tmp"; return 1; }
+    safe_install "$tmp" "$unitd/oneghost-health.timer" 0644 || [[ $? -eq 3 ]] || { rm -f "$tmp"; return 1; }
     rm -f "$tmp"
 
     run_nofail systemctl daemon-reload || true
-    if run_nofail systemctl enable --now webstack-health.timer; then
+    if run_nofail systemctl enable --now oneghost-health.timer; then
         log_info "健康检查定时任务已启用（systemd timer，按 ${HEALTH_TIME} 执行）"
     else
-        log_warn '健康检查 timer 启用失败：请手工 systemctl status webstack-health.timer'
+        log_warn '健康检查 timer 启用失败：请手工 systemctl status oneghost-health.timer'
     fi
     return 0
 }

@@ -58,7 +58,7 @@ php_fpm_validate() {
         log_error "找不到 php-fpm${ver}/php-fpm 二进制，无法执行配置校验"
         return 1
     fi
-    if ! "$bin" -t >>"${WS_LOG:-/dev/null}" 2>&1; then
+    if ! "$bin" -t >>"${OG_LOG:-/dev/null}" 2>&1; then
         log_error "php-fpm -t 校验失败：$bin"
         return 1
     fi
@@ -191,13 +191,13 @@ php_repo_setup() {
                         verify_key_fingerprint "$tmp" "${SURY_KEY_FINGERPRINT:-}" 'sury 仓库公钥' \
                             || { rm -f "$tmp"; die 'sury 公钥指纹校验失败，已中止导入'; }
                     fi
-                    gpg --dearmor -o "$keyring" "$tmp" >>"$WS_LOG" 2>&1 \
+                    gpg --dearmor -o "$keyring" "$tmp" >>"$OG_LOG" 2>&1 \
                         || { rm -f "$tmp" "$keyring"; die 'sury 公钥 dearmor 失败（检查 gnupg）'; }
                     # 登记来源：卸载只删本脚本导入的公钥，不碰用户自己装的
                     state_set php-sury-keyring "$keyring"
                     rm -f "$tmp"
                 fi
-                src=/etc/apt/sources.list.d/webstack-php.list
+                src=/etc/apt/sources.list.d/oneghost-php.list
                 if [[ -f $src ]]; then
                     log_info "PHP 源文件已存在：$src（用户配置不会被覆盖）"
                 else
@@ -227,7 +227,7 @@ php_repo_setup() {
             # 安装 remi-release 后生成的 .repo 仍指向官方域名，逐文件做前缀替换
             if mirror_enabled; then
                 remi_base=$(mirror_pick remi_base)
-                mark=${#WS_MIRROR_ORIG_FILES[@]}
+                mark=${#OG_MIRROR_ORIG_FILES[@]}
                 for f in /etc/yum.repos.d/remi*.repo; do
                     [[ -f $f ]] || continue
                     # remi 的 .repo 里有三种域名写法，必须都覆盖：
@@ -267,13 +267,13 @@ php_repo_setup() {
                    && ! dnf repolist --enabled 2>/dev/null | grep -q '^remi-modular'; then
                     log_info '启用 remi-modular 仓库（php 模块流定义所在）'
                     if command -v dnf >/dev/null 2>&1 \
-                       && dnf config-manager --set-enabled remi-modular >>"${WS_LOG:-/dev/null}" 2>&1; then
+                       && dnf config-manager --set-enabled remi-modular >>"${OG_LOG:-/dev/null}" 2>&1; then
                         log_info '  remi-modular 已通过 config-manager 启用'
                     else
                         # config-manager 不可用或失败：直接改文件，等价于 --enabled 的效果
                         log_warn '  config-manager 不可用，改为直接修改 remi-modular.repo'
                         if sed -i.bak -E 's/^enabled[[:space:]]*=[[:space:]]*0/enabled=1/' \
-                                /etc/yum.repos.d/remi-modular.repo 2>>"${WS_LOG:-/dev/null}"; then
+                                /etc/yum.repos.d/remi-modular.repo 2>>"${OG_LOG:-/dev/null}"; then
                             log_info '  remi-modular 已通过改 .repo 启用'
                         else
                             log_warn '  启用 remi-modular 失败：模块流可能不可用'
@@ -285,7 +285,7 @@ php_repo_setup() {
                         # 新启用的仓库在缓存里没有模块元数据：不刷新的话
                         # dnf module list 只会列出旧的流（实测只有 8.1/8.2/8.3），
                         # 导致 enable php:remi-8.4 必然失败。
-                        dnf --refresh makecache -y >>"${WS_LOG:-/dev/null}" 2>&1 || \
+                        dnf --refresh makecache -y >>"${OG_LOG:-/dev/null}" 2>&1 || \
                             log_warn '  刷新 dnf 元数据失败，模块流可能不完整'
                     fi
                 fi
@@ -302,7 +302,7 @@ php_repo_setup() {
                 fi
                 local _mod_out='' _mod_rc=0
                 _mod_out=$(dnf module enable "php:remi-${ver}" -y 2>&1) || _mod_rc=$?
-                printf '%s\n' "$_mod_out" >>"${WS_LOG:-/dev/null}"
+                printf '%s\n' "$_mod_out" >>"${OG_LOG:-/dev/null}"
                 if (( _mod_rc != 0 )); then
                     # 以前这里把输出全丢进日志、只给一句泛化警告，用户和排查都拿不到
                     # 真实原因（实测 Rocky 9 上 enable 失败后，下一步报的是
@@ -416,11 +416,11 @@ php_install_soft() {
     [[ ${DRY_RUN:-0} -eq 1 ]] && { log_info "[dry-run] 将安装 PHP 缓存/扩展：${pkgs[*]}"; return 0; }
     [[ ${PKG_MGR:-} == apt ]] && apt_update_once
     local rc=0 n
-    WS_LIVE_KIND=pkgs
+    OG_LIVE_KIND=pkgs
     _ws_apt_prepare "${pkgs[@]}"
-    n=${WS_LIVE_TOTAL:-0}
+    n=${OG_LIVE_TOTAL:-0}
     (( n > 0 )) || n=${#pkgs[@]}
-    WS_LIVE_LABEL="安装 $n 个 PHP 扩展包"
+    OG_LIVE_LABEL="安装 $n 个 PHP 扩展包"
     _ws_run_capture pkg_install_raw "${pkgs[@]}" || rc=$?
     if (( rc != 0 )); then
         log_warn "PHP 缓存/扩展安装失败（退出码 $rc）：${pkgs[*]}"
@@ -539,12 +539,12 @@ php_install() {
                 [[ -f "/etc/yum.repos.d/${_repo}.repo" ]] || continue
                 dnf repolist --enabled 2>/dev/null | grep -q "^${_repo}" && continue
                 if command -v dnf >/dev/null 2>&1 \
-                   && dnf config-manager --set-enabled "$_repo" >>"${WS_LOG:-/dev/null}" 2>&1; then
+                   && dnf config-manager --set-enabled "$_repo" >>"${OG_LOG:-/dev/null}" 2>&1; then
                     _enabled_any=1
                 else
                     # config-manager 不可用（缺 dnf-plugins-core）时直接改文件
                     sed -i.bak -E 's/^enabled[[:space:]]*=[[:space:]]*0/enabled=1/' \
-                        "/etc/yum.repos.d/${_repo}.repo" 2>>"${WS_LOG:-/dev/null}" && _enabled_any=1
+                        "/etc/yum.repos.d/${_repo}.repo" 2>>"${OG_LOG:-/dev/null}" && _enabled_any=1
                 fi
                 log_info "  尝试启用仓库：${_repo}"
             done
@@ -552,15 +552,15 @@ php_install() {
             # 模块元数据，此时 dnf module list 只能看到缓存里旧的流列表
             # （实测：上游有 remi-8.0..8.12，但缓存里只有 8.1/8.2/8.3，
             # 于是 enable php:remi-8.4 永远失败）。--refresh 会重新拉取。
-            dnf --refresh makecache -y >>"${WS_LOG:-/dev/null}" 2>&1 || \
-                dnf makecache -y >>"${WS_LOG:-/dev/null}" 2>&1 || true
+            dnf --refresh makecache -y >>"${OG_LOG:-/dev/null}" 2>&1 || \
+                dnf makecache -y >>"${OG_LOG:-/dev/null}" 2>&1 || true
             # 模块化包（版本带 .module_php.X.Y）必须 enable 模块流才可见
             if ! dnf module list --enabled php 2>/dev/null | grep -q "remi-${ver}"; then
-                dnf module reset php -y >>"${WS_LOG:-/dev/null}" 2>&1 || true
-                if ! dnf module enable "php:remi-${ver}" -y >>"${WS_LOG:-/dev/null}" 2>&1; then
+                dnf module reset php -y >>"${OG_LOG:-/dev/null}" 2>&1 || true
+                if ! dnf module enable "php:remi-${ver}" -y >>"${OG_LOG:-/dev/null}" 2>&1; then
                     log_warn "  再次启用 php:remi-${ver} 模块流失败"
                 fi
-                dnf --refresh makecache -y >>"${WS_LOG:-/dev/null}" 2>&1 || true
+                dnf --refresh makecache -y >>"${OG_LOG:-/dev/null}" 2>&1 || true
             fi
             (( _enabled_any )) || log_warn '  没有可启用的 remi 仓库'
         fi
@@ -652,7 +652,7 @@ php_install() {
         else
             pkg_install "${core_pkgs[@]}"
         fi
-        php_fpm_present "$ver" || die "安装核心包后仍未找到 PHP ${ver} FPM 配置目录，请检查 $WS_LOG"
+        php_fpm_present "$ver" || die "安装核心包后仍未找到 PHP ${ver} FPM 配置目录，请检查 $OG_LOG"
         state_set "$key" "$ver"
 
         # 缓存/扩展单独一批：失败只告警，不让核心 PHP 和已装 Nginx 一起中止。
@@ -672,7 +672,7 @@ php_install() {
         state_set "php-${ver}-pkgs" "${installed[*]}"
     fi
 
-    local mark=${#WS_CHANGED_DST[@]}
+    local mark=${#OG_CHANGED_DST[@]}
     php_configure "$ver" "$cache_list"
     local unit
     if ! php_fpm_validate "$ver"; then
@@ -712,7 +712,7 @@ php_cli_select() {
             command -v update-alternatives >/dev/null 2>&1 || return 0
             target="/usr/bin/php${branch}"
             [[ -x $target ]] || return 0
-            update-alternatives --set php "$target" >>"${WS_LOG:-/dev/null}" 2>&1 \
+            update-alternatives --set php "$target" >>"${OG_LOG:-/dev/null}" 2>&1 \
                 || log_debug "update-alternatives --set php 失败（可能尚未注册该版本）"
             return 0 ;;
     esac
@@ -729,12 +729,12 @@ php_cli_select() {
         return 0
     fi
     # --set 要求该路径已在 alternatives 候选里；不在时才注册（--install 需要优先级）
-    if alternatives --set php "$target" >>"${WS_LOG:-/dev/null}" 2>&1; then
+    if alternatives --set php "$target" >>"${OG_LOG:-/dev/null}" 2>&1; then
         log_info "php 命令已切换到 ${ver}（${target}）"
     else
         alternatives --install /usr/bin/php php "$target" 80 \
-            >>"${WS_LOG:-/dev/null}" 2>&1 \
-            && alternatives --set php "$target" >>"${WS_LOG:-/dev/null}" 2>&1 \
+            >>"${OG_LOG:-/dev/null}" 2>&1 \
+            && alternatives --set php "$target" >>"${OG_LOG:-/dev/null}" 2>&1 \
             && log_info "php 命令已注册并切换到 ${ver}（${target}）" \
             || log_warn "php 命令未能切换到 ${ver}：可手工执行 alternatives --config php"
     fi
@@ -758,36 +758,36 @@ php_configure() {
     else
         tz_line='; date.timezone 未固定：沿用系统 php.ini / 系统时区'
     fi
-    render_tpl "$WS_TPL_DIR/php-overrides.ini.tpl" "$tmp" \
+    render_tpl "$OG_TPL_DIR/php-overrides.ini.tpl" "$tmp" \
         "PHP_MEMORY_LIMIT=${PHP_MEMORY_LIMIT:-256M}" \
         "PHP_UPLOAD_MAX_FILESIZE=${PHP_UPLOAD_MAX_FILESIZE:-64M}" \
         "PHP_POST_MAX_SIZE=${PHP_POST_MAX_SIZE:-${PHP_UPLOAD_MAX_FILESIZE:-64M}}" \
         "PHP_DATE_TIMEZONE_LINE=$tz_line"
     local rc=0
-    safe_install "$tmp" "$cdir/99-webstack.ini" 0644 || rc=$?
+    safe_install "$tmp" "$cdir/99-oneghost.ini" 0644 || rc=$?
     rm -f "$tmp"
     # skipped = 目标是用户自定义文件、按约定不覆盖（safe_install 返回 3）。
     # 这是**正常的保护行为**，不是失败：直接把用户文件当错误上报，
     # 会让用户看到 [FAIL] 却什么都做错不了（实测 Rocky 10 上整轮安装末尾挂一条）。
     # 只有 rc 为其它非 0 才是真失败。
     if [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
-        log_warn "保留用户自定义的 ${cdir}/99-webstack.ini（未覆盖；参考模板见同目录 .webstack.dist）"
+        log_warn "保留用户自定义的 ${cdir}/99-oneghost.ini（未覆盖；参考模板见同目录 .oneghost.dist）"
     elif (( rc != 0 )); then
-        log_error "PHP 托管配置写入失败：$cdir/99-webstack.ini（rc=$rc）"
+        log_error "PHP 托管配置写入失败：$cdir/99-oneghost.ini（rc=$rc）"
         return 1
     fi
 
     if list_contains "${cache_list//,/ }" opcache; then
         tmp=$(mktemp)
-        render_tpl "$WS_TPL_DIR/php-opcache.ini.tpl" "$tmp" \
+        render_tpl "$OG_TPL_DIR/php-opcache.ini.tpl" "$tmp" \
             "PHP_OPCACHE_MEMORY=${PHP_OPCACHE_MEMORY:-128}"
         rc=0
-        safe_install "$tmp" "$cdir/10-webstack-opcache.ini" 0644 || rc=$?
+        safe_install "$tmp" "$cdir/10-oneghost-opcache.ini" 0644 || rc=$?
         rm -f "$tmp"
         if [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
-            log_warn "保留用户自定义的 ${cdir}/10-webstack-opcache.ini（未覆盖）"
+            log_warn "保留用户自定义的 ${cdir}/10-oneghost-opcache.ini（未覆盖）"
         elif (( rc != 0 )); then
-            log_error "PHP opcache 配置写入失败：$cdir/10-webstack-opcache.ini（rc=$rc）"
+            log_error "PHP opcache 配置写入失败：$cdir/10-oneghost-opcache.ini（rc=$rc）"
             return 1
         fi
     else
@@ -795,10 +795,10 @@ php_configure() {
     fi
 
     # 用户自定义 ini：只在不存在时生成说明文件，之后完全交给用户。
-    # zz- 前缀保证排在 99-webstack.ini 之后加载，用户写的值能覆盖脚本默认值。
-    local custom="$cdir/zz-webstack-custom.ini"
+    # zz- 前缀保证排在 99-oneghost.ini 之后加载，用户写的值能覆盖脚本默认值。
+    local custom="$cdir/zz-oneghost-custom.ini"
     if [[ ! -e $custom && ! -L $custom ]]; then
-        safe_install "$WS_TPL_DIR/php-custom.ini.tpl" "$custom" 0644
+        safe_install "$OG_TPL_DIR/php-custom.ini.tpl" "$custom" 0644
         log_info "PHP 自定义配置：$custom（按需填写，重跑不会覆盖）"
     else
         log_debug "保留已有 PHP 自定义配置：$custom"

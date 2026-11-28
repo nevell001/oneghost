@@ -133,7 +133,7 @@ grep -qF -- '--allow-outside-webroot' "$ROOT/oneghost" \
 grep -qF -- '--allow-outside-webroot' "$ROOT/lib/vhost.sh" \
     && ok 'site set 支持 --allow-outside-webroot' \
     || bad 'site set 缺少 --allow-outside-webroot'
-grep -qF -- '--allow-outside-webroot' "$ROOT/tools/webstack-completion.bash" \
+grep -qF -- '--allow-outside-webroot' "$ROOT/tools/oneghost-completion.bash" \
     && ok '补全包含 --allow-outside-webroot' \
     || bad '补全缺少 --allow-outside-webroot'
 
@@ -195,7 +195,7 @@ for d in 'example.com' '*.example.com' 'a-b.example.com'; do
     un_valid_domain "$d" && ok "接受合法域名：$d" || bad "误拒合法域名：$d"
 done
 DRY_RUN=1
-WS_LOG=$TMP/un.log; : >"$WS_LOG"
+OG_LOG=$TMP/un.log; : >"$OG_LOG"
 UN_FAILED=()
 un_rm_file /etc/nginx '测试：精确系统目录' >/dev/null 2>&1
 [[ $(printf '%s' "${UN_FAILED[*]-}") == *'/etc/nginx'* ]] \
@@ -232,7 +232,7 @@ component_label() { printf 'Node.js'; }
 runtime_state_keys() { :; }
 runtime_uninstall_items() {
     printf 'dir|%s|Node.js 运行时安装目录\n' "$RT_DIR/node"
-    printf 'file|%s|Node.js 登录环境脚本\n' "$RT_DIR/profile/webstack-node.sh"
+    printf 'file|%s|Node.js 登录环境脚本\n' "$RT_DIR/profile/oneghost-node.sh"
 }
 UN_ITEMS=(); UN_KEEP=(); UN_FAILED=(); UN_SCOPES=(runtime)
 un_plan_runtime >/dev/null 2>&1
@@ -243,7 +243,7 @@ un_plan_runtime >/dev/null 2>&1
 # 有状态记录 + current 下有本脚本版本标记，才进入删除清单
 runtime_state_keys() { printf 'runtime-node-24.11.0\n'; }
 mkdir -p "$RT_DIR/node/current"
-printf '24.11.0\n' >"$RT_DIR/node/current/.webstack-version"
+printf '24.11.0\n' >"$RT_DIR/node/current/.oneghost-version"
 UN_ITEMS=(); UN_KEEP=()
 un_plan_runtime >/dev/null 2>&1
 ((${#UN_ITEMS[@]} > 0)) && ok '托管运行时进入删除清单' || bad '托管运行时没有进入清单'

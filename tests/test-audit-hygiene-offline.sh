@@ -88,10 +88,10 @@ for f in tools/*.sh; do
         bad "tools/${f##*/} 缺少 BASH_VERSION 解释器守卫（可独立执行，被 sh 调用会语法炸）"
     fi
 done
-if grep -q 'BASH_VERSION' oneghost 2>/dev/null && grep -q 'WEBSTACK_REEXEC' oneghost 2>/dev/null; then
+if grep -q 'BASH_VERSION' oneghost 2>/dev/null && grep -q 'ONEGHOST_REEXEC' oneghost 2>/dev/null; then
     ok 'oneghost 有 sh→bash re-exec 守卫'
 else
-    bad 'oneghost 缺少 re-exec 守卫（BASH_VERSION / WEBSTACK_REEXEC）'
+    bad 'oneghost 缺少 re-exec 守卫（BASH_VERSION / ONEGHOST_REEXEC）'
 fi
 MISS_LIB=()
 for f in lib/*.sh; do
@@ -478,7 +478,7 @@ fi
 
 # ===========================================================================
 # ---------------------------------------------------------------------------
-# 8) 入口命名：主命令 oneghost，旧名 webstack.sh 仅作转发
+# 8) 入口命名：主命令 oneghost，旧名 oneghost.sh 仅作转发
 # ---------------------------------------------------------------------------
 section '8) 入口命名与兼容转发'
 ROOTDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -487,18 +487,18 @@ if [[ -f $ROOTDIR/oneghost ]]; then
 else
     bad '缺少主入口 oneghost'
 fi
-if [[ -f $ROOTDIR/webstack.sh ]]; then
+if [[ -f $ROOTDIR/oneghost.sh ]]; then
     # 兼容入口必须是薄转发：不允许复制一份实现进来，否则两份代码必然走偏
-    compat=$(cat "$ROOTDIR/webstack.sh")
+    compat=$(cat "$ROOTDIR/oneghost.sh")
     case $compat in
-        *'exec bash'*'oneghost'*) ok 'webstack.sh 转发到 oneghost' ;;
-        *) bad 'webstack.sh 没有转发到 oneghost' ;;
+        *'exec bash'*'oneghost'*) ok 'oneghost.sh 转发到 oneghost' ;;
+        *) bad 'oneghost.sh 没有转发到 oneghost' ;;
     esac
     # 实现只应在 oneghost 里出现一次
-    if grep -q '^usage()' "$ROOTDIR/webstack.sh" 2>/dev/null; then
-        bad 'webstack.sh 内含实现（应为纯转发）'
+    if grep -q '^usage()' "$ROOTDIR/oneghost.sh" 2>/dev/null; then
+        bad 'oneghost.sh 内含实现（应为纯转发）'
     else
-        ok 'webstack.sh 不含实现'
+        ok 'oneghost.sh 不含实现'
     fi
     # 提示写往 stderr，就应当用 -t 2 判断；用 -t 1 会把「stdout 重定向、
     # stderr 仍是终端」场景下的提示吞掉（本项目已踩过）。
@@ -508,14 +508,14 @@ if [[ -f $ROOTDIR/webstack.sh ]]; then
         *) warn '兼容入口未做终端判断，提示可能进入管道' ;;
     esac
 else
-    warn '已移除兼容入口 webstack.sh（确认无旧脚本调用后可接受）'
+    warn '已移除兼容入口 oneghost.sh（确认无旧脚本调用后可接受）'
 fi
 # 补全要同时登记新旧名字
-compf="$ROOTDIR/tools/webstack-completion.bash"
+compf="$ROOTDIR/tools/oneghost-completion.bash"
 if [[ -f $compf ]]; then
     c=$(cat "$compf")
     case $c in *'default oneghost'*) ok '补全注册 oneghost' ;; *) bad '补全未注册 oneghost' ;; esac
-    case $c in *'default webstack.sh'*) ok '补全保留旧命令' ;; *) warn '补全未保留旧命令' ;; esac
+    case $c in *'default oneghost.sh'*) ok '补全保留旧命令' ;; *) warn '补全未保留旧命令' ;; esac
 fi
 
 # 汇总

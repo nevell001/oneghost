@@ -27,7 +27,7 @@ _vc_fetch() {
     local product=${1:-} file=''
     [[ -n $product ]] || return 1
     if [[ -z ${VC_DIR:-} ]]; then
-        VC_DIR=$(mktemp -d "${TMPDIR:-/tmp}/webstack-versions.XXXXXX" 2>/dev/null) || return 1
+        VC_DIR=$(mktemp -d "${TMPDIR:-/tmp}/oneghost-versions.XXXXXX" 2>/dev/null) || return 1
     fi
     file="$VC_DIR/${product}.json"
     [[ -s $file ]] && return 0

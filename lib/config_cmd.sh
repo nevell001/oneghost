@@ -40,7 +40,7 @@ _cc_module_file() {
     printf '%s' "${BASH_SOURCE[0]}"
 }
 
-# 仓库根目录：优先按模块自身位置反推；推不出来再退回 common.sh 已算好的 WS_ROOT。
+# 仓库根目录：优先按模块自身位置反推；推不出来再退回 common.sh 已算好的 OG_ROOT。
 _cc_root() {
     local f root=''
     f=$(_cc_module_file)
@@ -51,18 +51,18 @@ _cc_root() {
         printf '%s' "$root"
         return 0
     fi
-    if [[ -n ${WS_ROOT:-} && -d ${WS_ROOT:-} ]]; then
-        printf '%s' "$WS_ROOT"
+    if [[ -n ${OG_ROOT:-} && -d ${OG_ROOT:-} ]]; then
+        printf '%s' "$OG_ROOT"
         return 0
     fi
     printf '%s' "$root"
 }
 
-# 仓库默认配置目录：common.sh 已定义 WS_CONFIG_DIR 时直接复用。
+# 仓库默认配置目录：common.sh 已定义 OG_CONFIG_DIR 时直接复用。
 _cc_config_dir() {
     local root
-    if [[ -n ${WS_CONFIG_DIR:-} && -d ${WS_CONFIG_DIR:-} ]]; then
-        printf '%s' "$WS_CONFIG_DIR"
+    if [[ -n ${OG_CONFIG_DIR:-} && -d ${OG_CONFIG_DIR:-} ]]; then
+        printf '%s' "$OG_CONFIG_DIR"
         return 0
     fi
     root=$(_cc_root)
@@ -122,7 +122,7 @@ _cc_log() {
 
 # 配置文件候选清单（低优先级 → 高优先级，后者覆盖前者）。
 # 顺序：仓库默认目录的 versions/mirrors/notify/runtimes/local → --config 副本同目录
-#       → 主配置本身 → WS_LOADED_CONFIGS（common.sh 实际加载顺序）
+#       → 主配置本身 → OG_LOADED_CONFIGS（common.sh 实际加载顺序）
 #       → LOADED_CONFIG_FILES（空格分隔的兼容接口）。
 _cc_config_candidates() {
     local dir main mdir f seen=' '
@@ -152,10 +152,10 @@ _cc_config_candidates() {
     fi
 
     # common.sh 新接口：本次真正加载过的配置文件（数组，按加载顺序）。
-    if declare -p WS_LOADED_CONFIGS >/dev/null 2>&1; then
-        if (( ${#WS_LOADED_CONFIGS[@]} )); then
+    if declare -p OG_LOADED_CONFIGS >/dev/null 2>&1; then
+        if (( ${#OG_LOADED_CONFIGS[@]} )); then
             local lf
-            for lf in "${WS_LOADED_CONFIGS[@]}"; do
+            for lf in "${OG_LOADED_CONFIGS[@]}"; do
                 [[ -n $lf && -f $lf ]] || continue
                 case $seen in *" $lf "*) continue ;; esac
                 seen+="$lf "
@@ -188,11 +188,11 @@ _cc_display_path() {
 }
 
 # 本次运行是否被 --set KEY=VALUE 覆盖过（common.sh 的 ws_apply_cli_sets
-# 会把生效键名记录到 WS_SET_KEYS）。
+# 会把生效键名记录到 OG_SET_KEYS）。
 _cc_is_cli_key() {
     local key=$1 sk
-    if declare -p WS_SET_KEYS >/dev/null 2>&1 && (( ${#WS_SET_KEYS[@]} )); then
-        for sk in "${WS_SET_KEYS[@]}"; do
+    if declare -p OG_SET_KEYS >/dev/null 2>&1 && (( ${#OG_SET_KEYS[@]} )); then
+        for sk in "${OG_SET_KEYS[@]}"; do
             if [[ $sk == "$key" ]]; then
                 return 0
             fi
@@ -201,7 +201,7 @@ _cc_is_cli_key() {
     return 1
 }
 
-# 判定配置项来源：cli（--set 本次覆盖）/ env（WEBSTACK_<KEY>）/ default（仓库默认
+# 判定配置项来源：cli（--set 本次覆盖）/ env（ONEGHOST_<KEY>）/ default（仓库默认
 # 文件或 lib 默认）/ file:<路径>（自定义配置副本）。
 _cc_source_label() {
     local key=$1 envkey
@@ -209,7 +209,7 @@ _cc_source_label() {
         printf 'cli'
         return 0
     fi
-    envkey="WEBSTACK_$key"
+    envkey="ONEGHOST_$key"
     if [[ -v $envkey ]]; then
         printf 'env'
         return 0
@@ -244,12 +244,12 @@ _cc_source_label() {
     fi
 }
 
-# 取某个配置项的有效值：WEBSTACK_<KEY> 环境覆盖 > 当前 shell 变量 >
+# 取某个配置项的有效值：ONEGHOST_<KEY> 环境覆盖 > 当前 shell 变量 >
 # 配置文件（子 shell source，只读、不污染当前进程）。
 # 找到返回 0，值放在 _CC_LOOKUP_VALUE；完全找不到返回 1。
 _cc_lookup_key() {
     local key=$1 envkey
-    envkey="WEBSTACK_$key"
+    envkey="ONEGHOST_$key"
     _CC_LOOKUP_VALUE=''
 
     if _cc_is_cli_key "$key"; then
@@ -505,7 +505,7 @@ _cc_show_human() {
         done
     done < <(_cc_group_lines)
     printf '\n说明：来源 default = 仓库默认配置/lib 默认值；file:<路径> = 自定义配置副本；\n'
-    printf '      cli = 本次 --set 覆盖；env = WEBSTACK_<KEY> 环境覆盖。\n'
+    printf '      cli = 本次 --set 覆盖；env = ONEGHOST_<KEY> 环境覆盖。\n'
 }
 
 _cc_show_json() {
@@ -1266,7 +1266,7 @@ _cc_cmd_init() {
         if [[ -n ${_CC_CFG_OVERRIDE:-} ]]; then
             dest=$(dirname "$_CC_CFG_OVERRIDE")
         else
-            dest="$PWD/webstack.local"
+            dest="$PWD/oneghost.local"
         fi
     fi
 
@@ -1375,9 +1375,9 @@ _cc_cmd_path() {
         printf '    同目录优先：%s 下的 mirrors.conf / notify.conf / runtimes.conf / local.conf 会覆盖仓库默认\n' "$(dirname "$main")"
     fi
 
-    if declare -p WS_LOADED_CONFIGS >/dev/null 2>&1 && (( ${#WS_LOADED_CONFIGS[@]} )); then
+    if declare -p OG_LOADED_CONFIGS >/dev/null 2>&1 && (( ${#OG_LOADED_CONFIGS[@]} )); then
         printf '  本次进程已加载：\n'
-        for f in "${WS_LOADED_CONFIGS[@]}"; do
+        for f in "${OG_LOADED_CONFIGS[@]}"; do
             [[ -n $f ]] && printf '    %s\n' "$f"
         done
     fi
@@ -1396,14 +1396,14 @@ _cc_cmd_help() {
 子命令：
   show                 查看有效配置及各配置项来源（默认子命令）
   check [FILE...]      校验配置文件（无参数时校验当前主配置）；支持一次校验多个文件
-  init [DEST]          复制仓库默认配置到 DEST（默认 ./webstack.local）；
+  init [DEST]          复制仓库默认配置到 DEST（默认 ./oneghost.local）；
                        传 --config FILE 时使用该文件所在目录；已存在同名文件默认拒绝
   get KEY              打印某个配置项的有效值（不带换行；敏感键脱敏为 ********）
   path                 打印配置文件解析顺序与是否存在
 
 来源（show 的「来源」列）：default = 仓库默认配置 / lib 默认值；
 file:<路径> = --config 指定的自定义副本；cli = 本次 --set 覆盖；
-env = WEBSTACK_<KEY> 环境变量覆盖。
+env = ONEGHOST_<KEY> 环境变量覆盖。
 
 公共选项：
   --json               show 输出机器可读 JSON（值正确转义）
@@ -1424,7 +1424,7 @@ notify.conf 权限（宽于 600 告警）。
   bash oneghost config show --shell
   bash oneghost config check
   bash oneghost config check /tmp/my-versions.conf
-  bash oneghost config init /etc/webstack
+  bash oneghost config init /etc/oneghost
   bash oneghost config get NGINX_VERSION_DEFAULT
   bash oneghost config path
 EOF

@@ -6,7 +6,7 @@
 #  1) auto：用发行版官方包（Debian/Ubuntu/RHEL 都带 redis-server），版本随系统
 #     安全更新，适合大多数场景；不引入第三方 Redis 仓库。
 #  2) 8 / 7：源码编译最新 8.x / 7.x 到 /usr/local/redis/<版本>，使用独立
-#     systemd 服务 redis-webstack、独立配置与数据目录；绝不改写发行版配置。
+#     systemd 服务 redis-oneghost、独立配置与数据目录；绝不改写发行版配置。
 #     必须独占 REDIS_PORT（默认 6379），若发行版 Redis 在跑会明确拒绝并给出停用命令。
 #  3) 已存在的 Redis（用户自己装的）只确保服务在跑，不改包、不改配置、不写
 #     「本脚本安装」的状态记录 —— 卸载时才会据此保留用户资产。
@@ -22,10 +22,10 @@ fi
 : "${REDIS_PATCH_8:=8.10.3}"
 : "${REDIS_PATCH_7:=7.4.12}"
 : "${REDIS_SOURCE_PREFIX:=/usr/local/redis}"
-: "${REDIS_SOURCE_SERVICE:=redis-webstack}"
+: "${REDIS_SOURCE_SERVICE:=redis-oneghost}"
 : "${REDIS_SOURCE_USER:=redis}"
-: "${REDIS_SOURCE_DATA_DIR:=/var/lib/redis-webstack}"
-: "${REDIS_SOURCE_CONF:=/etc/redis/webstack.conf}"
+: "${REDIS_SOURCE_DATA_DIR:=/var/lib/redis-oneghost}"
+: "${REDIS_SOURCE_CONF:=/etc/redis/oneghost.conf}"
 : "${REDIS_SOURCE_BASES:=https://download.redis.io/releases https://repo.huaweicloud.com/redis}"
 : "${REDIS_PORT:=6379}"
 : "${REDIS_BIND_ADDRESS:=127.0.0.1}"
@@ -167,7 +167,7 @@ redis_version_installed() {
     return 1
 }
 
-# 服务单元：源码模式用 redis-webstack，否则发行版 redis-server / redis。
+# 服务单元：源码模式用 redis-oneghost，否则发行版 redis-server / redis。
 redis_unit() {
     local u
     if redis_source_mode; then
@@ -289,10 +289,10 @@ _redis_source_download() {
         log_info "下载 Redis 源码：$url"
         rc=0
         if declare -F _ws_run_capture >/dev/null 2>&1; then
-            WS_LIVE_KIND=file WS_LIVE_FILE="$part" WS_CMD_LABEL="下载 Redis ${ver} 源码" \
+            OG_LIVE_KIND=file OG_LIVE_FILE="$part" OG_CMD_LABEL="下载 Redis ${ver} 源码" \
                 _ws_run_capture curl -fsSL -L --retry 2 --connect-timeout 15 --max-time 900 -o "$part" "$url" || rc=$?
         else
-            curl -fsSL -L --retry 2 --connect-timeout 15 --max-time 900 -o "$part" "$url" >>"${WS_LOG:-/dev/null}" 2>&1 || rc=$?
+            curl -fsSL -L --retry 2 --connect-timeout 15 --max-time 900 -o "$part" "$url" >>"${OG_LOG:-/dev/null}" 2>&1 || rc=$?
         fi
         if (( rc == 0 )) && [[ -s $part ]]; then
             got=$(sha256sum "$part" 2>/dev/null | awk '{print $1}' || true)
@@ -329,13 +329,13 @@ _redis_make() {
     if declare -F _ws_run_capture >/dev/null 2>&1; then
         _ws_run_capture make -C "$src" "$@"
     else
-        make -C "$src" "$@" >>"${WS_LOG:-/dev/null}" 2>&1
+        make -C "$src" "$@" >>"${OG_LOG:-/dev/null}" 2>&1
     fi
 }
 
 _redis_show_build_failure() {
     local label=${1:-编译} src=${2:-}
-    log_error "Redis ${label}失败（完整日志：${WS_LOG:-未初始化}）"
+    log_error "Redis ${label}失败（完整日志：${OG_LOG:-未初始化}）"
     if declare -F ws_show_cmd_tail >/dev/null 2>&1; then
         ws_show_cmd_tail
     fi
@@ -476,13 +476,13 @@ _redis_source_install() {
         log_error "无法创建 Redis 源码安装目录"
         return 1
     fi
-    build="${SRC_CACHE_DIR:-/var/cache/webstack/src}/redis-${ver}.build"
+    build="${SRC_CACHE_DIR:-/var/cache/oneghost/src}/redis-${ver}.build"
     rm -rf -- "$build" 2>/dev/null || true
     if ! mkdir -p -- "$build" 2>/dev/null; then
         log_error "无法创建 Redis 编译目录：$build"
         return 1
     fi
-    archive="${SRC_CACHE_DIR:-/var/cache/webstack/src}/redis-${ver}.tar.gz"
+    archive="${SRC_CACHE_DIR:-/var/cache/oneghost/src}/redis-${ver}.tar.gz"
     if ! _redis_source_download "$ver" "$archive"; then
         return 1
     fi
@@ -502,7 +502,7 @@ _redis_source_install() {
     src=$(_redis_extracted_src "$build")
     [[ -n $src ]] || { log_error "Redis 源码目录结构异常：$build"; return 1; }
     jobs=${BUILD_JOBS:-$(nproc 2>/dev/null || printf '2')}
-    log_info "编译 Redis ${ver}（make -C src -j${jobs}，日志见 $WS_LOG）"
+    log_info "编译 Redis ${ver}（make -C src -j${jobs}，日志见 $OG_LOG）"
     # 只构建 src/ 核心：Redis 8 的顶层默认目标会额外尝试构建 RedisJSON /
     # RediSearch 等模块（需要 Rust/Cargo 子模块），本脚本只用 redis-server /
     # redis-cli，模块失败不应阻断安装。src/Makefile 在 7.x / 8.x 都存在。
@@ -580,7 +580,7 @@ maxmemory ${maxmem}
 maxmemory-policy ${policy}
 ${auth_lines}
 CONF
-    # safe_install 返回 3 表示目标已存在且无托管标记，只写了 .webstack.dist；
+    # safe_install 返回 3 表示目标已存在且无托管标记，只写了 .oneghost.dist；
     # 这里沿用旧语义继续（由后续托管状态检查提示用户），不算写入失败。
     safe_install "$tmp" "$REDIS_SOURCE_CONF" "$conf_mode"; local rc=$?
     if (( rc != 0 && rc != 3 )); then

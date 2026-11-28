@@ -25,7 +25,7 @@ trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
 # shellcheck disable=SC1091
 . "$ROOT/lib/https.sh"
 
-WS_TPL_DIR=$ROOT/templates
+OG_TPL_DIR=$ROOT/templates
 NGINX_PREFIX=$TMP/nginx
 NGINX_BIN=$NGINX_PREFIX/sbin/nginx
 NGINX_CONF=$TMP/nginx/conf/nginx.conf
@@ -36,7 +36,7 @@ WEB_ROOT_BASE=$TMP/www
 ACME_WEBROOT=$TMP/www/_acme
 STATE_DIR=$TMP/state
 DRY_RUN=0
-WS_LOG=/dev/null
+OG_LOG=/dev/null
 RUN_USER=www
 RUN_GROUP=www
 OS_FAMILY=debian
@@ -69,18 +69,18 @@ unset REWRITE_CHOICES REWRITE_DEFAULT
 
 echo '== 2) 内置模板内容 =='
 has 'WordPress 模板：前端控制器回退' 'try_files $uri $uri/ /index.php?$query_string;' \
-    "$WS_TPL_DIR/rewrite-wordpress.conf.tpl"
+    "$OG_TPL_DIR/rewrite-wordpress.conf.tpl"
 has 'Laravel 模板：前端控制器回退' 'try_files $uri $uri/ /index.php?$query_string;' \
-    "$WS_TPL_DIR/rewrite-laravel.conf.tpl"
+    "$OG_TPL_DIR/rewrite-laravel.conf.tpl"
 has 'ThinkPHP 模板：rewrite 到 index.php?s=' 'rewrite ^(.*)$ /index.php?s=$1 last;' \
-    "$WS_TPL_DIR/rewrite-thinkphp.conf.tpl"
+    "$OG_TPL_DIR/rewrite-thinkphp.conf.tpl"
 for t in wordpress thinkphp laravel; do
-    has "$t 模板带托管标记" 'Managed by oneghost' "$WS_TPL_DIR/rewrite-${t}.conf.tpl"
-    has "$t 模板带 ASCII 编码提示" 'LANG=C.UTF-8 vim' "$WS_TPL_DIR/rewrite-${t}.conf.tpl"
+    has "$t 模板带托管标记" 'Managed by oneghost' "$OG_TPL_DIR/rewrite-${t}.conf.tpl"
+    has "$t 模板带 ASCII 编码提示" 'LANG=C.UTF-8 vim' "$OG_TPL_DIR/rewrite-${t}.conf.tpl"
 done
-has '自定义模板带 ASCII 编码提示' 'LANG=C.UTF-8 vim' "$WS_TPL_DIR/rewrite-custom.conf.tpl"
-has '自定义模板禁止 location /' '不要写 location /' "$WS_TPL_DIR/rewrite-custom.conf.tpl"
-has '自定义模板禁止遮蔽 PHP location' '不要写 location ~ \.php$' "$WS_TPL_DIR/rewrite-custom.conf.tpl"
+has '自定义模板带 ASCII 编码提示' 'LANG=C.UTF-8 vim' "$OG_TPL_DIR/rewrite-custom.conf.tpl"
+has '自定义模板禁止 location /' '不要写 location /' "$OG_TPL_DIR/rewrite-custom.conf.tpl"
+has '自定义模板禁止遮蔽 PHP location' '不要写 location ~ \.php$' "$OG_TPL_DIR/rewrite-custom.conf.tpl"
 
 echo '== 2b) 非 UTF-8 locale 提示 =='
 out=$(LC_ALL=C LANG=C warn_non_utf8_locale 2>&1)
@@ -128,11 +128,11 @@ eq "$(grep -cxF 'rewrite ^/old/(.*)$ /new/$1 permanent;' "$custom")" 1 '用户�
 vhost_rewrite_custom_setup static-only.com >/dev/null 2>&1
 [[ -f $NGINX_SNIPPET_DIR/rewrite-static-only.com-custom.conf ]] \
     && ok '纯静态站点同样生成说明文件' || bad '纯静态站点未生成说明文件'
-has 'HTTP vhost 引用自定义伪静态' 'rewrite-{{FILE_DOMAIN}}-custom.conf' "$WS_TPL_DIR/vhost-http.tpl"
-has 'HTTPS vhost 引用自定义伪静态' 'rewrite-{{FILE_DOMAIN}}-custom.conf' "$WS_TPL_DIR/vhost-https.tpl"
+has 'HTTP vhost 引用自定义伪静态' 'rewrite-{{FILE_DOMAIN}}-custom.conf' "$OG_TPL_DIR/vhost-http.tpl"
+has 'HTTPS vhost 引用自定义伪静态' 'rewrite-{{FILE_DOMAIN}}-custom.conf' "$OG_TPL_DIR/vhost-https.tpl"
 for tpl in vhost-http.tpl vhost-https.tpl; do
-    php_line=$(grep -n '{{PHP_INCLUDE}}' "$WS_TPL_DIR/$tpl" | cut -d: -f1)
-    custom_line=$(grep -n 'rewrite-{{FILE_DOMAIN}}-custom.conf' "$WS_TPL_DIR/$tpl" | cut -d: -f1)
+    php_line=$(grep -n '{{PHP_INCLUDE}}' "$OG_TPL_DIR/$tpl" | cut -d: -f1)
+    custom_line=$(grep -n 'rewrite-{{FILE_DOMAIN}}-custom.conf' "$OG_TPL_DIR/$tpl" | cut -d: -f1)
     if [[ -n $php_line && -n $custom_line ]] && (( custom_line > php_line )); then
         ok "$tpl：自定义伪静态在 PHP location 之后"
     else

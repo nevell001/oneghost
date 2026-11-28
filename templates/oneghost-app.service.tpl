@@ -1,5 +1,5 @@
 # Managed by oneghost — DO NOT EDIT
-# webstack-app-type={{APP_TYPE}}
+# oneghost-app-type={{APP_TYPE}}
 [Unit]
 Description=OneGhost app {{APP_NAME}} ({{APP_TYPE}})
 After=network-online.target
@@ -17,7 +17,7 @@ RestartSec=3s
 TimeoutStopSec=30s
 StandardOutput=journal
 StandardError=journal
-SyslogIdentifier=webstack-{{APP_NAME}}
+SyslogIdentifier=oneghost-{{APP_NAME}}
 
 # 最小权限：应用只应读写自己的工作目录与 /var，不得提权或触碰内核 / 家目录
 NoNewPrivileges=true

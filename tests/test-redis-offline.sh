@@ -36,7 +36,7 @@ STATE_DIR=$TMP/state; mkdir -p "$STATE_DIR/state"
 PKG_MGR=apt
 OS_FAMILY=debian
 DRY_RUN=0
-WS_LOG=$TMP/ws.log; : >"$WS_LOG"
+OG_LOG=$TMP/ws.log; : >"$OG_LOG"
 REDIS_CONFIG_FILE=$TMP/redis.conf
 cat >"$REDIS_CONFIG_FILE" <<'CONF'
 bind 127.0.0.1 -::1
@@ -174,23 +174,23 @@ grep -qF '_redis_make "$src/src"' "$ROOT/lib/redis.sh" \
 grep -qF 'port=${REDIS_PORT:-6379}' "$ROOT/lib/redis.sh" \
     && ok '源码版端口使用 REDIS_PORT，不继承系统 redis.conf' || bad '源码版端口仍读系统配置'
 mkdir -p "$TMP/bsrc"
-WS_CMD_TAIL=$'cc: fatal error: stdio.h: No such file or directory\nmake: *** [all] Error 2'
+OG_CMD_TAIL=$'cc: fatal error: stdio.h: No such file or directory\nmake: *** [all] Error 2'
 out=$(_redis_show_build_failure '编译' "$TMP/bsrc" 2>&1)
 has '回显真实编译错误' 'stdio.h' "$out"
 has '说明源码目录保留' "$TMP/bsrc" "$out"
 has '给出 Debian 依赖命令' 'build-essential' "$out"
 has '给出 jemalloc 回退提示' 'MALLOC=libc' "$out"
-WS_CMD_TAIL=''
+OG_CMD_TAIL=''
 
 echo '== 7) 源码模式状态 / 卸载归属 =='
 state_set redis-mode source
 state_set redis-source-version "$REDIS_PATCH_8"
-state_set redis-source-service redis-webstack
+state_set redis-source-service redis-oneghost
 state_set redis-source-prefix "$TMP/redis-src"
 mkdir -p "$TMP/redis-data"
 state_set redis-source-data "$TMP/redis-data"
 redis_source_mode && ok '识别源码模式' || bad '未识别源码模式'
-eq '源码模式 unit' 'redis-webstack' "$(redis_unit)"
+eq '源码模式 unit' 'redis-oneghost' "$(redis_unit)"
 eq '源码模式版本' "$REDIS_PATCH_8" "$(redis_source_version)"
 mkdir -p "$TMP/redis-src/current/bin"
 printf '#!/bin/sh\necho "Redis server v=%s"\n' "$REDIS_PATCH_8" >"$TMP/redis-src/current/bin/redis-server"
@@ -200,7 +200,7 @@ redis_present && ok '源码模式识别为已安装' || bad '源码模式未识�
 UN_ITEMS=(); UN_KEEP=(); UN_STATES=(); UN_SEEN='|'; UN_SCOPES=(redis)
 un_plan_redis >/dev/null 2>&1
 [[ $(printf '%s\n' "${UN_ITEMS[@]-}") == *'dir|redis|'* ]] && ok '源码版卸载登记安装目录' || bad "源码版卸载缺少安装目录：${UN_ITEMS[*]-}"
-[[ $(printf '%s\n' "${UN_ITEMS[@]-}") == *'unit|redis|redis-webstack'* ]] && ok '源码版卸载停止独立服务' || bad '源码版卸载未停服务'
+[[ $(printf '%s\n' "${UN_ITEMS[@]-}") == *'unit|redis|redis-oneghost'* ]] && ok '源码版卸载停止独立服务' || bad '源码版卸载未停服务'
 [[ $(printf '%s\n' "${UN_STATES[@]-}") == *redis-source-version* ]] && ok '源码版清理状态' || bad '源码版未清理状态'
 [[ $(printf '%s' "${UN_KEEP[*]-}") == *'数据'* ]] && ok '源码版数据登记保留' || bad '源码版缺少数据保留说明'
 

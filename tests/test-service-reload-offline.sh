@@ -21,7 +21,7 @@ hasnt() { case ${3:-} in *"$2"*) bad "$1（不应出现：$2）" ;; *) ok "$1" ;
 # shellcheck disable=SC1091
 . "$ROOT/lib/common.sh"
 
-WS_LOG=$TMP/ws.log; : >"$WS_LOG"
+OG_LOG=$TMP/ws.log; : >"$OG_LOG"
 DRY_RUN=0
 SYSLOG=$TMP/systemctl.log; SVC_LOG=$TMP/service.log
 : >"$SYSLOG"; : >"$SVC_LOG"

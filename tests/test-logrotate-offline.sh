@@ -2,8 +2,8 @@
 # ===========================================================================
 # tests/test-logrotate-offline.sh —— 统一日志轮转规则
 # ---------------------------------------------------------------------------
-# 1) 只写一个 /etc/logrotate.d/webstack-core；
-# 2) 覆盖 webstack 日志 / PHP-FPM pool 日志 / 数据库慢日志；
+# 1) 只写一个 /etc/logrotate.d/oneghost-core；
+# 2) 覆盖 oneghost 日志 / PHP-FPM pool 日志 / 数据库慢日志；
 # 3) dry-run 零写入；
 # 4) DB 慢日志模板与安装 / refresh 接线。
 # ===========================================================================
@@ -21,9 +21,9 @@ has() { case ${3:-} in *"$2"*) ok "$1" ;; *) bad "$1（未出现：$2）" ;; esa
 # shellcheck disable=SC1091
 . "$ROOT/lib/common.sh"
 
-WS_TPL_DIR=$ROOT/templates
-WS_LOG=$TMP/ws.log; : >"$WS_LOG"
-LOG_DIR=$TMP/log/webstack
+OG_TPL_DIR=$ROOT/templates
+OG_LOG=$TMP/ws.log; : >"$OG_LOG"
+LOG_DIR=$TMP/log/oneghost
 RUN_USER=www-data
 RUN_GROUP=www-data
 DB_SLOW_LOG_FILE=$TMP/log/db-slow.log
@@ -42,10 +42,10 @@ safe_install() {
 echo '== 1) 渲染并安装统一的轮转规则 =='
 ws_logrotate_install
 eq '安装返回 0' "$?" '0'
-has '写入 webstack-core' '/etc/logrotate.d/webstack-core' "$(cat "$SAFE_LOG")"
-conf=$(awk -F'\t' '$2=="/etc/logrotate.d/webstack-core"{print $1; exit}' "$SAFE_LOG")
+has '写入 oneghost-core' '/etc/logrotate.d/oneghost-core' "$(cat "$SAFE_LOG")"
+conf=$(awk -F'\t' '$2=="/etc/logrotate.d/oneghost-core"{print $1; exit}' "$SAFE_LOG")
 text=$(cat "$conf" 2>/dev/null || true)
-has '覆盖 webstack 日志' "$LOG_DIR/webstack-*.log" "$text"
+has '覆盖 oneghost 日志' "$LOG_DIR/oneghost-*.log" "$text"
 has '覆盖 FPM pool 日志' '/var/log/php-fpm/*.log' "$text"
 has '覆盖慢查询日志' "$DB_SLOW_LOG_FILE" "$text"
 has '脚本日志保留 30 天' 'rotate 30' "$text"
@@ -62,7 +62,7 @@ else
 fi
 has '脚本日志说明丢行风险' 'copytruncate 在截断瞬间可能丢行' "$text"
 has '慢日志说明丢行风险' '轮转瞬间可能丢少量慢查询行' "$text"
-eq '脚本写一个文件即可' "$(grep -Fc '/etc/logrotate.d/webstack-core' "$SAFE_LOG")" '1'
+eq '脚本写一个文件即可' "$(grep -Fc '/etc/logrotate.d/oneghost-core' "$SAFE_LOG")" '1'
 
 echo '== 2) dry-run 不写系统配置 =='
 : >"$SAFE_LOG"
@@ -78,7 +78,7 @@ has 'DB 模板显式慢日志路径' 'slow_query_log_file = {{DB_SLOW_LOG_FILE}}
 has 'db_configure 渲染慢日志路径' 'DB_SLOW_LOG_FILE=$slow_log' "$(cat "$ROOT/lib/db.sh")"
 has '安装流程写入轮转规则' 'ws_logrotate_install' "$(cat "$ROOT/oneghost")"
 has 'refresh 写入轮转规则' 'ws_logrotate_install' "$(cat "$ROOT/lib/selfupdate.sh")"
-has '卸载清理轮转规则' '/etc/logrotate.d/webstack-core' "$(cat "$ROOT/lib/uninstall.sh")"
+has '卸载清理轮转规则' '/etc/logrotate.d/oneghost-core' "$(cat "$ROOT/lib/uninstall.sh")"
 
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

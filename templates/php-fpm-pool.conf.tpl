@@ -35,4 +35,4 @@ php_admin_value[open_basedir] = {{WEB_ROOT}}:/tmp/:/var/tmp/
 ; 站点标识：PHP 进程继承到环境里，应用 / 中间件可用它标记自己产生的慢查询，
 ; 从而把全局慢日志按站点聚合（oneghost slow --by-site）。
 ; 不是安全边界（同池进程互相可见），只用于可观测性分组。
-env[WEBSTACK_SITE] = {{POOL_NAME_SHORT}}
+env[ONEGHOST_SITE] = {{POOL_NAME_SHORT}}

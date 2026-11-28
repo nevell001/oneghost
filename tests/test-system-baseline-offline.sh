@@ -40,15 +40,15 @@ count_has() { local f=$1 s=$2 n; n=$(grep -Fc -- "$s" "$f" 2>/dev/null || true);
 # shellcheck disable=SC1091
 . "$ROOT/lib/health.sh"
 
-WS_LOG=$TMP/ws.log
-: >"$WS_LOG"
-WS_BACKUP_DIR=$TMP/backups
+OG_LOG=$TMP/ws.log
+: >"$OG_LOG"
+OG_BACKUP_DIR=$TMP/backups
 STATE_DIR=$TMP/state
-SYSBASE_SYSCTL_FILE=$TMP/etc/99-webstack.conf
+SYSBASE_SYSCTL_FILE=$TMP/etc/99-oneghost.conf
 SYSBASE_FSTAB=$TMP/etc/fstab
-SYSBASE_SWAPFILE=$TMP/swapfile.webstack
-SYSBASE_APT_CONF=$TMP/etc/99-webstack-security
-SYSBASE_DNF_CONF=$TMP/etc/automatic.conf.webstack
+SYSBASE_SWAPFILE=$TMP/swapfile.oneghost
+SYSBASE_APT_CONF=$TMP/etc/99-oneghost-security
+SYSBASE_DNF_CONF=$TMP/etc/automatic.conf.oneghost
 SYSBASE_DNF_DROPIN=$TMP/etc/dnf-automatic.dropin
 OUT=$TMP/out
 RUN_LOG=$TMP/run.log
@@ -100,12 +100,12 @@ _health_security_updates_count() {
 }
 
 reset_env() {
-    rm -rf "$TMP/etc" "$TMP/state" "$TMP/backups" "$TMP/swapfile.webstack" "$OUT"
+    rm -rf "$TMP/etc" "$TMP/state" "$TMP/backups" "$TMP/swapfile.oneghost" "$OUT"
     mkdir -p "$TMP/etc"
     printf '# /etc/fstab\nUUID=root / ext4 defaults 0 1\n' >"$SYSBASE_FSTAB"
     : >"$RUN_LOG"
     : >"$SYSTEMCTL_LOG"
-    : >"$WS_LOG"
+    : >"$OG_LOG"
     : >"$OUT"
     SYSCTL_TUNE=yes
     SWAP_SIZE=''
@@ -116,9 +116,9 @@ reset_env() {
     PKG_MISSING=0
     UNIT_ENABLED=1
     FAKE_SEC_COUNT=0
-    WS_BACKUP_DIR=$TMP/backups
-    WS_CHANGED_DST=()
-    WS_CHANGED_BAK=()
+    OG_BACKUP_DIR=$TMP/backups
+    OG_CHANGED_DST=()
+    OG_CHANGED_BAK=()
 }
 reset_env
 
@@ -161,7 +161,7 @@ reset_env
 printf 'kernel.test = 1\n' >"$SYSBASE_SYSCTL_FILE"
 sysbase_apply_sysctl >"$OUT" 2>&1
 eq '用户 sysctl 文件不被覆盖' "$(cat "$SYSBASE_SYSCTL_FILE")" 'kernel.test = 1'
-[[ -f ${SYSBASE_SYSCTL_FILE}.webstack.dist ]] && ok '保留了 .webstack.dist 参考文件' || bad '缺少 .webstack.dist'
+[[ -f ${SYSBASE_SYSCTL_FILE}.oneghost.dist ]] && ok '保留了 .oneghost.dist 参考文件' || bad '缺少 .oneghost.dist'
 hasnt '用户文件不执行 sysctl -p' "$(cat "$RUN_LOG")" 'sysctl -p'
 
 reset_env
@@ -326,9 +326,9 @@ UN_STATES=()
 UN_SEEN='|'
 un_plan_baseline
 plan=$(printf '%s\n' "${UN_ITEMS[@]-}")
-has '计划含托管 sysctl' "$plan" "file|webstack|$SYSBASE_SYSCTL_FILE"
-has '计划含 swap 清理' "$plan" 'baseline|webstack|'
-has '计划含安全更新清理' "$plan" 'baseline-security|webstack|auto-security-updates'
+has '计划含托管 sysctl' "$plan" "file|oneghost|$SYSBASE_SYSCTL_FILE"
+has '计划含 swap 清理' "$plan" 'baseline|oneghost|'
+has '计划含安全更新清理' "$plan" 'baseline-security|oneghost|auto-security-updates'
 has '计划登记 swap 状态清理' "${UN_STATES[*]-}" 'sysbase-swapfile'
 has '计划登记安全更新状态清理' "${UN_STATES[*]-}" 'sysbase-security'
 
@@ -343,15 +343,15 @@ hasnt '用户 sysctl 不进卸载计划' "$(printf '%s\n' "${UN_ITEMS[@]-}")" "$
 
 # ===========================================================================
 echo '== 6) 接线与文档 =='
-WEBSTACK_TEXT=$(cat "$ROOT/oneghost" 2>/dev/null || true)
+ONEGHOST_TEXT=$(cat "$ROOT/oneghost" 2>/dev/null || true)
 SELFUPDATE_TEXT=$(cat "$ROOT/lib/selfupdate.sh" 2>/dev/null || true)
 UNINSTALL_TEXT=$(cat "$ROOT/lib/uninstall.sh" 2>/dev/null || true)
 HEALTH_TEXT=$(cat "$ROOT/lib/health.sh" 2>/dev/null || true)
 CONFIG_TEXT=$(cat "$ROOT/config/versions.conf" 2>/dev/null || true)
 CONFIG_CMD_TEXT=$(cat "$ROOT/lib/config_cmd.sh" 2>/dev/null || true)
 README_TEXT=$(cat "$ROOT/README.md" 2>/dev/null || true)
-has '主入口加载 sysbaseline' "$WEBSTACK_TEXT" 'sysbaseline'
-has '安装流程调用系统基线' "$WEBSTACK_TEXT" 'sysbase_apply_all'
+has '主入口加载 sysbaseline' "$ONEGHOST_TEXT" 'sysbaseline'
+has '安装流程调用系统基线' "$ONEGHOST_TEXT" 'sysbase_apply_all'
 has 'refresh 重建系统基线' "$SELFUPDATE_TEXT" 'sysbase_apply_all'
 has '卸载计划包含系统基线' "$UNINSTALL_TEXT" 'un_plan_baseline'
 has 'health 检查安全更新' "$HEALTH_TEXT" 'health_check_updates'

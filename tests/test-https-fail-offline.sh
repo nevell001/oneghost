@@ -38,11 +38,11 @@ command -v cygpath >/dev/null 2>&1 && TMP=$(cygpath -u "$TMP")
 trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
 
 LOG=$TMP/log; : >"$LOG"
-WS_LOG=$TMP/ws.log; : >"$WS_LOG"
+OG_LOG=$TMP/ws.log; : >"$OG_LOG"
 DRY_RUN=0
 MANAGED_MARKER='Managed by oneghost'
 declare -A OPT=()
-declare -a WS_CHANGED_DST=()
+declare -a OG_CHANGED_DST=()
 SSL_DIR=$TMP/ssl
 ACME_WEBROOT=$TMP/acme
 ACME_HOME=$TMP/acmehome
@@ -56,7 +56,7 @@ STATE_DIR=$TMP/state
 mkdir -p "$(dirname "$NGINX_CONF")" "$NGINX_SNIPPET_DIR" "$NGINX_VHOST_DIR" \
          "$SSL_DIR" "$ACME_WEBROOT" "$STATE_DIR/state" "$WEB_ROOT_BASE"
 : >"$NGINX_BIN"
-WS_TPL_DIR=$ROOT/templates
+OG_TPL_DIR=$ROOT/templates
 
 log_info()  { printf 'info:%s\n' "$*" >>"$LOG"; }
 log_warn()  { printf 'warn:%s\n' "$*" >>"$LOG"; }
@@ -141,7 +141,7 @@ echo '== 7) 进度条：步骤超预算时钉死总数，不往上爬 =='
 out=$( { progress_init 2; progress_step 'A'; progress_step 'B'; progress_step 'C'; } 2>&1 )
 if [[ $out == *'[2/2'* ]]; then ok '第三格仍显示 2/2'; else bad "总数被撑大了：$out"; fi
 if [[ $out == *'[3/3'* || $out == *'[3/2'* ]]; then bad '不应出现 3/3 或 3/2'; else ok '没有出现超预算的格数'; fi
-if grep -qF '步骤数超出预估总数' "$WS_LOG"; then ok '日志里留下超预算痕迹'; else bad '日志应记录超预算'; fi
+if grep -qF '步骤数超出预估总数' "$OG_LOG"; then ok '日志里留下超预算痕迹'; else bad '日志应记录超预算'; fi
 
 echo '== 8) 全链路：签发失败时 HTTP 站点必须原样保留 =='
 # 复现线上那一步：站点已建好（HTTP 可用），接着开 HTTPS 但 CA 不给证书

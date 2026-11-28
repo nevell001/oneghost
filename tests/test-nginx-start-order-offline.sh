@@ -31,11 +31,11 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-nginx.XXXXXX")
 command -v cygpath >/dev/null 2>&1 && TMP=$(cygpath -u "$TMP")
 trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
 
-WS_LOG=/dev/null
+OG_LOG=/dev/null
 DRY_RUN=0
 NGINX_BIN=$TMP/nginx       # 只作为路径比对用，不真正执行
 NGINX_CONF=$TMP/etc/nginx.conf
-WS_CHANGED_DST=(); WS_CHANGED_BAK=()
+OG_CHANGED_DST=(); OG_CHANGED_BAK=()
 
 # 依赖桩（覆盖真实实现，把「动作」记录成文件里的行）
 log_info()  { :; }

@@ -86,17 +86,17 @@ export RUNTIME_PROFILE_DIR="$TMP/profile.d"
 export RUNTIME_LINK_DIR="$TMP/link-bin"
 export SRC_CACHE_DIR="$TMP/cache"
 export STATE_DIR="$TMP/state"
-export WS_LOG="$TMP/webstack.log"
-: > "$WS_LOG"
+export OG_LOG="$TMP/oneghost.log"
+: > "$OG_LOG"
 RUNTIME_LINK_BIN=yes
 NODE_VERIFY_CHECKSUM=no
 MAVEN_VERIFY_CHECKSUM=no
 JDK_VERIFY_CHECKSUM=no
 JAVA_HOME=''
 LOG_LEVEL=INFO
-WS_QUIET=0
+OG_QUIET=0
 DRY_RUN=0
-WS_TASK_TOTAL=0
+OG_TASK_TOTAL=0
 
 declare -A OPT=()
 opt() { printf '%s' "${OPT[$1]-${2-}}"; }
@@ -321,7 +321,7 @@ out=$(runtime_install node 24.0.0 2>&1); rc=$?
 eq "$rc" '0' 'dry-run 返回 0'
 has "$out" '[dry-run]' 'dry-run 给出动作预览'
 has "$out" '将下载' 'dry-run 说明将下载'
-has "$out" 'webstack-node.sh' 'dry-run 说明将写环境脚本'
+has "$out" 'oneghost-node.sh' 'dry-run 说明将写环境脚本'
 no 'dry-run 未创建安装前缀' "$RUNTIME_PREFIX"
 no 'dry-run 未创建缓存目录' "$SRC_CACHE_DIR"
 no 'dry-run 未创建 profile 目录' "$RUNTIME_PROFILE_DIR"
@@ -429,14 +429,14 @@ has "$out" '安装完成' 'node 安装完成提示'
 yes_path 'node 版本目录已解压' "$RUNTIME_PREFIX/node/24.0.0/bin/node"
 eq "$(stat -c '%a' "$RUNTIME_PREFIX/node/24.0.0" 2>/dev/null || stat -f '%Lp' "$RUNTIME_PREFIX/node/24.0.0" 2>/dev/null)" '755' \
     '版本目录权限 0755（普通用户可执行）'
-eq "$(cat "$RUNTIME_PREFIX/node/24.0.0/.webstack-version")" '24.0.0' '写入 .webstack-version'
+eq "$(cat "$RUNTIME_PREFIX/node/24.0.0/.oneghost-version")" '24.0.0' '写入 .oneghost-version'
 if [[ -L "$RUNTIME_PREFIX/node/current" ]]; then ok 'current 是软链'; else bad 'current 不是软链'; fi
 eq "$(readlink -- "$RUNTIME_PREFIX/node/current")" '24.0.0' 'current 指向版本目录'
 if runtime_present node; then ok 'runtime_present 判定已安装'; else bad 'runtime_present 误判未安装'; fi
 yes_path '安装包进入缓存' "$SRC_CACHE_DIR/runtimes/node-24.0.0.tar.gz"
 no '缓存中无 .part 残留' "$SRC_CACHE_DIR/runtimes/node-24.0.0.tar.gz.part"
 
-NODE_PROFILE="$RUNTIME_PROFILE_DIR/webstack-node.sh"
+NODE_PROFILE="$RUNTIME_PROFILE_DIR/oneghost-node.sh"
 yes_path '生成 node 环境脚本' "$NODE_PROFILE"
 eq "$(stat -c '%a' "$NODE_PROFILE" 2>/dev/null || stat -f '%Lp' "$NODE_PROFILE" 2>/dev/null)" '644' \
     '环境脚本权限 0644'
@@ -467,7 +467,7 @@ make_tarball 'jdk-21.0.1' "$FIXTURE_TARBALL" java javac
 out=$(runtime_install jdk 21 2>&1); rc=$?
 eq "$rc" '0' 'jdk 假安装返回 0'
 yes_path 'jdk 版本目录已解压' "$RUNTIME_PREFIX/jdk/21/bin/java"
-JK_PROFILE="$RUNTIME_PROFILE_DIR/webstack-jdk.sh"
+JK_PROFILE="$RUNTIME_PROFILE_DIR/oneghost-jdk.sh"
 yes_path '生成 jdk 环境脚本' "$JK_PROFILE"
 has "$(cat "$JK_PROFILE")" 'JAVA_HOME' 'JDK 环境脚本导出 JAVA_HOME'
 if [[ -L "$RUNTIME_LINK_DIR/java" ]]; then ok 'JDK 默认创建 java 软链'; else bad 'JDK java 软链缺失'; fi
@@ -483,7 +483,7 @@ MAVEN_VERIFY_CHECKSUM=yes
 out=$(runtime_install maven 3.9.11 2>&1); rc=$?
 eq "$rc" '0' 'maven 假安装返回 0'
 has "$out" 'SHA512 校验通过' 'maven .sha512 校验通过'
-has "$(cat "$RUNTIME_PROFILE_DIR/webstack-maven.sh")" 'MAVEN_HOME' 'Maven 环境脚本导出 MAVEN_HOME'
+has "$(cat "$RUNTIME_PROFILE_DIR/oneghost-maven.sh")" 'MAVEN_HOME' 'Maven 环境脚本导出 MAVEN_HOME'
 if [[ -L "$RUNTIME_LINK_DIR/mvn" ]]; then ok 'mvn 软链已创建'; else bad 'mvn 软链缺失'; fi
 MAVEN_VERIFY_CHECKSUM=no
 
@@ -497,7 +497,7 @@ out=$(runtime_install node 24.0.0 2>&1); rc=$?
 eq "$rc" '0' '重复安装同版本返回 0'
 has "$out" '跳过' '重复安装明确提示跳过'
 if [[ ! -s $CURL_HITS ]]; then ok '同版本未重新下载（curl 零命中）'; else bad '同版本仍触发了下载'; fi
-eq "$(cat "$RUNTIME_PREFIX/node/current/.webstack-version")" '24.0.0' '幂等后版本不变'
+eq "$(cat "$RUNTIME_PREFIX/node/current/.oneghost-version")" '24.0.0' '幂等后版本不变'
 
 # 同版本重跑还应补齐「上次中断 / 手工删掉」的环境脚本与软链（不重新下载）
 echo '== 5b) 同版本补齐缺失文件 =='
@@ -514,9 +514,9 @@ if [[ ! -s $CURL_HITS ]]; then ok '补齐缺失文件不重新下载'; else bad 
 # ===========================================================================
 echo '== 6) 版本探测 =='
 eq "$(runtime_detect node)" '24.0.0' 'detect 读到标记版本'
-rm -f -- "$RUNTIME_PREFIX/node/current/.webstack-version"
+rm -f -- "$RUNTIME_PREFIX/node/current/.oneghost-version"
 eq "$(runtime_detect node)" '24.0.0' '无标记时回落到 node --version'
-printf '24.0.0\n' > "$RUNTIME_PREFIX/node/current/.webstack-version"
+printf '24.0.0\n' > "$RUNTIME_PREFIX/node/current/.oneghost-version"
 eq "$(runtime_detect jdk)" '21' 'detect 读到 JDK 标记版本'
 eq "$(runtime_detect maven)" '3.9.11' 'detect 读到 Maven 标记版本'
 eq "$(runtime_arg_name node)" 'node_version' 'runtime_arg_name node'
@@ -662,7 +662,7 @@ out=$(runtime_install jdk 21 2>&1); rc=$?
 eq "$rc" '0' 'JDK 主版本 + 上游补丁假安装返回 0'
 has "$out" '上游最新补丁 21.0.13' '输出解析出的 JDK 补丁'
 yes_path 'JDK 缓存使用完整补丁命名' "$SRC_CACHE_DIR/runtimes/jdk-21.0.13.tar.gz"
-eq "$(cat "$RUNTIME_PREFIX/jdk/21/.webstack-version" 2>/dev/null)" '21.0.13' \
+eq "$(cat "$RUNTIME_PREFIX/jdk/21/.oneghost-version" 2>/dev/null)" '21.0.13' \
     'JDK 版本标记写入完整补丁'
 eq "$(runtime_detect jdk)" '21.0.13' 'runtime_detect 读到 JDK 完整补丁'
 yes_path 'JDK 状态键带完整补丁' "$STATE_DIR/state/runtime-jdk-21.0.13"

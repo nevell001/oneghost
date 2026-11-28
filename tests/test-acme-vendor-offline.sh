@@ -33,7 +33,7 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-acme-vendor.XXXXXX")
 trap 'rm -rf -- "$TMP"' EXIT
 
 LOG=$TMP/log; : >"$LOG"
-WS_LOG=$TMP/ws.log; : >"$WS_LOG"
+OG_LOG=$TMP/ws.log; : >"$OG_LOG"
 SRC_CACHE_DIR=$TMP/src
 ACME_HOME=$TMP/acmehome
 mkdir -p "$SRC_CACHE_DIR" "$ACME_HOME"

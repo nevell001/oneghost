@@ -3,7 +3,7 @@
 # fail2ban（入侵防护）：发行版包 + 托管 jail.d 配置
 # ---------------------------------------------------------------------------
 # 设计要点：
-#  1) 只生成托管 /etc/fail2ban/jail.d/99-webstack.local，不改发行版 jail.conf /
+#  1) 只生成托管 /etc/fail2ban/jail.d/99-oneghost.local，不改发行版 jail.conf /
 #     jail.local；用户自己的 jail 与配置一律不碰；
 #  2) 默认 FAIL2BAN_ENABLE=no：装包、写托管 jail，但不启用服务（新装的包若被
 #     发行版 postinst 自动拉起，会立刻停用并取消开机自启）；
@@ -29,7 +29,7 @@ fi
 : "${FAIL2BAN_FINDITIME:=10m}"
 : "${FAIL2BAN_MAXRETRY:=5}"
 : "${FAIL2BAN_JAILS:=sshd nginx-http-auth nginx-limit-req}"
-: "${FAIL2BAN_JAIL_FILE:=/etc/fail2ban/jail.d/99-webstack.local}"
+: "${FAIL2BAN_JAIL_FILE:=/etc/fail2ban/jail.d/99-oneghost.local}"
 : "${FAIL2BAN_UNIT:=fail2ban}"
 : "${FAIL2BAN_PKG:=fail2ban}"
 : "${FAIL2BAN_SSH_CONFIRM:=no}"
@@ -77,7 +77,7 @@ _fail2ban_is_managed_file() {
     [[ -f $f ]] && grep -qF "${MANAGED_MARKER:-Managed by oneghost}" "$f" 2>/dev/null
 }
 
-fail2ban_jail_file() { printf '%s' "${FAIL2BAN_JAIL_FILE:-/etc/fail2ban/jail.d/99-webstack.local}"; }
+fail2ban_jail_file() { printf '%s' "${FAIL2BAN_JAIL_FILE:-/etc/fail2ban/jail.d/99-oneghost.local}"; }
 fail2ban_unit() { printf '%s' "${FAIL2BAN_UNIT:-fail2ban}"; }
 fail2ban_pkg() { printf '%s' "${FAIL2BAN_PKG:-fail2ban}"; }
 
@@ -431,7 +431,7 @@ fail2ban_install() {
         owned=1
     fi
 
-    tmp=$(mktemp "${TMPDIR:-/tmp}/webstack-fail2ban.XXXXXX" 2>/dev/null) || {
+    tmp=$(mktemp "${TMPDIR:-/tmp}/oneghost-fail2ban.XXXXXX" 2>/dev/null) || {
         _fail2ban_die '无法创建 fail2ban jail 临时文件'
         return 1
     }
@@ -442,7 +442,7 @@ fail2ban_install() {
     fi
     if declare -F safe_install >/dev/null 2>&1; then
         safe_install "$tmp" "$jail" 0644 || rc=$?
-        # 3 = 只写了 .webstack.dist（用户自建 jail 未被覆盖），不算写入失败。
+        # 3 = 只写了 .oneghost.dist（用户自建 jail 未被覆盖），不算写入失败。
         if (( rc == 3 )); then rc=0; fi
     else
         mkdir -p -- "$(dirname "$jail")" 2>/dev/null || rc=1

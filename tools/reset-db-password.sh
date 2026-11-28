@@ -7,14 +7,14 @@
 #   sudo bash tools/reset-db-password.sh --force-reset      忘记密码时允许免密重启重置
 #
 # 常规方式按「现有凭据 → socket 免密 → 首次临时密码」依次尝试，成功后验证登录
-# 并更新 /root/.webstack_db_credentials（600）。--force-reset 会临时以
+# 并更新 /root/.oneghost_db_credentials（600）。--force-reset 会临时以
 # skip-grant-tables 重启数据库，期间不接受网络连接，请避开业务高峰。
 # ===========================================================================
 # 解释器守卫（POSIX 语法，必须位于所有 bash 特性之前）
 if [ -z "${BASH_VERSION:-}" ]; then
     if [ -r "$0" ] && command -v bash >/dev/null 2>&1 \
-       && [ "${WEBSTACK_REEXEC:-}" != "$0" ]; then
-        export WEBSTACK_REEXEC="$0"
+       && [ "${ONEGHOST_REEXEC:-}" != "$0" ]; then
+        export ONEGHOST_REEXEC="$0"
         exec bash "$0" "$@"
     fi
     printf '%s\n' '[FAIL] 本脚本只能用 bash 运行：bash ./tools/reset-db-password.sh' >&2
@@ -23,6 +23,6 @@ fi
 
 set -uo pipefail
 TOOLS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WS_ROOT="$(cd "$TOOLS_DIR/.." && pwd)"
+OG_ROOT="$(cd "$TOOLS_DIR/.." && pwd)"
 # 统一走主入口，密码策略、日志、凭据文件与 --dry-run 行为保持一处实现
-exec bash "$WS_ROOT/oneghost" db-passwd "$@"
+exec bash "$OG_ROOT/oneghost" db-passwd "$@"

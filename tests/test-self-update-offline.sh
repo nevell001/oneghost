@@ -44,13 +44,13 @@ ASSUME_YES=0
 DRY_RUN=0
 FORCE=0
 CONFIG_FILE=$ROOT/config/versions.conf
-WS_LOG=/dev/null
-WS_TPL_DIR=$ROOT/templates
+OG_LOG=/dev/null
+OG_TPL_DIR=$ROOT/templates
 REWRITE_DEFAULT=wordpress
 MANAGED_MARKER='Managed by oneghost'
-WS_CHANGED_DST=()
-WS_CHANGED_BAK=()
-WS_ENV_USER=$(id -un 2>/dev/null || printf '?')
+OG_CHANGED_DST=()
+OG_CHANGED_BAK=()
+OG_ENV_USER=$(id -un 2>/dev/null || printf '?')
 
 log_info()  { :; }
 log_warn()  { :; }
@@ -110,13 +110,13 @@ ws_schema_migrate
 eq "$(ws_schema_current)" '1' '迁移到 schema 1'
 MIG2=''
 ws_migrate_2() { MIG2=done; }
-WS_SCHEMA_TARGET=2
+OG_SCHEMA_TARGET=2
 ws_schema_migrate
 eq "$(ws_schema_current)" '2' '迁移到 schema 2'
 eq "$MIG2" 'done' '执行了 ws_migrate_2'
 ws_schema_migrate
 eq "$(ws_schema_current)" '2' '重复迁移幂等'
-WS_SCHEMA_TARGET=1
+OG_SCHEMA_TARGET=1
 
 # 非交互 install 首次运行：状态目录尚未创建时也要能落盘；dry-run 仍零写入。
 STATE_DIR=$TMP/state-nodir
@@ -149,7 +149,7 @@ git() {
         *'rev-list --left-right --count HEAD...origin/main')
             printf '%s\t%s\n' "$GIT_AHEAD" "$GIT_BEHIND" ;;
         *'show origin/main:VERSION') printf '1.2.0\n' ;;
-        *'show origin/main:lib/migrations.sh') printf 'WS_SCHEMA_TARGET=2\n' ;;
+        *'show origin/main:lib/migrations.sh') printf 'OG_SCHEMA_TARGET=2\n' ;;
         *'status --porcelain --untracked-files=no') printf '%s' "$GIT_DIRTY" ;;
         *'log --oneline --no-decorate -n 25 HEAD..origin/main')
             printf 'aaa111 feat: 新功能\nbbb222 fix: 修复\n' ;;
@@ -209,7 +209,7 @@ eq "$GIT_MERGE_CALLED" '0' 'dry-run 没有执行 merge'
 
 GIT_VERIFY_RC=1
 GIT_MERGE_CALLED=0
-( WS_SELF_UPDATE_VERIFY_SIGNATURES=1 DRY_RUN=0 ASSUME_YES=1 ws_self_update_apply ) \
+( OG_SELF_UPDATE_VERIFY_SIGNATURES=1 DRY_RUN=0 ASSUME_YES=1 ws_self_update_apply ) \
     </dev/null >"$TMP/apply-verify.out" 2>&1
 rc=$?
 [[ $rc -ne 0 ]] && ok '签名校验失败时 apply 拒绝' || bad '签名校验失败仍继续更新'
@@ -284,9 +284,9 @@ NGINX_SNIPPET_DIR=$TMP/vh/snippets
 NGINX_LOG_DIR=$TMP/vh/log
 WEB_ROOT_BASE=$TMP/www
 STATE_DIR=$TMP/vh-state
-WS_BACKUP_DIR=$TMP/vh-backup
+OG_BACKUP_DIR=$TMP/vh-backup
 mkdir -p "$(dirname "$NGINX_CONF")" "$NGINX_VHOST_DIR" "$NGINX_SNIPPET_DIR" \
-         "$WEB_ROOT_BASE" "$STATE_DIR/state" "$STATE_DIR/certs" "$WS_BACKUP_DIR"
+         "$WEB_ROOT_BASE" "$STATE_DIR/state" "$STATE_DIR/certs" "$OG_BACKUP_DIR"
 vhost_ensure_root() { mkdir -p "$2"; }
 vhost_rewrite_custom_setup() { :; }
 vhost_php_setup() {

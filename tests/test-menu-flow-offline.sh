@@ -39,11 +39,11 @@ DEFAULT_COMPONENTS='nginx,php,mariadb'
 DEFAULT_DOMAIN=''
 DEFAULT_WEB_ROOT=''
 WEB_ROOT_BASE=/data/wwwroot
-LOG_DIR=/var/log/webstack
-BACKUP_ROOT=/var/backups/webstack
-STATE_DIR=/var/lib/webstack
+LOG_DIR=/var/log/oneghost
+BACKUP_ROOT=/var/backups/oneghost
+STATE_DIR=/var/lib/oneghost
 MIRROR_PROFILE=off
-WS_MIRROR_CLI=''
+OG_MIRROR_CLI=''
 ACME_EMAIL=''
 ACME_ISSUE_MODE=webroot
 NGINX_PREFIX=/usr/local/nginx
@@ -80,7 +80,7 @@ reset_menu() {
     MENU_COMPS=(); MENU_AUTO=(); MENU_LAST_KEY=''
     MENU_SNAP_VALID=0; MENU_SNAP_LABEL=''
     OPT=()
-    WS_MIRROR_CLI=''; MIRROR_PROFILE=off
+    OG_MIRROR_CLI=''; MIRROR_PROFILE=off
 }
 
 echo '== 1) 阶段 2 默认动作 =='
@@ -204,7 +204,7 @@ dbg=$(bash -c '. "$1/lib/common.sh"; LOG_LEVEL=DEBUG; version_branch 12.3.3' _ "
 has "$dbg" '版本号只取分支：12.3.3 → 12.3' 'DEBUG 下记录一次截断'
 grep -qF 'OPT[php_version]=$(version_branch' "$ROOT/oneghost" \
     && ok '--php-version 入口截断' || bad '--php-version 未走 version_branch'
-grep -qF 'WS_PLAN_DBVER=$(version_branch' "$ROOT/oneghost" \
+grep -qF 'OG_PLAN_DBVER=$(version_branch' "$ROOT/oneghost" \
     && ok '数据库版本默认值兜底截断' || bad '数据库默认值未兜底'
 grep -qF -- '--nginx-version)  OPT[nginx_version]=${2:-}' "$ROOT/oneghost" \
     && ok 'Nginx 保留完整补丁号' || bad 'Nginx 版本被误截断'
@@ -292,7 +292,7 @@ for pick in 1 2 3 4; do
 done
 unset -f menu_pick
 menu_line=$(grep -n 'menu_choose_action$' "$ROOT/oneghost" | cut -d: -f1)
-preflight_line=$(grep -n 'WS_PREFLIGHT_INTERACTIVE=1' "$ROOT/oneghost" | cut -d: -f1)
+preflight_line=$(grep -n 'OG_PREFLIGHT_INTERACTIVE=1' "$ROOT/oneghost" | cut -d: -f1)
 if [[ -n $menu_line && -n $preflight_line ]] && (( menu_line < preflight_line )); then
     ok '主菜单在阶段 0 体检之前执行（卸载不被安装向导体检挡住）'
 else

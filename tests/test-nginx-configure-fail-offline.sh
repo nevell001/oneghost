@@ -3,7 +3,7 @@
 # 离线回归：Nginx ./configure / make 失败时必须回显真实报错
 # ---------------------------------------------------------------------------
 # 线上实跑（2026-11-10，Debian 13 arm64）只打印：
-#   [FAIL] Nginx ./configure 失败，详见 /var/log/webstack/... 末尾
+#   [FAIL] Nginx ./configure 失败，详见 /var/log/oneghost/... 末尾
 # 用户拿不到任何可操作信息（缺哪个库、编译器是否可用都看不到）。
 # 这里锁死：失败时终端必须出现日志末尾的真实输出与常见原因提示。
 # 用法：bash tests/test-nginx-configure-fail-offline.sh
@@ -34,9 +34,9 @@ chmod +x "$STUB_BIN/make"
 PATH="$STUB_BIN:$PATH"
 
 DRY_RUN=0
-WS_TICKER_ON=0
-WS_QUIET=0
-WS_LOG=$TMP/webstack.log
+OG_TICKER_ON=0
+OG_QUIET=0
+OG_LOG=$TMP/oneghost.log
 NGINX_PREFIX=$TMP/nginx
 NGINX_BIN=$NGINX_PREFIX/sbin/nginx
 NGINX_CONF=$TMP/etc/nginx.conf
@@ -82,7 +82,7 @@ EOS
 
 echo '== 1) configure 失败：回显真实报错 + 常见原因 =='
 make_tarball configure
-: >"$WS_LOG"
+: >"$OG_LOG"
 out=$( (nginx_compile 1.28.3) 2>&1 ); rc=$?
 (( rc != 0 )) && ok '中止（非 0 退出）' || bad "应中止，实际退出码 $rc"
 has '标明 configure 失败' 'Nginx ./configure 失败（退出码 1）' "$out"
@@ -93,11 +93,11 @@ has '给出 noexec 提示' 'noexec' "$out"
 hasnt '不再只说「详见日志」' '详见' "$out"
 has '回显 autoconf.err 里的链接报错' 'ld: cannot find -lpcre2-8' "$out"
 has '标明探测报错来源' 'objs/autoconf.err' "$out"
-has '完整输出仍写入日志' 'C compiler cc is not found' "$(cat "$WS_LOG" 2>/dev/null)"
+has '完整输出仍写入日志' 'C compiler cc is not found' "$(cat "$OG_LOG" 2>/dev/null)"
 
 echo '== 2) make 失败：同样回显真实报错 =='
 make_tarball make
-: >"$WS_LOG"
+: >"$OG_LOG"
 out=$( (nginx_compile 1.28.3) 2>&1 ); rc=$?
 (( rc != 0 )) && ok '中止（非 0 退出）' || bad "应中止，实际退出码 $rc"
 has '标明编译失败' 'Nginx 编译失败（退出码' "$out"
@@ -114,7 +114,7 @@ printf '%s\n' '#!/bin/sh' \
     'echo "build ok"' \
     'exit 0' > "$STUB_BIN/make"
 chmod +x "$STUB_BIN/make"
-: >"$WS_LOG"
+: >"$OG_LOG"
 out=$( (nginx_compile 1.28.3) 2>&1 ); rc=$?
 (( rc != 0 )) && ok '安装失败时中止' || bad "安装失败应中止，实际退出码 $rc"
 has '标明安装失败（不是编译失败）' 'Nginx 安装失败' "$out"

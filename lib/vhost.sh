@@ -80,7 +80,7 @@ vhost_rewrite_custom_setup() {
         log_debug "保留已有自定义伪静态：$target"
         return 0
     fi
-    safe_install "$WS_TPL_DIR/rewrite-custom.conf.tpl" "$target" 0644
+    safe_install "$OG_TPL_DIR/rewrite-custom.conf.tpl" "$target" 0644
     log_info "自定义伪静态：$target（按需填写，重跑不会覆盖）"
 }
 
@@ -102,7 +102,7 @@ vhost_rewrite_setup() {
             log_info "保留已有自定义伪静态：$target"
         else
             tmp=$(mktemp)
-            render_tpl "$WS_TPL_DIR/rewrite-other.conf.tpl" "$tmp"
+            render_tpl "$OG_TPL_DIR/rewrite-other.conf.tpl" "$tmp"
             safe_install "$tmp" "$target" 0644
             rm -f "$tmp"
             log_info "已生成自定义伪静态模板：$target"
@@ -110,7 +110,7 @@ vhost_rewrite_setup() {
         printf 'include %s;' "$target"
         return 0
     fi
-    tpl="$WS_TPL_DIR/rewrite-${preset}.conf.tpl"
+    tpl="$OG_TPL_DIR/rewrite-${preset}.conf.tpl"
     if [[ ! -f $tpl ]]; then
         log_warn "找不到伪静态模板：$tpl，改用通用 PHP 回退"
         printf 'try_files $uri $uri/ /index.php?$query_string;'
@@ -182,7 +182,7 @@ vhost_www_redirect_setup() {
         scheme=https
     fi
     tmp=$(mktemp)
-    render_tpl "$WS_TPL_DIR/vhost-www-redirect.tpl" "$tmp" \
+    render_tpl "$OG_TPL_DIR/vhost-www-redirect.tpl" "$tmp" \
         "SERVER_NAME=$domain" \
         "WWW_NAME=$www_name" \
         "WWW_SCHEME=$scheme" \
@@ -285,7 +285,7 @@ vhost_php_max_children() {
     local mem_mb limit_mb overhead=${PHP_FPM_CHILD_OVERHEAD_MB:-24}
     local usable per_pool children
     (( pools > 0 )) || pools=1
-    mem_mb=$(awk '/MemTotal/{print int($2/1024)}' "${WS_MEMINFO_FILE:-/proc/meminfo}" 2>/dev/null || printf 1024)
+    mem_mb=$(awk '/MemTotal/{print int($2/1024)}' "${OG_MEMINFO_FILE:-/proc/meminfo}" 2>/dev/null || printf 1024)
     [[ $mem_mb =~ ^[0-9]+$ ]] || mem_mb=1024
     (( mem_mb > 0 )) || mem_mb=1024
     limit_mb=$(vhost_php_limit_mb "${PHP_MEMORY_LIMIT:-256M}")
@@ -305,7 +305,7 @@ vhost_php_budget_check() {
     local total=0 budget=0 pools=0
     dir=$(php_pool_dir "$phpver")
     [[ -d $dir ]] || return 0
-    mem_mb=$(awk '/MemTotal/{print int($2/1024)}' "${WS_MEMINFO_FILE:-/proc/meminfo}" 2>/dev/null || printf 0)
+    mem_mb=$(awk '/MemTotal/{print int($2/1024)}' "${OG_MEMINFO_FILE:-/proc/meminfo}" 2>/dev/null || printf 0)
     [[ $mem_mb =~ ^[0-9]+$ ]] && (( mem_mb > 0 )) || mem_mb=1024
     limit_mb=$(vhost_php_limit_mb "${PHP_MEMORY_LIMIT:-256M}")
     overhead=${PHP_FPM_CHILD_OVERHEAD_MB:-24}
@@ -430,7 +430,7 @@ vhost_php_setup() {
             secure_line='php_admin_flag[session.cookie_secure] = on'
         fi
         tmp=$(mktemp)
-        render_tpl "$WS_TPL_DIR/php-fpm-pool.conf.tpl" "$tmp" \
+        render_tpl "$OG_TPL_DIR/php-fpm-pool.conf.tpl" "$tmp" \
             "POOL_NAME=$fd" \
             "RUN_USER=$RUN_USER" \
             "RUN_GROUP=$RUN_GROUP" \
@@ -449,7 +449,7 @@ vhost_php_setup() {
         if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
             if [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
                 log_error "站点 PHP-FPM pool 被用户自定义文件挡住：$pool_file"
-                log_error "  处理：删掉该文件重跑，或手工合并 pool 配置；参考模板：$pool_file.webstack.dist"
+                log_error "  处理：删掉该文件重跑，或手工合并 pool 配置；参考模板：$pool_file.oneghost.dist"
             else
                 log_error "站点 PHP-FPM pool 写入失败：$pool_file（rc=$rc）"
             fi
@@ -468,7 +468,7 @@ vhost_php_setup() {
     # fastcgi location 片段（单行 include 引入，避免多行模板替换）
     local frag="$NGINX_SNIPPET_DIR/php-${fd}.conf" t
     t=$(mktemp)
-    render_tpl "$WS_TPL_DIR/php-location.conf.tpl" "$t" \
+    render_tpl "$OG_TPL_DIR/php-location.conf.tpl" "$t" \
         "PHP_SOCKET=$socket" \
         "NGINX_ETC=$etc"
     local rc=0
@@ -478,7 +478,7 @@ vhost_php_setup() {
         if [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
             log_error "PHP 站点片段被用户自定义文件挡住：$frag"
             log_error "  该文件非脚本托管，脚本不覆盖；但 PHP 转发片段写不进去，站点无法执行 PHP。"
-            log_error "  处理：删掉该文件重跑，或手工合并 fastcgi 配置；参考模板：$frag.webstack.dist"
+            log_error "  处理：删掉该文件重跑，或手工合并 fastcgi 配置；参考模板：$frag.oneghost.dist"
         else
             log_error "PHP 站点片段写入失败：$frag（rc=$rc）"
         fi
@@ -489,7 +489,7 @@ vhost_php_setup() {
     local fpmbin unit
     fpmbin=$(command -v "php-fpm${phpver}" 2>/dev/null || command -v php-fpm 2>/dev/null || printf '')
     if [[ -n $fpmbin ]]; then
-        if ! "$fpmbin" -t >>"$WS_LOG" 2>&1; then
+        if ! "$fpmbin" -t >>"$OG_LOG" 2>&1; then
             log_error 'php-fpm -t 校验失败'
             return 1
         fi
@@ -605,7 +605,7 @@ vhost_add() {
     local index_line try_line
     etc=$(dirname "$NGINX_CONF")
     conf=$(vhost_conf_path "$fd")
-    local mark=${#WS_CHANGED_DST[@]}
+    local mark=${#OG_CHANGED_DST[@]}
 
     if [[ $no_php -eq 1 ]]; then
         log_info '按参数生成纯静态站点'
@@ -720,7 +720,7 @@ vhost_add() {
             die "站点 $domain 已是 HTTPS，但证书元数据/证书文件不可用：请先执行 https --domain $domain 修复证书；脚本不会用 HTTP 配置覆盖 443"
         fi
         local tmp; tmp=$(mktemp)
-        render_tpl "$WS_TPL_DIR/vhost-http.tpl" "$tmp" \
+        render_tpl "$OG_TPL_DIR/vhost-http.tpl" "$tmp" \
             "SERVER_NAME=$server_name" \
             "FILE_DOMAIN=$fd" \
             "WEB_ROOT=$root" \
@@ -735,7 +735,7 @@ vhost_add() {
         rm -f "$tmp"
         if (( _rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
             rollback_since "$mark"
-            die "站点 $domain 的 vhost 未能写入 $conf（目标可能是用户自定义文件，已保留 .webstack.dist）：本次动作已回滚"
+            die "站点 $domain 的 vhost 未能写入 $conf（目标可能是用户自定义文件，已保留 .oneghost.dist）：本次动作已回滚"
         fi
     fi
 
@@ -922,13 +922,13 @@ _dbs_site_dump_one() {
     if [[ -n $pass ]]; then
         MYSQL_PWD=$pass "$dump" --protocol=tcp -h127.0.0.1 -P "${DB_PORT:-3306}" -uroot \
             --single-transaction --quick --routines --events --triggers \
-            --default-character-set=utf8mb4 --databases "$dbname" 2>>"${WS_LOG:-/dev/null}" \
+            --default-character-set=utf8mb4 --databases "$dbname" 2>>"${OG_LOG:-/dev/null}" \
             | gzip -c >"$out" || rc=$?
     else
         # shellcheck disable=SC2086
         "$dump" $sock --protocol=socket -uroot \
             --single-transaction --quick --routines --events --triggers \
-            --default-character-set=utf8mb4 --databases "$dbname" 2>>"${WS_LOG:-/dev/null}" \
+            --default-character-set=utf8mb4 --databases "$dbname" 2>>"${OG_LOG:-/dev/null}" \
             | gzip -c >"$out" || rc=$?
     fi
     (( rc == 0 )) && [[ -s $out ]]
@@ -1010,7 +1010,7 @@ vhost_site_import() {
     (( rc == 2 )) && die "不是有效的 tar.gz：$archive"
 
     staging=$(mktemp -d "${TMPDIR:-/tmp}/ws-site-import.XXXXXX") || die '无法创建临时目录'
-    if ! tar xzf "$archive" -C "$staging" --no-same-owner --no-same-permissions 2>>"${WS_LOG:-/dev/null}"; then
+    if ! tar xzf "$archive" -C "$staging" --no-same-owner --no-same-permissions 2>>"${OG_LOG:-/dev/null}"; then
         rm -rf -- "$staging"; die "解压失败：$archive"
     fi
     meta="$staging/SITE-META"
@@ -1088,11 +1088,11 @@ vhost_site_import() {
             rm -rf -- "$staging"; die "站点文件归档损坏：$archive"
         fi
         mkdir -p "$tf" || { rm -rf -- "$staging"; die '无法创建解压目录'; }
-        if ! tar xzf "$staging/files/site.tar.gz" -C "$tf" --no-same-owner --no-same-permissions 2>>"${WS_LOG:-/dev/null}"; then
+        if ! tar xzf "$staging/files/site.tar.gz" -C "$tf" --no-same-owner --no-same-permissions 2>>"${OG_LOG:-/dev/null}"; then
             rm -rf -- "$staging"; die "站点文件解压失败：$archive"
         fi
         mkdir -p -- "$root" || { rm -rf -- "$staging"; die "无法创建站点根目录：$root"; }
-        if ! cp -a -- "$tf/." "$root/" 2>>"${WS_LOG:-/dev/null}"; then
+        if ! cp -a -- "$tf/." "$root/" 2>>"${OG_LOG:-/dev/null}"; then
             rm -rf -- "$staging"; die "站点文件写入失败：$root"
         fi
         log_info "站点文件已复原：$root（$(find "$root" -type f 2>/dev/null | wc -l | tr -d ' ') 个文件）"
@@ -1110,7 +1110,7 @@ vhost_site_import() {
     fi
     if ! vhost_add "$domain" "$root" "${phpver:-8.4}" "$no_php" "${pool:-yes}" "$rewrite"; then
         rm -rf -- "$staging"
-        die "站点重建失败：$domain（详见 ${WS_LOG:-日志}）"
+        die "站点重建失败：$domain（详见 ${OG_LOG:-日志}）"
     fi
     # 重建后复核：预期 PHP 站点却拿到静态配置，说明中途发生了降级，必须提示。
     # fastcgi_pass 在被 include 的 PHP 片段里，不在 vhost 本身：vhost 出现
@@ -1119,13 +1119,13 @@ vhost_site_import() {
         local cfrag="php-${fd}.conf"
         if ! grep -qE "include[[:space:]]+[^;]*${cfrag}" "$(vhost_conf_path "$fd")" 2>/dev/null; then
             rm -rf -- "$staging"
-            die "站点 $domain 重建后未启用 PHP（疑似降级为静态）：请检查 PHP-FPM 与 ${WS_LOG:-日志}"
+            die "站点 $domain 重建后未启用 PHP（疑似降级为静态）：请检查 PHP-FPM 与 ${OG_LOG:-日志}"
         fi
     fi
 
     # 证书可选：默认不恢复，域名变化后旧证书不匹配
     if [[ $want_cert -eq 1 && -d $staging/cert ]]; then
-        local dst="${SSL_DIR:-/etc/webstack/ssl}/$fd"
+        local dst="${SSL_DIR:-/etc/oneghost/ssl}/$fd"
         mkdir -p -- "$dst" || log_warn "无法创建证书目录：$dst"
         if cp -a -- "$staging/cert/." "$dst/" 2>/dev/null; then
             chmod 600 -- "$dst/privkey.pem" 2>/dev/null || true
@@ -1140,16 +1140,16 @@ vhost_site_import() {
     meta_dbs=$(vhost_site_meta_get "$meta" DATABASES 2>/dev/null || printf '')
     if [[ -n $meta_dbs ]]; then
         local dbfile
-        mkdir -p "${WS_BACKUP_DIR:-${BACKUP_ROOT:-/var/backups/webstack}}/site-import-${fd}" 2>/dev/null || true
+        mkdir -p "${OG_BACKUP_DIR:-${BACKUP_ROOT:-/var/backups/oneghost}}/site-import-${fd}" 2>/dev/null || true
         for dbfile in "$staging/db"/*.sql.gz; do
             [[ -f $dbfile ]] || continue
-            cp -a -- "$dbfile" "${WS_BACKUP_DIR:-${BACKUP_ROOT:-/var/backups/webstack}}/site-import-${fd}/" 2>/dev/null || true
+            cp -a -- "$dbfile" "${OG_BACKUP_DIR:-${BACKUP_ROOT:-/var/backups/oneghost}}/site-import-${fd}/" 2>/dev/null || true
         done
         # 把库名登记回本站点记录：否则导入后再导出就丢了库关联，
         # 只能靠人工重新 --with-db 指定
         state_set "vhost-${fd}-db" "$meta_dbs"
         log_info "归档内含数据库：${meta_dbs}（已登记到站点记录）"
-        log_info "  已解出到：${WS_BACKUP_DIR:-${BACKUP_ROOT:-/var/backups/webstack}}/site-import-${fd}/"
+        log_info "  已解出到：${OG_BACKUP_DIR:-${BACKUP_ROOT:-/var/backups/oneghost}}/site-import-${fd}/"
         log_info "  恢复方式（先确认目标库不需要保留现有数据）："
         log_info "    zcat site-import-${fd}/<库名>.sql.gz | mariadb -uroot -p   # 脚本里带 CREATE DATABASE"
     fi
@@ -1205,7 +1205,7 @@ vhost_site_export() {
     safe_fd=$(printf '%s' "$fd" | tr -c 'A-Za-z0-9._-' '_')
 
     stamp=$(date +%Y%m%d-%H%M%S)
-    [[ -n $out_dir ]] || out_dir=${BACKUP_ROOT:-/var/backups/webstack}
+    [[ -n $out_dir ]] || out_dir=${BACKUP_ROOT:-/var/backups/oneghost}
     mkdir -p -- "$out_dir" || die "无法创建导出目录：$out_dir"
     out="$out_dir/site-${safe_fd:-site}-${stamp}.tar.gz"
 
@@ -1258,7 +1258,7 @@ vhost_site_export() {
         done
         mkdir -p "$staging/files"
         ( umask 027; tar -czf "$staging/files/site.tar.gz" -C "$root" "${ex[@]}" . ) \
-            >>"${WS_LOG:-/dev/null}" 2>&1 \
+            >>"${OG_LOG:-/dev/null}" 2>&1 \
             || { rm -rf -- "$staging"; die "站点目录打包失败：$root"; }
     fi
 
@@ -1308,9 +1308,9 @@ vhost_site_export() {
         fi
     fi
 
-    if ! ( umask 027; tar -czf "$out" -C "$staging" . ) >>"${WS_LOG:-/dev/null}" 2>&1; then
+    if ! ( umask 027; tar -czf "$out" -C "$staging" . ) >>"${OG_LOG:-/dev/null}" 2>&1; then
         rm -rf -- "$staging" "$out"
-        die "导出打包失败：$out（详见 ${WS_LOG:-日志}）"
+        die "导出打包失败：$out（详见 ${OG_LOG:-日志}）"
         return 1
     fi
     rm -rf -- "$staging"
@@ -1529,9 +1529,9 @@ vhost_site_remove() {
     fi
 
     if [[ -n $certdir && -d $certdir ]]; then
-        mkdir -p "$WS_BACKUP_DIR"
-        local archive="$WS_BACKUP_DIR/site-cert-${fd}.tar.gz"
-        if ( umask 077; tar czf "$archive" -C "$(dirname "$certdir")" "$(basename "$certdir")" ) >>"${WS_LOG:-/dev/null}" 2>&1; then
+        mkdir -p "$OG_BACKUP_DIR"
+        local archive="$OG_BACKUP_DIR/site-cert-${fd}.tar.gz"
+        if ( umask 077; tar czf "$archive" -C "$(dirname "$certdir")" "$(basename "$certdir")" ) >>"${OG_LOG:-/dev/null}" 2>&1; then
             chmod 600 "$archive" 2>/dev/null || true
             rm -rf -- "$certdir" && log_info "已删除证书目录：$certdir（备份：$archive）"
         else
@@ -1558,13 +1558,13 @@ vhost_site_remove() {
     done
 
     if (( purge_dir )) && [[ -d $root ]]; then
-        mkdir -p "$WS_BACKUP_DIR"
-        local archive="$WS_BACKUP_DIR/site-${fd}.tar.gz"
-        if ( umask 077; tar czf "$archive" -C "$(dirname "$root")" "$(basename "$root")" ) >>"${WS_LOG:-/dev/null}" 2>&1; then
+        mkdir -p "$OG_BACKUP_DIR"
+        local archive="$OG_BACKUP_DIR/site-${fd}.tar.gz"
+        if ( umask 077; tar czf "$archive" -C "$(dirname "$root")" "$(basename "$root")" ) >>"${OG_LOG:-/dev/null}" 2>&1; then
             chmod 600 "$archive" 2>/dev/null || true
             rm -rf -- "$root" && log_info "已删除站点根目录：$root（备份：$archive）"
         else
-            die "站点目录打包失败，未删除：$root（已删除的配置可在 $WS_BACKUP_DIR 找到备份）"
+            die "站点目录打包失败，未删除：$root（已删除的配置可在 $OG_BACKUP_DIR 找到备份）"
         fi
     fi
     log_info "站点已删除：$domain"
@@ -1592,7 +1592,7 @@ site_usage() {
   * 自定义伪静态里已经填写规则时，site remove 会保留该文件；
   * --db 登记该站点用到的数据库（逗号分隔），供 site export --with-db 取默认值；
     --db auto 按域名自动建库（<域名去点>_db）并建用户 / 授权，凭据写到
-    /root/.webstack/site_<库名>.cnf（目录 700、文件 600，可用 mysql --defaults-file= 直接连）；
+    /root/.oneghost/site_<库名>.cnf（目录 700、文件 600，可用 mysql --defaults-file= 直接连）；
   * site export 导出站点文件（排除缓存 / 日志 / 依赖）、托管配置、证书与
     SITE-META 元数据为一个 tar.gz，默认写到 BACKUP_ROOT，可用 --out 指定目录；
     只导出托管站点；--with-db 把指定数据库（逗号分隔）一并打包（系统不记录
@@ -1645,7 +1645,7 @@ site_cmd_main() {
                     --php-pool) new_pool=${2:-}; shift 2 ;;
                     --db) new_db=${2:-}; db_given=1; shift 2 ;;
                     --static|--no-php) new_static=1; shift ;;
-                    --allow-outside-webroot) WS_ALLOW_OUTSIDE_WEBROOT=1; shift ;;
+                    --allow-outside-webroot) OG_ALLOW_OUTSIDE_WEBROOT=1; shift ;;
                     --dry-run) DRY_RUN=1; shift ;;
                     -h|--help) site_usage; return 0 ;;
                     *) printf '[FAIL] site set 未知参数：%s\n' "$1" >&2; return 2 ;;

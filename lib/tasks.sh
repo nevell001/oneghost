@@ -22,7 +22,7 @@ if [ -z "${BASH_VERSION:-}" ]; then
     exit 1
 fi
 
-TASKS_LOG_DIR=${TASKS_LOG_DIR:-/var/log/webstack/tasks}
+TASKS_LOG_DIR=${TASKS_LOG_DIR:-/var/log/oneghost/tasks}
 TASKS_MARK='# oneghost-task'
 
 _tasks_usage_text() {
@@ -40,7 +40,7 @@ _tasks_usage_text() {
 说明:
   * 只管理 root 的 crontab 中带 oneghost 标记的条目，用户手工写的 cron 不受影响；
   * --schedule 是标准 5 段 cron 表达式（分 时 日 月 周）；
-  * 任务输出追加到 /var/log/webstack/tasks/<名称>.log；
+  * 任务输出追加到 /var/log/oneghost/tasks/<名称>.log；
   * tasks run 立即执行一次（用于验证命令是否正确），不等待 cron 周期。
 EOF
 }
@@ -105,7 +105,7 @@ _tasks_crontab_set() {
         backup=$(mktemp)
         printf '%s\n' "$prev" >"$backup"
     fi
-    if ! crontab "$newfile" 2>>"${WS_LOG:-/dev/null}"; then
+    if ! crontab "$newfile" 2>>"${OG_LOG:-/dev/null}"; then
         [[ -n $backup ]] && rm -f "$backup"
         log_error '写入 crontab 失败（可能是 cron 服务未安装或当前用户无权限）'
         return 1

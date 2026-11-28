@@ -15,8 +15,8 @@
 # systemd timer / cron 已显式使用 /bin/bash；这里兜住手工误用 `sh renew-all.sh`。
 if [ -z "${BASH_VERSION:-}" ]; then
     if [ -r "$0" ] && command -v bash >/dev/null 2>&1 \
-       && [ "${WEBSTACK_REEXEC:-}" != "$0" ]; then
-        export WEBSTACK_REEXEC="$0"
+       && [ "${ONEGHOST_REEXEC:-}" != "$0" ]; then
+        export ONEGHOST_REEXEC="$0"
         exec bash "$0" "$@"
     fi
     printf '%s\n' '[FAIL] 续期脚本只能用 bash 运行：bash ./tools/renew-all.sh' >&2
@@ -25,11 +25,11 @@ fi
 
 set -uo pipefail
 TOOLS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WS_ROOT="$(cd "$TOOLS_DIR/.." && pwd)"
+OG_ROOT="$(cd "$TOOLS_DIR/.." && pwd)"
 # shellcheck disable=SC1091
-. "$WS_ROOT/lib/common.sh"
+. "$OG_ROOT/lib/common.sh"
 
-CONFIG_FILE="$WS_CONFIG_DIR/versions.conf"
+CONFIG_FILE="$OG_CONFIG_DIR/versions.conf"
 DOMAIN_FILTER=""
 FORCE=0
 QUIET=0
@@ -50,12 +50,12 @@ while (($#)); do
     esac
 done
 
-WS_QUIET=$QUIET
+OG_QUIET=$QUIET
 ws_init "$CONFIG_FILE"
 # shellcheck disable=SC1091
-. "$WS_LIB_DIR/notify.sh"
+. "$OG_LIB_DIR/notify.sh"
 # shellcheck disable=SC1091
-. "$WS_LIB_DIR/https.sh"
+. "$OG_LIB_DIR/https.sh"
 [[ -d /run/systemd/system ]] && HAS_SYSTEMD=1 || HAS_SYSTEMD=0
 
 acme() { "$ACME_HOME/acme.sh" "$@"; }
@@ -125,7 +125,7 @@ for meta in "$STATE_DIR"/certs/*; do
 
     local_args=(--renew -d "$primary" --server "${ca:-letsencrypt}")
     (( FORCE == 1 )) && local_args+=(--force)
-    if ! acme "${local_args[@]}" >>"$WS_LOG" 2>&1; then
+    if ! acme "${local_args[@]}" >>"$OG_LOG" 2>&1; then
         failures+=("$domain：acme.sh --renew 执行失败")
         log_error "$domain 续期命令失败"
         continue
@@ -149,7 +149,7 @@ for meta in "$STATE_DIR"/certs/*; do
         # reloadcmd 用 true：部署与 reload 分离，最后统一 reload 一次
         if ! acme --install-cert -d "$primary" \
                 --fullchain-file "$fullchain" --key-file "$privkey" \
-                --reloadcmd true >>"$WS_LOG" 2>&1; then
+                --reloadcmd true >>"$OG_LOG" 2>&1; then
             failures+=("$domain：证书部署到 $fullchain 失败")
             continue
         fi
@@ -186,7 +186,7 @@ done
 # 本次有新证书才 reload；多张证书同时续期也只触发一次（按 reloadcmd 去重）
 if (( reload_needed )); then
     for cmd in "${!reload_cmds[@]}"; do
-        if bash -c "$cmd" >>"$WS_LOG" 2>&1; then
+        if bash -c "$cmd" >>"$OG_LOG" 2>&1; then
             log_info "已 reload：$cmd"
         else
             failures+=("证书已部署，但 reload 命令失败：$cmd")
@@ -203,7 +203,7 @@ fi
 body=$(printf '主机: %s\n时间: %s\n检查数量: %s\n成功: %s\n失败: %s\n' \
     "$(hostname)" "$(date -Iseconds)" "$total" "${#ok_list[@]}" "${#failures[@]}")
 body=$(printf '%s\n\n修复建议:\n  1. 查看日志 %s 中 acme.sh 的原始报错；\n  2. 手工重试：sudo bash %s/renew-all.sh --domain <域名>；\n  3. 检查 80 端口、DNS 解析、ACME 账户邮箱、CA 限流；\n  4. 确认 nginx 已 reload：sudo nginx -t && sudo systemctl reload nginx。\n' \
-    "$body" "$WS_LOG" "$TOOLS_DIR")
+    "$body" "$OG_LOG" "$TOOLS_DIR")
 
 if ((${#failures[@]} > 0)); then
     {

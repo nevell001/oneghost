@@ -8,7 +8,7 @@ fi
 # self-update 换上新代码后，旧版本写下的系统级配置需要按新模板重建；
 # 这里记录已完成的最高版本，让 refresh 只跑增量迁移。
 # 版本号存 $STATE_DIR/state/schema_version；没有任何记录时视为 0。
-WS_SCHEMA_TARGET=1
+OG_SCHEMA_TARGET=1
 
 ws_schema_current() {
     local v=''
@@ -22,18 +22,18 @@ ws_schema_current() {
 ws_schema_migrate() {
     local cur v
     cur=$(ws_schema_current)
-    if (( cur >= WS_SCHEMA_TARGET )); then
+    if (( cur >= OG_SCHEMA_TARGET )); then
         log_debug "配置 schema 已是最新：$cur"
         return 0
     fi
-    log_step "配置 schema 升级：$cur → $WS_SCHEMA_TARGET"
+    log_step "配置 schema 升级：$cur → $OG_SCHEMA_TARGET"
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
-        log_info "[dry-run] 将记录配置 schema 版本：$WS_SCHEMA_TARGET"
+        log_info "[dry-run] 将记录配置 schema 版本：$OG_SCHEMA_TARGET"
         return 0
     fi
     # 非交互 install 走到这里时运行时目录还没创建；dry-run 已在上面提前返回。
     mkdir -p "$STATE_DIR/state" || { log_error "无法创建状态目录：$STATE_DIR/state"; return 1; }
-    for ((v = cur + 1; v <= WS_SCHEMA_TARGET; v++)); do
+    for ((v = cur + 1; v <= OG_SCHEMA_TARGET; v++)); do
         if declare -F "ws_migrate_$v" >/dev/null 2>&1; then
             "ws_migrate_$v" || {
                 log_error "schema 迁移 $v 失败，已中止（已完成的版本不会回退）"

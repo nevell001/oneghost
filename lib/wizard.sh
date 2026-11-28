@@ -20,7 +20,7 @@ if [ -z "${BASH_VERSION:-}" ]; then
     exit 1
 fi
 
-WS_MENU_MODE=0
+OG_MENU_MODE=0
 declare -ga MENU_COMPS=() MENU_AUTO=()
 MENU_LAST_KEY=''
 # 撤销快照：每次进入修改动作前整份保存，u 恢复「这次修改之前」的状态，
@@ -31,7 +31,7 @@ declare -ga MENU_SNAP_OPT_KEYS=() MENU_SNAP_OPT_VALS=()
 MENU_SNAP_LAST=''
 MENU_SNAP_LABEL=''
 MENU_SNAP_VALID=0
-declare -ga WS_CFG_KEYS=() WS_CFG_LABELS=() WS_CFG_KINDS=()
+declare -ga OG_CFG_KEYS=() OG_CFG_LABELS=() OG_CFG_KINDS=()
 
 # ---------------------------------------------------------------------------
 # 绘制助手
@@ -362,11 +362,11 @@ menu_restore_snapshot() {
 # 阶段 1：安装路径与全局配置项
 # ---------------------------------------------------------------------------
 cfg_item() {
-    WS_CFG_KEYS+=("$1"); WS_CFG_LABELS+=("$2"); WS_CFG_KINDS+=("$3")
+    OG_CFG_KEYS+=("$1"); OG_CFG_LABELS+=("$2"); OG_CFG_KINDS+=("$3")
 }
 
 build_cfg_items() {
-    WS_CFG_KEYS=(); WS_CFG_LABELS=(); WS_CFG_KINDS=()
+    OG_CFG_KEYS=(); OG_CFG_LABELS=(); OG_CFG_KINDS=()
     cfg_item NGINX_PREFIX            'Nginx 安装前缀'        path
     cfg_item NGINX_CONF              'Nginx 主配置文件'      file
     cfg_item NGINX_VHOST_DIR         '站点配置目录'          path
@@ -548,8 +548,8 @@ cfg_path_audit() {
 
 # 只确认一项：返修时不必把 21 项重按一遍（实测中用户为此连按了两次回车 21 遍）
 cfg_walk_one() {
-    local i=$1 n=${#WS_CFG_KEYS[@]} key label kind cur ans
-    key=${WS_CFG_KEYS[$i]}; label=${WS_CFG_LABELS[$i]}; kind=${WS_CFG_KINDS[$i]}
+    local i=$1 n=${#OG_CFG_KEYS[@]} key label kind cur ans
+    key=${OG_CFG_KEYS[$i]}; label=${OG_CFG_LABELS[$i]}; kind=${OG_CFG_KINDS[$i]}
     cur=$(cfg_get "$key")
     while :; do
         ans=$(ask "  [返修 $((i+1))/$n] $label" "$cur")
@@ -571,7 +571,7 @@ cfg_walk_one() {
 # 早先「回车=从第 1 项重新逐项确认」的默认会导致改一处要按 21 次回车，
 # 连续两次回车还会把 21 项走两遍（while 里 cfg_walk 被调了两次）。
 cfg_fix_hint() {
-    local n=${#WS_CFG_KEYS[@]} pick
+    local n=${#OG_CFG_KEYS[@]} pick
     pick=$(ask "  输入要修改的序号（1-$n；回车=回到自检；r=重新逐项确认全部；q=取消）" '')
     case ${pick,,} in
         r|all|reset) cfg_walk 0; return 0 ;;
@@ -608,11 +608,11 @@ cfg_postcheck() {
 
 # cfg_walk [起始下标]：默认从第 1 项开始；交叉校验失败时可直接跳到指定项返修
 cfg_walk() {
-    local i=${1:-0} n=${#WS_CFG_KEYS[@]} key label kind cur ans
+    local i=${1:-0} n=${#OG_CFG_KEYS[@]} key label kind cur ans
     (( i < 0 )) && i=0
     (( i >= n )) && i=0
     while (( i < n )); do
-        key=${WS_CFG_KEYS[$i]}; label=${WS_CFG_LABELS[$i]}; kind=${WS_CFG_KINDS[$i]}
+        key=${OG_CFG_KEYS[$i]}; label=${OG_CFG_LABELS[$i]}; kind=${OG_CFG_KINDS[$i]}
         cur=$(cfg_get "$key")
         ans=$(ask "  [$((i+1))/$n] $label" "$cur")
         case ${ans,,} in
@@ -684,8 +684,8 @@ cfg_summary() {
 # 网络环境是阶段 1 的最后一项：它决定所有下载与仓库来源，但不能混进组件清单。
 choose_network_profile() {
     menu_sub '网络环境（决定全部下载与仓库来源）'
-    if [[ -n ${WS_MIRROR_CLI:-} ]]; then
-        menu_note "命令行已指定镜像档位 $WS_MIRROR_CLI，跳过选择"
+    if [[ -n ${OG_MIRROR_CLI:-} ]]; then
+        menu_note "命令行已指定镜像档位 $OG_MIRROR_CLI，跳过选择"
         return 0
     fi
     local saved def ans
@@ -705,11 +705,11 @@ choose_network_profile() {
         *) log_warn "无法识别 '$ans'，按默认值 $def 处理"; ans=$def ;;
     esac
     if [[ $ans == 1 ]]; then
-        OPT[mirror]=cn; WS_MIRROR_CLI=cn; MIRROR_PROFILE=cn
+        OPT[mirror]=cn; OG_MIRROR_CLI=cn; MIRROR_PROFILE=cn
         menu_item 1 '国内服务器' active '镜像档位将在安装时持久化'
         log_info '网络环境：国内（镜像加速已启用）'
     else
-        OPT[mirror]=off; WS_MIRROR_CLI=off; MIRROR_PROFILE=off
+        OPT[mirror]=off; OG_MIRROR_CLI=off; MIRROR_PROFILE=off
         menu_item 2 '国际 / 海外' active '直连官方上游，不改系统源'
         log_info '网络环境：国际 / 海外（直连官方上游）'
     fi
@@ -719,12 +719,12 @@ choose_global_config() {
     menu_phase 1 '安装路径与全局配置项'
     menu_note "默认值取自 $CONFIG_FILE；本阶段只修改内存中的变量，不写入磁盘、不创建目录。"
     build_cfg_items
-    local i n=${#WS_CFG_KEYS[@]} mode
+    local i n=${#OG_CFG_KEYS[@]} mode
     printf '  %-4s %-26s %-8s %s\n' '序号' '配置项' '类型' '默认值' >&2
     printf '  %s\n' '----------------------------------------------------------------------------' >&2
     for ((i=0; i<n; i++)); do
-        printf '  %-4s %-26s %-8s %s\n' "$((i+1))" "${WS_CFG_LABELS[$i]}" \
-            "${WS_CFG_KINDS[$i]}" "$(cfg_get "${WS_CFG_KEYS[$i]}")" >&2
+        printf '  %-4s %-26s %-8s %s\n' "$((i+1))" "${OG_CFG_LABELS[$i]}" \
+            "${OG_CFG_KINDS[$i]}" "$(cfg_get "${OG_CFG_KEYS[$i]}")" >&2
     done
     menu_note '说明：片段目录可自定义，vhost 的 include 会按 NGINX_SNIPPET_DIR 渲染，不需要同步改模板。'
     menu_note '类型说明：file=单个配置文件（必须以 .conf 结尾，不能填目录）；path=目录路径。填错会在下面的自检里被拦下。'
@@ -972,14 +972,14 @@ db_pw_short() {
         auto)   printf '自动生成' ;;
         manual) printf '手动指定（%s 位）' "${#p}" ;;
         config)
-            if [[ -n ${WS_DB_PASSWORD_CONF:-} ]]; then
-                printf '配置文件指定（%s 位）' "${#WS_DB_PASSWORD_CONF}"
+            if [[ -n ${OG_DB_PASSWORD_CONF:-} ]]; then
+                printf '配置文件指定（%s 位）' "${#OG_DB_PASSWORD_CONF}"
             else
                 printf '自动生成'
             fi ;;
         *)
-            if [[ -n ${WS_DB_PASSWORD_CONF:-} ]]; then
-                printf '配置文件指定（%s 位）' "${#WS_DB_PASSWORD_CONF}"
+            if [[ -n ${OG_DB_PASSWORD_CONF:-} ]]; then
+                printf '配置文件指定（%s 位）' "${#OG_DB_PASSWORD_CONF}"
             else
                 printf '自动生成'
             fi ;;
@@ -992,17 +992,17 @@ db_prompt_password() {
     menu_sub "数据库 root 密码（$type）"
     menu_note '只设置本次新装实例的 root@localhost；本机已有的数据库实例，密码绝不动。'
     menu_note '密码最后会在终端显示一次，同时写入 0600 凭据文件，不会进日志。'
-    menu_item 1 '自动生成 24 位随机密码（推荐）' normal '自带大小写/数字/特殊字符；装完显示一次并落盘 /root/.webstack_db_credentials'
+    menu_item 1 '自动生成 24 位随机密码（推荐）' normal '自带大小写/数字/特殊字符；装完显示一次并落盘 /root/.oneghost_db_credentials'
     menu_item 2 '手动指定密码' normal '≥8 位且含大小写+数字+特殊字符；不回显；需连输两次'
     # 默认项跟随「当前已选」：再次进来只是改版本时，不该悄悄把手动密码打回自动
     case ${OPT[db_pw_mode]-} in
         manual) def=2 ;;
         config) def=3 ;;
         auto)   def=1 ;;
-        *)      [[ -n ${WS_DB_PASSWORD_CONF:-} ]] && def=3 || def=1 ;;
+        *)      [[ -n ${OG_DB_PASSWORD_CONF:-} ]] && def=3 || def=1 ;;
     esac
-    if [[ -n ${WS_DB_PASSWORD_CONF:-} ]]; then
-        menu_item 3 '沿用 versions.conf 里的 DB_ROOT_PASSWORD' normal "已配置 ${#WS_DB_PASSWORD_CONF} 位"
+    if [[ -n ${OG_DB_PASSWORD_CONF:-} ]]; then
+        menu_item 3 '沿用 versions.conf 里的 DB_ROOT_PASSWORD' normal "已配置 ${#OG_DB_PASSWORD_CONF} 位"
     else
         menu_item 3 '沿用 versions.conf 里的 DB_ROOT_PASSWORD' normal '当前为空 → 等同于自动生成'
     fi
@@ -1051,10 +1051,10 @@ db_prompt_password() {
             log_info "数据库 root 密码：已手动指定（${#p1} 位，安装结束时显示一次）" ;;
         *)
             OPT[db_pw_mode]=config
-            if [[ -n ${WS_DB_PASSWORD_CONF:-} ]]; then
-                log_info "数据库 root 密码：沿用 versions.conf（${#WS_DB_PASSWORD_CONF} 位）"
+            if [[ -n ${OG_DB_PASSWORD_CONF:-} ]]; then
+                log_info "数据库 root 密码：沿用 versions.conf（${#OG_DB_PASSWORD_CONF} 位）"
                 # 提前提示，别等到装完 MySQL 才因为 ERROR 1819 失败
-                if ! db_password_policy_check "$WS_DB_PASSWORD_CONF" >/dev/null 2>&1; then
+                if ! db_password_policy_check "$OG_DB_PASSWORD_CONF" >/dev/null 2>&1; then
                     log_warn 'versions.conf 里的 DB_ROOT_PASSWORD 不满足密码强度要求（≥8 位且含大小写+数字+特殊字符）'
                     log_warn '  安装时会改用自动生成的密码；想固定密码请先改配置'
                 fi
@@ -1377,7 +1377,7 @@ configure_site() {
     menu_item 2 '创建纯静态站点' normal '不生成 PHP-FPM pool'
     menu_item 3 '不创建站点' normal '同时取消 HTTPS（证书必须挂在站点上）'
     menu_item 4 '返回组件清单' normal
-    local ans root d site_root def=3 rw rw_def allow_outside=${WS_ALLOW_OUTSIDE_WEBROOT:-0}
+    local ans root d site_root def=3 rw rw_def allow_outside=${OG_ALLOW_OUTSIDE_WEBROOT:-0}
     if flag need_vhost; then flag no_php && def=2 || def=1; fi
     ans=$(menu_pick '请选择 1 / 2 / 3 / 4' "$def" '1 2 3 4')
     case $ans in
@@ -1731,7 +1731,7 @@ menu_choose_action() {
 
 interactive_menu() {
     require_root_for_install
-    WS_MENU_MODE=1
+    OG_MENU_MODE=1
     MENU_COMPS=()
     MENU_AUTO=()
     MENU_LAST_KEY=''

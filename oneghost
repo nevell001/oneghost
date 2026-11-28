@@ -31,10 +31,10 @@
 # ---------------------------------------------------------------------------
 if [ -z "${BASH_VERSION:-}" ]; then
     if [ -r "$0" ] && command -v bash >/dev/null 2>&1 \
-       && [ "${WEBSTACK_REEXEC:-}" != "$0" ]; then
+       && [ "${ONEGHOST_REEXEC:-}" != "$0" ]; then
         # 哨兵记录"已尝试切换的目标"，避免 bash 异常时无限 exec；
         # 用 $0 而非固定值，保证同一次会话里其它脚本仍可正常自动切换。
-        export WEBSTACK_REEXEC="$0"
+        export ONEGHOST_REEXEC="$0"
         exec bash "$0" "$@"
     fi
     printf '%s\n' \
@@ -58,15 +58,15 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 #   3) 属主既不是 root、也不是调用 sudo 的那个用户时拒绝（同机他人可改写）。
 # 拒绝时不静默 chmod——那会把「文件真被改过」掩盖成「只是 umask 问题」，
 # 由用户自行 chmod -R go-w 后再跑。确需绕过（如仓库由第三方账户维护）时
-# 用 WS_ALLOW_UNSAFE_CODE=1：该开关只跳过属主/权限判定，符号链接始终拒绝。
+# 用 OG_ALLOW_UNSAFE_CODE=1：该开关只跳过属主/权限判定，符号链接始终拒绝。
 #
-# 注意：`sudo -E` 才会把 WS_ALLOW_UNSAFE_CODE 透传给 root 进程；
+# 注意：`sudo -E` 才会把 OG_ALLOW_UNSAFE_CODE 透传给 root 进程；
 # 普通 `sudo bash oneghost` 默认重建环境，开关不生效。
 if (( EUID == 0 )); then
     # SUDO_UID = 调用 sudo 的用户；直接以 root 登录时为 0 或未设置。
     _trust_caller=${SUDO_UID:-0}
     [[ $_trust_caller =~ ^[0-9]+$ ]] || _trust_caller=0
-    _trust_allow_unsafe=${WS_ALLOW_UNSAFE_CODE:-0}
+    _trust_allow_unsafe=${OG_ALLOW_UNSAFE_CODE:-0}
     for _trust_p in "$SCRIPT_DIR" "$SCRIPT_DIR/lib/common.sh"; do
         if [[ -L $_trust_p ]]; then
             printf '[FAIL] 拒绝以 root 运行：%s 是符号链接（代码必须是普通文件，且本机其他账户不可改写）\n' "$_trust_p" >&2
@@ -82,9 +82,9 @@ if (( EUID == 0 )); then
         # 那会把「文件真被改过」掩盖成「只是 umask 问题」）。
         if [[ $_trust_mode =~ ^[0-7]+$ ]] && (( (8#$_trust_mode) & 8#022 )); then
             if (( _trust_allow_unsafe == 1 )); then
-                printf '[WARN] %s 权限为 %s（组/其他可写），WS_ALLOW_UNSAFE_CODE=1 已放行\n' "$_trust_p" "$_trust_mode" >&2
+                printf '[WARN] %s 权限为 %s（组/其他可写），OG_ALLOW_UNSAFE_CODE=1 已放行\n' "$_trust_p" "$_trust_mode" >&2
             else
-                printf '[FAIL] 拒绝以 root 运行：%s 权限为 %s（组/其他可写），本机其他账户可注入代码；请执行 chmod -R go-w %s 后重试（确需放行：WS_ALLOW_UNSAFE_CODE=1）\n' \
+                printf '[FAIL] 拒绝以 root 运行：%s 权限为 %s（组/其他可写），本机其他账户可注入代码；请执行 chmod -R go-w %s 后重试（确需放行：OG_ALLOW_UNSAFE_CODE=1）\n' \
                     "$_trust_p" "$_trust_mode" "$SCRIPT_DIR" >&2
                 exit 1
             fi
@@ -92,9 +92,9 @@ if (( EUID == 0 )); then
         # 属主既非 root 也非调用 sudo 的用户：本机其他账户可改写代码。
         if (( _trust_uid != 0 && _trust_uid != _trust_caller )); then
             if (( _trust_allow_unsafe == 1 )); then
-                printf '[WARN] %s 属主为 UID %s（非 root、也非当前 sudo 用户），WS_ALLOW_UNSAFE_CODE=1 已放行\n' "$_trust_p" "$_trust_uid" >&2
+                printf '[WARN] %s 属主为 UID %s（非 root、也非当前 sudo 用户），OG_ALLOW_UNSAFE_CODE=1 已放行\n' "$_trust_p" "$_trust_uid" >&2
             else
-                printf '[FAIL] 拒绝以 root 运行：%s 属主为 UID %s（既不是 root 也不是当前 sudo 用户），该账户可改写代码后借 sudo 执行；请 chown root:root 或 chown 到部署用户\n[FAIL] 确需放行：WS_ALLOW_UNSAFE_CODE=1 sudo -E bash %s ...\n' \
+                printf '[FAIL] 拒绝以 root 运行：%s 属主为 UID %s（既不是 root 也不是当前 sudo 用户），该账户可改写代码后借 sudo 执行；请 chown root:root 或 chown 到部署用户\n[FAIL] 确需放行：OG_ALLOW_UNSAFE_CODE=1 sudo -E bash %s ...\n' \
                     "$_trust_p" "$_trust_uid" "$SCRIPT_DIR/oneghost" >&2
                 exit 1
             fi
@@ -227,7 +227,7 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
                        huawei | tencent | custom（第三方仓库按可达性自动择优）
   --mirror-os-repos yes|no  是否替换系统软件源（默认 yes，只动白名单官方域名）
   --mirror-check      mirror 动作：只探测各候选可达性，不改任何配置
-  --mirror-restore    mirror 动作：从 *.webstack-orig 恢复所有被改写的源文件
+  --mirror-restore    mirror 动作：从 *.oneghost-orig 恢复所有被改写的源文件
   安全约定：镜像只是加速候选，探活/下载失败自动回落官方上游；系统源改完立刻
             刷新索引，失败自动还原。用户自定义源、私有源一律不动。
 
@@ -277,7 +277,7 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
                               要求 ≥8 位且含小写/大写/数字/特殊字符（MySQL 8.4 默认的
                               validate_password 策略，纯数字会被 ERROR 1819 拒绝）
                               不传 = 自动生成 24 位随机密码（自带四类字符）。密码只在结束时
-                              显示一次，同时写入 /root/.webstack_db_credentials（600）
+                              显示一次，同时写入 /root/.oneghost_db_credentials（600）
   --db-root-password-auto     强制随机生成（覆盖 versions.conf 里的 DB_ROOT_PASSWORD）
   --allow-weak-db-password    跳过上面的强度校验（实例已关闭 validate_password 时才用）
                               注：命令行传密码会出现在 ps / shell 历史里，多机部署建议写进
@@ -294,7 +294,7 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
                               skip-grant-tables 临时重启重置。会短暂中断数据库连接，
                               期间正在执行的写入可能失败；完成后立即恢复配置，默认不做
   说明：常规方式按「现有凭据 → socket 免密 → 首次临时密码」依次尝试，成功后用新密码
-        真登录一次才认，并更新 /root/.webstack_db_credentials（600）；旧密码立即失效
+        真登录一次才认，并更新 /root/.oneghost_db_credentials（600）；旧密码立即失效
 
 数据库跨大版本升级（db-upgrade）:
   --db-version VER            目标分支（必须在 MYSQL/MARIADB_VERSION_CHOICES 内且高于当前）
@@ -377,7 +377,7 @@ HTTPS 选项:
          对应版本化包时启用 PGDG 官方仓库，公钥按指纹校验）；本机已有其它大版本时拒绝；
          已存在的用户安装只确保服务运行，不接管；跨大版本只支持 pg_dumpall / restore
          （POSTGRESQL_* 可调；检测到 PHP-FPM 时自动补 pdo_pgsql）
-  fail2ban：--with fail2ban 安装发行版包并写托管 jail.d/99-webstack.local；
+  fail2ban：--with fail2ban 安装发行版包并写托管 jail.d/99-oneghost.local；
          默认 FAIL2BAN_ENABLE=no（只写配置不启用）。开启前检查 SSH 登录方式，
          检测到密码登录仍可能可用时会中止（需密钥验证或加 --force）。
          托管 jail 默认启用 sshd / nginx-http-auth / nginx-limit-req（缺服务自动跳过）
@@ -387,15 +387,15 @@ HTTPS 选项:
   sudo bash oneghost app add --type jar --name demo --jar /opt/demo/app.jar --port 8080
   sudo bash oneghost app add --type node --name api --node /opt/api/server.js --port 3000 \
        --dir /opt/api
-                     生成 /etc/systemd/system/webstack-<name>.service 与
-                     /etc/webstack/apps/<name>.env；WorkingDirectory / EnvironmentFile /
+                     生成 /etc/systemd/system/oneghost-<name>.service 与
+                     /etc/oneghost/apps/<name>.env；WorkingDirectory / EnvironmentFile /
                      ExecStart / Restart=always，stdout/stderr 写 journald
   bash oneghost app list                     查看脚本托管的应用服务（无需 root）
   sudo bash oneghost app remove --name demo [--dry-run]
                      只停止/禁用并删除带托管标记的 unit 与环境文件；应用目录、数据、
                      日志一律保留。非本脚本托管的 unit / 环境文件拒绝删除或保留。
   说明：端口在写盘前检查；本应用自己的旧服务占着同一端口时允许更新并重启；
-        查看状态 systemctl status webstack-<name>，日志 journalctl -u webstack-<name> -f。
+        查看状态 systemctl status oneghost-<name>，日志 journalctl -u oneghost-<name> -f。
 
 站点管理（site，只接管脚本生成的 vhost）:
   bash oneghost site list                    列出托管站点（类型 / 伪静态 / HTTPS / 根目录）
@@ -431,17 +431,17 @@ HTTPS 选项:
   bash oneghost config init [DIR]         生成一份 600 权限的本地配置副本
   bash oneghost config get KEY            取单个配置值
   bash oneghost config path               打印配置加载顺序
-  Tab 补全：source tools/webstack-completion.bash（或放入 /etc/bash_completion.d/）
+  Tab 补全：source tools/oneghost-completion.bash（或放入 /etc/bash_completion.d/）
 
 卸载选项（只能删「脚本托管」的东西；数据默认一律保留）:
-  uninstall --with nginx,php,db,site,https,runtime,composer,redis,memcached,postgresql,fail2ban,all,webstack
+  uninstall --with nginx,php,db,site,https,runtime,composer,redis,memcached,postgresql,fail2ban,all,oneghost
                      要卸载的范围。db 自动识别 MariaDB / MySQL；all = 全选；
                      runtime = 全部运行时，也可写 node / jdk / maven 单独卸载；redis = Redis；
                      memcached = 只停脚本托管的服务、卸脚本安装的包、删托管 drop-in；
                      postgresql = 只停脚本托管的服务、卸脚本安装的包；数据默认保留；
                      fail2ban = 只停脚本安装的服务、卸脚本安装的包、删托管 jail；
-                     webstack = 脚本自身的日志/备份/状态目录（一般放最后）
-                                （OneGhost 早期叫 webstack，范围名沿用旧称以兼容）
+                     oneghost = 脚本自身的日志/备份/状态目录（一般放最后）
+                                （OneGhost 早期叫 oneghost，范围名沿用旧称以兼容）
                      `uninstall --all` 是 `--with all` 的别名
   --domain NAME      只卸这个站点（可逗号分隔多个）；站点对应的证书会一并移除，
                      否则 vhost 里引用的证书文件消失会导致 nginx -t 失败
@@ -547,7 +547,7 @@ HTTPS 选项:
   sudo bash oneghost backup
   sudo bash oneghost restore --list
   sudo bash oneghost restore --latest-backup --only db --dry-run
-  sudo bash oneghost restore --from /var/backups/webstack/run-20261116-024000 --only db
+  sudo bash oneghost restore --from /var/backups/oneghost/run-20261116-024000 --only db
 
   # 卸载：先预演（只打印清单，不删任何东西）
   sudo bash oneghost uninstall --with all --dry-run
@@ -571,19 +571,19 @@ EOF
 # 参数解析
 # ---------------------------------------------------------------------------
 declare -A OPT=()
-declare -a WS_ARGV=("$@")   # 保留原始参数：权限不足时拼出可直接复制的 sudo 命令
-declare -a WS_SET_KVS=()    # --set KEY=VALUE（在 ws_init 加载配置后应用，仅本次生效）
+declare -a OG_ARGV=("$@")   # 保留原始参数：权限不足时拼出可直接复制的 sudo 命令
+declare -a OG_SET_KVS=()    # --set KEY=VALUE（在 ws_init 加载配置后应用，仅本次生效）
 declare -a CONFIG_ARGS=()   # config 子命令的原始参数（由 lib/config_cmd.sh 解析）
 declare -a APP_ARGS=()      # app 子命令的原始参数（由 lib/app.sh 解析）
 declare -a SITE_ARGS=()     # site 子命令的原始参数（由 lib/vhost.sh 解析）
 declare -a TASKS_ARGS=()    # tasks 子命令的原始参数（由 lib/tasks.sh 解析）
 ACTION=""
-CONFIG_FILE="$WS_CONFIG_DIR/versions.conf"
+CONFIG_FILE="$OG_CONFIG_DIR/versions.conf"
 WANT_HELP=0
 WANT_LIST=0
 WANT_LATEST=0
 WANT_VERSION=0
-WS_ALLOW_OUTSIDE_WEBROOT=${WS_ALLOW_OUTSIDE_WEBROOT:-0}
+OG_ALLOW_OUTSIDE_WEBROOT=${OG_ALLOW_OUTSIDE_WEBROOT:-0}
 
 opt()  { printf '%s' "${OPT[$1]-${2-}}"; }
 flag() { [[ -n ${OPT[$1]-} ]]; }
@@ -635,13 +635,13 @@ while (($#)); do
         --config)         CONFIG_FILE=${2:-}; shift 2 ;;
         --force)          FORCE=1; shift ;;
         --dry-run)        DRY_RUN=1; shift ;;
-        --allow-outside-webroot) WS_ALLOW_OUTSIDE_WEBROOT=1; shift ;;
+        --allow-outside-webroot) OG_ALLOW_OUTSIDE_WEBROOT=1; shift ;;
         -y|--yes)         ASSUME_YES=1; shift ;;
         --debug)          LOG_LEVEL=DEBUG; shift ;;
-        --trace)          WS_TRACE=1; shift ;;
-        --no-progress)    WS_NO_PROGRESS=1; shift ;;
+        --trace)          OG_TRACE=1; shift ;;
+        --no-progress)    OG_NO_PROGRESS=1; shift ;;
         --json)           OPT[json]=1; shift ;;
-        --set)            WS_SET_KVS+=("${2:-}"); shift 2 ;;
+        --set)            OG_SET_KVS+=("${2:-}"); shift 2 ;;
         --preset)         OPT[preset]=${2:-}; shift 2 ;;
         --mirror)         OPT[mirror]=${2:-}; shift 2 ;;
         --no-mirror)      OPT[mirror]=off; shift ;;
@@ -743,9 +743,9 @@ done
 # 是「其实在跑旧代码」，这里和启动横幅使用同一套 git 指纹）。
 if (( WANT_VERSION )); then
     printf 'OneGhost  %s\n' "$(ws_code_version)"
-    printf '代码目录  %s\n' "$WS_ROOT"
-    printf '默认配置  %s\n' "$WS_CONFIG_DIR/versions.conf"
-    printf '运行时配置 %s\n' "$WS_CONFIG_DIR/runtimes.conf"
+    printf '代码目录  %s\n' "$OG_ROOT"
+    printf '默认配置  %s\n' "$OG_CONFIG_DIR/versions.conf"
+    printf '运行时配置 %s\n' "$OG_CONFIG_DIR/runtimes.conf"
     printf '解释器    bash %s\n' "${BASH_VERSION}"
     exit 0
 fi
@@ -764,9 +764,9 @@ if (( WANT_LIST || WANT_LATEST )); then
         . "$_lv_dir/runtimes.conf"
     fi
     # 自定义配置目录只放了 versions.conf 时，运行时版本回落到仓库默认
-    if [[ -z ${NODE_VERSION_CHOICES:-} && -f "$WS_CONFIG_DIR/runtimes.conf" ]]; then
-        _ws_config_guard "$WS_CONFIG_DIR/runtimes.conf" '运行时配置'
-        . "$WS_CONFIG_DIR/runtimes.conf"
+    if [[ -z ${NODE_VERSION_CHOICES:-} && -f "$OG_CONFIG_DIR/runtimes.conf" ]]; then
+        _ws_config_guard "$OG_CONFIG_DIR/runtimes.conf" '运行时配置'
+        . "$OG_CONFIG_DIR/runtimes.conf"
     fi
     if [[ -f "$_lv_dir/mirrors.conf" ]]; then
         _ws_config_guard "$_lv_dir/mirrors.conf" '镜像配置'
@@ -868,24 +868,24 @@ if [[ -f $CONFIG_FILE ]]; then
     fi
 fi
 # 加载运行时探针模块：阶段 0 的现状体检要用，先于 ws_probe_env / preflight_check。
-if [[ -f "$WS_LIB_DIR/runtime.sh" ]]; then
+if [[ -f "$OG_LIB_DIR/runtime.sh" ]]; then
     # shellcheck disable=SC1091
-    . "$WS_LIB_DIR/runtime.sh" || true
+    . "$OG_LIB_DIR/runtime.sh" || true
 fi
 # Redis 组件模块：阶段 0 的现状体检也要用；顶层只定义函数，先加载安全
-if [[ -f "$WS_LIB_DIR/redis.sh" ]]; then
+if [[ -f "$OG_LIB_DIR/redis.sh" ]]; then
     # shellcheck disable=SC1091
-    . "$WS_LIB_DIR/redis.sh" || true
+    . "$OG_LIB_DIR/redis.sh" || true
 fi
 # Memcached 组件模块：阶段 0 的现状体检也要用；顶层只定义函数，先加载安全
-if [[ -f "$WS_LIB_DIR/memcached.sh" ]]; then
+if [[ -f "$OG_LIB_DIR/memcached.sh" ]]; then
     # shellcheck disable=SC1091
-    . "$WS_LIB_DIR/memcached.sh" || true
+    . "$OG_LIB_DIR/memcached.sh" || true
 fi
 # PostgreSQL 组件模块：阶段 0 的现状体检也要用；顶层只定义函数，先加载安全
-if [[ -f "$WS_LIB_DIR/postgresql.sh" ]]; then
+if [[ -f "$OG_LIB_DIR/postgresql.sh" ]]; then
     # shellcheck disable=SC1091
-    . "$WS_LIB_DIR/postgresql.sh" || true
+    . "$OG_LIB_DIR/postgresql.sh" || true
 fi
 
 # config 子命令：只读配置工具（show/check/init/get/path）。
@@ -926,7 +926,7 @@ if [[ $ACTION == config ]]; then
     # local.conf 是可选覆盖层：不需要与 versions.conf 同时存在
     [[ -f "$_cfg_dir/local.conf" ]] && _cfg_files+=("$_cfg_dir/local.conf")
     # 安全基线始终来自仓库配置目录，与 ws_init 保持一致
-    [[ -f "$WS_CONFIG_DIR/security.conf" ]] && _cfg_files+=("$WS_CONFIG_DIR/security.conf")
+    [[ -f "$OG_CONFIG_DIR/security.conf" ]] && _cfg_files+=("$OG_CONFIG_DIR/security.conf")
     for _cf in "${_cfg_files[@]}"; do
         if [[ ! -f $_cf ]]; then
             printf '[FAIL] 配置文件不存在：%s\n' "$_cf" >&2
@@ -937,15 +937,15 @@ if [[ $ACTION == config ]]; then
         _ws_config_guard "$_cf" '配置文件'
         # shellcheck disable=SC1090
         . "$_cf" 2>/dev/null || { printf '[FAIL] 配置文件加载失败（语法错误？）：%s\n' "$_cf" >&2; exit 1; }
-        WS_LOADED_CONFIGS+=("$_cf")
+        OG_LOADED_CONFIGS+=("$_cf")
     done
     ws_apply_cli_sets
-    if [[ ! -f "$WS_LIB_DIR/config_cmd.sh" ]]; then
-        printf '[FAIL] 缺少模块：%s/config_cmd.sh\n' "$WS_LIB_DIR" >&2
+    if [[ ! -f "$OG_LIB_DIR/config_cmd.sh" ]]; then
+        printf '[FAIL] 缺少模块：%s/config_cmd.sh\n' "$OG_LIB_DIR" >&2
         exit 1
     fi
     # shellcheck disable=SC1091
-    . "$WS_LIB_DIR/config_cmd.sh"
+    . "$OG_LIB_DIR/config_cmd.sh"
     config_cmd_main "${CONFIG_ARGS[@]}"
     exit $?
 fi
@@ -953,18 +953,18 @@ fi
 # status / check 是只读动作：连日志/备份/状态目录都不创建（日志写临时文件）。
 # self-update 默认只检查；只有 --apply / -y / --rollback 才写系统。
 case $ACTION in
-    status|health|check|version-check|slow|logs|top-sites) WS_READONLY_RUN=1 ;;
+    status|health|check|version-check|slow|logs|top-sites) OG_READONLY_RUN=1 ;;
     tasks)
         case ${TASKS_ARGS[0]:-list} in
-            list|-h|--help|help) WS_READONLY_RUN=1 ;;
+            list|-h|--help|help) OG_READONLY_RUN=1 ;;
         esac ;;
     app)
-        _ws_app_readonly && WS_READONLY_RUN=1 ;;
+        _ws_app_readonly && OG_READONLY_RUN=1 ;;
     site)
-        _ws_site_readonly && WS_READONLY_RUN=1 ;;
+        _ws_site_readonly && OG_READONLY_RUN=1 ;;
     self-update)
         if (( ! ASSUME_YES )) && ! flag self_update_apply && ! flag rollback; then
-            WS_READONLY_RUN=1
+            OG_READONLY_RUN=1
         fi ;;
 esac
 
@@ -973,32 +973,32 @@ ws_probe_env
 
 # 只读动作是否允许普通用户：决定阶段 0 报告里「用户与权限」是 OK 还是 WARN
 case $ACTION in
-    status|health|check|preflight|version-check) WS_PREFLIGHT_NEED_ROOT=0 ;;
+    status|health|check|preflight|version-check) OG_PREFLIGHT_NEED_ROOT=0 ;;
     app)
         if _ws_app_readonly; then
-            WS_PREFLIGHT_NEED_ROOT=0
+            OG_PREFLIGHT_NEED_ROOT=0
         else
-            WS_PREFLIGHT_NEED_ROOT=1
+            OG_PREFLIGHT_NEED_ROOT=1
         fi ;;
     site)
         if _ws_site_readonly; then
-            WS_PREFLIGHT_NEED_ROOT=0
+            OG_PREFLIGHT_NEED_ROOT=0
         else
-            WS_PREFLIGHT_NEED_ROOT=1
+            OG_PREFLIGHT_NEED_ROOT=1
         fi ;;
     self-update)
         if (( ASSUME_YES )) || flag self_update_apply || flag rollback; then
-            WS_PREFLIGHT_NEED_ROOT=1
+            OG_PREFLIGHT_NEED_ROOT=1
         else
-            WS_PREFLIGHT_NEED_ROOT=0
+            OG_PREFLIGHT_NEED_ROOT=0
         fi ;;
     mirror)
         if flag mirror_check && ! flag mirror_restore && [[ -z $(opt mirror) ]]; then
-            WS_PREFLIGHT_NEED_ROOT=0
+            OG_PREFLIGHT_NEED_ROOT=0
         else
-            WS_PREFLIGHT_NEED_ROOT=1
+            OG_PREFLIGHT_NEED_ROOT=1
         fi ;;
-    *) WS_PREFLIGHT_NEED_ROOT=1 ;;
+    *) OG_PREFLIGHT_NEED_ROOT=1 ;;
 esac
 
 # 2) 权限判定：普通用户直接中止，不打印启动横幅、不创建日志/备份目录，
@@ -1023,9 +1023,9 @@ require_root_or_exit() {
             fi ;;
     esac
     local cmd="sudo bash ${SCRIPT_DIR}/oneghost"
-    if (( ${#WS_ARGV[@]} )); then cmd="$cmd ${WS_ARGV[*]}"; fi
+    if (( ${#OG_ARGV[@]} )); then cmd="$cmd ${OG_ARGV[*]}"; fi
     printf '%s\n' \
-        "[FAIL] 权限不足：当前用户 ${WS_ENV_USER:-?}（uid=${WS_ENV_UID:-$EUID}, gid=${WS_ENV_GID:-?}, ${WS_ENV_SUDO:-unknown}），动作 $ACTION 需要 root，脚本已中止，未对系统做任何变更。" \
+        "[FAIL] 权限不足：当前用户 ${OG_ENV_USER:-?}（uid=${OG_ENV_UID:-$EUID}, gid=${OG_ENV_GID:-?}, ${OG_ENV_SUDO:-unknown}），动作 $ACTION 需要 root，脚本已中止，未对系统做任何变更。" \
         "       请改用 root 运行：$cmd" \
         '       只读动作无需 root：bash oneghost status | health | check | preflight | version-check | app list | site list | self-update | --list-versions' >&2
     exit 1
@@ -1037,7 +1037,7 @@ require_root_or_exit
 # 交互式进入时记下标记，动作执行完后重新启动自己回到主菜单。
 if [[ $ACTION == menu ]]; then
     if [[ -t 0 && -t 2 ]] && (( ! ASSUME_YES )); then
-        WS_MENU_LOOP=1
+        OG_MENU_LOOP=1
     fi
     menu_choose_action
 fi
@@ -1050,10 +1050,10 @@ case $ACTION in
         preflight_check report-only
         exit 0 ;;
     menu)
-        WS_PREFLIGHT_INTERACTIVE=1
+        OG_PREFLIGHT_INTERACTIVE=1
         preflight_check normal ;;
     install|vhost|https|renew|backup|mirror|check|upgrade|db-upgrade|db-downgrade)
-        WS_PREFLIGHT_INTERACTIVE=0
+        OG_PREFLIGHT_INTERACTIVE=0
         preflight_check quiet ;;
 esac
 
@@ -1062,14 +1062,14 @@ esac
 # ---------------------------------------------------------------------------
 # 交互向导与 install 都在「确认清单」之前保持零变更：运行时目录也在确认后才建。
 case $ACTION in
-    menu|install) WS_DEFER_DIRS=1 ;;
+    menu|install) OG_DEFER_DIRS=1 ;;
 esac
 ws_init "$CONFIG_FILE"
 
 # 镜像 CLI 覆盖（ws_init 已加载 config/mirrors.conf 与 lib/mirror.sh）
 if [[ -n $(opt mirror) ]]; then
-    WS_MIRROR_CLI=$(opt mirror)
-    MIRROR_PROFILE=$WS_MIRROR_CLI      # 让执行计划在 mirror_init 之前也显示正确档位
+    OG_MIRROR_CLI=$(opt mirror)
+    MIRROR_PROFILE=$OG_MIRROR_CLI      # 让执行计划在 mirror_init 之前也显示正确档位
 else
     # 未显式传 --mirror 时沿用上次持久化的档位（计划/状态显示与 mirror_init 一致）
     saved_mirror_profile=$(state_get mirror-profile)
@@ -1080,20 +1080,20 @@ fi
 
 # 配置文件里的 root 密码先存一份：向导里可以「改回沿用配置」，
 # 若已按 auto 清空过 DB_ROOT_PASSWORD，就再也回不到配置值了。
-WS_DB_PASSWORD_CONF=${DB_ROOT_PASSWORD:-}
+OG_DB_PASSWORD_CONF=${DB_ROOT_PASSWORD:-}
 
 # 加载功能模块（顶层仅定义函数，无副作用）
-for m in components runtime version_pin jdk_security php_security composer redis memcached postgresql fail2ban notify nginx php db backup health sysbaseline app vhost https uninstall upgrade version_check migrations selfupdate slow tasks logs topsites; do
-    [[ -f "$WS_LIB_DIR/$m.sh" ]] || die "缺少模块：$WS_LIB_DIR/$m.sh"
-    _ws_source_guard "$WS_LIB_DIR/$m.sh" '模块'
+for m in components runtime version_pin jdk_security php_security composer redis memcached postgresql fail2ban notify nginx php db backup health sysbaseline app vhost https uninstall upgrade version_check rename_migrate migrations selfupdate slow tasks logs topsites; do
+    [[ -f "$OG_LIB_DIR/$m.sh" ]] || die "缺少模块：$OG_LIB_DIR/$m.sh"
+    _ws_source_guard "$OG_LIB_DIR/$m.sh" '模块'
     # shellcheck disable=SC1091
-    . "$WS_LIB_DIR/$m.sh" || die "加载模块失败：$m.sh"
+    . "$OG_LIB_DIR/$m.sh" || die "加载模块失败：$m.sh"
 done
 
 # 上一次 skip-grant-tables 兜底被中断会留下免密配置，实例会一直不校验密码。
 # 写操作在模块加载后立刻清理并重启；只读动作 / dry-run 只告警。
 if declare -F db_skip_grant_residual_sweep >/dev/null 2>&1; then
-    if (( EUID == 0 )) && [[ ${WS_READONLY_RUN:-0} -eq 0 && ${DRY_RUN:-0} -eq 0 ]]; then
+    if (( EUID == 0 )) && [[ ${OG_READONLY_RUN:-0} -eq 0 && ${DRY_RUN:-0} -eq 0 ]]; then
         # 清理失败不能吞：残留 skip-grant-tables 会让整个实例继续免密运行，
         # 后续任何改密 / 登录探测都会「假成功」，必须中止写操作。
         db_skip_grant_residual_sweep \
@@ -1325,8 +1325,8 @@ show_plan() {
     if ! list_contains "$comps" php && ! flag all; then
         if flag need_vhost && flag no_php; then
             php_label='不安装（站点按纯静态创建）'
-        elif [[ -n ${WS_ENV_PHP_FPM:-} ]]; then
-            php_label="不安装（沿用本机已有 PHP-FPM ${WS_ENV_PHP_FPM// /、}）"
+        elif [[ -n ${OG_ENV_PHP_FPM:-} ]]; then
+            php_label="不安装（沿用本机已有 PHP-FPM ${OG_ENV_PHP_FPM// /、}）"
         else
             php_label='不安装'
         fi
@@ -1334,11 +1334,11 @@ show_plan() {
 
     # 处置动作：本机现状（阶段 0 采集）→ 这次会新装 / 跳过 / 升级 / 冲突
     if list_contains "$comps" nginx || flag all; then
-        if [[ -n ${WS_ENV_NGINX_VER:-} ]]; then
-            if [[ $WS_ENV_NGINX_VER == "$(opt nginx_version "$NGINX_VERSION_DEFAULT")" ]]; then
+        if [[ -n ${OG_ENV_NGINX_VER:-} ]]; then
+            if [[ $OG_ENV_NGINX_VER == "$(opt nginx_version "$NGINX_VERSION_DEFAULT")" ]]; then
                 nginx_label="$nginx_label  →  已装同版本（跳过编译，仅校验配置）"
             else
-                nginx_label="$nginx_label  →  升级：本机已有 $WS_ENV_NGINX_VER"
+                nginx_label="$nginx_label  →  升级：本机已有 $OG_ENV_NGINX_VER"
             fi
         else
             nginx_label="$nginx_label  →  新装"
@@ -1347,7 +1347,7 @@ show_plan() {
     if list_contains "$comps" php || flag all; then
         if state_has "php-${plan_php_branch}"; then
             php_label="$php_label  →  已就绪（重跑只补缓存 / 扩展）"
-        elif [[ ${WS_ENV_PHP_FPM:-} == *"$plan_php_branch"* ]]; then
+        elif [[ ${OG_ENV_PHP_FPM:-} == *"$plan_php_branch"* ]]; then
             php_label="$php_label  →  本机已有 $plan_php_branch FPM（补齐缓存 / 扩展并接管配置）"
         else
             php_label="$php_label  →  新装"
@@ -1355,14 +1355,14 @@ show_plan() {
     fi
     if [[ $db_label != '不安装' ]]; then
         # 沿用本机实例时，现状版本以服务端二进制为准；拿不到就不猜，避免把目标版本当现状。
-        local _db_cur_ver=${WS_ENV_DB_VER:-}
-        if [[ -z $_db_cur_ver && ${WS_ENV_DB_SERVER:-no} == yes ]]; then
-            _db_cur_ver=$(db_server_binary_version "${WS_ENV_DB_TYPE:-}" 2>/dev/null || printf '')
+        local _db_cur_ver=${OG_ENV_DB_VER:-}
+        if [[ -z $_db_cur_ver && ${OG_ENV_DB_SERVER:-no} == yes ]]; then
+            _db_cur_ver=$(db_server_binary_version "${OG_ENV_DB_TYPE:-}" 2>/dev/null || printf '')
             _db_cur_ver=$(version_branch "$_db_cur_ver")
-            [[ -n $_db_cur_ver ]] && WS_ENV_DB_VER=$_db_cur_ver
+            [[ -n $_db_cur_ver ]] && OG_ENV_DB_VER=$_db_cur_ver
         fi
         db_label="$db_label  →  $(db_plan_action "$want_db_type" "$want_db_ver" \
-            "${WS_ENV_DB_TYPE:-}" "$_db_cur_ver" "${WS_ENV_DB_SERVER:-no}" "${WS_ENV_DB_CLIENT:-no}")"
+            "${OG_ENV_DB_TYPE:-}" "$_db_cur_ver" "${OG_ENV_DB_SERVER:-no}" "${OG_ENV_DB_CLIENT:-no}")"
     fi
 
     # 运行时组件（Node.js / JDK / Maven）：按注册表逐项展示版本与处置动作，
@@ -1411,7 +1411,7 @@ show_plan() {
     fi
 
     # 向导模式：清单本身就是阶段 3，确认前明确告知「零变更」
-    if [[ ${WS_MENU_MODE:-0} -eq 1 ]]; then
+    if [[ ${OG_MENU_MODE:-0} -eq 1 ]]; then
         menu_phase 3 '安装清单复核与确认'
         menu_note '以下是本次全部选择；确认之前未安装组件、未修改配置、未创建运行时目录。'
         menu_note '确认方式：y=确认安装 / e=返回阶段 2 修改 / n 或 q=零变更取消。'
@@ -1423,7 +1423,7 @@ show_plan() {
     printf '  目录/身份 : 站点根=%s  日志=%s  备份=%s  运行=%s:%s\n' \
         "$WEB_ROOT_BASE" "$LOG_DIR" "$BACKUP_ROOT" "$RUN_USER" "$RUN_GROUP" >&2
     printf '  安装组件  : %s\n' "${comps:-（无，仅配置/检查）}" >&2
-    if [[ ${WS_MENU_MODE:-0} -eq 1 ]]; then
+    if [[ ${OG_MENU_MODE:-0} -eq 1 ]]; then
         for a in "${MENU_AUTO[@]-}"; do
             [[ -z $a ]] && continue
             printf '               → 自动补齐 %s\n' "$a" >&2
@@ -1432,7 +1432,7 @@ show_plan() {
     printf '  Nginx     : %s\n' "$nginx_label" >&2
     printf '  PHP       : %s\n' "$php_label" >&2
     printf '  数据库    : %s\n' "$db_label" >&2
-    if [[ ${WS_MENU_MODE:-0} -eq 1 ]]; then
+    if [[ ${OG_MENU_MODE:-0} -eq 1 ]]; then
         case ${dbtype:-} in
             mariadb) menu_dim '               MySQL LTS  —— 与 MariaDB 互斥，本次未选' ;;
             mysql)   menu_dim '               MariaDB LTS  —— 与 MySQL 互斥，本次未选' ;;
@@ -1609,27 +1609,27 @@ plan_compute() {
         esac
     done
     IFS=$' \t\n'                   # 恢复默认，后续 list_contains 按空格分词
-    WS_PLAN_COMPS=$(normalize_list "$normalized")
+    OG_PLAN_COMPS=$(normalize_list "$normalized")
     ws_expand_component_deps
     # --db-root-password - 先换成真实密码，再进关系校验（否则 "-" 会被当成过短的密码）
     db_password_prompt_if_dash
-    validate_install_relations "$WS_PLAN_COMPS"
+    validate_install_relations "$OG_PLAN_COMPS"
     # 密码策略落到 DB_ROOT_PASSWORD：向导/命令行优先，其次 versions.conf
     db_password_apply_opt
 
-    WS_PLAN_NGVER=$(opt nginx_version "$NGINX_VERSION_DEFAULT")
+    OG_PLAN_NGVER=$(opt nginx_version "$NGINX_VERSION_DEFAULT")
     # 版本默认值可能来自自定义的 versions.conf，同样按分支号兜底
-    WS_PLAN_PHPVER=$(opt php_version "$PHP_VERSION_DEFAULT")
+    OG_PLAN_PHPVER=$(opt php_version "$PHP_VERSION_DEFAULT")
     if [[ ${PHP_VERSION_POLICY:-branch} != pin ]]; then
-        WS_PLAN_PHPVER=$(version_branch "$WS_PLAN_PHPVER")
+        OG_PLAN_PHPVER=$(version_branch "$OG_PLAN_PHPVER")
     fi
-    WS_PLAN_DBTYPE=$(opt db "$DB_DEFAULT")
-    WS_PLAN_DBVER=$(opt db_version)
-    if [[ -z $WS_PLAN_DBVER ]]; then
-        if [[ $WS_PLAN_DBTYPE == mysql ]]; then WS_PLAN_DBVER=$MYSQL_VERSION_DEFAULT
-        else WS_PLAN_DBVER=$MARIADB_VERSION_DEFAULT; fi
+    OG_PLAN_DBTYPE=$(opt db "$DB_DEFAULT")
+    OG_PLAN_DBVER=$(opt db_version)
+    if [[ -z $OG_PLAN_DBVER ]]; then
+        if [[ $OG_PLAN_DBTYPE == mysql ]]; then OG_PLAN_DBVER=$MYSQL_VERSION_DEFAULT
+        else OG_PLAN_DBVER=$MARIADB_VERSION_DEFAULT; fi
     fi
-    WS_PLAN_DBVER=$(version_branch "$WS_PLAN_DBVER")
+    OG_PLAN_DBVER=$(version_branch "$OG_PLAN_DBVER")
     # 向导里对 fail2ban 的启用选择直接落到本次运行；未选择时沿用 versions.conf。
     case $(opt fail2ban_enable) in
         yes|no) FAIL2BAN_ENABLE=$(opt fail2ban_enable) ;;
@@ -1651,9 +1651,9 @@ component_available_names() {
 ws_expand_component_deps() {
     declare -F component_ids >/dev/null 2>&1 || return 0
     local id dep dlabel add=0
-    for id in $(component_selected_ids "$WS_PLAN_COMPS"); do
+    for id in $(component_selected_ids "$OG_PLAN_COMPS"); do
         for dep in $(component_deps "$id" 2>/dev/null); do
-            list_contains "$WS_PLAN_COMPS" "$dep" && continue
+            list_contains "$OG_PLAN_COMPS" "$dep" && continue
             # 本机已有可用运行时（或 java 命令）时不重复安装
             case $dep in
                 jdk)
@@ -1665,7 +1665,7 @@ ws_expand_component_deps() {
                     command -v php >/dev/null 2>&1 && continue ;;
             esac
             dlabel=$(component_label "$dep" 2>/dev/null || printf '%s' "$dep")
-            WS_PLAN_COMPS=$(normalize_list "$WS_PLAN_COMPS $dep")
+            OG_PLAN_COMPS=$(normalize_list "$OG_PLAN_COMPS $dep")
             log_warn "组件 $(component_label "$id" 2>/dev/null || printf '%s' "$id") 依赖 $dlabel：已自动补齐 $dep（可加 --with ... 显式选择版本）"
             add=1
         done
@@ -1674,34 +1674,34 @@ ws_expand_component_deps() {
 }
 
 plan_validate_versions() {
-    validate_choice 'Nginx 版本'   "$WS_PLAN_NGVER" "$NGINX_VERSION_CHOICES"
+    validate_choice 'Nginx 版本'   "$OG_PLAN_NGVER" "$NGINX_VERSION_CHOICES"
     local nmethod npolicy
     nmethod=$(opt nginx_method "${NGINX_METHOD:-source}")
     validate_choice 'Nginx 安装方式' "$nmethod" 'source repo'
     if [[ $nmethod == repo ]]; then
-        pin_is_full_version "$WS_PLAN_NGVER" \
-            || die "Nginx repo 模式需要完整补丁版本号（如 1.30.8），当前：$WS_PLAN_NGVER"
+        pin_is_full_version "$OG_PLAN_NGVER" \
+            || die "Nginx repo 模式需要完整补丁版本号（如 1.30.8），当前：$OG_PLAN_NGVER"
         npolicy=${NGINX_VERSION_POLICY:-pin}
         validate_choice 'Nginx 版本策略' "$npolicy" 'branch pin'
     fi
     if [[ ${PHP_VERSION_POLICY:-branch} == pin ]]; then
-        pin_is_full_version "$WS_PLAN_PHPVER" \
-            || die "PHP pin 策略需要完整补丁版本号（如 8.4.14），当前：$WS_PLAN_PHPVER"
-        validate_choice 'PHP 版本分支' "$(version_branch "$WS_PLAN_PHPVER")" "$PHP_VERSION_CHOICES"
+        pin_is_full_version "$OG_PLAN_PHPVER" \
+            || die "PHP pin 策略需要完整补丁版本号（如 8.4.14），当前：$OG_PLAN_PHPVER"
+        validate_choice 'PHP 版本分支' "$(version_branch "$OG_PLAN_PHPVER")" "$PHP_VERSION_CHOICES"
     else
-        validate_choice 'PHP 版本'     "$WS_PLAN_PHPVER" "$PHP_VERSION_CHOICES"
+        validate_choice 'PHP 版本'     "$OG_PLAN_PHPVER" "$PHP_VERSION_CHOICES"
     fi
-    validate_choice '数据库类型'   "$WS_PLAN_DBTYPE" "$DB_CHOICES"
-    if [[ $WS_PLAN_DBTYPE == mysql ]]; then
-        validate_choice 'MySQL 版本' "$WS_PLAN_DBVER" "$MYSQL_VERSION_CHOICES"
-    elif [[ $WS_PLAN_DBTYPE == mariadb ]]; then
-        validate_choice 'MariaDB 版本' "$WS_PLAN_DBVER" "$MARIADB_VERSION_CHOICES"
+    validate_choice '数据库类型'   "$OG_PLAN_DBTYPE" "$DB_CHOICES"
+    if [[ $OG_PLAN_DBTYPE == mysql ]]; then
+        validate_choice 'MySQL 版本' "$OG_PLAN_DBVER" "$MYSQL_VERSION_CHOICES"
+    elif [[ $OG_PLAN_DBTYPE == mariadb ]]; then
+        validate_choice 'MariaDB 版本' "$OG_PLAN_DBVER" "$MARIADB_VERSION_CHOICES"
     fi
     # 运行时版本：只校验本次真正入选的组件，避免「没装 Node 却报 Node 版本非法」
     if declare -F runtime_ids >/dev/null 2>&1; then
         local rid rvopt rver rchoices rlabel rpolicy_key rpolicy
         for rid in $(runtime_ids); do
-            list_contains "$WS_PLAN_COMPS" "$rid" || continue
+            list_contains "$OG_PLAN_COMPS" "$rid" || continue
             rvopt=$(runtime_arg_name "$rid" 2>/dev/null || printf '%s_version' "$rid")
             rver=$(opt "$rvopt" "$(component_default_version "$rid" 2>/dev/null || printf '')")
             rchoices=$(component_choices "$rid" 2>/dev/null || printf '')
@@ -1723,10 +1723,10 @@ plan_validate_versions() {
             fi
         done
     fi
-    if list_contains "$WS_PLAN_COMPS" redis; then
+    if list_contains "$OG_PLAN_COMPS" redis; then
         validate_choice 'Redis 版本' "$(opt redis_version "$REDIS_VERSION_DEFAULT")" "$REDIS_VERSION_CHOICES"
     fi
-    if list_contains "$WS_PLAN_COMPS" composer; then
+    if list_contains "$OG_PLAN_COMPS" composer; then
         local cver csha
         cver=$(opt composer_version "${COMPOSER_VERSION:-}")
         validate_choice 'Composer 版本' "$cver" "${COMPOSER_VERSION_CHOICES:-}"
@@ -1737,23 +1737,23 @@ plan_validate_versions() {
             log_warn "COMPOSER_SHA256 格式无效（需要 64 位十六进制）：安装会中止"
         fi
     fi
-    if list_contains "$WS_PLAN_COMPS" memcached; then
+    if list_contains "$OG_PLAN_COMPS" memcached; then
         if declare -F memcached_validate_config >/dev/null 2>&1; then
             memcached_validate_config || die 'Memcached 配置无效：请按上方告警修正 versions.conf 后重跑'
         fi
     fi
-    if list_contains "$WS_PLAN_COMPS" postgresql; then
+    if list_contains "$OG_PLAN_COMPS" postgresql; then
         validate_choice 'PostgreSQL 版本' "$(opt postgresql_version "${POSTGRESQL_VERSION:-auto}")" "${POSTGRESQL_VERSION_CHOICES:-auto}"
         if declare -F postgresql_validate_config >/dev/null 2>&1; then
             postgresql_validate_config || die 'PostgreSQL 配置无效：请按上方告警修正 versions.conf 后重跑'
         fi
     fi
-    if list_contains "$WS_PLAN_COMPS" fail2ban; then
+    if list_contains "$OG_PLAN_COMPS" fail2ban; then
         if declare -F fail2ban_validate_config >/dev/null 2>&1; then
             fail2ban_validate_config || die 'fail2ban 配置无效：请按上方告警修正 versions.conf 后重跑'
         fi
     fi
-    case $(version_branch "$WS_PLAN_PHPVER") in
+    case $(version_branch "$OG_PLAN_PHPVER") in
         8.2) log_warn 'PHP 8.2 仅安全修复，2026-12-31 EOL：短期可用，生产建议 8.4 / 8.5' ;;
         8.3) log_warn 'PHP 8.3 已进入仅安全维护（EOL 2027-12-31）：新项目建议 8.4 / 8.5' ;;
         8.1) log_warn 'PHP 8.1 已 EOL：生产请升级到 8.4 / 8.5' ;;
@@ -1761,13 +1761,13 @@ plan_validate_versions() {
     if declare -F runtime_ids >/dev/null 2>&1; then
         local _rid _rvo _rv
         for _rid in $(runtime_ids); do
-            list_contains "$WS_PLAN_COMPS" "$_rid" || continue
+            list_contains "$OG_PLAN_COMPS" "$_rid" || continue
             _rvo=$(runtime_arg_name "$_rid" 2>/dev/null || printf '%s_version' "$_rid")
             _rv=$(opt "$_rvo" "$(component_default_version "$_rid" 2>/dev/null || printf '')")
         done
     fi
-    if [[ -n ${NGINX_MAINLINE:-} && $WS_PLAN_NGVER == "$NGINX_MAINLINE" ]]; then
-        log_warn "Nginx $WS_PLAN_NGVER 是 mainline（开发分支），生产建议 ${NGINX_VERSION_DEFAULT:-stable}"
+    if [[ -n ${NGINX_MAINLINE:-} && $OG_PLAN_NGVER == "$NGINX_MAINLINE" ]]; then
+        log_warn "Nginx $OG_PLAN_NGVER 是 mainline（开发分支），生产建议 ${NGINX_VERSION_DEFAULT:-stable}"
     fi
     return 0
 }
@@ -1780,13 +1780,13 @@ do_install() {
     local ans def=n
     # 清单已经完整展示过：交互向导里回车=确认安装（取消仍需显式输入 n/q），
     # 避免用户看完清单顺手回车却把整个安装取消。
-    [[ ${WS_MENU_MODE:-0} -eq 1 ]] && def=y
+    [[ ${OG_MENU_MODE:-0} -eq 1 ]] && def=y
     (( ASSUME_YES )) && def=y
     while :; do
         validate_option_relations  # 返回阶段 2 修改后重新校验一次
         plan_validate_versions
-        show_plan "$WS_PLAN_COMPS" "$WS_PLAN_DBTYPE" "$WS_PLAN_DBVER"
-        if [[ ${WS_MENU_MODE:-0} -eq 1 ]]; then
+        show_plan "$OG_PLAN_COMPS" "$OG_PLAN_DBTYPE" "$OG_PLAN_DBVER"
+        if [[ ${OG_MENU_MODE:-0} -eq 1 ]]; then
             ans=$(ask 'y 确认安装 / e 返回阶段 2 修改 / n 或 q 取消' "$def")
             case ${ans,,} in
                 y|yes|确认)
@@ -1807,23 +1807,26 @@ do_install() {
 
     # 确认之后、第一次写系统之前拿安装锁：两个 install 同时跑会互相覆盖
     # /etc/nginx、FPM pool 与状态目录，最后的赢家可能写到一半的配置。
-    ws_acquire_lock install WS_INSTALL_LOCK_FD \
+    ws_acquire_lock install OG_INSTALL_LOCK_FD \
         || die '另一个安装进程正在运行，本次未做任何变更（稍后重跑即可）'
 
     # 交互向导的运行时目录此刻才创建：阶段 1 允许改 LOG_DIR / BACKUP_ROOT，
     # 且确认清单之前必须保持零变更。
-    if [[ ${WS_DEFER_DIRS:-0} -eq 1 ]]; then ws_prepare_runtime_dirs; fi
+    if [[ ${OG_DEFER_DIRS:-0} -eq 1 ]]; then ws_prepare_runtime_dirs; fi
+    # 旧命名（webstack → oneghost）迁移必须在读状态之前完成：
+    # 否则状态目录对不上，重跑会把「已装过」当成「全新机器」，重复安装并覆盖用户配置。
+    og_rename_migrate || log_warn '旧命名迁移未完成；如状态/日志/备份出现在新路径以外的位置，请手工核查'
     # 旧版本升级到新脚本后首次 install：先把托管配置 schema 迁到当前代码要求。
     ws_schema_migrate || die '配置 schema 迁移失败'
     # 仅安装流程允许改写系统软件源；vhost/https/check/status 均保持只读
-    WS_APPLY_MIRROR=1
+    OG_APPLY_MIRROR=1
 
     # 进度条总格数：依赖准备 1 格 + 注册表里每个入选组件 1 格 + 站点 / 证书各 1 格。
     # 编译 Nginx、装 MySQL 动辄几分钟没有输出，不给进度用户会以为卡死。
     # 组件数改由注册表计算：新增 Node.js / JDK / Maven 后这里自动适配，不再改预算。
     local total=1 comp_count=0
     if declare -F component_selected_count >/dev/null 2>&1; then
-        comp_count=$(component_selected_count "$WS_PLAN_COMPS")
+        comp_count=$(component_selected_count "$OG_PLAN_COMPS")
     fi
     total=$((total + comp_count))
     [[ -n $(opt domain) ]] && total=$((total + 1))
@@ -1845,17 +1848,17 @@ do_install() {
     # 每个安装函数内部自己打一格进度并挂真实进度心跳。
     local cid
     if declare -F component_selected_ids >/dev/null 2>&1; then
-        for cid in $(component_selected_ids "$WS_PLAN_COMPS"); do
-            component_install_one "$cid" || die "组件 $cid 安装失败（详见日志 $WS_LOG）"
+        for cid in $(component_selected_ids "$OG_PLAN_COMPS"); do
+            component_install_one "$cid" || die "组件 $cid 安装失败（详见日志 $OG_LOG）"
         done
     else
         # 兜底：注册表模块缺失时退回旧行为（正常安装不会走到这里）
-        list_contains "$WS_PLAN_COMPS" nginx && nginx_install "$WS_PLAN_NGVER"
-        list_contains "$WS_PLAN_COMPS" php   && php_install "$WS_PLAN_PHPVER" \
+        list_contains "$OG_PLAN_COMPS" nginx && nginx_install "$OG_PLAN_NGVER"
+        list_contains "$OG_PLAN_COMPS" php   && php_install "$OG_PLAN_PHPVER" \
             "$(opt php_cache "$PHP_CACHE_DEFAULT")" "$(opt php_ext "$PHP_EXT_DEFAULT")"
-        if [[ $WS_PLAN_DBTYPE != none ]] && \
-           { list_contains "$WS_PLAN_COMPS" mysql || list_contains "$WS_PLAN_COMPS" mariadb || flag all; }; then
-            db_install "$WS_PLAN_DBTYPE" "$WS_PLAN_DBVER"
+        if [[ $OG_PLAN_DBTYPE != none ]] && \
+           { list_contains "$OG_PLAN_COMPS" mysql || list_contains "$OG_PLAN_COMPS" mariadb || flag all; }; then
+            db_install "$OG_PLAN_DBTYPE" "$OG_PLAN_DBVER"
         fi
     fi
 
@@ -1864,9 +1867,9 @@ do_install() {
         domain=$(opt domain)
         root=$(opt web_root "${WEB_ROOT_BASE}/${domain}")
         flag no_php && no_php=1
-        if ! list_contains "$WS_PLAN_COMPS" php && ! php_fpm_present "$(version_branch "$WS_PLAN_PHPVER")"; then no_php=1; fi
+        if ! list_contains "$OG_PLAN_COMPS" php && ! php_fpm_present "$(version_branch "$OG_PLAN_PHPVER")"; then no_php=1; fi
         # 进度格由 vhost_add 自己打（该函数也用于单独的 vhost 动作），此处不再重复
-        vhost_add "$domain" "$root" "$(version_branch "$WS_PLAN_PHPVER")" "$no_php" "$(opt php_pool yes)" "$(opt rewrite)"
+        vhost_add "$domain" "$root" "$(version_branch "$OG_PLAN_PHPVER")" "$no_php" "$(opt php_pool yes)" "$(opt rewrite)"
     fi
 
     if flag https; then
@@ -2017,7 +2020,7 @@ do_status_json() {
     printf ',"config":['
     local -A seen_cfg=()
     first=1
-    for u in "${WS_LOADED_CONFIGS[@]:-}" "${CONFIG_FILE:-}"; do
+    for u in "${OG_LOADED_CONFIGS[@]:-}" "${CONFIG_FILE:-}"; do
         [[ -n $u && -z ${seen_cfg[$u]:-} ]] || continue
         seen_cfg[$u]=1
         (( first )) || printf ','
@@ -2093,10 +2096,10 @@ do_status_json() {
         db_present=true
         db_type=$(db_installed_type 2>/dev/null || printf '')
         db_ver=$(db_installed_version 2>/dev/null || printf '')
-        [[ -n $db_type ]] || db_type=${WS_ENV_DB_TYPE:-}
-        [[ -n $db_ver ]] || db_ver=${WS_ENV_DB_VER:-}
+        [[ -n $db_type ]] || db_type=${OG_ENV_DB_TYPE:-}
+        [[ -n $db_ver ]] || db_ver=${OG_ENV_DB_VER:-}
         db_unit=$(db_detect_unit "$db_type" 2>/dev/null || printf '')
-        [[ -n $db_unit ]] || db_unit=${WS_ENV_DB_UNIT:-}
+        [[ -n $db_unit ]] || db_unit=${OG_ENV_DB_UNIT:-}
         if [[ -n $db_type && -n $db_ver ]] && state_has "db-${db_type}-${db_ver}"; then
             db_managed=true
         elif [[ -n $db_type ]] && state_has "db-${db_type}-unit"; then
@@ -2133,7 +2136,7 @@ do_status() {
     fi
     printf '\n===== OneGhost 运行状态 =====\n'
     printf '%-12s %s\n' '系统' "$(. /etc/os-release 2>/dev/null; printf '%s %s' "${ID:-?}" "${VERSION_ID:-?}")"
-    printf '%-12s %s\n' '配置' "${WS_LOADED_CONFIGS[*]:-${CONFIG_FILE:-未知}}"
+    printf '%-12s %s\n' '配置' "${OG_LOADED_CONFIGS[*]:-${CONFIG_FILE:-未知}}"
     if [[ -x $NGINX_BIN ]]; then
         printf '%-12s %s\n' 'Nginx' "$("$NGINX_BIN" -v 2>&1 | head -n1)"
     else
@@ -2193,12 +2196,12 @@ do_status() {
         db_present=1
         db_type=$(db_installed_type 2>/dev/null || printf '')
         db_ver=$(db_installed_version 2>/dev/null || printf '')
-        # 手装实例没有状态记录/包版本：借用阶段 0 采集到的服务端版本（WS_ENV_DB_*），
+        # 手装实例没有状态记录/包版本：借用阶段 0 采集到的服务端版本（OG_ENV_DB_*），
         # 避免 status 显示「未知版本」。
-        [[ -n $db_type ]] || db_type=${WS_ENV_DB_TYPE:-}
-        [[ -n $db_ver ]] || db_ver=${WS_ENV_DB_VER:-}
+        [[ -n $db_type ]] || db_type=${OG_ENV_DB_TYPE:-}
+        [[ -n $db_ver ]] || db_ver=${OG_ENV_DB_VER:-}
         db_unit=$(db_detect_unit "$db_type" 2>/dev/null || printf '')
-        [[ -n $db_unit ]] || db_unit=${WS_ENV_DB_UNIT:-}
+        [[ -n $db_unit ]] || db_unit=${OG_ENV_DB_UNIT:-}
         [[ -n $db_type && -n $db_ver ]] && state_has "db-${db_type}-${db_ver}" && db_managed=1
         [[ $db_managed -eq 0 ]] && [[ -n $db_type ]] && state_has "db-${db_type}-unit" && db_managed=1
         printf '  实例    ：%s %s%s\n' \
@@ -2255,10 +2258,10 @@ do_status() {
     app_list 2>/dev/null || true
     mirror_status
     printf '\n日志目录：%s   备份目录：%s\n' "${LOG_DIR:-}" "${BACKUP_ROOT:-}"
-    if [[ -n ${WS_BACKUP_DIR:-} ]]; then
-        printf '本次日志：%s   本次备份：%s\n' "${WS_LOG:-}" "$WS_BACKUP_DIR"
+    if [[ -n ${OG_BACKUP_DIR:-} ]]; then
+        printf '本次日志：%s   本次备份：%s\n' "${OG_LOG:-}" "$OG_BACKUP_DIR"
     else
-        printf '本次只读日志（临时文件，退出即丢弃）：%s\n' "${WS_LOG:-}"
+        printf '本次只读日志（临时文件，退出即丢弃）：%s\n' "${OG_LOG:-}"
     fi
 }
 
@@ -2277,10 +2280,10 @@ ensure_os
 
 # 非安装写操作只检查依赖是否存在，不在用户确认前装包 / 改软件源。
 case $ACTION in
-    backup|restore|renew|vhost|https) WS_DEPS_CHECK_ONLY=1 ;;
+    backup|restore|renew|vhost|https) OG_DEPS_CHECK_ONLY=1 ;;
     site)
         case ${SITE_ARGS[0]:-list} in
-            set|remove) WS_DEPS_CHECK_ONLY=1 ;;
+            set|remove) OG_DEPS_CHECK_ONLY=1 ;;
         esac ;;
 esac
 
@@ -2288,12 +2291,12 @@ esac
 # 与安装同时跑会互相覆盖半成品配置。拿不到锁就拒绝执行，不排队干等。
 case $ACTION in
     db-passwd|db-upgrade|db-downgrade|vhost|https|renew)
-        ws_acquire_lock install WS_MUTATION_LOCK_FD \
+        ws_acquire_lock install OG_MUTATION_LOCK_FD \
             || die '另一个写操作正在执行，本次未做任何变更（稍后重跑即可）' ;;
     site)
         case ${SITE_ARGS[0]:-list} in
             set|remove)
-                ws_acquire_lock install WS_MUTATION_LOCK_FD \
+                ws_acquire_lock install OG_MUTATION_LOCK_FD \
                     || die '另一个写操作正在执行，本次未做任何变更（稍后重跑即可）' ;;
         esac ;;
 esac
@@ -2316,7 +2319,7 @@ case $ACTION in
         progress_finish
         if (( _dbu_rc != 0 )); then
             # 交互式主菜单要回到菜单并显示失败；单次命令保持非 0 退出码
-            if (( ${WS_MENU_LOOP:-0} == 1 )); then
+            if (( ${OG_MENU_LOOP:-0} == 1 )); then
                 false
             else
                 exit "$_dbu_rc"
@@ -2331,7 +2334,7 @@ case $ACTION in
         db_downgrade_main || _dbd_rc=$?
         progress_finish
         if (( _dbd_rc != 0 )); then
-            if (( ${WS_MENU_LOOP:-0} == 1 )); then
+            if (( ${OG_MENU_LOOP:-0} == 1 )); then
                 false
             else
                 exit "$_dbd_rc"
@@ -2387,7 +2390,7 @@ case $ACTION in
             do_health text || _health_rc=$?
         fi
         if (( _health_rc != 0 )); then
-            if (( ${WS_MENU_LOOP:-0} == 1 )); then
+            if (( ${OG_MENU_LOOP:-0} == 1 )); then
                 false
             else
                 exit "$_health_rc"
@@ -2438,8 +2441,8 @@ case $ACTION in
         preflight_check report-only; exit 0 ;;
     check)
         # check 是纯检测动作：允许普通用户，且不改系统源、不装依赖
-        WS_READONLY_CHECK=1
-        (( EUID != 0 )) && WS_ALLOW_READONLY_CHECK=1
+        OG_READONLY_CHECK=1
+        (( EUID != 0 )) && OG_ALLOW_READONLY_CHECK=1
         check_prerequisites; log_info '阶段 0 体检 + 前提检查通过' ;;
     backup)
         check_prerequisites
@@ -2459,7 +2462,7 @@ case $ACTION in
         renew_args=(--config "$CONFIG_FILE")
         flag force_renew && renew_args+=(--force)
         [[ -n $(opt domain) ]] && renew_args+=(--domain "$(opt domain)")
-        if ! bash "$WS_TOOLS_DIR/renew-all.sh" "${renew_args[@]}"; then
+        if ! bash "$OG_TOOLS_DIR/renew-all.sh" "${renew_args[@]}"; then
             die '证书续期失败，详见日志'
         fi
         progress_finish ;;
@@ -2531,7 +2534,7 @@ esac
 # 必须用 exec 而不是进程内循环：self-update 合并进来的新代码要由新进程接管；
 # 同时关闭 self-update 的 flock fd（9），否则新进程会一直持有上一次的锁。
 _ws_menu_rc=$?
-if (( ${WS_MENU_LOOP:-0} == 1 )); then
+if (( ${OG_MENU_LOOP:-0} == 1 )); then
     if declare -F menu_should_exit_after_action >/dev/null 2>&1 \
        && menu_should_exit_after_action "$ACTION" "$_ws_menu_rc"; then
         printf '\n[ OK ] 安装完成，已退出主菜单（需要继续配置时重新运行 oneghost）。\n' >&2
@@ -2543,8 +2546,8 @@ if (( ${WS_MENU_LOOP:-0} == 1 )); then
         printf '\n[ OK ] 动作已完成，返回主菜单（输入 0 或 q 退出）。\n' >&2
     fi
     { exec 9>&-; } 2>/dev/null || true
-    if (( ${#WS_ARGV[@]} )); then
-        exec bash "$SCRIPT_DIR/oneghost" "${WS_ARGV[@]}"
+    if (( ${#OG_ARGV[@]} )); then
+        exec bash "$SCRIPT_DIR/oneghost" "${OG_ARGV[@]}"
     fi
     exec bash "$SCRIPT_DIR/oneghost"
 fi

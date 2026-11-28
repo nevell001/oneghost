@@ -3,7 +3,7 @@
 # tests/test-fail2ban-offline.sh —— fail2ban：配置 / jail 渲染 / 开关 / 归属
 # ---------------------------------------------------------------------------
 # 不联网、不需要 root、不写系统目录：
-#   * FAIL2BAN_JAIL_FILE / STATE_DIR / WS_LOG / WS_BACKUP_DIR 全部指向 mktemp 目录；
+#   * FAIL2BAN_JAIL_FILE / STATE_DIR / OG_LOG / OG_BACKUP_DIR 全部指向 mktemp 目录；
 #   * 包管理器、服务启停与 SSH 登录方式探测全部打桩；
 #   * 假 fail2ban-client 只输出版本号，用于版本探测与归属展示。
 # 覆盖：
@@ -67,20 +67,20 @@ eq "$FAIL2BAN_BANTIME" '1h' '默认封禁时长'
 eq "$FAIL2BAN_FINDITIME" '10m' '默认统计窗口'
 eq "$FAIL2BAN_MAXRETRY" '5' '默认重试阈值'
 eq "$FAIL2BAN_JAILS" 'sshd nginx-http-auth nginx-limit-req' '默认 jail 清单'
-eq "$FAIL2BAN_JAIL_FILE" '/etc/fail2ban/jail.d/99-webstack.local' '托管 jail 路径'
+eq "$FAIL2BAN_JAIL_FILE" '/etc/fail2ban/jail.d/99-oneghost.local' '托管 jail 路径'
 
 # ===========================================================================
 # 隔离环境
 # ===========================================================================
-export FAIL2BAN_JAIL_FILE="$TMP/etc/fail2ban/jail.d/99-webstack.local"
+export FAIL2BAN_JAIL_FILE="$TMP/etc/fail2ban/jail.d/99-oneghost.local"
 export STATE_DIR="$TMP/state"
-export WS_LOG="$TMP/webstack.log"
-export WS_BACKUP_DIR="$TMP/backup"
-mkdir -p "$TMP/bin" "$STATE_DIR/state" "$WS_BACKUP_DIR"
-: >"$WS_LOG"
+export OG_LOG="$TMP/oneghost.log"
+export OG_BACKUP_DIR="$TMP/backup"
+mkdir -p "$TMP/bin" "$STATE_DIR/state" "$OG_BACKUP_DIR"
+: >"$OG_LOG"
 DRY_RUN=0
 FORCE=0
-WS_QUIET=0
+OG_QUIET=0
 LOG_LEVEL=INFO
 FAIL2BAN_ENABLE=no
 FAIL2BAN_SSH_CONFIRM=no
@@ -184,7 +184,7 @@ FAIL2BAN_BANTIME=1h
 FAIL2BAN_JAIL_FILE='relative/path'
 out=$(fail2ban_validate_config 2>&1); rc=$?
 eq "$rc" '1' '相对 jail 路径被拒绝'
-FAIL2BAN_JAIL_FILE="$TMP/etc/fail2ban/jail.d/99-webstack.local"
+FAIL2BAN_JAIL_FILE="$TMP/etc/fail2ban/jail.d/99-oneghost.local"
 
 # ===========================================================================
 # 3) jail 渲染
@@ -383,7 +383,7 @@ CFG=$(cat "$ROOT/config/versions.conf" 2>/dev/null || true)
 UN=$(cat "$ROOT/lib/uninstall.sh" 2>/dev/null || true)
 CM=$(cat "$ROOT/lib/common.sh" 2>/dev/null || true)
 WZ=$(cat "$ROOT/lib/wizard.sh" 2>/dev/null || true)
-CP=$(cat "$ROOT/tools/webstack-completion.bash" 2>/dev/null || true)
+CP=$(cat "$ROOT/tools/oneghost-completion.bash" 2>/dev/null || true)
 CC=$(cat "$ROOT/lib/config_cmd.sh" 2>/dev/null || true)
 # 只验证模块在加载列表里，不锁定相邻顺序：顺序会随模块增删变化，
 # 原来的断言写死了「四个相邻模块名」，列表一变就误报（实测踩过）。

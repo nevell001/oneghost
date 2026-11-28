@@ -3,7 +3,7 @@
 #
 # 线上事故（2026-11-10，CentOS/Anolis 8.10，手工装在一台干净机器上）：
 #   $ sudo bash oneghost uninstall --with all --purge-sites --purge-data
-#   [ OK ] 日志：/var/log/webstack/webstack-20261110.log   备份：/var/backups/webstack/run-...
+#   [ OK ] 日志：/var/log/oneghost/oneghost-20261110.log   备份：/var/backups/oneghost/run-...
 #   [ >> ] OneGhost 启动（PID 100154，代码版本 760ed6b，配置 .../config/versions.conf）
 #   /home/nevell/oneghost/lib/common.sh: line 371: PKG_MGR: unbound variable
 #
@@ -39,13 +39,13 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-un-cli.XXXXXX")
 command -v cygpath >/dev/null 2>&1 && TMP=$(cygpath -u "$TMP")
 trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
 
-WS_LOG=$TMP/ws.log; : >"$WS_LOG"
-WS_BACKUP_DIR=$TMP/backup; mkdir -p "$WS_BACKUP_DIR"
+OG_LOG=$TMP/ws.log; : >"$OG_LOG"
+OG_BACKUP_DIR=$TMP/backup; mkdir -p "$OG_BACKUP_DIR"
 LOG_LEVEL=INFO
 DRY_RUN=0
 FORCE=0
 ASSUME_YES=0
-WS_PRECHECK_DONE=1
+OG_PRECHECK_DONE=1
 
 # 全部可配置路径指向临时树，绝不碰真实系统
 UN_UNIT_DIR=$TMP/systemd
@@ -61,8 +61,8 @@ ACME_WEBROOT=$TMP/data/wwwroot/_acme
 SSL_DIR=$TMP/ssl
 ACME_HOME=$TMP/acme
 STATE_DIR=$TMP/state
-LOG_DIR=$TMP/var/log/webstack
-BACKUP_ROOT=$TMP/var/backups/webstack
+LOG_DIR=$TMP/var/log/oneghost
+BACKUP_ROOT=$TMP/var/backups/oneghost
 SRC_CACHE_DIR=$TMP/src
 mkdir -p "$UN_UNIT_DIR" "$UN_CRON_DIR" "$NGINX_PREFIX/sbin" "$NGINX_VHOST_DIR" \
          "$NGINX_SNIPPET_DIR" "$SSL_DIR" "$ACME_HOME" "$STATE_DIR/state" \
@@ -169,12 +169,12 @@ rc=$?
     || bad "规划阶段报 unbound：$(grep 'unbound variable' "$ERRF" | head -n1)"
 ((${#UN_ITEMS[@]} > 0)) && ok "计划条目非空（${#UN_ITEMS[@]} 项）" || bad '计划为空'
 list_contains "${UN_SCOPES[*]-}" all && bad 'all 没有被展开成具体范围' \
-    || ok '--with all 展开成 nginx/php/db/site/https/webstack'
+    || ok '--with all 展开成 nginx/php/db/site/https/oneghost'
 has_item() { local kind=$1 it; for it in "${UN_ITEMS[@]-}"; do [[ ${it%%|*} == "$kind" ]] && return 0; done; return 1; }
 has_item file && ok '计划里有要删的文件（托管配置）' || bad '计划里没有文件条目'
 has_item unit && ok '计划里有要停的服务单元' || bad '计划里没有 unit 条目'
 has_item wipedir && ok '--purge-data：数据目录进入「不可恢复」清单' || bad '缺 wipedir 条目'
-printf '%s\n' "${UN_KEEP[@]-}" | grep -q 'webstack_db_credentials\|cred' \
+printf '%s\n' "${UN_KEEP[@]-}" | grep -q 'oneghost_db_credentials\|cred' \
     && ok 'root 密码凭据登记为「保留」' || bad '凭据文件未登记保留'
 
 printf '\n== 2.1) 命令行兼容：--all / --purge-all ==\n'
@@ -243,7 +243,7 @@ printf '\n== 3c) 执行层：打包权限 / 真删 / 确认矩阵 ==\n'
 EXEC=$TMP/unexec
 mkdir -p "$EXEC/archive-app" "$EXEC/backup"
 printf 'secret\n' >"$EXEC/archive-app/key.pem"
-WS_BACKUP_DIR=$EXEC/backup
+OG_BACKUP_DIR=$EXEC/backup
 DRY_RUN=0
 tar_out=$(un_archive "$EXEC/archive-app"); rc=$?
 [[ $rc == 0 && -f $tar_out ]] && ok 'un_archive 生成归档' || bad "un_archive 未生成归档（rc=$rc）"
@@ -296,8 +296,8 @@ out=$( (
     || bad "--force -y 仍进入确认：$out"
 
 printf '\n== 3d) 源恢复失败的原件不跟着 --purge-all 删除 ==\n'
-ORIG_FAIL=$TMP/etc/apt/sources.list.webstack-orig
-ORIG_OK=$TMP/etc/apt/sources.list.d/vendor.webstack-orig
+ORIG_FAIL=$TMP/etc/apt/sources.list.oneghost-orig
+ORIG_OK=$TMP/etc/apt/sources.list.d/vendor.oneghost-orig
 UN_ITEMS=(
     "file|mirror|$ORIG_FAIL|系统源原件"
     "file|mirror|$ORIG_OK|系统源原件"

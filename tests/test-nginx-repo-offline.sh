@@ -35,10 +35,10 @@ hasnt() { if grep -qF -- "$3" <<<"${2:-}"; then bad "$1（不应出现：$3）";
 . "$ROOT/config/versions.conf"
 
 STATE_DIR=$TMP/state
-WS_LOG=$TMP/webstack.log
+OG_LOG=$TMP/oneghost.log
 VERSION_PIN_APT_DIR=$TMP/pins
 mkdir -p "$STATE_DIR/state" "$VERSION_PIN_APT_DIR"
-: >"$WS_LOG"
+: >"$OG_LOG"
 PKG_MGR=apt
 OS_FAMILY=debian
 DRY_RUN=0
@@ -81,7 +81,7 @@ has 'apt 允许降级' "$(cat "$INSTALL_LOG")" '--allow-downgrades'
 
 echo '== 3) apt 锁定与释放 =='
 pin_apply_pkg nginx nginx 1.30.7-2~trixie
-file=$VERSION_PIN_APT_DIR/webstack-nginx.pref
+file=$VERSION_PIN_APT_DIR/oneghost-nginx.pref
 [[ -f $file ]] && ok '写入托管 pin 文件' || bad '未写入 pin 文件'
 has 'pin 文件带托管标记' "$(cat "$file" 2>/dev/null)" '# Managed by oneghost'
 has 'pin 指定完整版本' "$(cat "$file" 2>/dev/null)" 'Pin: version 1.30.7-2~trixie'
@@ -92,7 +92,7 @@ pin_release_pkg nginx
 [[ -z $(state_get version-nginx-policy) ]] && ok '释放后清状态' || bad '释放后状态未清'
 
 echo '== 4) 非托管 pin 文件拒绝覆盖 =='
-file=$VERSION_PIN_APT_DIR/webstack-nginx.pref
+file=$VERSION_PIN_APT_DIR/oneghost-nginx.pref
 printf 'user pin\n' >"$file"
 out=$(pin_apply_pkg nginx nginx 1.30.7-2~trixie 2>&1); rc=$?
 eq '非托管 pin 返回失败' "$rc" '1'
@@ -128,7 +128,7 @@ echo '== 5b) 多包锁定（PHP 核心包场景） =='
 PKG_MGR=apt
 CANDIDATES=''
 pin_apply_pkgs php 'php8.4-cli=8.4.14-1~deb13' 'php8.4-fpm=8.4.14-1~deb13'
-file=$VERSION_PIN_APT_DIR/webstack-php.pref
+file=$VERSION_PIN_APT_DIR/oneghost-php.pref
 [[ -f $file ]] && ok '多包写入同一 pin 文件' || bad '多包 pin 文件缺失'
 eq '多包 Package 段数量' "$(grep -c '^Package:' "$file" 2>/dev/null)" '2'
 has '多包保留版本' "$(cat "$file")" 'Pin: version 8.4.14-1~deb13'
@@ -183,7 +183,7 @@ has 'source 分发' "$(cat "$LOG")" 'source:1.30.7'
 echo '== 7) 接线 =='
 SW=$(cat "$ROOT/oneghost")
 CC=$(cat "$ROOT/lib/config_cmd.sh")
-CP=$(cat "$ROOT/tools/webstack-completion.bash")
+CP=$(cat "$ROOT/tools/oneghost-completion.bash")
 CFG=$(cat "$ROOT/config/versions.conf")
 has 'CLI 解析 --nginx-method' "$SW" '--nginx-method'
 has 'CLI 帮助说明 repo' "$SW" 'nginx.org 官方仓库二进制'
@@ -202,8 +202,8 @@ eq 'mainline Debian 地址' "$(nginx_repo_base 1.31.9)" 'https://nginx.org/packa
 OS_FAMILY=debian
 OS_CODENAME=trixie
 NGINX_APT_KEYRING=$TMP/nginx-keyring.gpg
-NGINX_APT_LIST=$TMP/webstack-nginx.list
-NGINX_YUM_REPO=$TMP/webstack-nginx.repo
+NGINX_APT_LIST=$TMP/oneghost-nginx.list
+NGINX_YUM_REPO=$TMP/oneghost-nginx.repo
 : >"$LOG"
 _nginx_download_key() { printf 'dummy-key\n' >"$1"; }
 gpg() {
@@ -225,7 +225,7 @@ NGINX_RPM_KEY_FILE=$TMP/nginx-rpm.key
 rpm() { return 0; }
 pkg_makecache_raw() { return 0; }
 nginx_repo_setup 1.30.7
-has 'RHEL 写入 yum 源' "$(cat "$NGINX_YUM_REPO" 2>/dev/null)" '[nginx-webstack]'
+has 'RHEL 写入 yum 源' "$(cat "$NGINX_YUM_REPO" 2>/dev/null)" '[nginx-oneghost]'
 has 'RHEL 源路径含主版本/架构' "$(cat "$NGINX_YUM_REPO" 2>/dev/null)" 'rhel/10/'
 has 'RHEL 启用 gpgcheck' "$(cat "$NGINX_YUM_REPO" 2>/dev/null)" 'gpgcheck=1'
 

@@ -36,34 +36,34 @@ _backup_config_targets() {
              /etc/mysql /etc/my.cnf /etc/php /etc/postgresql \
              /var/lib/pgsql/data/pg_hba.conf /var/lib/pgsql/data/postgresql.conf \
              "${REDIS_SOURCE_CONF:-}" \
-             /etc/webstack "${STATE_DIR:-}" "${ACME_HOME:-}"; do
+             /etc/oneghost "${STATE_DIR:-}" "${ACME_HOME:-}"; do
         [[ -n $p ]] && t+=("$p")
     done
-    # 自定义 SSL_DIR / APP_ENV_DIR 可能不在 /etc/webstack 下；默认位置已由上面覆盖。
+    # 自定义 SSL_DIR / APP_ENV_DIR 可能不在 /etc/oneghost 下；默认位置已由上面覆盖。
     for p in "${SSL_DIR:-}" "${APP_ENV_DIR:-}"; do
         [[ -n $p ]] || continue
-        case $p in /etc/webstack|/etc/webstack/*) continue ;; esac
+        case $p in /etc/oneghost|/etc/oneghost/*) continue ;; esac
         t+=("$p")
     done
-    for f in /etc/systemd/system/nginx.service /etc/systemd/system/webstack-*.service \
-             /etc/cron.d/webstack-* /etc/logrotate.d/webstack-*; do
+    for f in /etc/systemd/system/nginx.service /etc/systemd/system/oneghost-*.service \
+             /etc/cron.d/oneghost-* /etc/logrotate.d/oneghost-*; do
         [[ -e $f ]] && t+=("$f")
     done
     printf '%s\n' "${t[@]}" | awk '!seen[$0]++'
 }
 
 _backup_init_manifest() {
-    mkdir -p -- "$WS_BACKUP_DIR" || return 1
+    mkdir -p -- "$OG_BACKUP_DIR" || return 1
     # 同一 run 目录可能已经有配置备份写过的清单：保留已有条目，不要用 > 覆盖。
-    [[ -f $WS_BACKUP_DIR/MANIFEST.txt ]] && return 0
+    [[ -f $OG_BACKUP_DIR/MANIFEST.txt ]] && return 0
     {
         printf '# OneGhost 备份清单  %s\n' "$(date -Iseconds)"
         printf '# 原始路径\t->\t备份路径\n'
-    } >"$WS_BACKUP_DIR/MANIFEST.txt" || return 1
+    } >"$OG_BACKUP_DIR/MANIFEST.txt" || return 1
 }
 
 _backup_sites_archive() {
-    local out=$WS_BACKUP_DIR/sites.tar.gz
+    local out=$OG_BACKUP_DIR/sites.tar.gz
     local -a ex=() pats=()
     local x
     [[ -d $WEB_ROOT_BASE ]] || return 0
@@ -80,9 +80,9 @@ _backup_sites_archive() {
     done
     local rc=0
     if ((${#ex[@]})); then
-        tar -czf "$out" -C "$WEB_ROOT_BASE" "${ex[@]}" . >>"${WS_LOG:-/dev/null}" 2>&1 || rc=$?
+        tar -czf "$out" -C "$WEB_ROOT_BASE" "${ex[@]}" . >>"${OG_LOG:-/dev/null}" 2>&1 || rc=$?
     else
-        tar -czf "$out" -C "$WEB_ROOT_BASE" . >>"${WS_LOG:-/dev/null}" 2>&1 || rc=$?
+        tar -czf "$out" -C "$WEB_ROOT_BASE" . >>"${OG_LOG:-/dev/null}" 2>&1 || rc=$?
     fi
     if (( rc != 0 )); then
         log_error "站点目录打包失败（tar 退出码 $rc）：$WEB_ROOT_BASE"
@@ -96,8 +96,8 @@ _backup_sites_archive() {
 _backup_write_meta() {
     local kind=$1 db_file=${2:-} pg_file=${3:-} sites_file=${4:-} count
     count=$(awk -F'\t' '!/^#/ && NF >= 3 { n++ } END { print n + 0 }' \
-        "$WS_BACKUP_DIR/MANIFEST.txt" 2>/dev/null || printf '0')
-    cat >"$WS_BACKUP_DIR/.backup-meta" <<EOF
+        "$OG_BACKUP_DIR/MANIFEST.txt" 2>/dev/null || printf '0')
+    cat >"$OG_BACKUP_DIR/.backup-meta" <<EOF
 BACKUP_FORMAT=1
 BACKUP_CREATED_AT="$(date -Iseconds)"
 BACKUP_KIND="$kind"
@@ -118,12 +118,12 @@ _backup_run_hook() {
     [[ -n $cmd ]] || return 0
     log_info "执行备份${label}钩子"
     (
-        export BACKUP_DIR="$WS_BACKUP_DIR"
+        export BACKUP_DIR="$OG_BACKUP_DIR"
         export BACKUP_ROOT="${BACKUP_ROOT:-}"
         bash -c "$cmd"
-    ) >>"${WS_LOG:-/dev/null}" 2>&1 || rc=$?
+    ) >>"${OG_LOG:-/dev/null}" 2>&1 || rc=$?
     if (( rc != 0 )); then
-        log_error "备份${label}钩子失败（退出码 $rc）：请检查配置与 ${WS_LOG:-日志}"
+        log_error "备份${label}钩子失败（退出码 $rc）：请检查配置与 ${OG_LOG:-日志}"
         return 1
     fi
     log_info "备份${label}钩子完成"
@@ -131,7 +131,7 @@ _backup_run_hook() {
 }
 
 _backup_write_checksums() {
-    local dir=$WS_BACKUP_DIR
+    local dir=$OG_BACKUP_DIR
     (
         cd "$dir" || exit 1
         find . -type f ! -name SHA256SUMS -print0 2>/dev/null \
@@ -147,18 +147,18 @@ _backup_write_checksums() {
 # 配置副本本身不递归改权限，保证 restore 回写时保留原文件模式。
 _backup_harden_perms() {
     local db_file=${1:-} pg_file=${2:-} sites_file=${3:-}
-    [[ -d ${WS_BACKUP_DIR:-} ]] || return 0
-    chmod 700 -- "$WS_BACKUP_DIR" 2>/dev/null || true
-    chmod 600 -- "$WS_BACKUP_DIR/MANIFEST.txt" "$WS_BACKUP_DIR/.backup-meta" \
-        "$WS_BACKUP_DIR/SHA256SUMS" 2>/dev/null || true
-    [[ -n $db_file && -f $WS_BACKUP_DIR/$db_file ]] && \
-        chmod 600 -- "$WS_BACKUP_DIR/$db_file" 2>/dev/null || true
-    [[ -n $pg_file && -f $WS_BACKUP_DIR/$pg_file ]] && \
-        chmod 600 -- "$WS_BACKUP_DIR/$pg_file" 2>/dev/null || true
-    [[ -n $sites_file && -f $WS_BACKUP_DIR/$sites_file ]] && \
-        chmod 600 -- "$WS_BACKUP_DIR/$sites_file" 2>/dev/null || true
-    [[ -f $WS_BACKUP_DIR/db/root-credentials ]] && \
-        chmod 600 -- "$WS_BACKUP_DIR/db/root-credentials" 2>/dev/null || true
+    [[ -d ${OG_BACKUP_DIR:-} ]] || return 0
+    chmod 700 -- "$OG_BACKUP_DIR" 2>/dev/null || true
+    chmod 600 -- "$OG_BACKUP_DIR/MANIFEST.txt" "$OG_BACKUP_DIR/.backup-meta" \
+        "$OG_BACKUP_DIR/SHA256SUMS" 2>/dev/null || true
+    [[ -n $db_file && -f $OG_BACKUP_DIR/$db_file ]] && \
+        chmod 600 -- "$OG_BACKUP_DIR/$db_file" 2>/dev/null || true
+    [[ -n $pg_file && -f $OG_BACKUP_DIR/$pg_file ]] && \
+        chmod 600 -- "$OG_BACKUP_DIR/$pg_file" 2>/dev/null || true
+    [[ -n $sites_file && -f $OG_BACKUP_DIR/$sites_file ]] && \
+        chmod 600 -- "$OG_BACKUP_DIR/$sites_file" 2>/dev/null || true
+    [[ -f $OG_BACKUP_DIR/db/root-credentials ]] && \
+        chmod 600 -- "$OG_BACKUP_DIR/db/root-credentials" 2>/dev/null || true
 }
 
 # 生成一次备份；BACKUP_KIND / BACKUP_INCLUDE_SITES / BACKUP_SKIP_DB /
@@ -171,7 +171,7 @@ backup_create() {
         log_info "[dry-run] 将备份配置 / 数据库 / PostgreSQL${sites_desc}到 ${BACKUP_ROOT:-备份目录}/run-<时间戳>"
         return 0
     fi
-    _backup_init_manifest || { log_error "无法初始化备份目录：$WS_BACKUP_DIR"; return 1; }
+    _backup_init_manifest || { log_error "无法初始化备份目录：$OG_BACKUP_DIR"; return 1; }
 
     if ! is_true "${BACKUP_SKIP_CONFIG:-no}"; then
         while IFS= read -r p; do
@@ -181,12 +181,12 @@ backup_create() {
     fi
 
     if ! is_true "${BACKUP_SKIP_DB:-no}"; then
-        if ! db_backup_dump "$WS_BACKUP_DIR/db" '数据库备份'; then
+        if ! db_backup_dump "$OG_BACKUP_DIR/db" '数据库备份'; then
             log_error '数据库备份失败；配置备份保留在当前目录，但本次备份不完整'
             return 1
         fi
         db_file=${DB_BACKUP_LAST_FILE:-}
-        [[ -n $db_file ]] && db_file=${db_file#"$WS_BACKUP_DIR"/}
+        [[ -n $db_file ]] && db_file=${db_file#"$OG_BACKUP_DIR"/}
         # root 凭据与数据库备份绑定：恢复配置时不会拿别的主机密码覆盖本机凭据。
         # 默认不把凭据复制进备份（BACKUP_INCLUDE_CREDS=no）；需要时显式开启。
         if [[ -n $db_file ]] && is_true "${BACKUP_INCLUDE_CREDS:-no}" \
@@ -194,18 +194,18 @@ backup_create() {
             local cred=''
             cred=$(db_cred_file 2>/dev/null || printf '')
             if [[ -n $cred && -f $cred ]]; then
-                mkdir -p -- "$WS_BACKUP_DIR/db" || return 1
-                cp -a -- "$cred" "$WS_BACKUP_DIR/db/root-credentials" || {
+                mkdir -p -- "$OG_BACKUP_DIR/db" || return 1
+                cp -a -- "$cred" "$OG_BACKUP_DIR/db/root-credentials" || {
                     log_error "备份数据库 root 凭据失败：$cred"
                     return 1
                 }
-                chmod 600 -- "$WS_BACKUP_DIR/db/root-credentials" 2>/dev/null || true
+                chmod 600 -- "$OG_BACKUP_DIR/db/root-credentials" 2>/dev/null || true
             fi
         elif [[ -n $db_file ]]; then
             log_info '备份未包含数据库 root 凭据（BACKUP_INCLUDE_CREDS=no）'
         fi
         if declare -F postgresql_backup_dump >/dev/null 2>&1; then
-            if ! postgresql_backup_dump "$WS_BACKUP_DIR/pg" 'PostgreSQL 备份'; then
+            if ! postgresql_backup_dump "$OG_BACKUP_DIR/pg" 'PostgreSQL 备份'; then
                 if declare -F postgresql_managed >/dev/null 2>&1 && postgresql_managed; then
                     log_error 'PostgreSQL 备份失败；本次备份不完整（配置备份已保留）'
                     return 1
@@ -213,7 +213,7 @@ backup_create() {
                 log_warn 'PostgreSQL 备份失败（非本脚本托管，继续备份其余内容）'
             fi
             pg_file=${PG_BACKUP_LAST_FILE:-}
-            [[ -n $pg_file ]] && pg_file=${pg_file#"$WS_BACKUP_DIR"/}
+            [[ -n $pg_file ]] && pg_file=${pg_file#"$OG_BACKUP_DIR"/}
         fi
     fi
 
@@ -222,7 +222,7 @@ backup_create() {
             log_error "站点目录备份失败：$WEB_ROOT_BASE"
             return 1
         }
-        sites_file=${sites_file#"$WS_BACKUP_DIR"/}
+        sites_file=${sites_file#"$OG_BACKUP_DIR"/}
     fi
 
     _backup_write_meta "$kind" "$db_file" "$pg_file" "$sites_file" || return 1
@@ -257,7 +257,7 @@ backup_prune() {
 
     if ((days > 0)); then
         while IFS= read -r -d '' d; do
-            [[ -n $d && $d != "${WS_BACKUP_DIR:-}" ]] || continue
+            [[ -n $d && $d != "${OG_BACKUP_DIR:-}" ]] || continue
             case $d in "$BACKUP_ROOT"/run-*) ;;
                 *) continue ;;
             esac
@@ -276,7 +276,7 @@ backup_prune() {
     n=${#dirs[@]}
     for ((i = count; i < n; i++)); do
         d=${dirs[$i]}
-        [[ -n $d && $d != "${WS_BACKUP_DIR:-}" ]] || continue
+        [[ -n $d && $d != "${OG_BACKUP_DIR:-}" ]] || continue
         case $d in "$BACKUP_ROOT"/run-*) ;;
             *) continue ;;
         esac
@@ -309,13 +309,13 @@ _backup_oncalendar() {
 }
 
 backup_remove_schedule() {
-    local unitd=${BACKUP_UNIT_DIR:-/etc/systemd/system} cronf=${BACKUP_CRON_FILE:-/etc/cron.d/webstack-backup} changed=0
-    if [[ -f $unitd/webstack-backup.timer || -f $unitd/webstack-backup.service ]]; then
+    local unitd=${BACKUP_UNIT_DIR:-/etc/systemd/system} cronf=${BACKUP_CRON_FILE:-/etc/cron.d/oneghost-backup} changed=0
+    if [[ -f $unitd/oneghost-backup.timer || -f $unitd/oneghost-backup.service ]]; then
         if has_systemd; then
-            run_nofail systemctl disable --now webstack-backup.timer || true
-            run_nofail systemctl stop webstack-backup.service || true
+            run_nofail systemctl disable --now oneghost-backup.timer || true
+            run_nofail systemctl stop oneghost-backup.service || true
         fi
-        rm -f -- "$unitd/webstack-backup.timer" "$unitd/webstack-backup.service"
+        rm -f -- "$unitd/oneghost-backup.timer" "$unitd/oneghost-backup.service"
         changed=1
     fi
     [[ -f $cronf ]] && { rm -f -- "$cronf"; changed=1; }
@@ -327,8 +327,8 @@ backup_remove_schedule() {
 }
 
 backup_install_schedule() {
-    local cfg=${CONFIG_FILE:-$WS_CONFIG_DIR/versions.conf} svc tmp rh=2 rmin=40
-    local unitd=${BACKUP_UNIT_DIR:-/etc/systemd/system} cronf=${BACKUP_CRON_FILE:-/etc/cron.d/webstack-backup}
+    local cfg=${CONFIG_FILE:-$OG_CONFIG_DIR/versions.conf} svc tmp rh=2 rmin=40
+    local unitd=${BACKUP_UNIT_DIR:-/etc/systemd/system} cronf=${BACKUP_CRON_FILE:-/etc/cron.d/oneghost-backup}
     if [[ -f $cfg ]]; then
         cfg=$(readlink -f -- "$cfg" 2>/dev/null || printf '%s' "$cfg")
     fi
@@ -358,9 +358,9 @@ After=network-online.target
 [Service]
 Type=oneshot
 Environment=BACKUP_KIND=scheduled
-ExecStart=/bin/bash $(ws_systemd_quote "$WS_ROOT/oneghost") backup --config $(ws_systemd_quote "$cfg") --no-progress
+ExecStart=/bin/bash $(ws_systemd_quote "$OG_ROOT/oneghost") backup --config $(ws_systemd_quote "$cfg") --no-progress
 EOF
-        safe_install "$tmp" "$unitd/webstack-backup.service" 0644 || [[ $? -eq 3 ]] || { rm -f "$tmp"; return 1; }
+        safe_install "$tmp" "$unitd/oneghost-backup.service" 0644 || [[ $? -eq 3 ]] || { rm -f "$tmp"; return 1; }
         rm -f "$tmp"
 
         tmp=$(mktemp) || return 1
@@ -373,26 +373,26 @@ Description=Schedule OneGhost backup
 OnCalendar=$(_backup_oncalendar)
 RandomizedDelaySec=$rdelay
 Persistent=true
-Unit=webstack-backup.service
+Unit=oneghost-backup.service
 
 [Install]
 WantedBy=timers.target
 EOF
-        safe_install "$tmp" "$unitd/webstack-backup.timer" 0644 || [[ $? -eq 3 ]] || { rm -f "$tmp"; return 1; }
+        safe_install "$tmp" "$unitd/oneghost-backup.timer" 0644 || [[ $? -eq 3 ]] || { rm -f "$tmp"; return 1; }
         rm -f "$tmp"
         run_nofail systemctl daemon-reload || true
-        if run_nofail ws_systemctl_mutate enable --now webstack-backup.timer; then
+        if run_nofail ws_systemctl_mutate enable --now oneghost-backup.timer; then
             log_info "备份定时任务已启用（systemd timer，每日按 ${BACKUP_TIME} 执行）"
         else
-            log_warn '备份 timer 启用失败：请手工 systemctl status webstack-backup.timer'
+            log_warn '备份 timer 启用失败：请手工 systemctl status oneghost-backup.timer'
         fi
         return 0
     fi
 
     # cron 兜底：先摘掉旧的 systemd timer，避免 timer + cron 双跑
-    if [[ -f $unitd/webstack-backup.timer || -f $unitd/webstack-backup.service ]]; then
-        has_systemd && run_nofail systemctl disable --now webstack-backup.timer || true
-        rm -f -- "$unitd/webstack-backup.timer" "$unitd/webstack-backup.service"
+    if [[ -f $unitd/oneghost-backup.timer || -f $unitd/oneghost-backup.service ]]; then
+        has_systemd && run_nofail systemctl disable --now oneghost-backup.timer || true
+        rm -f -- "$unitd/oneghost-backup.timer" "$unitd/oneghost-backup.service"
         has_systemd && run_nofail systemctl daemon-reload || true
         log_info '已移除旧的备份 systemd timer，改用 cron 调度'
     fi
@@ -404,13 +404,13 @@ EOF
     fi
     tmp=$(mktemp) || return 1
     printf '# Managed by oneghost — DO NOT EDIT\n%d %d * * * root env BACKUP_KIND=scheduled /bin/bash %s/oneghost backup --config %s --no-progress\n' \
-        "$rmin" "$rh" "$(ws_cron_quote "$WS_ROOT")/oneghost" "$(ws_cron_quote "$cfg")" >"$tmp"
+        "$rmin" "$rh" "$(ws_cron_quote "$OG_ROOT")/oneghost" "$(ws_cron_quote "$cfg")" >"$tmp"
     safe_install "$tmp" "$cronf" 0644 || [[ $? -eq 3 ]] || { rm -f "$tmp"; return 1; }
     rm -f "$tmp"
     if command -v crond >/dev/null 2>&1 || command -v cron >/dev/null 2>&1; then
         log_info "备份定时任务已启用（cron，每日 ${rh}:$(printf '%02d' "$rmin")）"
     else
-        log_warn "已写入 /etc/cron.d/webstack-backup，但未检测到 cron 守护进程：请安装 cron 后重启服务"
+        log_warn "已写入 /etc/cron.d/oneghost-backup，但未检测到 cron 守护进程：请安装 cron 后重启服务"
     fi
     return 0
 }
@@ -420,7 +420,7 @@ EOF
 # ---------------------------------------------------------------------------
 # 备份 / 恢复共用一个锁：timer 与手动备份、恢复与备份不能同时写同一份数据。
 _backup_lock_file() {
-    printf '%s' "${BACKUP_LOCK_FILE:-${STATE_DIR:-${TMPDIR:-/tmp}}/webstack-backup.lock}"
+    printf '%s' "${BACKUP_LOCK_FILE:-${STATE_DIR:-${TMPDIR:-/tmp}}/oneghost-backup.lock}"
 }
 
 do_backup() {
@@ -459,16 +459,16 @@ _do_backup_locked() {
     if ! backup_create; then
         if declare -F notify_send >/dev/null 2>&1 && [[ $kind == scheduled ]]; then
             notify_send FAILURE 'OneGhost 自动备份失败' \
-                "备份目录：${WS_BACKUP_DIR:-未生成}
-请查看日志：${WS_LOG:-未初始化}" 'backup-fail' || true
+                "备份目录：${OG_BACKUP_DIR:-未生成}
+请查看日志：${OG_LOG:-未初始化}" 'backup-fail' || true
         fi
         die '备份失败；请查看日志后重试'
     fi
     progress_step '清理过期备份'
     backup_prune || log_warn '备份清理失败；旧备份保留，请手工检查'
     progress_finish
-    log_info "备份清单：$WS_BACKUP_DIR/MANIFEST.txt"
-    log_info "备份校验：$WS_BACKUP_DIR/SHA256SUMS"
+    log_info "备份清单：$OG_BACKUP_DIR/MANIFEST.txt"
+    log_info "备份校验：$OG_BACKUP_DIR/SHA256SUMS"
 }
 
 # ---------------------------------------------------------------------------
@@ -512,20 +512,20 @@ _restore_path_allowed() {
         /etc/my.cnf|/etc/my.cnf.d|/etc/my.cnf.d/*|/etc/php.d|/etc/php.d/*|\
         /etc/postgresql|/etc/postgresql/*|\
         /var/lib/pgsql/data/pg_hba.conf|/var/lib/pgsql/data/postgresql.conf|\
-        /etc/webstack|/etc/webstack/*|\
-        /etc/systemd/system/nginx.service|/etc/systemd/system/webstack-*.service|\
-        /etc/systemd/system/webstack-*.timer|/etc/systemd/system/webstack-*.service.d/*|\
+        /etc/oneghost|/etc/oneghost/*|\
+        /etc/systemd/system/nginx.service|/etc/systemd/system/oneghost-*.service|\
+        /etc/systemd/system/oneghost-*.timer|/etc/systemd/system/oneghost-*.service.d/*|\
         /etc/systemd/system/memcached.service.d/*|/etc/systemd/system/dnf-automatic.service.d/*|\
-        /etc/cron.d/webstack-*|/etc/logrotate.d/webstack-*|\
-        /etc/sysctl.d/99-webstack.conf|/etc/apt/apt.conf.d/99-webstack-security|\
-        /etc/security/limits.d/webstack-*|\
-        /etc/yum.repos.d/webstack-*|/etc/yum.repos.d/remi.repo|/etc/yum.repos.d/remi-modular.repo|\
-        /etc/apt/sources.list.d/webstack-*.list|/etc/apt/sources.list.d/mariadb.list|\
-        /etc/apt/keyrings/*mariadb*|/etc/apt/keyrings/*mysql*|/etc/apt/keyrings/*webstack*|\
+        /etc/cron.d/oneghost-*|/etc/logrotate.d/oneghost-*|\
+        /etc/sysctl.d/99-oneghost.conf|/etc/apt/apt.conf.d/99-oneghost-security|\
+        /etc/security/limits.d/oneghost-*|\
+        /etc/yum.repos.d/oneghost-*|/etc/yum.repos.d/remi.repo|/etc/yum.repos.d/remi-modular.repo|\
+        /etc/apt/sources.list.d/oneghost-*.list|/etc/apt/sources.list.d/mariadb.list|\
+        /etc/apt/keyrings/*mariadb*|/etc/apt/keyrings/*mysql*|/etc/apt/keyrings/*oneghost*|\
         /etc/pki/rpm-gpg/RPM-GPG-KEY-*|/etc/pki/rpm-gpg/MariaDB-Server-GPG-KEY|\
-        /etc/redis/webstack.conf|/etc/redis/redis.conf|/etc/redis.conf|\
+        /etc/redis/oneghost.conf|/etc/redis/redis.conf|/etc/redis.conf|\
         /etc/valkey/valkey.conf|/etc/memcached.conf|/etc/sysconfig/memcached|\
-        /etc/fail2ban/jail.d/99-webstack.local|/etc/fail2ban/jail.local)
+        /etc/fail2ban/jail.d/99-oneghost.local|/etc/fail2ban/jail.local)
             return 0 ;;
     esac
     for d in "${NGINX_VHOST_DIR:-}" "${NGINX_SNIPPET_DIR:-}" "${STATE_DIR:-}" \
@@ -723,7 +723,7 @@ _restore_sites_apply() {
     fi
     log_info "解压站点归档：$file → $WEB_ROOT_BASE"
     tar -xzf "$file" -C "$WEB_ROOT_BASE" --no-same-owner --no-same-permissions \
-        >>"${WS_LOG:-/dev/null}" 2>&1 || rc=$?
+        >>"${OG_LOG:-/dev/null}" 2>&1 || rc=$?
     (( rc == 0 )) || { log_error "站点归档解压失败（tar 退出码 $rc）：$file"; return 1; }
     return 0
 }
@@ -853,10 +853,10 @@ _do_restore_locked() {
     fi
     BACKUP_KIND=$saved_kind; BACKUP_INCLUDE_SITES=$saved_inc
     BACKUP_SKIP_DB=$saved_skipdb; BACKUP_SKIP_CONFIG=$saved_skipcfg
-    log_info "恢复前安全备份：$WS_BACKUP_DIR"
+    log_info "恢复前安全备份：$OG_BACKUP_DIR"
 
     if ((only_config)); then
-        safety="$WS_BACKUP_DIR/config-pre-restore"
+        safety="$OG_BACKUP_DIR/config-pre-restore"
         mkdir -p -- "$safety" || die '无法创建恢复前配置安全目录'
         _restore_config_apply "$dir" "$safety" || die '配置恢复失败'
         if [[ -x ${NGINX_BIN:-} ]] && ! nginx_test; then
@@ -900,6 +900,6 @@ _do_restore_locked() {
     fi
 
     log_info "恢复完成：$only（源：$dir）"
-    log_info "恢复前安全备份：$WS_BACKUP_DIR"
+    log_info "恢复前安全备份：$OG_BACKUP_DIR"
     return 0
 }

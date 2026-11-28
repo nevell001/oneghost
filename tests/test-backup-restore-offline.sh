@@ -19,7 +19,7 @@ hasnt() { case ${3:-} in *"$2"*) bad "$1（不应出现：$2）" ;; *) ok "$1" ;
 # shellcheck disable=SC1091
 . "$ROOT/lib/backup.sh"
 
-WS_LOG=$TMP/ws.log; : >"$WS_LOG"
+OG_LOG=$TMP/ws.log; : >"$OG_LOG"
 declare -A OPT=()
 flag() { [[ -n ${OPT[$1]-} ]]; }
 BACKUP_ROOT=$TMP/backups; mkdir -p "$BACKUP_ROOT"
@@ -36,13 +36,13 @@ BACKUP_SITE_EXCLUDES='*/cache/*'
 BACKUP_SCHEDULE=no
 BACKUP_TIME='*-*-* 02:40:00'
 CONFIG_FILE=$TMP/versions.conf
-WS_CONFIG_DIR=$TMP
-WS_ROOT=$TMP/root
+OG_CONFIG_DIR=$TMP
+OG_ROOT=$TMP/root
 BACKUP_UNIT_DIR=$TMP/units
-BACKUP_CRON_FILE=$TMP/cron/webstack-backup
+BACKUP_CRON_FILE=$TMP/cron/oneghost-backup
 BACKUP_LOCK_FILE=$TMP/backup.lock
-mkdir -p "$WS_ROOT/tools" "$NGINX_VHOST_DIR" "$NGINX_SNIPPET_DIR" "$BACKUP_UNIT_DIR" "$(dirname "$BACKUP_CRON_FILE")"
-printf '#!/bin/sh\n' >"$WS_ROOT/oneghost"
+mkdir -p "$OG_ROOT/tools" "$NGINX_VHOST_DIR" "$NGINX_SNIPPET_DIR" "$BACKUP_UNIT_DIR" "$(dirname "$BACKUP_CRON_FILE")"
+printf '#!/bin/sh\n' >"$OG_ROOT/oneghost"
 DRY_RUN=0; ASSUME_YES=1; FORCE=1
 RESTORE_FROM=''; RESTORE_ONLY=all
 DB_BACKUP_RC=0; IMPORT_CAPTURE=$TMP/import.sql
@@ -96,10 +96,10 @@ safe_install() {
 _backup_config_targets() { printf '%s\n' "$NGINX_CONF" "$NGINX_VHOST_DIR"; }
 
 reset_backup() {
-    WS_BACKUP_DIR=$BACKUP_ROOT/run-20261116-000000
-    rm -rf "$WS_BACKUP_DIR" "$TMP/backups"/*.tmp 2>/dev/null || true
+    OG_BACKUP_DIR=$BACKUP_ROOT/run-20261116-000000
+    rm -rf "$OG_BACKUP_DIR" "$TMP/backups"/*.tmp 2>/dev/null || true
     find "$BACKUP_ROOT" -mindepth 1 -depth -delete 2>/dev/null || true
-    rm -f "$BACKUP_UNIT_DIR"/webstack-backup.timer "$BACKUP_UNIT_DIR"/webstack-backup.service \
+    rm -f "$BACKUP_UNIT_DIR"/oneghost-backup.timer "$BACKUP_UNIT_DIR"/oneghost-backup.service \
         "$BACKUP_CRON_FILE" "$BACKUP_LOCK_FILE" 2>/dev/null || true    mkdir -p "$BACKUP_UNIT_DIR" "$(dirname "$BACKUP_CRON_FILE")"
     mkdir -p "$NGINX_VHOST_DIR" "$WEB_ROOT_BASE/site1/cache" "$WEB_ROOT_BASE/site1/logs"
     printf 'worker_processes auto;\n' >"$NGINX_CONF"
@@ -119,30 +119,30 @@ echo '== 1) 备份：配置 + 数据库 + 可选站点 + 校验清单 =='
 reset_backup
 BACKUP_INCLUDE_SITES=yes BACKUP_INCLUDE_CREDS=yes backup_create; rc=$?
 eq '备份返回 0' "$rc" '0'
-[[ -f $WS_BACKUP_DIR/MANIFEST.txt ]] && ok '生成 MANIFEST' || bad '缺少 MANIFEST'
-[[ -f $WS_BACKUP_DIR/.backup-meta ]] && ok '生成 .backup-meta' || bad '缺少 .backup-meta'
-[[ -f $WS_BACKUP_DIR/SHA256SUMS ]] && ok '生成 SHA256SUMS' || bad '缺少 SHA256SUMS'
-grep -qF "$NGINX_CONF" "$WS_BACKUP_DIR/MANIFEST.txt" && ok '清单包含 Nginx 配置' || bad '清单缺少 Nginx 配置'
-[[ -f $WS_BACKUP_DIR/db/db-test.sql.gz ]] && ok '生成数据库备份' || bad '缺少数据库备份'
-[[ -f $WS_BACKUP_DIR/sites.tar.gz ]] && ok '生成站点归档' || bad '缺少站点归档'
-(cd "$WS_BACKUP_DIR" && sha256sum -c SHA256SUMS >/dev/null 2>&1) && ok '校验文件全部通过' || bad '校验文件不通过'
-tar tzf "$WS_BACKUP_DIR/sites.tar.gz" >"$TMP/sites.list" 2>/dev/null
+[[ -f $OG_BACKUP_DIR/MANIFEST.txt ]] && ok '生成 MANIFEST' || bad '缺少 MANIFEST'
+[[ -f $OG_BACKUP_DIR/.backup-meta ]] && ok '生成 .backup-meta' || bad '缺少 .backup-meta'
+[[ -f $OG_BACKUP_DIR/SHA256SUMS ]] && ok '生成 SHA256SUMS' || bad '缺少 SHA256SUMS'
+grep -qF "$NGINX_CONF" "$OG_BACKUP_DIR/MANIFEST.txt" && ok '清单包含 Nginx 配置' || bad '清单缺少 Nginx 配置'
+[[ -f $OG_BACKUP_DIR/db/db-test.sql.gz ]] && ok '生成数据库备份' || bad '缺少数据库备份'
+[[ -f $OG_BACKUP_DIR/sites.tar.gz ]] && ok '生成站点归档' || bad '缺少站点归档'
+(cd "$OG_BACKUP_DIR" && sha256sum -c SHA256SUMS >/dev/null 2>&1) && ok '校验文件全部通过' || bad '校验文件不通过'
+tar tzf "$OG_BACKUP_DIR/sites.tar.gz" >"$TMP/sites.list" 2>/dev/null
 grep -q 'site1/index.php' "$TMP/sites.list" && ok '站点归档包含业务文件' || bad '站点归档缺少业务文件'
 hasnt '站点归档排除 cache' 'cache/x' "$(cat "$TMP/sites.list" 2>/dev/null)"
-eq '元数据 kind' "$(_backup_meta_get "$WS_BACKUP_DIR/.backup-meta" BACKUP_KIND)" 'manual'
-eq '元数据数据库文件' "$(_backup_meta_get "$WS_BACKUP_DIR/.backup-meta" BACKUP_DB_FILE)" 'db/db-test.sql.gz'
-eq '备份目录权限 700' "$(stat -c %a "$WS_BACKUP_DIR")" '700'
-eq 'MANIFEST 权限 600' "$(stat -c %a "$WS_BACKUP_DIR/MANIFEST.txt")" '600'
-eq '数据库备份权限 600' "$(stat -c %a "$WS_BACKUP_DIR/db/db-test.sql.gz")" '600'
-[[ -f $WS_BACKUP_DIR/db/root-credentials ]] && ok '备份包含数据库 root 凭据' || bad '备份缺数据库 root 凭据'
-eq '凭据权限 600' "$(stat -c %a "$WS_BACKUP_DIR/db/root-credentials" 2>/dev/null)" '600'
-eq '凭据内容为备份时版本' "$(cat "$WS_BACKUP_DIR/db/root-credentials" 2>/dev/null)" 'DB_ROOT_PASSWORD=test-pass'
+eq '元数据 kind' "$(_backup_meta_get "$OG_BACKUP_DIR/.backup-meta" BACKUP_KIND)" 'manual'
+eq '元数据数据库文件' "$(_backup_meta_get "$OG_BACKUP_DIR/.backup-meta" BACKUP_DB_FILE)" 'db/db-test.sql.gz'
+eq '备份目录权限 700' "$(stat -c %a "$OG_BACKUP_DIR")" '700'
+eq 'MANIFEST 权限 600' "$(stat -c %a "$OG_BACKUP_DIR/MANIFEST.txt")" '600'
+eq '数据库备份权限 600' "$(stat -c %a "$OG_BACKUP_DIR/db/db-test.sql.gz")" '600'
+[[ -f $OG_BACKUP_DIR/db/root-credentials ]] && ok '备份包含数据库 root 凭据' || bad '备份缺数据库 root 凭据'
+eq '凭据权限 600' "$(stat -c %a "$OG_BACKUP_DIR/db/root-credentials" 2>/dev/null)" '600'
+eq '凭据内容为备份时版本' "$(cat "$OG_BACKUP_DIR/db/root-credentials" 2>/dev/null)" 'DB_ROOT_PASSWORD=test-pass'
 
 echo '== 1a) 默认不把凭据复制进备份 =='
 reset_backup
 BACKUP_INCLUDE_SITES=no backup_create >/dev/null 2>&1
-[[ ! -f $WS_BACKUP_DIR/db/root-credentials ]] && ok '默认未包含 root 凭据' || bad '默认仍复制了 root 凭据'
-eq '元数据记录凭据开关' "$(_backup_meta_get "$WS_BACKUP_DIR/.backup-meta" BACKUP_INCLUDE_CREDS)" 'no'
+[[ ! -f $OG_BACKUP_DIR/db/root-credentials ]] && ok '默认未包含 root 凭据' || bad '默认仍复制了 root 凭据'
+eq '元数据记录凭据开关' "$(_backup_meta_get "$OG_BACKUP_DIR/.backup-meta" BACKUP_INCLUDE_CREDS)" 'no'
 
 echo '== 1b) 可选加密 / 离站钩子 =='
 reset_backup
@@ -151,9 +151,9 @@ BACKUP_SKIP_DB=yes BACKUP_SKIP_CONFIG=yes \
     BACKUP_OFFSITE_CMD='printf off >"$BACKUP_DIR/offsite.marker"' \
     backup_create; rc=$?
 eq '钩子成功时备份返回 0' "$rc" '0'
-[[ -f $WS_BACKUP_DIR/encrypted.marker && -f $WS_BACKUP_DIR/offsite.marker ]] \
+[[ -f $OG_BACKUP_DIR/encrypted.marker && -f $OG_BACKUP_DIR/offsite.marker ]] \
     && ok '加密 / 离站钩子已执行' || bad '钩子未执行'
-grep -q 'encrypted.marker' "$WS_BACKUP_DIR/SHA256SUMS" \
+grep -q 'encrypted.marker' "$OG_BACKUP_DIR/SHA256SUMS" \
     && ok '加密产物已纳入校验清单' || bad '加密产物未纳入校验清单'
 reset_backup
 BACKUP_SKIP_DB=yes BACKUP_SKIP_CONFIG=yes BACKUP_OFFSITE_CMD='exit 7' \
@@ -162,18 +162,18 @@ BACKUP_SKIP_DB=yes BACKUP_SKIP_CONFIG=yes BACKUP_OFFSITE_CMD='exit 7' \
 
 echo '== 1c) 站点归档失败：不可当作成功 =='
 reset_backup
-: >"$WS_LOG"
+: >"$OG_LOG"
 out=$( ( tar() { return 2; }; BACKUP_INCLUDE_SITES=yes backup_create ) 2>&1 ); rc=$?
 (( rc != 0 )) && ok 'tar 失败时 backup_create 返回非 0' || bad 'tar 失败仍返回成功'
-[[ ! -f $WS_BACKUP_DIR/sites.tar.gz ]] && ok '清除半成品归档' || bad '残留半成品归档'
-[[ ! -f $WS_BACKUP_DIR/.backup-meta ]] && ok '不写完整备份元数据' || bad '失败却写了元数据'
-has '日志说明站点打包失败' '站点目录打包失败' "$(cat "$WS_LOG")"
+[[ ! -f $OG_BACKUP_DIR/sites.tar.gz ]] && ok '清除半成品归档' || bad '残留半成品归档'
+[[ ! -f $OG_BACKUP_DIR/.backup-meta ]] && ok '不写完整备份元数据' || bad '失败却写了元数据'
+has '日志说明站点打包失败' '站点目录打包失败' "$(cat "$OG_LOG")"
 
 reset_backup
 BACKUP_INCLUDE_SITES=yes backup_create >/dev/null 2>&1
-out=$( ( tar() { return 2; }; _restore_sites_apply "$WS_BACKUP_DIR/sites.tar.gz" ) 2>&1 ); rc=$?
+out=$( ( tar() { return 2; }; _restore_sites_apply "$OG_BACKUP_DIR/sites.tar.gz" ) 2>&1 ); rc=$?
 (( rc != 0 )) && ok '解压失败时恢复返回非 0' || bad '解压失败仍返回成功'
-has '日志说明解压失败' '站点归档解压失败' "$(cat "$WS_LOG")"
+has '日志说明解压失败' '站点归档解压失败' "$(cat "$OG_LOG")"
 
 echo '== 1d) 配置备份范围：证书 / ACME / 应用环境 / 状态 =='
 reset_backup
@@ -204,7 +204,7 @@ for i in 1 2 3 4; do
     mkdir -p "$d"
     printf 'BACKUP_FORMAT=1\nBACKUP_KIND="manual"\n' >"$d/.backup-meta"
 done
-WS_BACKUP_DIR=$BACKUP_ROOT/run-20261114-000000
+OG_BACKUP_DIR=$BACKUP_ROOT/run-20261114-000000
 BACKUP_KEEP_COUNT=2; BACKUP_KEEP_DAYS=0
 backup_prune >/dev/null 2>&1
 [[ -d $BACKUP_ROOT/run-20261114-000000 && -d $BACKUP_ROOT/run-20261113-000000 ]] && ok '保留最新两份' || bad '最新两份未保留'
@@ -212,7 +212,7 @@ backup_prune >/dev/null 2>&1
 
 # 回滚目录 / 半成品目录没有 .backup-meta，不能挤掉真正的备份
 mkdir -p "$BACKUP_ROOT/run-20261115-000000"
-WS_BACKUP_DIR=$BACKUP_ROOT/run-20261115-000000
+OG_BACKUP_DIR=$BACKUP_ROOT/run-20261115-000000
 BACKUP_KEEP_COUNT=2; BACKUP_KEEP_DAYS=0
 backup_prune >/dev/null 2>&1
 [[ -d $BACKUP_ROOT/run-20261114-000000 && -d $BACKUP_ROOT/run-20261113-000000 ]] && ok '无元数据目录不影响保留份数' || bad '无元数据目录挤掉了真实备份'
@@ -222,7 +222,7 @@ BACKUP_KEEP_COUNT=14
 echo '== 4) 恢复源校验：路径 / 元数据 / 哈希 =='
 reset_backup
 BACKUP_INCLUDE_SITES=no backup_create >/dev/null 2>&1
-src=$WS_BACKUP_DIR
+src=$OG_BACKUP_DIR
 out=$(_restore_validate "$src" 2>/dev/null); eq '完整备份通过校验' "$out" "$src"
 out=$(_restore_validate "$TMP" 2>&1); rc=$?
 (( rc != 0 )) && ok '拒绝 BACKUP_ROOT 之外的目录' || bad '未拒绝外部目录'
@@ -236,14 +236,14 @@ has '提示校验失败' 'SHA256SUMS' "$out"
 # 还原一份干净备份供后续使用
 reset_backup
 BACKUP_INCLUDE_SITES=yes backup_create >/dev/null 2>&1
-src=$WS_BACKUP_DIR
+src=$OG_BACKUP_DIR
 
 echo '== 5) 恢复数据库：dry-run 零写入 / 实际导入 + 恢复前安全备份 =='
 reset_backup
 BACKUP_INCLUDE_SITES=no BACKUP_INCLUDE_CREDS=yes backup_create >/dev/null 2>&1
-src=$WS_BACKUP_DIR
+src=$OG_BACKUP_DIR
 : >"$IMPORT_CAPTURE"
-DRY_RUN=1; WS_BACKUP_DIR=$BACKUP_ROOT/run-20261116-010000; RESTORE_FROM=$src; RESTORE_ONLY=db
+DRY_RUN=1; OG_BACKUP_DIR=$BACKUP_ROOT/run-20261116-010000; RESTORE_FROM=$src; RESTORE_ONLY=db
 out=$(do_restore 2>&1); rc=$?
 eq '恢复 dry-run 返回 0' "$rc" '0'
 has 'dry-run 明确不执行' 'dry-run' "$out"
@@ -257,15 +257,15 @@ has '数据库导入内容正确' 'CREATE DATABASE demo;' "$(cat "$IMPORT_CAPTUR
 has '导入后刷新授权' 'FLUSH PRIVILEGES;' "$(cat "$IMPORT_CAPTURE")"
 has '提示 root 密码回到备份时状态' 'db-passwd' "$out"
 eq '恢复后 root 凭据回到备份时版本' "$(cat "$CRED_SRC")" 'DB_ROOT_PASSWORD=test-pass'
-[[ -f $WS_BACKUP_DIR/.backup-meta ]] && ok '恢复前生成安全备份' || bad '恢复前没有安全备份'
-[[ -f $WS_BACKUP_DIR/db/db-test.sql.gz ]] && ok '安全备份含数据库' || bad '安全备份缺数据库'
+[[ -f $OG_BACKUP_DIR/.backup-meta ]] && ok '恢复前生成安全备份' || bad '恢复前没有安全备份'
+[[ -f $OG_BACKUP_DIR/db/db-test.sql.gz ]] && ok '安全备份含数据库' || bad '安全备份缺数据库'
 
 echo '== 6) 恢复站点：覆盖文件并保留归档结构 =='
 reset_backup
 BACKUP_INCLUDE_SITES=yes backup_create >/dev/null 2>&1
-src=$WS_BACKUP_DIR
+src=$OG_BACKUP_DIR
 printf 'changed\n' >"$WEB_ROOT_BASE/site1/index.php"
-WS_BACKUP_DIR=$BACKUP_ROOT/run-20261116-020000
+OG_BACKUP_DIR=$BACKUP_ROOT/run-20261116-020000
 RESTORE_FROM=$src; RESTORE_ONLY=sites
 do_restore >/dev/null 2>&1; rc=$?
 eq '恢复站点返回 0' "$rc" '0'
@@ -274,9 +274,9 @@ has '站点文件恢复' '<?php echo 1;' "$(cat "$WEB_ROOT_BASE/site1/index.php"
 echo '== 7) 恢复配置：校验失败自动回滚 =='
 reset_backup
 BACKUP_INCLUDE_SITES=no backup_create >/dev/null 2>&1
-src=$WS_BACKUP_DIR
+src=$OG_BACKUP_DIR
 printf 'changed-config\n' >"$NGINX_CONF"
-WS_BACKUP_DIR=$BACKUP_ROOT/run-20261116-030000
+OG_BACKUP_DIR=$BACKUP_ROOT/run-20261116-030000
 RESTORE_FROM=$src; RESTORE_ONLY=config
 NGINX_BIN=$TMP/nginx
 printf '#!/bin/sh\n' >"$NGINX_BIN"; chmod +x "$NGINX_BIN"
@@ -292,23 +292,23 @@ printf '# old cron\n' >"$BACKUP_CRON_FILE"
 : >"$SAFE_INSTALL_LOG"
 FAKE_SYSTEMD_RC=0 BACKUP_SCHEDULE=yes BACKUP_TIME='03:25'
 backup_install_schedule >/dev/null 2>&1
-has 'systemd 写 service' "$BACKUP_UNIT_DIR/webstack-backup.service" "$(cat "$SAFE_INSTALL_LOG")"
-has 'systemd 写 timer' "$BACKUP_UNIT_DIR/webstack-backup.timer" "$(cat "$SAFE_INSTALL_LOG")"
+has 'systemd 写 service' "$BACKUP_UNIT_DIR/oneghost-backup.service" "$(cat "$SAFE_INSTALL_LOG")"
+has 'systemd 写 timer' "$BACKUP_UNIT_DIR/oneghost-backup.timer" "$(cat "$SAFE_INSTALL_LOG")"
 [[ ! -f $BACKUP_CRON_FILE ]] && ok '启用 timer 时清理旧 cron' || bad '旧 cron 残留会双跑'
-svc_src=$(awk -F'\t' -v p="$BACKUP_UNIT_DIR/webstack-backup.service" '$2==p{print $1; exit}' "$SAFE_INSTALL_LOG")
-timer_src=$(awk -F'\t' -v p="$BACKUP_UNIT_DIR/webstack-backup.timer" '$2==p{print $1; exit}' "$SAFE_INSTALL_LOG")
+svc_src=$(awk -F'\t' -v p="$BACKUP_UNIT_DIR/oneghost-backup.service" '$2==p{print $1; exit}' "$SAFE_INSTALL_LOG")
+timer_src=$(awk -F'\t' -v p="$BACKUP_UNIT_DIR/oneghost-backup.timer" '$2==p{print $1; exit}' "$SAFE_INSTALL_LOG")
 has 'service 调用 backup' 'backup --config' "$(cat "$svc_src" 2>/dev/null)"
 has 'ExecStart 对入口路径做 systemd 引用' 'ExecStart=/bin/bash "' "$(cat "$svc_src" 2>/dev/null)"
 has 'timer 使用 OnCalendar' 'OnCalendar=*-*-* 03:25:00' "$(cat "$timer_src" 2>/dev/null)"
 
 # 切到 cron 前先放旧 timer/service：必须被清掉
-printf '# old timer\n' >"$BACKUP_UNIT_DIR/webstack-backup.timer"
-printf '# old service\n' >"$BACKUP_UNIT_DIR/webstack-backup.service"
+printf '# old timer\n' >"$BACKUP_UNIT_DIR/oneghost-backup.timer"
+printf '# old service\n' >"$BACKUP_UNIT_DIR/oneghost-backup.service"
 : >"$SAFE_INSTALL_LOG"
 FAKE_SYSTEMD_RC=1 BACKUP_SCHEDULE=yes BACKUP_TIME='03:25'
 backup_install_schedule >/dev/null 2>&1
 has '无 systemd 时写 cron' "$BACKUP_CRON_FILE" "$(cat "$SAFE_INSTALL_LOG")"
-[[ ! -f $BACKUP_UNIT_DIR/webstack-backup.timer && ! -f $BACKUP_UNIT_DIR/webstack-backup.service ]] \
+[[ ! -f $BACKUP_UNIT_DIR/oneghost-backup.timer && ! -f $BACKUP_UNIT_DIR/oneghost-backup.service ]] \
     && ok '切换到 cron 时清理旧 timer / service' || bad '旧 timer / service 残留会双跑'
 cron_src=$(awk -F'\t' -v p="$BACKUP_CRON_FILE" '$2==p{print $1; exit}' "$SAFE_INSTALL_LOG")
 has 'cron 使用 HH:MM' '25 3 * * *' "$(cat "$cron_src" 2>/dev/null)"
@@ -324,7 +324,7 @@ eq '含注入字符的 OnCalendar 被拒绝' "$(_backup_oncalendar)" '*-*-* 02:4
 : >"$SAFE_INSTALL_LOG"
 FAKE_SYSTEMD_RC=0 BACKUP_SCHEDULE=yes BACKUP_TIME='03:25' BACKUP_RANDOM_DELAY='30m;rm'
 backup_install_schedule >/dev/null 2>&1
-timer_src=$(awk -F'\t' -v p="$BACKUP_UNIT_DIR/webstack-backup.timer" '$2==p{print $1; exit}' "$SAFE_INSTALL_LOG")
+timer_src=$(awk -F'\t' -v p="$BACKUP_UNIT_DIR/oneghost-backup.timer" '$2==p{print $1; exit}' "$SAFE_INSTALL_LOG")
 has '非法 RandomizedDelaySec 回退默认值' 'RandomizedDelaySec=30m' "$(cat "$timer_src" 2>/dev/null)"
 
 echo '== 9) 恢复列表与缺失元数据 =='
@@ -332,7 +332,7 @@ reset_backup
 BACKUP_INCLUDE_SITES=no backup_create >/dev/null 2>&1
 RESTORE_LIST=1
 out=$( ( OPT[restore_list]=1; do_restore ) 2>&1 )
-has '列表显示备份目录' "${WS_BACKUP_DIR##*/}" "$out"
+has '列表显示备份目录' "${OG_BACKUP_DIR##*/}" "$out"
 mkdir -p "$BACKUP_ROOT/run-20261116-999999"
 out=$(_restore_validate "$BACKUP_ROOT/run-20261116-999999" 2>&1); rc=$?
 (( rc != 0 )) && ok '无元数据目录被拒绝' || bad '无元数据目录被接受'
@@ -341,17 +341,17 @@ has '说明缺少元数据' '.backup-meta' "$out"
 echo '== 10) 备份 / 恢复互斥锁 =='
 reset_backup
 BACKUP_INCLUDE_SITES=no backup_create >/dev/null 2>&1
-src=$WS_BACKUP_DIR
+src=$OG_BACKUP_DIR
 exec 7>"$BACKUP_LOCK_FILE"
 if flock -n 7; then ok '测试进程持有备份锁'; else bad '无法持有测试锁'; fi
-: >"$WS_LOG"
+: >"$OG_LOG"
 out=$(BACKUP_KIND=manual do_backup 2>&1); rc=$?
 eq '手动备份遇到锁返回 1' "$rc" '1'
 out=$(BACKUP_KIND=scheduled do_backup 2>&1); rc=$?
 eq '定时备份遇到锁跳过并返回 0' "$rc" '0'
-has '说明已有备份 / 恢复任务' '已有备份 / 恢复任务在运行' "$(cat "$WS_LOG")"
+has '说明已有备份 / 恢复任务' '已有备份 / 恢复任务在运行' "$(cat "$OG_LOG")"
 : >"$IMPORT_CAPTURE"
-WS_BACKUP_DIR=$BACKUP_ROOT/run-20261116-040000
+OG_BACKUP_DIR=$BACKUP_ROOT/run-20261116-040000
 RESTORE_FROM=$src; RESTORE_ONLY=db; ASSUME_YES=1; FORCE=1
 out=$(do_restore 2>&1); rc=$?
 eq '锁被占用时恢复被拒绝' "$rc" '1'
@@ -368,18 +368,18 @@ LOG_DIR=$TMP/run-dirs/log
 STATE_DIR=$TMP/run-dirs/state
 SRC_CACHE_DIR=$TMP/run-dirs/src
 BACKUP_ROOT=$TMP/run-dirs/backup
-WS_TIMESTAMP=20261119-120000
+OG_TIMESTAMP=20261119-120000
 ws_prepare_runtime_dirs >/dev/null 2>&1
-dir1=$WS_BACKUP_DIR
+dir1=$OG_BACKUP_DIR
 printf 'entry-from-run-1\n' >>"$dir1/MANIFEST.txt"
 ws_prepare_runtime_dirs >/dev/null 2>&1
-dir2=$WS_BACKUP_DIR
+dir2=$OG_BACKUP_DIR
 [[ -n $dir1 && -n $dir2 && $dir1 != "$dir2" ]] \
     && ok '同秒两次启动得到不同 run 目录' || bad "run 目录冲突：$dir1 / $dir2"
 [[ -d $dir1 && -d $dir2 ]] && ok '两个 run 目录都保留' || bad '有一个 run 目录丢失'
 grep -qF 'entry-from-run-1' "$dir1/MANIFEST.txt" \
     && ok '先启动的 MANIFEST 未被覆盖' || bad '先启动的 MANIFEST 被覆盖'
-[[ $(find "$BACKUP_ROOT" -maxdepth 1 -type d -name "run-$WS_TIMESTAMP-*" | wc -l) -eq 2 ]] \
+[[ $(find "$BACKUP_ROOT" -maxdepth 1 -type d -name "run-$OG_TIMESTAMP-*" | wc -l) -eq 2 ]] \
     && ok '两个目录都符合 run-* 保留策略命名' || bad 'run 目录命名不符合保留策略'
 
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"

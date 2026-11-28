@@ -29,7 +29,7 @@ fi
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-TIMEOUT=${WS_CHECK_TIMEOUT:-25}
+TIMEOUT=${OG_CHECK_TIMEOUT:-25}
 JOBS=()
 JSON=0
 ONLY=()

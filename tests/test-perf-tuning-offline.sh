@@ -30,11 +30,11 @@ hasnt(){ case ${1:-} in *"$2"*) bad "$3（不应出现：$2）" ;; *) ok "$3" ;;
 # shellcheck disable=SC1091
 . "$ROOT/lib/common.sh"
 
-WS_LOG=$TMP/ws.log; : >"$WS_LOG"
-WS_TPL_DIR=$ROOT/templates
-log_info()  { printf 'info:%s\n'  "$*" >>"$WS_LOG"; }
-log_warn()  { printf 'warn:%s\n'  "$*" >>"$WS_LOG"; }
-log_error() { printf 'error:%s\n' "$*" >>"$WS_LOG"; }
+OG_LOG=$TMP/ws.log; : >"$OG_LOG"
+OG_TPL_DIR=$ROOT/templates
+log_info()  { printf 'info:%s\n'  "$*" >>"$OG_LOG"; }
+log_warn()  { printf 'warn:%s\n'  "$*" >>"$OG_LOG"; }
+log_error() { printf 'error:%s\n' "$*" >>"$OG_LOG"; }
 log_debug() { :; }
 
 echo '== 1) PHP-FPM 内存预算 =='
@@ -51,11 +51,11 @@ eq "$(vhost_php_limit_mb 1G)" '1024' '1G → 1024MB'
 eq "$(vhost_php_limit_mb 512K)" '16' '512K 向上取整并保底 16MB'
 eq "$(vhost_php_limit_mb bogus)" '256' '非法值回落 256MB'
 
-eq "$(WS_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_max_children 1)" '8' '4G / 1 pool / 256M → 8'
-eq "$(WS_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_max_children 2)" '4' '4G / 2 pool → 4'
-eq "$(WS_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_max_children 40)" '4' 'pool 过多时保底 4'
+eq "$(OG_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_max_children 1)" '8' '4G / 1 pool / 256M → 8'
+eq "$(OG_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_max_children 2)" '4' '4G / 2 pool → 4'
+eq "$(OG_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_max_children 40)" '4' 'pool 过多时保底 4'
 printf 'MemTotal:       67108864 kB\n' >"$TMP/mem-64g"
-eq "$(WS_MEMINFO_FILE=$TMP/mem-64g PHP_MEMORY_LIMIT=128M vhost_php_max_children 1)" '50' '上限 50 仍生效'
+eq "$(OG_MEMINFO_FILE=$TMP/mem-64g PHP_MEMORY_LIMIT=128M vhost_php_max_children 1)" '50' '上限 50 仍生效'
 
 echo '== 1b) FPM pm.* 参数变量化与边界收口 =='
 eq "$(vhost_php_pm_sizes 4)" '2 1 4' '默认 2/1/4'
@@ -69,7 +69,7 @@ printf '; user pool\n[user.example]\npm.max_children = 9\n' >"$POOL_DIR/user.con
 eq "$(vhost_php_pool_count 8.4)" '1' '只统计带托管标记的 pool'
 
 printf '; Managed by oneghost\n[managed2.example]\npm.max_children = 9\n' >"$POOL_DIR/b.conf"
-WS_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_rebalance_pools 8.4
+OG_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_rebalance_pools 8.4
 eq "$(awk -F'= *' '/^pm.max_children/{print $2}' "$POOL_DIR/a.conf")" '4' '托管 pool 重算为新预算'
 eq "$(awk -F'= *' '/^pm.max_children/{print $2}' "$POOL_DIR/b.conf")" '4' '新增 pool 同步重算'
 eq "$(awk -F'= *' '/^pm.max_children/{print $2}' "$POOL_DIR/user.conf")" '9' '用户 pool 不被改写'
@@ -77,18 +77,18 @@ eq "$(awk -F'= *' '/^pm.max_children/{print $2}' "$POOL_DIR/user.conf")" '9' '�
 echo '== 1c) FPM 累计预算超过 MemTotal 60% 只告警 =='
 printf '; Managed by oneghost\n[managed.example]\npm.max_children = 9\n' >"$POOL_DIR/a.conf"
 printf '; Managed by oneghost\n[managed2.example]\npm.max_children = 9\n' >"$POOL_DIR/b.conf"
-: >"$WS_LOG"
-WS_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_budget_check 8.4
+: >"$OG_LOG"
+OG_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_budget_check 8.4
 eq "$VHOST_PHP_BUDGET_TOTAL_MB" '5040' '2 pool × 9 × 280MB = 5040MB'
 eq "$VHOST_PHP_BUDGET_LIMIT_MB" '2457' 'MemTotal 60% 上限 2457MB'
-has "$(cat "$WS_LOG")" 'PHP-FPM 累计预算超限' '超限时给出告警'
-has "$(cat "$WS_LOG")" '这是告警，不中止安装' '明确不是 hard fail'
+has "$(cat "$OG_LOG")" 'PHP-FPM 累计预算超限' '超限时给出告警'
+has "$(cat "$OG_LOG")" '这是告警，不中止安装' '明确不是 hard fail'
 printf '; Managed by oneghost\n[managed.example]\npm.max_children = 1\n' >"$POOL_DIR/a.conf"
 printf '; Managed by oneghost\n[managed2.example]\npm.max_children = 1\n' >"$POOL_DIR/b.conf"
-: >"$WS_LOG"
-WS_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_budget_check 8.4
+: >"$OG_LOG"
+OG_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_budget_check 8.4
 eq "$VHOST_PHP_BUDGET_TOTAL_MB" '560' '降到 2 × 1 × 280MB'
-hasnt "$(cat "$WS_LOG")" '累计预算超限' '未超限时不告警'
+hasnt "$(cat "$OG_LOG")" '累计预算超限' '未超限时不告警'
 
 echo '== 2) 数据库调优分档 =='
 # shellcheck disable=SC1091
@@ -106,11 +106,11 @@ printf 'MemTotal:       4194304 kB\n' >"$TMP/mem-db-4g"
 printf 'MemTotal:       1048576 kB\n' >"$TMP/mem-db-1g"
 printf 'MemTotal:        524288 kB\n' >"$TMP/mem-db-512m"
 printf 'MemTotal:        262144 kB\n' >"$TMP/mem-db-256m"
-eq "$(WS_MEMINFO_FILE=$TMP/mem-db-4g db_buffer_pool)" '1719M' '4G → 1719M（保留 40% 再留 30%）'
-eq "$(WS_MEMINFO_FILE=$TMP/mem-db-1g db_buffer_pool)" '429M' '1G → 429M'
-eq "$(WS_MEMINFO_FILE=$TMP/mem-db-512m db_buffer_pool)" '214M' '512M → 214M'
-eq "$(WS_MEMINFO_FILE=$TMP/mem-db-256m db_buffer_pool)" '128M' '小内存保底 128M'
-eq "$(DB_INNODB_BUFFER_POOL=2G WS_MEMINFO_FILE=$TMP/mem-db-1g db_buffer_pool)" '2G' '显式 buffer pool 覆盖仍生效'
+eq "$(OG_MEMINFO_FILE=$TMP/mem-db-4g db_buffer_pool)" '1719M' '4G → 1719M（保留 40% 再留 30%）'
+eq "$(OG_MEMINFO_FILE=$TMP/mem-db-1g db_buffer_pool)" '429M' '1G → 429M'
+eq "$(OG_MEMINFO_FILE=$TMP/mem-db-512m db_buffer_pool)" '214M' '512M → 214M'
+eq "$(OG_MEMINFO_FILE=$TMP/mem-db-256m db_buffer_pool)" '128M' '小内存保底 128M'
+eq "$(DB_INNODB_BUFFER_POOL=2G OG_MEMINFO_FILE=$TMP/mem-db-1g db_buffer_pool)" '2G' '显式 buffer pool 覆盖仍生效'
 
 DB_SAFE=$TMP/db.cnf
 DB_CNF_DIR=$TMP/dbconf
@@ -180,9 +180,9 @@ DB_BIND_ADDRESS=127.0.0.1
 DB_SLOW_LOG_FILE=$TMP/log/db-slow.log
 LOG_DIR=$TMP/log
 DB_SLOW_QUERY_LOG=yes
-WS_CHANGED_DST=()
-WS_CHANGED_BAK=()
-ef="$DB_CNF_DIR/99-webstack.cnf"
+OG_CHANGED_DST=()
+OG_CHANGED_BAK=()
+ef="$DB_CNF_DIR/99-oneghost.cnf"
 mkstub mariadbd 'innodb_redo_log_capacity' 0
 DB_INNODB_BUFFER_POOL=2G
 db_configure mariadb >/dev/null 2>&1
@@ -251,14 +251,14 @@ db_addr_is_loopback ::1 && ok '::1 是回环' || bad '::1 应判为回环'
 if db_addr_is_loopback 0.0.0.0; then bad '0.0.0.0 不应判为回环'; else ok '0.0.0.0 判为非回环'; fi
 DB_BIND_ADDRESS=127.0.0.1 DB_BIND_FORCE=no db_confirm_bind_address >/dev/null 2>&1 \
     && ok '回环地址无需确认' || bad '回环地址不应要求确认'
-: >"$WS_LOG"
+: >"$OG_LOG"
 DB_BIND_ADDRESS=0.0.0.0 DB_BIND_FORCE=yes db_confirm_bind_address >/dev/null 2>&1 \
     && ok 'DB_BIND_FORCE=yes 可直接放行' || bad 'DB_BIND_FORCE=yes 应放行'
-has "$(cat "$WS_LOG")" '安全组' '强制放行仍提示安全组风险'
-: >"$WS_LOG"
+has "$(cat "$OG_LOG")" '安全组' '强制放行仍提示安全组风险'
+: >"$OG_LOG"
 DB_BIND_ADDRESS=0.0.0.0 DB_BIND_FORCE=no DRY_RUN=1 db_confirm_bind_address >/dev/null 2>&1 \
     && ok 'dry-run 不交互即可预览' || bad 'dry-run 不应卡在交互确认'
-has "$(cat "$WS_LOG")" 'dry-run：跳过交互确认' 'dry-run 明确说明跳过确认'
+has "$(cat "$OG_LOG")" 'dry-run：跳过交互确认' 'dry-run 明确说明跳过确认'
 DB_BIND_ADDRESS=0.0.0.0 DB_BIND_FORCE=no DRY_RUN=0 db_confirm_bind_address >/dev/null 2>&1 <<< 'no' \
     && bad '输入非 yes 时应拒绝' || ok '输入非 yes 时拒绝'
 DB_BIND_ADDRESS=0.0.0.0 DB_BIND_FORCE=no DRY_RUN=0 db_confirm_bind_address >/dev/null 2>&1 <<< 'yes' \
@@ -272,22 +272,22 @@ mkdir -p "$STUB_BIN"
 printf '#!/bin/sh\necho 8\n' >"$STUB_BIN/nproc"; chmod +x "$STUB_BIN/nproc"
 mem1g=$TMP/mem-1g
 printf 'MemTotal: 1048576 kB\nMemAvailable:  1048576 kB\n' >"$mem1g"
-eq "$(PATH="$STUB_BIN:$PATH" WS_MEMINFO_FILE=$mem1g nginx_make_jobs)" '2' '1G 可用内存 → 2 并发'
+eq "$(PATH="$STUB_BIN:$PATH" OG_MEMINFO_FILE=$mem1g nginx_make_jobs)" '2' '1G 可用内存 → 2 并发'
 printf 'MemAvailable:  262144 kB\n' >"$TMP/mem-256m"
-eq "$(PATH="$STUB_BIN:$PATH" WS_MEMINFO_FILE=$TMP/mem-256m nginx_make_jobs)" '1' '小内存至少 1 并发'
+eq "$(PATH="$STUB_BIN:$PATH" OG_MEMINFO_FILE=$TMP/mem-256m nginx_make_jobs)" '1' '小内存至少 1 并发'
 
 echo '== 3b) Nginx 连接数按 CPU / 内存推导 =='
 printf 'MemTotal:       262144 kB\n' >"$TMP/mem-256total"
-eq "$(PATH="$STUB_BIN:$PATH" WS_MEMINFO_FILE=$mem1g nginx_worker_connections)" '16384' '1G / 8 CPU → 16384'
-eq "$(PATH="$STUB_BIN:$PATH" WS_MEMINFO_FILE=$TMP/mem-256total nginx_worker_connections)" '4096' '256M / 8 CPU → 4096'
-eq "$(PATH="$STUB_BIN:$PATH" WS_MEMINFO_FILE=$mem1g NGINX_WORKER_CONNECTIONS=12345 nginx_worker_connections)" '12345' '显式连接数优先'
-eq "$(PATH="$STUB_BIN:$PATH" WS_MEMINFO_FILE=$mem1g NGINX_WORKER_CONNECTIONS=999999 nginx_worker_connections)" '65535' '显式值仍以 65535 封顶'
-eq "$(PATH="$STUB_BIN:$PATH" WS_MEMINFO_FILE=$mem1g nginx_worker_rlimit_nofile)" '20480' 'rlimit = 连接数 + 4096'
-eq "$(PATH="$STUB_BIN:$PATH" WS_MEMINFO_FILE=$mem1g NGINX_WORKER_CONNECTIONS=65535 nginx_worker_rlimit_nofile)" '65535' 'rlimit 上限 65535'
+eq "$(PATH="$STUB_BIN:$PATH" OG_MEMINFO_FILE=$mem1g nginx_worker_connections)" '16384' '1G / 8 CPU → 16384'
+eq "$(PATH="$STUB_BIN:$PATH" OG_MEMINFO_FILE=$TMP/mem-256total nginx_worker_connections)" '4096' '256M / 8 CPU → 4096'
+eq "$(PATH="$STUB_BIN:$PATH" OG_MEMINFO_FILE=$mem1g NGINX_WORKER_CONNECTIONS=12345 nginx_worker_connections)" '12345' '显式连接数优先'
+eq "$(PATH="$STUB_BIN:$PATH" OG_MEMINFO_FILE=$mem1g NGINX_WORKER_CONNECTIONS=999999 nginx_worker_connections)" '65535' '显式值仍以 65535 封顶'
+eq "$(PATH="$STUB_BIN:$PATH" OG_MEMINFO_FILE=$mem1g nginx_worker_rlimit_nofile)" '20480' 'rlimit = 连接数 + 4096'
+eq "$(PATH="$STUB_BIN:$PATH" OG_MEMINFO_FILE=$mem1g NGINX_WORKER_CONNECTIONS=65535 nginx_worker_rlimit_nofile)" '65535' 'rlimit 上限 65535'
 
 echo '== 3c) Nginx 模板：并发变量 / 444 兜底 / 可选限流 =='
 TPL_OUT=$TMP/nginx-rendered.conf
-render_tpl "$WS_TPL_DIR/nginx.conf.tpl" "$TPL_OUT" \
+render_tpl "$OG_TPL_DIR/nginx.conf.tpl" "$TPL_OUT" \
     'RUN_USER=www' 'RUN_GROUP=www' 'NGINX_ETC=/etc/nginx' \
     'NGINX_LOG_DIR=/var/log/nginx' 'VHOST_DIR=/etc/nginx/conf.d' \
     'CLIENT_MAX_BODY_SIZE=64m' 'WORKER_CONNECTIONS=16384' \
@@ -303,7 +303,7 @@ has "$TPL_CFG" '# limit_req_zone' '限流区默认注释'
 has "$TPL_CFG" '# limit_conn_zone' '连接限制区默认注释'
 
 UNIT_OUT=$TMP/nginx.service
-render_tpl "$WS_TPL_DIR/nginx.service.tpl" "$UNIT_OUT" \
+render_tpl "$OG_TPL_DIR/nginx.service.tpl" "$UNIT_OUT" \
     'NGINX_METHOD_LABEL=source build' 'NGINX_BIN=/usr/local/nginx/sbin/nginx' \
     'NGINX_CONF=/etc/nginx/nginx.conf'
 UNIT_CFG=$(cat "$UNIT_OUT")
@@ -314,7 +314,7 @@ has "$UNIT_CFG" 'ProtectHome=true' '隐藏家目录'
 has "$UNIT_CFG" 'PrivateDevices=true' '隔离设备节点'
 has "$UNIT_CFG" 'ProtectKernelTunables=true' '保护内核参数'
 has "$UNIT_CFG" 'RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX' '限制地址族'
-eq "$(PATH="$STUB_BIN:$PATH" NGINX_MAKE_JOBS=3 WS_MEMINFO_FILE=$TMP/mem-256m nginx_make_jobs)" '3' '显式 NGINX_MAKE_JOBS 优先'
+eq "$(PATH="$STUB_BIN:$PATH" NGINX_MAKE_JOBS=3 OG_MEMINFO_FILE=$TMP/mem-256m nginx_make_jobs)" '3' '显式 NGINX_MAKE_JOBS 优先'
 
 echo '== 4) 证书续期按变化部署 =='
 # shellcheck disable=SC1091

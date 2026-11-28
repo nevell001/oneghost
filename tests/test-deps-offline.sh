@@ -13,8 +13,8 @@
 # ===========================================================================
 set -uo pipefail
 
-WS_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/common.sh"
-[[ -f $WS_LIB ]] || { echo "找不到 $WS_LIB" >&2; exit 1; }
+OG_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/common.sh"
+[[ -f $OG_LIB ]] || { echo "找不到 $OG_LIB" >&2; exit 1; }
 
 PKG_MGR=dnf
 DRY_RUN=0
@@ -56,8 +56,8 @@ dnf() {
 }
 
 # shellcheck disable=SC1091
-. "$WS_LIB"
-WS_LOG=$(mktemp "${TMPDIR:-/tmp}/ws-test-log.XXXXXX")   # common.sh 顶部会重置它
+. "$OG_LIB"
+OG_LOG=$(mktemp "${TMPDIR:-/tmp}/ws-test-log.XXXXXX")   # common.sh 顶部会重置它
 # common.sh 还会把 PKG_MGR / OS_FAMILY 重置为空。桩模拟的是 RHEL，这两个值
 # 必须在 source 之后再指定；否则测试机若是 Debian，ensure_os 会走 apt 分支，
 # 断言结果取决于宿主发行版。
@@ -152,7 +152,7 @@ out=$( (declare -A OPT=(); OPT[components]='nginx,php'
 [[ $rc -eq 0 ]] && ok '从 OPT 读取时不中止' || bad "退出码应为 0，实为 $rc"
 if grep -qxF zlib-devel "$INSTALLED"; then ok 'OPT 逗号清单也装上 zlib-devel'; else bad 'OPT 逗号清单漏装 zlib-devel'; fi
 
-rm -f "$WS_LOG" "$INSTALLED" 2>/dev/null
+rm -f "$OG_LOG" "$INSTALLED" 2>/dev/null
 rm -rf "$STUB_BIN" 2>/dev/null
 
 printf '\n===== 汇总：%d passed, %d failed =====\n' "$PASS" "$FAIL"

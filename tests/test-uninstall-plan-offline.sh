@@ -36,8 +36,8 @@ MANAGED_MARKER='Managed by oneghost'
 DRY_RUN=0
 FORCE=0
 ASSUME_YES=0
-WS_LOG=/dev/null
-WS_BACKUP_DIR=''
+OG_LOG=/dev/null
+OG_BACKUP_DIR=''
 PKG_MGR=''
 
 pkg_installed()  { return 1; }
@@ -69,8 +69,8 @@ ACME_WEBROOT="$TMP/data/wwwroot/_acme"
 SSL_DIR="$TMP/ssl"
 ACME_HOME="$TMP/acme"
 STATE_DIR="$TMP/state"
-LOG_DIR="$TMP/var/log/webstack"
-BACKUP_ROOT="$TMP/var/backups/webstack"
+LOG_DIR="$TMP/var/log/oneghost"
+BACKUP_ROOT="$TMP/var/backups/oneghost"
 SRC_CACHE_DIR="$TMP/cache/src"
 UN_APT_SOURCES="$TMP/etc/apt/sources.list"
 UN_APT_SOURCES_D="$TMP/etc/apt/sources.list.d"
@@ -167,15 +167,15 @@ has_item "$SSL_DIR/a.com" && ok '证书目录进入删除清单' || bad '证书�
 [[ ${UN_ACME[*]-} == *a.com* ]] && ok 'acme.sh 续期表登记了该域名' || bad '续期表未登记域名'
 
 echo '== 6) 续期定时器：还有别的证书就留，没了才删 =='
-: > "$UN_UNIT_DIR/webstack-renew.timer"
+: > "$UN_UNIT_DIR/oneghost-renew.timer"
 printf 'b.com\n' > "$STATE_DIR/state/cert-b.com"
 reset_plan
 un_plan_https a.com
 un_plan_renew_schedule
-has_item webstack-renew && bad '还有 b.com 证书却删了续期定时器' || ok '仍有其他证书：保留续期定时器'
+has_item oneghost-renew && bad '还有 b.com 证书却删了续期定时器' || ok '仍有其他证书：保留续期定时器'
 un_plan_https b.com
 un_plan_renew_schedule
-has_item webstack-renew && ok '证书全删后移除续期定时器' || bad '证书全删后未移除续期定时器'
+has_item oneghost-renew && ok '证书全删后移除续期定时器' || bad '证书全删后未移除续期定时器'
 rm -f "$STATE_DIR/state/cert-a.com" "$STATE_DIR/state/cert-b.com"
 
 echo '== 6b) --with site 删掉证书时也复核续期定时器 =='
@@ -267,11 +267,11 @@ un_php_versions() { printf '8.4'; }
 php_conf_dir() { printf '%s/etc/php/%s/fpm/conf.d' "$TMP" "$1"; }
 php_pool_dir() { printf '%s/etc/php/%s/fpm/pool.d' "$TMP" "$1"; }
 mkdir -p "$(php_conf_dir 8.4)" "$(php_pool_dir 8.4)"
-write_managed "$UN_APT_SOURCES_D/webstack-php.list"
+write_managed "$UN_APT_SOURCES_D/oneghost-php.list"
 UN_KEEP_PKGS=0
 reset_plan
 un_plan_php
-[[ $(item_kind "$UN_APT_SOURCES_D/webstack-php.list") == file ]] \
+[[ $(item_kind "$UN_APT_SOURCES_D/oneghost-php.list") == file ]] \
     && ok '托管 PHP 源文件进入删除清单' || bad 'PHP 源文件没进清单'
 # 无本脚本安装记录的 PHP（用户自己 apt 装的）：只删托管配置，不 stop / 不 purge
 has_item unit && bad '非托管 PHP 仍计划停止服务' || ok '非托管 PHP 不停服务'
@@ -303,12 +303,12 @@ rm -f "$UN_PHP_KEYRING" "$STATE_DIR/state/php-sury-keyring"
 echo '== 12) --purge-all：凭据 / 镜像源副本 / 状态 / 源码缓存一起清 =='
 UN_PURGE_ALL=1; UN_PURGE_BACKUP=1; UN_PURGE_ACME=1
 : > "$TMP/cred"
-: > "$UN_APT_SOURCES_D/nginx.webstack-orig"
+: > "$UN_APT_SOURCES_D/nginx.oneghost-orig"
 mkdir -p "$SRC_CACHE_DIR"
 reset_plan
 un_plan_storage
 has_item "$TMP/cred" && ok '数据库凭据文件进入删除清单' || bad '凭据文件没进清单'
-has_item "$UN_APT_SOURCES_D/nginx.webstack-orig" && ok '系统源原始副本进入删除清单' || bad 'webstack-orig 没进清单'
+has_item "$UN_APT_SOURCES_D/nginx.oneghost-orig" && ok '系统源原始副本进入删除清单' || bad 'oneghost-orig 没进清单'
 has_item "$STATE_DIR" && ok '脚本状态目录进入删除清单' || bad '状态目录没进清单'
 has_item "$SRC_CACHE_DIR" && ok '源码缓存进入删除清单' || bad '源码缓存没进清单'
 UN_PURGE_ALL=0; UN_PURGE_BACKUP=0; UN_PURGE_ACME=0

@@ -107,7 +107,7 @@ nginx_make_jobs() {
     fi
     jobs=$(nproc 2>/dev/null || printf 1)
     [[ $jobs =~ ^[0-9]+$ ]] && (( jobs > 0 )) || jobs=1
-    mem_mb=$(awk '/MemAvailable/{print int($2/1024)}' "${WS_MEMINFO_FILE:-/proc/meminfo}" 2>/dev/null || printf 0)
+    mem_mb=$(awk '/MemAvailable/{print int($2/1024)}' "${OG_MEMINFO_FILE:-/proc/meminfo}" 2>/dev/null || printf 0)
     if [[ $mem_mb =~ ^[0-9]+$ ]] && (( mem_mb > 0 )); then
         cap=$(( mem_mb / 512 ))
         (( cap < 1 )) && cap=1
@@ -133,7 +133,7 @@ nginx_worker_connections() {
     fi
     jobs=$(nproc 2>/dev/null || printf 1)
     [[ $jobs =~ ^[0-9]+$ ]] && (( jobs > 0 )) || jobs=1
-    mem_mb=$(awk '/MemTotal/{print int($2/1024)}' "${WS_MEMINFO_FILE:-/proc/meminfo}" 2>/dev/null || printf 0)
+    mem_mb=$(awk '/MemTotal/{print int($2/1024)}' "${OG_MEMINFO_FILE:-/proc/meminfo}" 2>/dev/null || printf 0)
     [[ $mem_mb =~ ^[0-9]+$ ]] && (( mem_mb > 0 )) || { printf '65535'; return 0; }
     conns=$(( mem_mb * 128 / jobs ))
     (( conns < 1024 )) && conns=1024
@@ -184,7 +184,7 @@ nginx_compile() {
     fi
     sha=$(nginx_sha256_for "$ver" 2>/dev/null || printf '')
     if [[ -n $sha ]]; then
-        printf '%s  %s\n' "$sha" "$tarball" | sha256sum -c - >>"$WS_LOG" 2>&1 \
+        printf '%s  %s\n' "$sha" "$tarball" | sha256sum -c - >>"$OG_LOG" 2>&1 \
             || die "Nginx ${ver} 源码包 SHA256 校验不通过（期望 ${sha:0:12}…）：请核对 NGINX_SHA256_${ver//./_}"
         log_info "Nginx ${ver} 源码包 SHA256 校验通过"
     elif is_true "${NGINX_DOWNLOAD_CHECKSUM_REQUIRED:-no}"; then
@@ -202,11 +202,11 @@ nginx_compile() {
              "$(dirname "$NGINX_CONF")" "$ACME_WEBROOT"
 
     jobs=$(nginx_make_jobs)
-    log_info "开始编译（configure → make -j${jobs} → make install），日志见 $WS_LOG"
+    log_info "开始编译（configure → make -j${jobs} → make install），日志见 $OG_LOG"
     local rc=0
     # --with-pcre-jit / --with-http_v2_module 依赖系统 PCRE2/OpenSSL，已在 ensure_base_deps 安装
-    WS_CMD_LABEL="Nginx ./configure" WS_CMD_TAIL_LINES=20 WS_LIVE_KIND=tail \
-    WS_LIVE_LABEL='正在配置 Nginx（./configure）' \
+    OG_CMD_LABEL="Nginx ./configure" OG_CMD_TAIL_LINES=20 OG_LIVE_KIND=tail \
+    OG_LIVE_LABEL='正在配置 Nginx（./configure）' \
         _ws_run_capture nginx_run_configure "$src" \
             --prefix="$NGINX_PREFIX" \
             --sbin-path="$NGINX_BIN" \
@@ -239,8 +239,8 @@ nginx_compile() {
 
     rc=0
     # 编译进度按真实文件数推进：src 下的 .c 是总量，objs 下已生成的 .o 是完成量
-    WS_CMD_LABEL="Nginx make -j${jobs}" WS_CMD_TAIL_LINES=20 WS_LIVE_LABEL='Nginx' \
-    WS_LIVE_KIND=make WS_LIVE_MAKE_SRC="$src/src" WS_LIVE_MAKE_OBJ="$src/objs" \
+    OG_CMD_LABEL="Nginx make -j${jobs}" OG_CMD_TAIL_LINES=20 OG_LIVE_LABEL='Nginx' \
+    OG_LIVE_KIND=make OG_LIVE_MAKE_SRC="$src/src" OG_LIVE_MAKE_OBJ="$src/objs" \
         _ws_run_capture nginx_run_make "$src" "$jobs" || rc=$?
     if (( rc != 0 )); then
         log_error "Nginx 编译失败（退出码 $rc）"
@@ -251,8 +251,8 @@ nginx_compile() {
 
     rc=0
     # make install 是复制/写入阶段：没有可比对的文件数，用日志末行说明在复制什么
-    WS_CMD_LABEL="Nginx make install" WS_CMD_TAIL_LINES=20 \
-    WS_LIVE_KIND=tail WS_LIVE_SUB=96 WS_LIVE_LABEL='正在安装 Nginx（复制文件）' \
+    OG_CMD_LABEL="Nginx make install" OG_CMD_TAIL_LINES=20 \
+    OG_LIVE_KIND=tail OG_LIVE_SUB=96 OG_LIVE_LABEL='正在安装 Nginx（复制文件）' \
         _ws_run_capture nginx_run_install "$src" || rc=$?
     if (( rc != 0 )); then
         log_error "Nginx 安装失败（make install，退出码 $rc）"
@@ -276,7 +276,7 @@ nginx_conf_is_stock() {
     [[ -f $conf ]] || return 1
     grep -qF "$MANAGED_MARKER" "$conf" 2>/dev/null && return 1
     if [[ ${NGINX_METHOD:-source} == repo ]]; then
-        orig="${NGINX_CONF}.webstack-pkg-orig"
+        orig="${NGINX_CONF}.oneghost-pkg-orig"
         [[ -f $orig ]] && cmp -s "$conf" "$orig" && return 0
     fi
     for dflt in "${conf}.default" "${NGINX_PREFIX}/conf/nginx.conf.default"; do
@@ -331,7 +331,7 @@ nginx_configure() {
     fi
 
     tmp=$(mktemp)
-    render_tpl "$WS_TPL_DIR/nginx.conf.tpl" "$tmp" \
+    render_tpl "$OG_TPL_DIR/nginx.conf.tpl" "$tmp" \
         "RUN_USER=$RUN_USER" \
         "RUN_GROUP=$RUN_GROUP" \
         "NGINX_ETC=$etc" \
@@ -360,7 +360,7 @@ nginx_configure() {
 
     # HTTP-01 验证片段：所有站点共用，先于业务 rewrite 生效
     tmp=$(mktemp)
-    render_tpl "$WS_TPL_DIR/acme-challenge.conf" "$tmp" \
+    render_tpl "$OG_TPL_DIR/acme-challenge.conf" "$tmp" \
         "ACME_WEBROOT=$ACME_WEBROOT"
     safe_install "$tmp" "$NGINX_SNIPPET_DIR/acme-challenge.conf" 0644
     rm -f "$tmp"
@@ -368,7 +368,7 @@ nginx_configure() {
     # systemd 单元；非 systemd 环境退化为 @reboot cron
     if has_systemd; then
         tmp=$(mktemp)
-        render_tpl "$WS_TPL_DIR/nginx.service.tpl" "$tmp" \
+        render_tpl "$OG_TPL_DIR/nginx.service.tpl" "$tmp" \
             "NGINX_BIN=$NGINX_BIN" \
             "NGINX_CONF=$NGINX_CONF" \
             "NGINX_METHOD_LABEL=$([[ $(nginx_method 2>/dev/null) == repo ]] && printf 'package' || printf 'source build')"
@@ -379,18 +379,18 @@ nginx_configure() {
         log_warn "非 systemd 环境：使用 @reboot cron 实现开机自启"
         unit=$(mktemp)
         printf '@reboot root %s -c %s\n' "$NGINX_BIN" "$NGINX_CONF" > "$unit"
-        safe_install "$unit" /etc/cron.d/webstack-nginx 0644
+        safe_install "$unit" /etc/cron.d/oneghost-nginx 0644
         rm -f "$unit"
     fi
 
     logrotate=$(mktemp)
     # 日志目录 / 运行身份是可配置的，轮转规则不能写死 /var/log/nginx 与 www：
     # 写死会让轮转脚本每天报「no such file」，日志无限增长。
-    render_tpl "$WS_TPL_DIR/nginx-logrotate.tpl" "$logrotate" \
+    render_tpl "$OG_TPL_DIR/nginx-logrotate.tpl" "$logrotate" \
         "NGINX_LOG_DIR=$NGINX_LOG_DIR" \
         "RUN_USER=$RUN_USER" \
         "RUN_GROUP=$RUN_GROUP"
-    safe_install "$logrotate" /etc/logrotate.d/webstack-nginx 0644
+    safe_install "$logrotate" /etc/logrotate.d/oneghost-nginx 0644
     rm -f "$logrotate"
 }
 
@@ -417,7 +417,7 @@ nginx_port_blockers() {
 # systemd 状态与 journal 尾部、error.log 尾部。缺了这些，用户只能看到退出码。
 nginx_diagnose_start_failure() {
     local line
-    log_error "Nginx 启动失败，采集诊断信息（完整日志：${WS_LOG:-未初始化}）"
+    log_error "Nginx 启动失败，采集诊断信息（完整日志：${OG_LOG:-未初始化}）"
     if [[ -x $NGINX_BIN ]]; then
         while IFS= read -r line; do
             [[ -n $line ]] && log_error "  nginx -t: $line"
@@ -509,7 +509,7 @@ nginx_repo_setup() {
             if [[ ! -s ${NGINX_APT_KEYRING:-} ]]; then
                 keytmp=$(mktemp) || return 1
                 _nginx_download_key "$keytmp" || { rm -f "$keytmp"; return 1; }
-                gpg --dearmor --yes -o "$NGINX_APT_KEYRING" "$keytmp" >>"${WS_LOG:-/dev/null}" 2>&1 \
+                gpg --dearmor --yes -o "$NGINX_APT_KEYRING" "$keytmp" >>"${OG_LOG:-/dev/null}" 2>&1 \
                     || { rm -f "$keytmp"; log_error 'Nginx 仓库公钥 dearmor 失败'; return 1; }
                 rm -f "$keytmp"
                 state_set nginx-repo-keyring "$NGINX_APT_KEYRING"
@@ -518,7 +518,7 @@ nginx_repo_setup() {
                 verify_key_fingerprint "$NGINX_APT_KEYRING" "${NGINX_REPO_KEY_FINGERPRINT:-}" 'Nginx 仓库公钥' \
                     || { log_error "已有 keyring 指纹不符：$NGINX_APT_KEYRING"; return 1; }
             fi
-            src=${NGINX_APT_LIST:-/etc/apt/sources.list.d/webstack-nginx.list}
+            src=${NGINX_APT_LIST:-/etc/apt/sources.list.d/oneghost-nginx.list}
             if [[ -f $src ]] && ! grep -qF "$MANAGED_MARKER" "$src" 2>/dev/null; then
                 log_warn "沿用已有 Nginx apt 源：$src（非脚本托管，不覆盖）"
             elif [[ ! -f $src ]]; then
@@ -538,7 +538,7 @@ nginx_repo_setup() {
                 _nginx_download_key "$keytmp" || { rm -f "$keytmp"; return 1; }
                 install -D -m 0644 "$keytmp" "$NGINX_RPM_KEY_FILE" || { rm -f "$keytmp"; return 1; }
                 rm -f "$keytmp"
-                rpm --import "$NGINX_RPM_KEY_FILE" >>"${WS_LOG:-/dev/null}" 2>&1 \
+                rpm --import "$NGINX_RPM_KEY_FILE" >>"${OG_LOG:-/dev/null}" 2>&1 \
                     || { log_error "导入 Nginx RPM 公钥失败：$NGINX_RPM_KEY_FILE"; return 1; }
                 state_set nginx-repo-rpm-key "$NGINX_RPM_KEY_FILE"
             else
@@ -546,12 +546,12 @@ nginx_repo_setup() {
                 verify_key_fingerprint "$NGINX_RPM_KEY_FILE" "${NGINX_REPO_KEY_FINGERPRINT:-}" 'Nginx RPM 公钥' \
                     || { log_error "已有 RPM 公钥指纹不符：$NGINX_RPM_KEY_FILE"; return 1; }
             fi
-            src=${NGINX_YUM_REPO:-/etc/yum.repos.d/webstack-nginx.repo}
+            src=${NGINX_YUM_REPO:-/etc/yum.repos.d/oneghost-nginx.repo}
             if [[ -f $src ]] && ! grep -qF "$MANAGED_MARKER" "$src" 2>/dev/null; then
                 log_warn "沿用已有 Nginx yum 源：$src（非脚本托管，不覆盖）"
             elif [[ ! -f $src ]]; then
                 tmp=$(mktemp) || return 1
-                printf '# %s\n[nginx-webstack]\nname=OneGhost nginx\nbaseurl=%s/%s/%s/\nenabled=1\ngpgcheck=1\ngpgkey=file://%s\nmodule_hotfixes=true\n' \
+                printf '# %s\n[nginx-oneghost]\nname=OneGhost nginx\nbaseurl=%s/%s/%s/\nenabled=1\ngpgcheck=1\ngpgkey=file://%s\nmodule_hotfixes=true\n' \
                     "$MANAGED_MARKER" "$base" "${OS_MAJOR:-}" "$arch" "$NGINX_RPM_KEY_FILE" >"$tmp"
                 safe_install "$tmp" "$src" 0644 || { rm -f "$tmp"; return 1; }
                 rm -f "$tmp"
@@ -572,7 +572,7 @@ _nginx_repo_prepare_conf() {
     local orig
     [[ -f ${NGINX_CONF:-} ]] || return 0
     grep -qF "$MANAGED_MARKER" "$NGINX_CONF" 2>/dev/null && return 0
-    orig="${NGINX_CONF}.webstack-pkg-orig"
+    orig="${NGINX_CONF}.oneghost-pkg-orig"
     if [[ ! -f $orig ]]; then
         cp -p -- "$NGINX_CONF" "$orig" || { log_error "备份 Nginx 主配置失败：$NGINX_CONF"; return 1; }
         state_set nginx-pkg-conf-orig "$orig"
@@ -691,7 +691,7 @@ nginx_install_repo() {
     _nginx_verify_package_modules || die 'Nginx 仓库包的模块不满足本脚本配置要求'
     nginx_create_user
     _nginx_repo_prepare_conf || return 1
-    mark=${#WS_CHANGED_DST[@]}
+    mark=${#OG_CHANGED_DST[@]}
     nginx_configure
     _nginx_validate_and_start "$mark"
 }
@@ -730,7 +730,7 @@ nginx_install_source() {
         state_set "$key" "$ver"
     fi
 
-    mark=${#WS_CHANGED_DST[@]}
+    mark=${#OG_CHANGED_DST[@]}
     nginx_configure
 
     if [[ $DRY_RUN -eq 1 ]]; then

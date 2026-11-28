@@ -38,8 +38,8 @@ trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
 
 LOG=$TMP/log
 : >"$LOG"
-WS_LOG=$TMP/webstack.log
-: >"$WS_LOG"
+OG_LOG=$TMP/oneghost.log
+: >"$OG_LOG"
 DRY_RUN=0
 DB_CONFIG_DIR=$TMP/conf
 mkdir -p "$DB_CONFIG_DIR"
@@ -125,7 +125,7 @@ reset_db() {
     rm -f "$FAKE_DB/pass" "$FAKE_DB/socket" "$FAKE_DB/temppass" "$FAKE_DB/skipgrant" "$FAKE_DB/deny" "$FAKE_DB/calls" \
           "$FAKE_DB/argv" "$FAKE_DB/argv-password"
     : >"$LOG"
-    : >"$WS_LOG"
+    : >"$OG_LOG"
 }
 
 echo '== 1) SQL 转义：密码里的引号 / 反斜杠不许把语句拼坏 =='
@@ -175,15 +175,15 @@ eq 'MySQL 仍用标准 IDENTIFIED BY' \
 
 echo '== 4) 策略选择：auto / manual / config 三种落法 =='
 declare -A OPT=()
-WS_DB_PASSWORD_CONF='conf-pass-1234'
-DB_ROOT_PASSWORD=$WS_DB_PASSWORD_CONF
+OG_DB_PASSWORD_CONF='conf-pass-1234'
+DB_ROOT_PASSWORD=$OG_DB_PASSWORD_CONF
 OPT[db_pw_mode]=auto;   db_password_apply_opt
 eq 'auto → 清空（走随机）' "$DB_ROOT_PASSWORD" ''
 OPT[db_pw_mode]=manual; OPT[db_root_password]='manual-pass-9'
 db_password_apply_opt
 eq 'manual → 用手输的值' "$DB_ROOT_PASSWORD" 'manual-pass-9'
 OPT[db_pw_mode]=config; db_password_apply_opt
-eq 'config → 回到配置文件的值' "$DB_ROOT_PASSWORD" "$WS_DB_PASSWORD_CONF"
+eq 'config → 回到配置文件的值' "$DB_ROOT_PASSWORD" "$OG_DB_PASSWORD_CONF"
 unset 'OPT[db_pw_mode]'; DB_ROOT_PASSWORD=''
 db_password_apply_opt
 eq '未选 → 保持配置文件的值' "$DB_ROOT_PASSWORD" ''
@@ -228,7 +228,7 @@ eq '数据库里的密码已变成目标值' "$(cat "$FAKE_DB/pass" 2>/dev/null)
 grep -q 'DB_ROOT_PASSWORD_STATUS=ok' "$CRED" && ok '凭据 STATUS=ok' || bad '凭据应记 STATUS=ok'
 has '日志写明回读验证通过' '回读验证通过'
 [[ $(grep -c . "$FAKE_DB/calls" 2>/dev/null || printf 0) -ge 1 ]] && ok '执行了 ALTER USER' || bad '未执行 ALTER USER'
-grep -qF 'RootPass-aaa1' "$WS_LOG" && bad '密码被写进了日志文件' || ok '密码没有写进日志文件'
+grep -qF 'RootPass-aaa1' "$OG_LOG" && bad '密码被写进了日志文件' || ok '密码没有写进日志文件'
 
 grep -q -- '--protocol=tcp' "$FAKE_DB/argv" && ok '密码回读走 TCP（不依赖 socket 免密）' \
     || bad '密码回读没有走 TCP，可能被 unix_socket 假成功'
@@ -256,7 +256,7 @@ reset_db
 systemctl() { printf 'systemctl:%s\n' "$*" >>"$LOG"
     case $1 in
         restart)
-            if [[ -f $DB_CONFIG_DIR/zz-webstack-root-reset.cnf ]]; then
+            if [[ -f $DB_CONFIG_DIR/zz-oneghost-root-reset.cnf ]]; then
                 : >"$FAKE_DB/skipgrant"; rm -f "$FAKE_DB/pass"
             else
                 rm -f "$FAKE_DB/skipgrant"
@@ -271,7 +271,7 @@ DB_ALLOW_ROOT_RESET=1 DB_ROOT_PASSWORD='RootPass-ccc3' DB_CRED_FILE=$CRED \
 RC=$?
 (( RC == 0 )) && ok '返回成功' || bad "应返回 0（实际 $RC）"
 eq '兜底后密码为目标值' "$(cat "$FAKE_DB/pass" 2>/dev/null)" 'RootPass-ccc3'
-[[ -f $DB_CONFIG_DIR/zz-webstack-root-reset.cnf ]] && bad '临时免密配置没删掉（严重安全隐患）' \
+[[ -f $DB_CONFIG_DIR/zz-oneghost-root-reset.cnf ]] && bad '临时免密配置没删掉（严重安全隐患）' \
     || ok '临时免密配置已删除'
 eq '重启两次（进免密 + 恢复）' "$(grep -c '^systemctl:restart' "$LOG")" '2'
 [[ -z ${DB_RESET_CNF:-} ]] && ok '成功后解除 EXIT trap 的免密配置登记' \
@@ -285,14 +285,14 @@ DB_ALLOW_ROOT_RESET=0 DB_ROOT_PASSWORD='RootPass-ddd4' DB_CRED_FILE=$CRED \
     db_secure_new mysql >/dev/null 2>&1
 RC=$?
 (( RC != 0 )) && ok '返回失败' || bad '应返回非 0'
-hasnt '没有写临时免密配置' 'zz-webstack-root-reset.cnf'
+hasnt '没有写临时免密配置' 'zz-oneghost-root-reset.cnf'
 has '说明跳过兜底的原因' '跳过 skip-grant-tables 兜底'
 grep -q 'DB_ROOT_PASSWORD_STATUS=未生效' "$CRED" && ok '凭据记下未生效' || bad '凭据应记未生效'
 grep -q 'ALTER USER' "$LOG" && ok '给出可复制的手工修复命令' || bad '应给出手工修复命令'
 # 审计 P0：失败路径的手工 ALTER USER 命令含明文密码；日志文件（644）里绝不能出现，
-# 只允许打到终端。这里同时检查「日志函数捕获」与真实 WS_LOG 文件。
+# 只允许打到终端。这里同时检查「日志函数捕获」与真实 OG_LOG 文件。
 if grep -qF 'RootPass-ddd4' "$LOG" 2>/dev/null; then bad '明文密码进了日志函数'; else ok '日志函数里没有明文密码'; fi
-if grep -qF 'RootPass-ddd4' "$WS_LOG" 2>/dev/null; then bad '明文密码进了 WS_LOG'; else ok 'WS_LOG 里没有明文密码'; fi
+if grep -qF 'RootPass-ddd4' "$OG_LOG" 2>/dev/null; then bad '明文密码进了 OG_LOG'; else ok 'OG_LOG 里没有明文密码'; fi
 
 echo '== 11) 全失败时不 die（已装好的 Nginx/PHP 不该被密码拖下水） =='
 reset_db
@@ -304,7 +304,7 @@ hasnt '没有走 die' 'die:'
 
 echo '== 12) 计划阶段校验：手动模式却没给值，动手之前就报错 =='
 : >"$LOG"
-( declare -A OPT=(); OPT[db_pw_mode]=manual; WS_DB_PASSWORD_CONF=''
+( declare -A OPT=(); OPT[db_pw_mode]=manual; OG_DB_PASSWORD_CONF=''
   db_password_plan_check ) >/dev/null 2>&1
 RC=$?
 (( RC != 0 )) && ok '空值被拦下' || bad '空值应在计划阶段被拦下'
@@ -496,39 +496,39 @@ echo '== 20) skip-grant 残留：写操作清理并重启，只读只告警，�
 reset_db
 : >"$DB_UNIT_DIRS/mysqld.service"
 # 没有本脚本标记的同名文件是用户自己写的：绝不能删
-printf '[mysqld]\nskip-grant-tables\n' >"$DB_CONFIG_DIR/zz-webstack-root-reset.cnf"
+printf '[mysqld]\nskip-grant-tables\n' >"$DB_CONFIG_DIR/zz-oneghost-root-reset.cnf"
 db_skip_grant_residual_sweep >/dev/null 2>&1
 (( $? == 0 )) && ok '无标记文件不报错' || bad '无标记文件不该报错'
-[[ -f $DB_CONFIG_DIR/zz-webstack-root-reset.cnf ]] && ok '非本脚本的免密配置保留' \
+[[ -f $DB_CONFIG_DIR/zz-oneghost-root-reset.cnf ]] && ok '非本脚本的免密配置保留' \
     || bad '误删了非本脚本的免密配置'
 
 printf '# Managed by oneghost — 临时\n[mysqld]\nskip-grant-tables\nskip-networking\n' \
-    >"$DB_CONFIG_DIR/zz-webstack-root-reset.cnf"
+    >"$DB_CONFIG_DIR/zz-oneghost-root-reset.cnf"
 : >"$LOG"
 db_skip_grant_residual_sweep >/dev/null 2>&1
 (( $? == 0 )) && ok '清理残留返回成功' || bad '清理残留应返回成功'
-[[ -f $DB_CONFIG_DIR/zz-webstack-root-reset.cnf ]] && bad '残留的免密配置没删掉' \
+[[ -f $DB_CONFIG_DIR/zz-oneghost-root-reset.cnf ]] && bad '残留的免密配置没删掉' \
     || ok '残留的免密配置已删除'
 has '日志说明正在清理' '正在清理'
 has '日志说明重启后恢复校验' '密码校验恢复'
 grep -q '^systemctl:restart' "$LOG" && ok '清理后重启了数据库' || bad '清理后没有重启数据库'
 
 printf '# Managed by oneghost — 临时\n[mysqld]\nskip-grant-tables\n' \
-    >"$DB_CONFIG_DIR/zz-webstack-root-reset.cnf"
+    >"$DB_CONFIG_DIR/zz-oneghost-root-reset.cnf"
 : >"$LOG"
 db_skip_grant_residual_sweep --warn-only >/dev/null 2>&1
 (( $? == 0 )) && ok '只读模式返回成功' || bad '只读模式应返回成功'
-[[ -f $DB_CONFIG_DIR/zz-webstack-root-reset.cnf ]] && ok '只读模式不删文件' \
+[[ -f $DB_CONFIG_DIR/zz-oneghost-root-reset.cnf ]] && ok '只读模式不删文件' \
     || bad '只读模式不该改动文件'
 has '只读模式告警风险' '不校验密码'
 grep -q '^systemctl:restart' "$LOG" && bad '只读模式不该重启数据库' || ok '只读模式不重启数据库'
 
 : >"$LOG"
-DB_RESET_CNF=$DB_CONFIG_DIR/zz-webstack-root-reset.cnf
+DB_RESET_CNF=$DB_CONFIG_DIR/zz-oneghost-root-reset.cnf
 DB_RESET_UNIT=mysqld
 db_reset_emergency_cleanup >/dev/null 2>&1
 (( $? == 0 )) && ok 'EXIT 兜底返回成功' || bad 'EXIT 兜底应返回成功'
-[[ -f $DB_CONFIG_DIR/zz-webstack-root-reset.cnf ]] && bad 'EXIT 兜底没删掉临时配置' \
+[[ -f $DB_CONFIG_DIR/zz-oneghost-root-reset.cnf ]] && bad 'EXIT 兜底没删掉临时配置' \
     || ok 'EXIT 兜底删掉了临时配置'
 [[ -z ${DB_RESET_CNF:-} && -z ${DB_RESET_UNIT:-} ]] && ok 'EXIT 兜底后解除登记' \
     || bad 'EXIT 兜底后登记未清空'
@@ -540,19 +540,19 @@ reset_db
 : >"$FAKE_DB/socket"        # 免密模式下 socket 看起来也能登录
 : >"$DB_UNIT_DIRS/mysqld.service"
 printf '# Managed by oneghost — 临时\n[mysqld]\nskip-grant-tables\n' \
-    >"$DB_CONFIG_DIR/zz-webstack-root-reset.cnf"
+    >"$DB_CONFIG_DIR/zz-oneghost-root-reset.cnf"
 : >"$LOG"
 DB_ROOT_PASSWORD='RootPass-sg01' DB_CRED_FILE=$CRED db_secure_new mysql >/dev/null 2>&1
 RC=$?
 (( RC == 0 )) && ok '改密成功' || bad "应成功（实际 $RC）"
 if (( EUID == 0 )); then
-    [[ -f $DB_CONFIG_DIR/zz-webstack-root-reset.cnf ]] && bad '残留免密配置仍在' \
+    [[ -f $DB_CONFIG_DIR/zz-oneghost-root-reset.cnf ]] && bad '残留免密配置仍在' \
         || ok '改密前已清掉残留'
     eq '密码已写入数据库' "$(cat "$FAKE_DB/pass" 2>/dev/null)" 'RootPass-sg01'
     has '日志记录了残留清理' '正在清理'
 else
     # 非 root 不能删 /etc 下的系统配置：此时只应告警，绝不假装已清理。
-    [[ -f $DB_CONFIG_DIR/zz-webstack-root-reset.cnf ]] && ok '非 root：不擅自删除系统配置' \
+    [[ -f $DB_CONFIG_DIR/zz-oneghost-root-reset.cnf ]] && ok '非 root：不擅自删除系统配置' \
         || bad '非 root 却删了系统配置'
     has '非 root：告警仍在不校验密码地运行' '不校验密码'
 fi

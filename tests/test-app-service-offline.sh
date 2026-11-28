@@ -34,12 +34,12 @@ count_has() { local f=$1 s=$2 n; n=$(grep -Fc -- "$s" "$f" 2>/dev/null || true);
 # shellcheck disable=SC1091
 . "$ROOT/lib/app.sh"
 
-WS_LOG=$TMP/ws.log
-WS_TPL_DIR=$ROOT/templates
-WS_BACKUP_DIR=$TMP/backups
+OG_LOG=$TMP/ws.log
+OG_TPL_DIR=$ROOT/templates
+OG_BACKUP_DIR=$TMP/backups
 STATE_DIR=$TMP/state
 APP_UNIT_DIR=$TMP/systemd
-APP_ENV_DIR=$TMP/etc/webstack/apps
+APP_ENV_DIR=$TMP/etc/oneghost/apps
 OUT=$TMP/out
 SYSTEMCTL_LOG=$TMP/systemctl.log
 RUN_LOG=$TMP/run.log
@@ -49,7 +49,7 @@ JAR=$APP_DIR/app.jar
 SERVER=$APP_DIR/server.js
 JAVA=$BIN_DIR/java
 NODE=$BIN_DIR/node
-UNIT=$APP_UNIT_DIR/webstack-demo.service
+UNIT=$APP_UNIT_DIR/oneghost-demo.service
 ENVFILE=$APP_ENV_DIR/demo.env
 
 PORT_BUSY=0
@@ -73,7 +73,7 @@ systemctl() {
 ws_summary() { :; }
 
 reset_env() {
-    rm -rf "$APP_UNIT_DIR" "$APP_ENV_DIR" "$STATE_DIR" "$WS_BACKUP_DIR" "$OUT"
+    rm -rf "$APP_UNIT_DIR" "$APP_ENV_DIR" "$STATE_DIR" "$OG_BACKUP_DIR" "$OUT"
     rm -rf "$APP_DIR" "$BIN_DIR"
     mkdir -p "$APP_UNIT_DIR" "$APP_ENV_DIR" "$APP_DIR" "$BIN_DIR"
     printf 'fake jar\n' >"$JAR"
@@ -83,7 +83,7 @@ reset_env() {
     chmod 0755 "$JAVA" "$NODE"
     : >"$SYSTEMCTL_LOG"
     : >"$RUN_LOG"
-    : >"$WS_LOG"
+    : >"$OG_LOG"
     : >"$OUT"
     PORT_BUSY=0
     ACTIVE_RC=1
@@ -91,8 +91,8 @@ reset_env() {
     START_FAIL=0
     DRY_RUN=0
     FORCE=0
-    WS_CHANGED_DST=()
-    WS_CHANGED_BAK=()
+    OG_CHANGED_DST=()
+    OG_CHANGED_BAK=()
 }
 reset_env
 
@@ -133,12 +133,12 @@ echo '== 2) JAR：unit 渲染 / 环境文件 / 启动 / 状态记录 =='
 reset_env
 app_add demo jar "$JAR" 8080 "$APP_DIR" "$JAVA" >"$OUT" 2>&1
 eq 'JAR 安装返回 0' "$?" 0
-[[ -f $UNIT ]] && ok '生成 webstack-demo.service' || bad '未生成 unit'
+[[ -f $UNIT ]] && ok '生成 oneghost-demo.service' || bad '未生成 unit'
 [[ -f $ENVFILE ]] && ok '生成 demo.env' || bad '未生成环境文件'
 UTEXT=$(cat "$UNIT" 2>/dev/null || true)
 ETEXT=$(cat "$ENVFILE" 2>/dev/null || true)
 has 'unit 带托管标记' "$UTEXT" "$MANAGED_MARKER"
-has 'unit 标记类型 jar' "$UTEXT" '# webstack-app-type=jar'
+has 'unit 标记类型 jar' "$UTEXT" '# oneghost-app-type=jar'
 has 'Description 含应用名' "$UTEXT" 'Description=OneGhost app demo (jar)'
 has 'WorkingDirectory 正确' "$UTEXT" "WorkingDirectory=$APP_DIR"
 has 'EnvironmentFile 正确' "$UTEXT" "EnvironmentFile=$ENVFILE"
@@ -169,9 +169,9 @@ eq '状态记录 target' "$(state_get app-demo-target)" "$JAR"
 eq '状态记录运行用户' "$(state_get app-demo-user)" 'root'
 SLOG=$(cat "$SYSTEMCTL_LOG" 2>/dev/null || true)
 has 'daemon-reload' "$SLOG" 'daemon-reload'
-has 'enable webstack-demo.service' "$SLOG" 'enable webstack-demo.service'
-has '首次启动 start' "$SLOG" 'start webstack-demo.service'
-has '安装提示 journalctl' "$(cat "$OUT")" 'journalctl -u webstack-demo.service -f'
+has 'enable oneghost-demo.service' "$SLOG" 'enable oneghost-demo.service'
+has '首次启动 start' "$SLOG" 'start oneghost-demo.service'
+has '安装提示 journalctl' "$(cat "$OUT")" 'journalctl -u oneghost-demo.service -f'
 
 before=$(cksum "$UNIT" 2>/dev/null)
 app_add demo jar "$JAR" 8080 "$APP_DIR" "$JAVA" >"$OUT" 2>&1
@@ -184,9 +184,9 @@ echo '== 3) Node：入口与解释器 =='
 reset_env
 app_add api node "$SERVER" 3000 "$APP_DIR" "$NODE" >"$OUT" 2>&1
 eq 'Node 安装返回 0' "$?" 0
-NTEXT=$(cat "$APP_UNIT_DIR/webstack-api.service" 2>/dev/null || true)
+NTEXT=$(cat "$APP_UNIT_DIR/oneghost-api.service" 2>/dev/null || true)
 has 'Node ExecStart 正确' "$NTEXT" "ExecStart=$NODE $SERVER"
-has 'Node 类型标记' "$NTEXT" '# webstack-app-type=node'
+has 'Node 类型标记' "$NTEXT" '# oneghost-app-type=node'
 has 'Node 环境端口' "$(cat "$APP_ENV_DIR/api.env" 2>/dev/null || true)" 'APP_PORT=3000'
 eq 'Node 状态记录类型' "$(state_get app-api-type)" 'node'
 
@@ -216,7 +216,7 @@ if [[ -n $HOMEBASE ]]; then
     cp "$JAR" "$HDIR/app.jar"
     app_add homeapp jar "$HDIR/app.jar" 8081 "$HDIR" "$JAVA" >"$OUT" 2>&1
     eq '家目录下的应用安装成功' "$?" 0
-    has '家目录应用关闭 ProtectHome' "$(cat "$APP_UNIT_DIR/webstack-homeapp.service" 2>/dev/null)" 'ProtectHome=false'
+    has '家目录应用关闭 ProtectHome' "$(cat "$APP_UNIT_DIR/oneghost-homeapp.service" 2>/dev/null)" 'ProtectHome=false'
     rm -rf "$HDIR"
 else
     bad '无法创建家目录测试目录（/home 与 /root 均不可写）'
@@ -250,7 +250,7 @@ app_add demo jar "$JAR" 8080 "$APP_DIR" "$JAVA" >/dev/null 2>&1
 app_add api jar "$JAR" 8080 "$APP_DIR" "$JAVA" >"$OUT" 2>&1
 eq '同端口已被其它应用配置时拒绝' "$?" 1
 has '提示端口已配置给哪个应用' "$(cat "$OUT")" '端口 8080 已配置给应用 demo'
-[[ ! -e $APP_UNIT_DIR/webstack-api.service ]] && ok '端口配置冲突不写第二个 unit' || bad '端口配置冲突仍写 unit'
+[[ ! -e $APP_UNIT_DIR/oneghost-api.service ]] && ok '端口配置冲突不写第二个 unit' || bad '端口配置冲突仍写 unit'
 
 reset_env
 app_add demo jar "$JAR" 8080 "$APP_DIR" "$JAVA" >/dev/null 2>&1
@@ -260,7 +260,7 @@ ACTIVE_RC=0
 app_add demo jar "$JAR" 8080 "$APP_DIR" "$JAVA" >"$OUT" 2>&1
 eq '本应用占用同端口时允许更新' "$?" 0
 has '提示由本应用占用' "$(cat "$OUT")" '由本应用现有服务占用'
-has '更新时执行 restart' "$(cat "$SYSTEMCTL_LOG")" 'restart webstack-demo.service'
+has '更新时执行 restart' "$(cat "$SYSTEMCTL_LOG")" 'restart oneghost-demo.service'
 
 reset_env
 app_add demo jar "$JAR" 8080 "$APP_DIR" "$JAVA" >/dev/null 2>&1
@@ -300,7 +300,7 @@ eq '启动失败返回 1' "$?" 1
 [[ ! -e $UNIT && ! -e $ENVFILE ]] && ok '启动失败回滚 unit / 环境文件' || bad '启动失败后文件残留'
 [[ -z $(state_get app-demo-unit) ]] && ok '启动失败不记录状态' || bad '启动失败仍记录状态'
 has '启动失败提示' "$(cat "$OUT")" '应用启动失败'
-has '回滚前 disable 服务' "$(cat "$SYSTEMCTL_LOG")" 'disable webstack-demo.service'
+has '回滚前 disable 服务' "$(cat "$SYSTEMCTL_LOG")" 'disable oneghost-demo.service'
 has '回滚后 daemon-reload' "$(cat "$SYSTEMCTL_LOG")" 'daemon-reload'
 
 # ===========================================================================
@@ -338,8 +338,8 @@ echo '== 7) app list：只列托管 unit =='
 reset_env
 app_add demo jar "$JAR" 8080 "$APP_DIR" "$JAVA" >/dev/null 2>&1
 app_add api node "$SERVER" 3000 "$APP_DIR" "$NODE" >/dev/null 2>&1
-printf '[Unit]\nDescription=user unit\n' >"$APP_UNIT_DIR/webstack-manual.service"
-printf '# Managed by oneghost — DO NOT EDIT\n[Unit]\nDescription=renew\n' >"$APP_UNIT_DIR/webstack-renew.service"
+printf '[Unit]\nDescription=user unit\n' >"$APP_UNIT_DIR/oneghost-manual.service"
+printf '# Managed by oneghost — DO NOT EDIT\n[Unit]\nDescription=renew\n' >"$APP_UNIT_DIR/oneghost-renew.service"
 ACTIVE_RC=0
 app_list >"$OUT" 2>&1
 eq 'app list 返回 0' "$?" 0
@@ -367,7 +367,7 @@ eq '移除返回 0' "$?" 0
 [[ -d $APP_DIR && -f $JAR ]] && ok '应用目录与入口文件保留' || bad '应用目录被误删'
 [[ -z $(state_get app-demo-unit) && -z $(state_get app-demo-port) ]] && ok '移除状态记录' || bad '状态记录残留'
 SLOG=$(cat "$SYSTEMCTL_LOG")
-has '停止并禁用服务' "$SLOG" 'disable --now webstack-demo.service'
+has '停止并禁用服务' "$SLOG" 'disable --now oneghost-demo.service'
 has '移除后 daemon-reload' "$SLOG" 'daemon-reload'
 has '移除提示数据保留' "$(cat "$OUT")" '应用目录与数据未改动'
 
@@ -389,16 +389,16 @@ has '保留环境文件提示' "$(cat "$OUT")" '环境文件非本脚本托管�
 [[ -z $(state_get app-demo-unit) ]] && ok '仍然清理状态' || bad '状态残留'
 
 reset_env
-printf '# Managed by oneghost — DO NOT EDIT\n# webstack-app-type=jar\n[Unit]\nDescription=orphan\n' >"$UNIT"
+printf '# Managed by oneghost — DO NOT EDIT\n# oneghost-app-type=jar\n[Unit]\nDescription=orphan\n' >"$UNIT"
 app_remove demo >/dev/null 2>&1
 eq '无状态但带标记的 unit 可移除' "$?" 0
 [[ ! -e $UNIT ]] && ok '无状态托管 unit 已删除' || bad '无状态托管 unit 残留'
 
 reset_env
-printf '# Managed by oneghost — DO NOT EDIT\n[Unit]\nDescription=renew\n' >"$APP_UNIT_DIR/webstack-renew.service"
+printf '# Managed by oneghost — DO NOT EDIT\n[Unit]\nDescription=renew\n' >"$APP_UNIT_DIR/oneghost-renew.service"
 app_remove renew >"$OUT" 2>&1
 eq '拒绝删除其它 OneGhost 托管 unit' "$?" 1
-[[ -f $APP_UNIT_DIR/webstack-renew.service ]] && ok '证书续期 unit 保留' || bad '证书续期 unit 被删除'
+[[ -f $APP_UNIT_DIR/oneghost-renew.service ]] && ok '证书续期 unit 保留' || bad '证书续期 unit 被删除'
 has '非 app unit 提示' "$(cat "$OUT")" '缺少 app 类型标记'
 
 # ===========================================================================
@@ -445,21 +445,21 @@ has '子命令 dry-run 收尾提示' "$(cat "$OUT")" '本次为 dry-run'
 
 # ===========================================================================
 echo '== 10) 主入口 / 补全 / 模板接线 =='
-WEBSTACK_TEXT=$(cat "$ROOT/oneghost" 2>/dev/null || true)
-COMPLETION_TEXT=$(cat "$ROOT/tools/webstack-completion.bash" 2>/dev/null || true)
-has '主入口注册 app 动作' "$WEBSTACK_TEXT" 'ACTION=app'
-has '主入口捕获 APP_ARGS' "$WEBSTACK_TEXT" 'APP_ARGS=("$@")'
-has '主入口加载 app 模块' "$WEBSTACK_TEXT" 'sysbaseline app vhost'
-has '主入口分发 app_cmd_main' "$WEBSTACK_TEXT" 'app_cmd_main "${APP_ARGS[@]}"'
-has '主入口 status 调用 app_list' "$WEBSTACK_TEXT" 'app_list 2>/dev/null'
-has 'app list / help 无需 root' "$WEBSTACK_TEXT" '_ws_app_readonly'
-has '帮助含 app add 示例' "$WEBSTACK_TEXT" 'app add --type jar --name demo'
+ONEGHOST_TEXT=$(cat "$ROOT/oneghost" 2>/dev/null || true)
+COMPLETION_TEXT=$(cat "$ROOT/tools/oneghost-completion.bash" 2>/dev/null || true)
+has '主入口注册 app 动作' "$ONEGHOST_TEXT" 'ACTION=app'
+has '主入口捕获 APP_ARGS' "$ONEGHOST_TEXT" 'APP_ARGS=("$@")'
+has '主入口加载 app 模块' "$ONEGHOST_TEXT" 'sysbaseline app vhost'
+has '主入口分发 app_cmd_main' "$ONEGHOST_TEXT" 'app_cmd_main "${APP_ARGS[@]}"'
+has '主入口 status 调用 app_list' "$ONEGHOST_TEXT" 'app_list 2>/dev/null'
+has 'app list / help 无需 root' "$ONEGHOST_TEXT" '_ws_app_readonly'
+has '帮助含 app add 示例' "$ONEGHOST_TEXT" 'app add --type jar --name demo'
 has '补全含 app 动作' "$COMPLETION_TEXT" ' app https'
-has '补全含 app 子命令' "$COMPLETION_TEXT" '_WEBSTACK_APP_SUBS="add list remove"'
+has '补全含 app 子命令' "$COMPLETION_TEXT" '_ONEGHOST_APP_SUBS="add list remove"'
 has '补全含 --type 值' "$COMPLETION_TEXT" "compgen -W 'jar node'"
-[[ -f $ROOT/templates/webstack-app.service.tpl ]] && ok 'unit 模板存在' || bad 'unit 模板缺失'
-has '模板含 EnvironmentFile' "$(cat "$ROOT/templates/webstack-app.service.tpl" 2>/dev/null || true)" 'EnvironmentFile={{APP_ENV}}'
-has '模板含 Restart=always' "$(cat "$ROOT/templates/webstack-app.service.tpl" 2>/dev/null || true)" 'Restart=always'
+[[ -f $ROOT/templates/oneghost-app.service.tpl ]] && ok 'unit 模板存在' || bad 'unit 模板缺失'
+has '模板含 EnvironmentFile' "$(cat "$ROOT/templates/oneghost-app.service.tpl" 2>/dev/null || true)" 'EnvironmentFile={{APP_ENV}}'
+has '模板含 Restart=always' "$(cat "$ROOT/templates/oneghost-app.service.tpl" 2>/dev/null || true)" 'Restart=always'
 
 printf '\nPASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

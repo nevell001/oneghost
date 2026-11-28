@@ -96,8 +96,8 @@ pin_install_pkg() {
     fi
     ensure_os
     [[ ${PKG_MGR:-} == apt ]] && apt_update_once
-    WS_LIVE_KIND=pkgs
-    WS_LIVE_LABEL="安装 $pkg $ver"
+    OG_LIVE_KIND=pkgs
+    OG_LIVE_LABEL="安装 $pkg $ver"
     case ${PKG_MGR:-} in
         apt)
             _ws_run_capture pkg_install_raw --allow-downgrades "$pkg=$ver" || rc=$?
@@ -134,7 +134,7 @@ pin_apply_pkgs() {
     state_set "version-${component}-policy" pin
     case ${PKG_MGR:-} in
         apt)
-            file="$VERSION_PIN_APT_DIR/webstack-${component}.pref"
+            file="$VERSION_PIN_APT_DIR/oneghost-${component}.pref"
             if [[ -f $file ]] && ! grep -qF "$MANAGED_MARKER" "$file" 2>/dev/null; then
                 log_error "已存在非托管 apt 锁定文件：$file；请先手工处理后再重跑"
                 return 1

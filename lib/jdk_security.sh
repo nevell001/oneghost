@@ -47,12 +47,12 @@ jdk_security_hardware_state() {
     return 0
 }
 
-# 从 <home>/.webstack-version 或 <home>/bin/java 读取完整版本号。
+# 从 <home>/.oneghost-version 或 <home>/bin/java 读取完整版本号。
 jdk_security_version_from_home() {
     local home=${1:-} v=''
     [[ -n $home && -d $home ]] || return 1
-    if [[ -f $home/.webstack-version ]]; then
-        v=$(head -n 1 "$home/.webstack-version" 2>/dev/null | tr -d '[:space:]')
+    if [[ -f $home/.oneghost-version ]]; then
+        v=$(head -n 1 "$home/.oneghost-version" 2>/dev/null | tr -d '[:space:]')
     fi
     if [[ ! $v =~ ^[0-9]+(\.[0-9]+)+$ && -x $home/bin/java ]]; then
         v=$("$home/bin/java" -version 2>&1 \

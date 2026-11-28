@@ -23,7 +23,7 @@ fi
 # config/versions.conf 正常加载时会覆盖这里；单测 / 文档场景也能独立加载。
 : "${MEMCACHED_PKG:=memcached}"
 : "${MEMCACHED_UNIT:=memcached}"
-: "${MEMCACHED_DROPIN:=/etc/systemd/system/memcached.service.d/99-webstack.conf}"
+: "${MEMCACHED_DROPIN:=/etc/systemd/system/memcached.service.d/99-oneghost.conf}"
 : "${MEMCACHED_BIND_ADDRESS:=127.0.0.1}"
 : "${MEMCACHED_PORT:=11211}"
 : "${MEMCACHED_MEMORY_MB:=64}"
@@ -87,7 +87,7 @@ memcached_unit() {
     local u=${MEMCACHED_UNIT:-memcached}
     printf '%s' "${u%.service}"
 }
-memcached_dropin() { printf '%s' "${MEMCACHED_DROPIN:-/etc/systemd/system/memcached.service.d/99-webstack.conf}"; }
+memcached_dropin() { printf '%s' "${MEMCACHED_DROPIN:-/etc/systemd/system/memcached.service.d/99-oneghost.conf}"; }
 
 # Debian 包创建 memcache 账号，RHEL 系创建 memcached；按本机实际账号解析。
 _memcached_service_user() {
@@ -351,7 +351,7 @@ memcached_install() {
         _memcached_warn '非 systemd 环境：托管 drop-in 不会生效，Memcached 将按发行版默认配置启动；请手工确认只监听回环地址'
     fi
 
-    tmp=$(mktemp "${TMPDIR:-/tmp}/webstack-memcached.XXXXXX" 2>/dev/null) || {
+    tmp=$(mktemp "${TMPDIR:-/tmp}/oneghost-memcached.XXXXXX" 2>/dev/null) || {
         _memcached_die '无法创建 Memcached drop-in 临时文件'
         return 1
     }

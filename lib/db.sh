@@ -268,11 +268,11 @@ db_stop_running_before_install() {
     if has_systemd; then
         for unit in mariadb mysql; do
             db_unit_exists "$unit" || continue
-            systemctl stop "$unit" >>"$WS_LOG" 2>&1 || true
+            systemctl stop "$unit" >>"$OG_LOG" 2>&1 || true
         done
     else
         for unit in mariadb mysql; do
-            service "$unit" stop >>"$WS_LOG" 2>&1 || true
+            service "$unit" stop >>"$OG_LOG" 2>&1 || true
         done
     fi
     for i in 1 2 3 4 5 6 7 8 9 10; do
@@ -282,7 +282,7 @@ db_stop_running_before_install() {
     adm=$(db_admin_bin)
     if [[ -n $pids && -n $adm ]]; then
         log_info '服务已停但进程仍在，改用 mysqladmin（socket）优雅关闭'
-        "$adm" $(db_socket_opt) --protocol=socket shutdown >>"$WS_LOG" 2>&1 || true
+        "$adm" $(db_socket_opt) --protocol=socket shutdown >>"$OG_LOG" 2>&1 || true
         for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
             pids=$(db_server_pids); [[ -n $pids ]] || break
             sleep 1
@@ -451,7 +451,7 @@ db_rewrite_mariadb_repo_file() {
     local f=$1 mirror=$2 orig tmp
     [[ -f $f ]] || return 1
     # repo_setup 会把旧源改名成 *.old_N.disabled 留在同目录，备份文件不参与改写
-    case $f in *.disabled|*.webstack-orig) return 0 ;; esac
+    case $f in *.disabled|*.oneghost-orig) return 0 ;; esac
     grep -qE 'https?://(dlm|deb|apt)\.mariadb\.(com|org)' "$f" 2>/dev/null || return 0
     [[ $mirror == https://apt.mariadb.org/mariadb/repo ]] && return 0
     orig=$(mirror_backup_repo_file "$f") || { log_warn "无法备份仓库文件：$f"; return 1; }
@@ -604,7 +604,7 @@ db_mariadb_repo_hint() {
         read -r distro codename _ <<<"$plat"
     fi
     if [[ -z $codename ]]; then
-        log_error "MariaDB ${ver} 官方仓库配置失败（详见上方真实输出与 $WS_LOG）"
+        log_error "MariaDB ${ver} 官方仓库配置失败（详见上方真实输出与 $OG_LOG）"
         return 0
     fi
     for v in ${MARIADB_VERSION_CHOICES:-}; do
@@ -636,7 +636,7 @@ db_mysql_apt_arch_blocked() {
         aarch64|arm64) ;;
         *) return 1 ;;
     esac
-    local repo="${DB_REPO_APT_DIR:-/etc/apt/sources.list.d}/webstack-mysql.list"
+    local repo="${DB_REPO_APT_DIR:-/etc/apt/sources.list.d}/oneghost-mysql.list"
     [[ $(db_repo_owner "$repo" 2>/dev/null || printf '') == foreign ]] && return 1
     return 0
 }
@@ -663,7 +663,7 @@ db_mariadb_setup_from_mirror() {
         log_debug "国内 MariaDB 镜像没有 ${ver}/${distro}/${codename}/${arch}：$url"
         return 1
     fi
-    keyring=${DB_MARIADB_KEYRING:-/usr/share/keyrings/mariadb-webstack.gpg}
+    keyring=${DB_MARIADB_KEYRING:-/usr/share/keyrings/mariadb-oneghost.gpg}
     if [[ ! -f $keyring ]]; then
         keytmp=$(mktemp)
         # 先试 downloads（国内通常可达），再试 mariadb.org
@@ -695,7 +695,7 @@ db_mariadb_setup_from_mirror() {
                     die 'MariaDB 公钥校验失败，已中止导入'
                 }
         fi
-        if [[ ! -s $keytmp ]] || ! gpg --dearmor -o "$keyring" "$keytmp" >>"$WS_LOG" 2>&1; then
+        if [[ ! -s $keytmp ]] || ! gpg --dearmor -o "$keyring" "$keytmp" >>"$OG_LOG" 2>&1; then
             rm -f "$keytmp" "$keyring" 2>/dev/null || true
             log_warn 'MariaDB 国内镜像可用，但签名公钥下载失败；回落到官方 repo_setup'
             return 1
@@ -715,7 +715,7 @@ db_mariadb_setup_from_mirror() {
         if [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
             log_error "MariaDB 镜像源被用户自定义文件挡住：$src"
             log_error "  该文件非脚本托管（缺管理标记），脚本不覆盖它；但仓库配置写不进去就无法安装。"
-            log_error "  处理：删掉该文件重跑，或手工把镜像地址合并进去后重跑。参考模板：$src.webstack.dist"
+            log_error "  处理：删掉该文件重跑，或手工把镜像地址合并进去后重跑。参考模板：$src.oneghost.dist"
         else
             log_error "MariaDB 镜像源写入失败：$src（rc=$rc）"
         fi
@@ -811,7 +811,7 @@ db_mariadb_rpm_key_install() {
                     || die "已有 MariaDB 公钥指纹不符，拒绝导入：$keyfile（如确认上游轮换，更新 MARIADB_KEY_FINGERPRINT）"
             fi
             if command -v rpm >/dev/null 2>&1; then
-                rpm --import "$keyfile" >>"${WS_LOG:-/dev/null}" 2>&1 \
+                rpm --import "$keyfile" >>"${OG_LOG:-/dev/null}" 2>&1 \
                     || { log_error "已有 MariaDB 公钥导入 rpmdb 失败：$keyfile"; return 1; }
             fi
             return 0
@@ -842,7 +842,7 @@ db_mariadb_rpm_key_install() {
             if ! safe_install "$tmp" "$keyfile" 0644; then
                 rm -f "$tmp"
                 if [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
-                    log_error "MariaDB 公钥被跳过（目标 $keyfile 是用户自建文件，已保留 .webstack.dist）；拒绝继续导入"
+                    log_error "MariaDB 公钥被跳过（目标 $keyfile 是用户自建文件，已保留 .oneghost.dist）；拒绝继续导入"
                 else
                     log_error "MariaDB 公钥写入失败：$keyfile；拒绝继续导入"
                 fi
@@ -850,7 +850,7 @@ db_mariadb_rpm_key_install() {
             fi
             rm -f "$tmp"
             if command -v rpm >/dev/null 2>&1; then
-                rpm --import "$keyfile" >>"${WS_LOG:-/dev/null}" 2>&1 \
+                rpm --import "$keyfile" >>"${OG_LOG:-/dev/null}" 2>&1 \
                     || { log_error "MariaDB 公钥导入 rpmdb 失败：$keyfile"; return 1; }
             fi
             log_info "MariaDB RPM 签名公钥已导入：$keyfile（来源 $url）"
@@ -881,7 +881,7 @@ db_mariadb_setup_from_yum() {
         gpgkey=${MIRROR_MARIADB_KEY_OFFICIAL:-https://supplychain.mariadb.com/MariaDB-Server-GPG-KEY}
         log_warn "MariaDB 签名公钥下载失败：gpgkey 暂指向官方地址，安装时由 dnf 重试"
     fi
-    repo_file="${DB_REPO_YUM_DIR:-/etc/yum.repos.d}/webstack-mariadb.repo"
+    repo_file="${DB_REPO_YUM_DIR:-/etc/yum.repos.d}/oneghost-mariadb.repo"
     tmp=$(mktemp) || return 1
     {
         printf '# %s — DO NOT EDIT\n' "$MANAGED_MARKER"
@@ -895,7 +895,7 @@ db_mariadb_setup_from_yum() {
     if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
         if [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
             log_error "MariaDB 仓库文件被用户自定义文件挡住：$repo_file"
-            log_error "  处理：删掉该文件重跑，或手工合并；参考模板：$repo_file.webstack.dist"
+            log_error "  处理：删掉该文件重跑，或手工合并；参考模板：$repo_file.oneghost.dist"
         else
             log_error "MariaDB 仓库文件写入失败：$repo_file（rc=$rc）"
         fi
@@ -950,7 +950,7 @@ db_verify_mariadb_setup() {
     if [[ ! $expected =~ ^[0-9a-f]{64}$ ]]; then
         die "MARIADB_SETUP_SHA256 格式非法（需 64 位十六进制）：$expected"
     fi
-    if ! printf '%s  %s\n' "$expected" "$file" | sha256sum -c - >>"$WS_LOG" 2>&1; then
+    if ! printf '%s  %s\n' "$expected" "$file" | sha256sum -c - >>"$OG_LOG" 2>&1; then
         rm -f -- "$file" 2>/dev/null || true
         die 'mariadb_repo_setup SHA256 校验不通过（MARIADB_SETUP_SHA256），坏缓存已删除'
     fi
@@ -979,7 +979,7 @@ db_repo_setup() {
                           "$yum_dir"/*mariadb* "$yum_dir"/*MariaDB*; do
                     [[ -f $_f ]] || continue
                     case $_f in
-                        *.webstack-orig|*.webstack.dist|*.webstack-tmp.*) continue ;;
+                        *.oneghost-orig|*.oneghost.dist|*.oneghost-tmp.*) continue ;;
                     esac
                     _repo_files+=("$_f")
                 done
@@ -1005,7 +1005,7 @@ db_repo_setup() {
                 # 纯域名改写（只动官方域名，用户自建源不会命中），否则重跑仍会卡在官方源。
                 if mirror_enabled; then
                     local _mark _f
-                    _mark=${#WS_MIRROR_ORIG_FILES[@]}
+                    _mark=${#OG_MIRROR_ORIG_FILES[@]}
                     mirror_apt=$(mirror_pick mariadb_apt)
                     mirror_yum=$(mirror_pick mariadb_yum)
                     for _f in /etc/apt/sources.list.d/*mariadb* /etc/apt/sources.list.d/*MariaDB*; do
@@ -1047,8 +1047,8 @@ db_repo_setup() {
             # 这个脚本随后以 root 执行：哈希缺失或不匹配都会直接中止
             db_verify_mariadb_setup "$setup_script" "${MARIADB_SETUP_SHA256:-}"
             log_info "执行: bash $setup_script --mariadb-server-version=mariadb-${ver} --skip-maxscale --skip-tools"
-            WS_CMD_LABEL="配置 MariaDB ${ver} 仓库"
-            WS_LIVE_KIND=tail
+            OG_CMD_LABEL="配置 MariaDB ${ver} 仓库"
+            OG_LIVE_KIND=tail
             if ! _ws_run_capture bash "$setup_script" --mariadb-server-version="mariadb-${ver}" \
                     --skip-maxscale --skip-tools; then
                 ws_show_cmd_tail
@@ -1065,7 +1065,7 @@ db_repo_setup() {
             if mirror_enabled; then
                 mirror_apt=$(mirror_pick mariadb_apt)
                 mirror_yum=$(mirror_pick mariadb_yum)
-                mark=${#WS_MIRROR_ORIG_FILES[@]}
+                mark=${#OG_MIRROR_ORIG_FILES[@]}
                 for f in /etc/apt/sources.list.d/*mariadb* /etc/apt/sources.list.d/*MariaDB*; do
                     [[ -f $f ]] || continue
                     db_rewrite_mariadb_repo_file "$f" "$mirror_apt"
@@ -1086,7 +1086,7 @@ db_repo_setup() {
         mysql)
             if [[ ${PKG_MGR:-} == apt ]]; then
                 # DB_REPO_APT_DIR 仅用于离线测试注入；生产环境一律 /etc/apt/sources.list.d
-                repo_file="${DB_REPO_APT_DIR:-/etc/apt/sources.list.d}/webstack-mysql.list"
+                repo_file="${DB_REPO_APT_DIR:-/etc/apt/sources.list.d}/oneghost-mysql.list"
                 DB_REPO_FILE=$repo_file
                 if [[ $(db_repo_owner "$repo_file") == foreign ]]; then
                     log_warn "检测到用户自建 MySQL 仓库：$repo_file（不覆盖，只校验它能否提供 mysql-community-server）"
@@ -1099,7 +1099,7 @@ db_repo_setup() {
                         log_error '  Debian/Ubuntu arm64 请改用 MariaDB（官方 apt 源覆盖 arm64），或使用 MySQL 官方 tar 包 / 自建源'
                         return 1
                     fi
-                    keyring=/usr/share/keyrings/mysql-webstack.gpg
+                    keyring=/usr/share/keyrings/mysql-oneghost.gpg
                     if [[ -f $keyring ]]; then
                         if declare -F verify_key_fingerprint >/dev/null 2>&1; then
                             verify_key_fingerprint "$keyring" "${MYSQL_KEY_FINGERPRINT:-}" 'MySQL 仓库公钥' \
@@ -1115,7 +1115,7 @@ db_repo_setup() {
                             verify_key_fingerprint "$key_tmp" "${MYSQL_KEY_FINGERPRINT:-}" 'MySQL 仓库公钥' \
                                 || { rm -f "$key_tmp"; die 'MySQL 公钥指纹校验失败，已中止导入'; }
                         fi
-                        gpg --dearmor -o "$keyring" "$key_tmp" >>"$WS_LOG" 2>&1 \
+                        gpg --dearmor -o "$keyring" "$key_tmp" >>"$OG_LOG" 2>&1 \
                             || { rm -f "$key_tmp" "$keyring"; die 'MySQL 仓库公钥 dearmor 失败'; }
                         rm -f "$key_tmp"
                     fi
@@ -1132,7 +1132,7 @@ db_repo_setup() {
                     if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
                         if [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
                             log_error "MySQL 仓库文件被用户自定义文件挡住：$repo_file"
-                            log_error "  处理：删掉该文件重跑，或手工合并；参考模板：$repo_file.webstack.dist"
+                            log_error "  处理：删掉该文件重跑，或手工合并；参考模板：$repo_file.oneghost.dist"
                         else
                             log_error "MySQL 仓库文件写入失败：$repo_file（rc=$rc）"
                         fi
@@ -1244,7 +1244,7 @@ db_mysql_rpm_key_purge() {
     # rpm -qa 的匹配对象是包名（gpg-pubkey），写成 gpg-pubkey-* 匹配不到任何条目。
     for k in $(rpm -qa 'gpg-pubkey*' 2>/dev/null); do
         [[ $(rpm -q --qf '%{SUMMARY}\n' "$k" 2>/dev/null) == *'MySQL Release Engineering'* ]] || continue
-        rpm -e "$k" >>"${WS_LOG:-/dev/null}" 2>&1 || true
+        rpm -e "$k" >>"${OG_LOG:-/dev/null}" 2>&1 || true
         log_debug "已移除 rpmdb 中旧的 MySQL 公钥：$k"
     done
 }
@@ -1266,12 +1266,12 @@ db_mysql_rpm_key_import() {
     local keyfile=$1 oldfile=${2:-$1}
     command -v rpm >/dev/null 2>&1 || return 0
     db_mysql_rpm_key_purge
-    if ! rpm --import "$keyfile" >>"${WS_LOG:-/dev/null}" 2>&1 \
+    if ! rpm --import "$keyfile" >>"${OG_LOG:-/dev/null}" 2>&1 \
        || ! db_mysql_rpm_key_present; then
         log_warn "rpm 导入 MySQL 公钥失败：$keyfile"
         if [[ -f $oldfile ]]; then
             db_mysql_rpm_key_purge
-            rpm --import "$oldfile" >>"${WS_LOG:-/dev/null}" 2>&1 \
+            rpm --import "$oldfile" >>"${OG_LOG:-/dev/null}" 2>&1 \
                 && log_warn "已恢复 rpmdb 中的旧 MySQL 公钥：$oldfile"
         fi
         return 1
@@ -1407,7 +1407,7 @@ EOF
     if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
         if [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
             log_error "MySQL 仓库文件被用户自定义文件挡住：$file"
-            log_error "  处理：删掉该文件重跑，或手工合并；参考模板：$file.webstack.dist"
+            log_error "  处理：删掉该文件重跑，或手工合并；参考模板：$file.oneghost.dist"
         else
             log_error "MySQL 仓库文件写入失败：$file（rc=$rc）"
         fi
@@ -1457,7 +1457,7 @@ db_mysql_conflicting_mariadb_pkgs() {
 
 db_mysql_repo_yum() {
     # DB_REPO_YUM_DIR 仅用于离线测试注入；生产环境一律 /etc/yum.repos.d
-    local ver=$1 file="${DB_REPO_YUM_DIR:-/etc/yum.repos.d}/webstack-mysql.repo"
+    local ver=$1 file="${DB_REPO_YUM_DIR:-/etc/yum.repos.d}/oneghost-mysql.repo"
     local owner official base gpgkey
     DB_REPO_FILE=$file
     owner=$(db_repo_owner "$file")
@@ -1640,7 +1640,7 @@ db_confirm_bind_address() {
 db_buffer_pool() {
     [[ ${DB_INNODB_BUFFER_POOL:-auto} != auto ]] && { printf '%s' "$DB_INNODB_BUFFER_POOL"; return 0; }
     local total avail mb
-    total=$(awk '/MemTotal/{print int($2/1024)}' "${WS_MEMINFO_FILE:-/proc/meminfo}" 2>/dev/null || printf 0)
+    total=$(awk '/MemTotal/{print int($2/1024)}' "${OG_MEMINFO_FILE:-/proc/meminfo}" 2>/dev/null || printf 0)
     [[ $total =~ ^[0-9]+$ ]] && (( total > 0 )) || total=0
     # 预留固定比例给同机其它常驻进程，避免 buffer pool 和 Web 进程互相抢内存：
     #   OS 10% + Nginx 5% + PHP-FPM 20% + Redis 5% = 40%；
@@ -1759,8 +1759,8 @@ db_configure() {
             log_warn "  !includedir $dir"
         fi
     fi
-    target=$dir/99-webstack.cnf
-    local _mark=${#WS_CHANGED_DST[@]}
+    target=$dir/99-oneghost.cnf
+    local _mark=${#OG_CHANGED_DST[@]}
     pool=$(db_buffer_pool)
     read -r maxconn toc tmpsize logsize logkey <<<"$(db_tuning_sizes "$type" "$pool")"
     # 显式 DB_MAX_CONNECTIONS 覆盖内存分档；非法值不落盘，回退自动档。
@@ -1779,11 +1779,11 @@ db_configure() {
     # 不能把「找不到二进制」当成「配置校验失败」。
     bin=$(db_log_server_bin "$type")
     tmp=$(mktemp)
-    local slow=0 slow_log=${DB_SLOW_LOG_FILE:-/var/log/webstack/db-slow.log}
+    local slow=0 slow_log=${DB_SLOW_LOG_FILE:-/var/log/oneghost/db-slow.log}
     if is_true "${DB_SLOW_QUERY_LOG:-yes}"; then slow=1; fi
     # 慢日志显式落盘到固定路径，logrotate 才能覆盖；mysql 运行用户需要可写文件。
     if (( slow )); then
-        slow_log=$(ws_guard_webstack_log_file "$slow_log") || return 1
+        slow_log=$(ws_guard_oneghost_log_file "$slow_log") || return 1
         mkdir -p "$(dirname "$slow_log")" 2>/dev/null || log_warn "无法创建慢日志目录：$(dirname "$slow_log")"
         touch "$slow_log" 2>/dev/null || log_warn "无法创建慢日志文件：$slow_log"
         [[ ! -L $slow_log ]] || { log_error "慢日志文件是符号链接，拒绝 chown：$slow_log"; return 1; }
@@ -1807,7 +1807,7 @@ db_configure() {
     else
         mysqlx_line="mysqlx_bind_address = ${DB_MYSQLX_BIND_ADDRESS:-$_bind}"
     fi
-    render_tpl "$WS_TPL_DIR/db-tuning.cnf.tpl" "$tmp" \
+    render_tpl "$OG_TPL_DIR/db-tuning.cnf.tpl" "$tmp" \
         "DB_MYSQLX_LINE=$mysqlx_line" \
         "DB_BIND_ADDRESS=${DB_BIND_ADDRESS:-127.0.0.1}" \
         "DB_INNODB_BUFFER_POOL=$pool" \
@@ -1890,11 +1890,11 @@ db_configure() {
 #   3) 临时密码只在首次初始化时写进错误日志，位置随发行版/配置而变；
 #   4) 密码含单引号或反斜杠时拼进 SQL 直接语法错误，必须转义；
 #   5) 改完必须回读验证（用新密码真的登一次），否则只是「看起来设上了」。
-db_cred_file() { printf '%s' "${DB_CRED_FILE:-/root/.webstack_db_credentials}"; }
+db_cred_file() { printf '%s' "${DB_CRED_FILE:-/root/.oneghost_db_credentials}"; }
 
 # 站点凭据目录：固定放在 root 专属目录下，忽略 HOME（sudo 下 HOME 可能被保留
-# 或伪造）。WEBSTACK_CRED_DIR 仅供测试 / 特殊部署覆盖。
-db_cred_dir() { printf '%s' "${WEBSTACK_CRED_DIR:-/root/.webstack}"; }
+# 或伪造）。ONEGHOST_CRED_DIR 仅供测试 / 特殊部署覆盖。
+db_cred_dir() { printf '%s' "${ONEGHOST_CRED_DIR:-/root/.oneghost}"; }
 
 db_ensure_cred_dir() {
     local d
@@ -1946,7 +1946,7 @@ db_password_apply_opt() {
     case $mode in
         auto)   DB_ROOT_PASSWORD='' ;;
         manual) DB_ROOT_PASSWORD=$pass ;;
-        config) DB_ROOT_PASSWORD=${WS_DB_PASSWORD_CONF:-} ;;
+        config) DB_ROOT_PASSWORD=${OG_DB_PASSWORD_CONF:-} ;;
     esac
     return 0
 }
@@ -1964,7 +1964,7 @@ db_password_label() {
     case ${OPT[db_pw_mode]-} in
         auto)
             if [[ -n $have_cred ]]; then
-                printf '沿用已有 root 密码（凭据文件 /root/.webstack_db_credentials 已存在；重跑不会换密码）'
+                printf '沿用已有 root 密码（凭据文件 /root/.oneghost_db_credentials 已存在；重跑不会换密码）'
             else
                 printf '自动生成 24 位随机密码（自带大小写/数字/特殊字符；写入 0600 凭据文件，安装结束显示一次）'
             fi
@@ -1985,8 +1985,8 @@ db_password_label() {
 # 只在计划阶段问一次（返回阶段 2 再回来不重复问）。
 db_password_prompt_if_dash() {
     [[ ${OPT[db_root_password]-} == '-' ]] || return 0
-    [[ ${WS_DB_PW_PROMPTED:-0} -eq 1 ]] && return 0
-    WS_DB_PW_PROMPTED=1
+    [[ ${OG_DB_PW_PROMPTED:-0} -eq 1 ]] && return 0
+    OG_DB_PW_PROMPTED=1
     local p1 p2
     p1=$(ask_secret '  数据库 root 密码（不回显，每敲一位显示一个 *）: ')
     db_password_policy_check "$p1" || die '数据库 root 密码不符合要求（见上）'
@@ -2004,7 +2004,7 @@ db_password_plan_check() {
     case $mode in
         auto)   return 0 ;;
         manual) p=${OPT[db_root_password]-} ;;
-        *)      p=${WS_DB_PASSWORD_CONF:-} ;;
+        *)      p=${OG_DB_PASSWORD_CONF:-} ;;
     esac
     if [[ -z $p ]]; then
         [[ $mode == manual ]] && \
@@ -2067,7 +2067,7 @@ db_dump_bin() { db_find_bin mariadb-dump mysqldump; }
 db_backup_dump() {
     local dir=${1:-} label=${2:-数据库备份} type pass dump file rc=0
     DB_BACKUP_LAST_FILE=''
-    [[ -n $dir ]] || dir="${WS_BACKUP_DIR:-${BACKUP_ROOT:-/root}/backups}/db"
+    [[ -n $dir ]] || dir="${OG_BACKUP_DIR:-${BACKUP_ROOT:-/root}/backups}/db"
     if ! db_server_present; then
         log_info '未检测到数据库服务端，跳过数据库备份'
         return 0
@@ -2090,17 +2090,17 @@ db_backup_dump() {
     if [[ -n $pass ]]; then
         MYSQL_PWD=$pass "$dump" --protocol=tcp -h127.0.0.1 -P "${DB_PORT:-3306}" -uroot \
             --single-transaction --quick --routines --events --triggers \
-            --default-character-set=utf8mb4 --all-databases 2>>"${WS_LOG:-/dev/null}" \
+            --default-character-set=utf8mb4 --all-databases 2>>"${OG_LOG:-/dev/null}" \
             | gzip -c >"$file" || rc=$?
     else
         "$dump" $(db_socket_opt) --protocol=socket -uroot \
             --single-transaction --quick --routines --events --triggers \
-            --default-character-set=utf8mb4 --all-databases 2>>"${WS_LOG:-/dev/null}" \
+            --default-character-set=utf8mb4 --all-databases 2>>"${OG_LOG:-/dev/null}" \
             | gzip -c >"$file" || rc=$?
     fi
     if (( rc != 0 )) || [[ ! -s $file ]]; then
         rm -f "$file"
-        log_error "数据库备份失败（$dump 退出码 $rc）；详见 ${WS_LOG:-日志}"
+        log_error "数据库备份失败（$dump 退出码 $rc）；详见 ${OG_LOG:-日志}"
         return 1
     fi
     chmod 600 "$file" 2>/dev/null || true
@@ -2418,7 +2418,7 @@ db_root_socket_ok() { db_root_login_ok ''; }
 db_root_passwordless_login_ok() {
     local probe
     probe=$(db_random_password 2>/dev/null || printf '')
-    [[ -n $probe ]] || probe="webstack-probe-${RANDOM}-${RANDOM}-$(date +%s)"
+    [[ -n $probe ]] || probe="oneghost-probe-${RANDOM}-${RANDOM}-$(date +%s)"
     db_root_login_ok "$probe"
 }
 
@@ -2490,7 +2490,7 @@ db_run_sql() {
                 -h127.0.0.1 -P "${DB_PORT:-3306}" -uroot 2>&1) || rc=$?
         fi
     fi
-    [[ -n $out ]] && printf '%s\n' "$out" >>"${WS_LOG:-/dev/null}" 2>/dev/null
+    [[ -n $out ]] && printf '%s\n' "$out" >>"${OG_LOG:-/dev/null}" 2>/dev/null
     DB_SQL_TAIL=$out
     return $rc
 }
@@ -2610,7 +2610,7 @@ db_site_provision() {
             "GRANT ALL PRIVILEGES ON \`${dbname}\`.* TO '${euser}'@'localhost';" \
             "GRANT ALL PRIVILEGES ON \`${dbname}\`.* TO '${euser}'@'127.0.0.1';" \
             "FLUSH PRIVILEGES;")
-        db_run_sql "$sql" || { log_error "建库失败：$dbname（详见 ${WS_LOG:-日志}）"; return 1; }
+        db_run_sql "$sql" || { log_error "建库失败：$dbname（详见 ${OG_LOG:-日志}）"; return 1; }
         log_info "已建库：$dbname（utf8mb4），用户：$dbuser@localhost / 127.0.0.1"
     fi
 
@@ -2650,7 +2650,7 @@ db_apply_root_password() {
         fi
     fi
     # 原始输出留在日志里；同时记到 DB_ALTER_TAIL，失败时据此给定向提示（如 1819）
-    [[ -n $out ]] && printf '%s\n' "$out" >>"$WS_LOG" 2>/dev/null
+    [[ -n $out ]] && printf '%s\n' "$out" >>"$OG_LOG" 2>/dev/null
     DB_ALTER_TAIL=$out
     return $rc
 }
@@ -2700,7 +2700,7 @@ db_post_secure() {
     # 只做最小必要清理，不调用交互式 mysql_secure_installation
     MYSQL_PWD=$pass "$client" $(db_socket_opt) -uroot -e \
         "DELETE FROM mysql.user WHERE User=''; DROP DATABASE IF EXISTS test; DELETE FROM mysql.db WHERE Db LIKE 'test%'; FLUSH PRIVILEGES;" \
-        >>"$WS_LOG" 2>&1 || log_warn '清理匿名用户 / test 库时出现告警（不影响 root 密码，详见日志）'
+        >>"$OG_LOG" 2>&1 || log_warn '清理匿名用户 / test 库时出现告警（不影响 root 密码，详见日志）'
 }
 
 # skip-grant-tables 兜底：常规改密全失败时（临时密码已被消费、root 认证插件异常、
@@ -2721,9 +2721,9 @@ db_stop_unit_emergency() {
     local unit=${1:-}
     [[ -n $unit ]] || return 0
     if has_systemd; then
-        systemctl stop "$unit" >>"${WS_LOG:-/dev/null}" 2>&1 || true
+        systemctl stop "$unit" >>"${OG_LOG:-/dev/null}" 2>&1 || true
     else
-        service "$unit" stop >>"${WS_LOG:-/dev/null}" 2>&1 || true
+        service "$unit" stop >>"${OG_LOG:-/dev/null}" 2>&1 || true
     fi
     return 0
 }
@@ -2773,7 +2773,7 @@ db_skip_grant_residual_files() {
     local d f
     while IFS= read -r d; do
         [[ -n $d ]] || continue
-        f=$d/zz-webstack-root-reset.cnf
+        f=$d/zz-oneghost-root-reset.cnf
         [[ -f $f ]] || continue
         grep -qF 'Managed by oneghost' "$f" 2>/dev/null && printf '%s\n' "$f"
     done < <(db_skip_grant_candidates)
@@ -2869,7 +2869,7 @@ db_reset_root_by_skip_grant() {
     unit=$(db_detect_unit "$type" 2>/dev/null) || unit=''
     [[ -n $unit ]] || { log_error "找不到 ${type} 的服务单元，无法用 skip-grant-tables 兜底重启"; return 1; }
     dir=$(db_config_dir)
-    cnf="$dir/zz-webstack-root-reset.cnf"
+    cnf="$dir/zz-oneghost-root-reset.cnf"
     client=$(db_client_bin)
     [[ -n $client ]] || return 1
     log_warn '改用 skip-grant-tables 临时重启来重置 root 密码（仅本次新装实例；期间不接受网络连接）'
@@ -2930,7 +2930,7 @@ EOF
     fi
     # 免密模式下也要先 FLUSH PRIVILEGES 才能改账号（MySQL 8 起的行为）
     if { printf 'FLUSH PRIVILEGES;\n'; db_root_password_sql "$pass" "$type"; printf '\n'; } \
-        | "$client" $(db_socket_opt) --protocol=socket -uroot >>"$WS_LOG" 2>&1; then
+        | "$client" $(db_socket_opt) --protocol=socket -uroot >>"$OG_LOG" 2>&1; then
         rc=0
     fi
     db_reset_cleanup "$unit" "$cnf" || return 1
@@ -3019,7 +3019,7 @@ db_secure_new() {
     # 策略 1：本地 socket 免密（MariaDB unix_socket / Debian/Ubuntu auth_socket）
     if db_root_socket_ok; then
         if ! align_pw socket; then
-            WS_DB_PASSWORD_PENDING=1
+            OG_DB_PASSWORD_PENDING=1
             return 1
         fi
         if db_apply_root_password "$pass" socket "$type"; then strategy='socket 免密（unix_socket / auth_socket）'; fi
@@ -3033,7 +3033,7 @@ db_secure_new() {
         if [[ -n $tmp_pass ]]; then
             log_info '检测到首次安装的临时密码，用它登录并改密'
             if ! align_pw "$tmp_pass"; then
-                WS_DB_PASSWORD_PENDING=1
+                OG_DB_PASSWORD_PENDING=1
                 return 1
             fi
             if db_apply_root_password "$pass" "$tmp_pass" "$type"; then strategy='首次安装临时密码'; fi
@@ -3085,7 +3085,7 @@ db_secure_new() {
             [[ -z ${prev_pass:-} || $prev_pass != "$pass" ]] && cred_written_new=1
         fi
     fi
-    WS_DB_PASSWORD_PENDING=1
+    OG_DB_PASSWORD_PENDING=1
     log_error '数据库 root 密码未能自动设置（已尝试 socket 免密 / 首次临时密码 / 免密重启重置）'
     # 最常见且最容易被「通用失败文案」盖掉的真实原因：密码被策略拒绝
     if text_has '1819' "${DB_ALTER_TAIL:-}"; then
@@ -3445,15 +3445,15 @@ db_install() {
        && { [[ ${PKG_MGR:-} == dnf ]] || [[ ${PKG_MGR:-} == yum ]]; } \
        && db_mysql_appstream_variant_present "$ver"; then
         log_info '发行版另有版本化 MySQL（appstream），安装时禁用弱依赖以避免两套包并存冲突'
-        WS_CMD_LABEL="安装服务端包：$pkg"
-        WS_LIVE_KIND=tail
+        OG_CMD_LABEL="安装服务端包：$pkg"
+        OG_LIVE_KIND=tail
         _ws_run_capture "${PKG_MGR}" install -y --setopt=install_weak_deps=False "$pkg" \
             || die "安装 ${pkg} 失败（详见日志）"
     else
         pkg_install "$pkg"
     fi
 
-    db_installed || die "${type} 安装后仍找不到客户端，请检查 $WS_LOG"
+    db_installed || die "${type} 安装后仍找不到客户端，请检查 $OG_LOG"
     state_set "db-${type}-${ver}" "$ver"
     # 记录实际装上的服务端包名：卸载时按记录反装，兼容各发行版不同的包名
     state_set "db-${type}-${ver}-pkg" "$pkg"
@@ -3479,7 +3479,7 @@ db_start_and_secure() {
         else
             log_error '本机没有任何 mysql / mariadb 相关单元，包可能只装了客户端'
         fi
-        die "${type} 已安装但无法设为开机自启：服务单元缺失（排查日志 $WS_LOG）"
+        die "${type} 已安装但无法设为开机自启：服务单元缺失（排查日志 $OG_LOG）"
     fi
 
     # 本脚本亲手装的新实例启动失败是真实故障（datadir 权限 / 端口冲突 / 配置语法），
@@ -3500,7 +3500,7 @@ db_start_and_secure() {
     fi
 
     # 密码步骤失败不 die：已经装好的 Nginx / PHP 不该被一个密码拖下水，
-    # 但必须把状态如实记账（WS_DB_PASSWORD_PENDING），汇总时显著提示。
+    # 但必须把状态如实记账（OG_DB_PASSWORD_PENDING），汇总时显著提示。
     db_secure_new "$type" || log_warn 'root 密码未完成设置：请按上方步骤补齐（重跑 install 也会自动重试）'
     log_info "${type} 已启动并设为开机自启（unit=$unit，仅监听 ${DB_BIND_ADDRESS:-127.0.0.1}）"
 }
@@ -3671,7 +3671,7 @@ db_upgrade_plan() {
     printf '  目标：%s %s\n' "$label" "$target"
     printf '  步骤：逻辑备份 → 停服 → 切换仓库 → 升级软件包 → 启动 → 系统表升级 / 登录校验 → 更新状态\n'
     printf '  停机：停服到新版本就绪之间数据库不可用（分钟级，取决于数据量与首次启动）\n'
-    printf '  备份：%s\n' "${WS_BACKUP_DIR:-（运行目录）}/db-pre-upgrade"
+    printf '  备份：%s\n' "${OG_BACKUP_DIR:-（运行目录）}/db-pre-upgrade"
     printf '  注意：数据字典升级不可逆；失败时不能简单降级回旧版本，只能从逻辑备份恢复到新实例。\n'
     printf '  仓库：脚本托管的源会按目标版本重写；用户自建同名源默认不动（可能找不到目标包）。\n'
     printf '        加 --force 时允许覆盖用户源（覆盖前会备份）。\n'
@@ -3733,7 +3733,7 @@ _dbu_remove_mariadb_rpm_stack() {
     done <<<"$names"
     ((${#pkgs[@]})) || return 0
     log_warn "RPM 不接受 MariaDB 跨大版本原地升级，先移除旧包（数据目录保留）：${pkgs[*]}"
-    WS_CMD_LABEL='移除旧 MariaDB 服务端包'
+    OG_CMD_LABEL='移除旧 MariaDB 服务端包'
     if ! _ws_run_capture rpm -e --nodeps --allmatches "${pkgs[@]}"; then
         log_error '旧 MariaDB 包移除失败：软件包状态可能不完整'
         ws_show_cmd_tail
@@ -3755,9 +3755,9 @@ db_upgrade_system_tables() {
     log_info "执行系统表升级：$up"
     if [[ -n $pass ]]; then
         MYSQL_PWD=$pass "$up" --protocol=tcp -h127.0.0.1 -P "${DB_PORT:-3306}" -uroot \
-            >>"${WS_LOG:-/dev/null}" 2>&1 || rc=$?
+            >>"${OG_LOG:-/dev/null}" 2>&1 || rc=$?
     else
-        "$up" $(db_socket_opt) --protocol=socket -uroot >>"${WS_LOG:-/dev/null}" 2>&1 || rc=$?
+        "$up" $(db_socket_opt) --protocol=socket -uroot >>"${OG_LOG:-/dev/null}" 2>&1 || rc=$?
     fi
     if (( rc != 0 )); then
         log_error 'mariadb-upgrade 失败：系统表可能未完全升级（详见日志）'
@@ -3819,7 +3819,7 @@ _dbu_execute() {
     done
 
     log_step '2/6 逻辑全库备份（升级前必须成功）'
-    if ! db_backup_dump "${WS_BACKUP_DIR:+$WS_BACKUP_DIR/db-pre-upgrade}" '升级前数据库备份'; then
+    if ! db_backup_dump "${OG_BACKUP_DIR:+$OG_BACKUP_DIR/db-pre-upgrade}" '升级前数据库备份'; then
         log_error '升级前数据库备份失败，已中止：服务未停、仓库与软件包均未改动'
         return 1
     fi
@@ -3867,10 +3867,10 @@ _dbu_execute() {
     fi
 
     log_step "5/6 升级软件包：$pkg → ${DBU_TARGET}"
-    WS_LIVE_KIND=pkgs
-    WS_LIVE_LABEL="升级 $pkg 到 ${DBU_TARGET}"
+    OG_LIVE_KIND=pkgs
+    OG_LIVE_LABEL="升级 $pkg 到 ${DBU_TARGET}"
     if ! _ws_run_capture pkg_install_raw "$pkg"; then
-        log_error "软件包升级失败：$pkg（详见 ${WS_LOG:-日志}）"
+        log_error "软件包升级失败：$pkg（详见 ${OG_LOG:-日志}）"
         ws_show_cmd_tail
         _dbu_restore_service || true
         _dbu_restore_hint
@@ -4237,7 +4237,7 @@ db_downgrade_execute() {
     local datadir=${DBD_DATADIR:-}
 
     log_step "1/7 逻辑全库备份（${label} ${DBD_CUR_BRANCH} → ${DBD_TARGET} 降级前）"
-    if ! db_backup_dump "${WS_BACKUP_DIR:+$WS_BACKUP_DIR/db-pre-downgrade}" '降级前数据库备份'; then
+    if ! db_backup_dump "${OG_BACKUP_DIR:+$OG_BACKUP_DIR/db-pre-downgrade}" '降级前数据库备份'; then
         log_error '降级前数据库备份失败，已中止：服务未停、软件包与数据目录均未改动'
         return 1
     fi
@@ -4375,7 +4375,7 @@ _dbd_verify_restore() {
 db_downgrade_main() {
     local target=${OPT[db_version]:-}
     progress_step '数据库跨大版本降级'
-    if [[ -z ${WS_LOG:-} ]]; then :; fi
+    if [[ -z ${OG_LOG:-} ]]; then :; fi
     if ! db_downgrade_plan "$target"; then
         return 1
     fi

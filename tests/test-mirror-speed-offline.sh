@@ -35,11 +35,11 @@ no_path() { if [[ -e $2 ]]; then bad "$1（存在：$2）"; else ok "$1"; fi; }
 # shellcheck disable=SC1091
 . "$ROOT/lib/mirror.sh"
 
-WS_LOG=$TMP/ws.log
-: >"$WS_LOG"
-log_info()  { printf 'info:%s\n'  "$*" >>"$WS_LOG"; }
-log_warn()  { printf 'warn:%s\n'  "$*" >>"$WS_LOG"; }
-log_error() { printf 'error:%s\n' "$*" >>"$WS_LOG"; }
+OG_LOG=$TMP/ws.log
+: >"$OG_LOG"
+log_info()  { printf 'info:%s\n'  "$*" >>"$OG_LOG"; }
+log_warn()  { printf 'warn:%s\n'  "$*" >>"$OG_LOG"; }
+log_error() { printf 'error:%s\n' "$*" >>"$OG_LOG"; }
 log_debug() { :; }
 # state_get 读的是真实状态目录：测试里直接给空执行体
 state_get() { printf ''; }
@@ -79,11 +79,11 @@ mirror_register remi_base \
     'enterprise/%MAJOR%/php84/%ARCH%/repodata/repomd.xml'
 got=$(mirror_pick remi_base 'MAJOR=9' 'ARCH=x86_64' 2>/dev/null)
 eq "$got" 'https://fast.example/remi/' '跳过慢镜像，选最快的那个'
-has "$(cat "$WS_LOG")" '镜像择优（remi_base）' '记录择优结果'
-has "$(cat "$WS_LOG")" 'KB/s' '记录实测速度'
+has "$(cat "$OG_LOG")" '镜像择优（remi_base）' '记录择优结果'
+has "$(cat "$OG_LOG")" 'KB/s' '记录实测速度'
 
 echo '== 3) 镜像全慢时官方也要参与比较 =='
-: >"$WS_LOG"
+: >"$OG_LOG"
 MIRROR_PROBE_CACHE=()
 mirror_register remi_base \
     'https://slow.example/remi/' 'https://rpms.remirepo.net/' \
@@ -91,18 +91,18 @@ mirror_register remi_base \
 got=$(mirror_pick remi_base 'MAJOR=9' 'ARCH=x86_64' 2>/dev/null)
 # 桩里官方地址回 0.3s，比 slow.example 的 5s 快：必须选官方而不是「镜像优先、不看速度」
 eq "$got" 'https://rpms.remirepo.net/' '官方更快时选官方'
-has "$(cat "$WS_LOG")" 'pms.remirepo.net' '日志里能看出最终来源'
+has "$(cat "$OG_LOG")" 'pms.remirepo.net' '日志里能看出最终来源'
 
 echo '== 4) 慢源给出可操作提示，快源不提示 =='
-: >"$WS_LOG"
+: >"$OG_LOG"
 MIRROR_CHOSEN=()
 mirror_probe_url() { return 0; }
 mirror_log_speed '镜像择优（remi_base）' 'https://slow.example/remi/' '80'
-has "$(cat "$WS_LOG")" '偏慢' '慢源提示偏慢'
-has "$(cat "$WS_LOG")" 'mirrors.conf' '提示可调整候选顺序'
-: >"$WS_LOG"
+has "$(cat "$OG_LOG")" '偏慢' '慢源提示偏慢'
+has "$(cat "$OG_LOG")" 'mirrors.conf' '提示可调整候选顺序'
+: >"$OG_LOG"
 mirror_log_speed '镜像择优（remi_base）' 'https://fast.example/remi/' '0.5'
-hasnt "$(cat "$WS_LOG")" '偏慢' '快源不提示偏慢'
+hasnt "$(cat "$OG_LOG")" '偏慢' '快源不提示偏慢'
 
 echo '== 5) --mirror-check 输出实测速度列 =='
 # 记录 curl 实际请求的 URL，确认 remi 的测速探针落在 php84 仓库上
@@ -120,7 +120,7 @@ STUB
 chmod +x "$CURL_STUB/curl"
 MIRROR_PROBE_CACHE=()
 : >"$REQ_LOG"
-: >"$WS_LOG"
+: >"$OG_LOG"
 MIRROR_URLS[remi_base]='https://fast.example/remi/ https://slow.example/remi/'
 MIRROR_OFFICIAL[remi_base]='https://rpms.remirepo.net/'
 MIRROR_PROBE[remi_base]='enterprise/%MAJOR%/php84/%ARCH%/repodata/repomd.xml'
@@ -161,22 +161,22 @@ case \$url in
 esac
 STUB
 chmod +x "$CURL_STUB/curl"
-: >"$WS_LOG"
+: >"$OG_LOG"
 php_remi_speed_check 'https://slow.example/remi/' '8.4'
-has "$(cat "$WS_LOG")" 'remi 源下载偏慢' '识别出 remi 源偏慢'
-has "$(cat "$WS_LOG")" 'dnf.conf' '给出 dnf 超时/限速建议'
-: >"$WS_LOG"
+has "$(cat "$OG_LOG")" 'remi 源下载偏慢' '识别出 remi 源偏慢'
+has "$(cat "$OG_LOG")" 'dnf.conf' '给出 dnf 超时/限速建议'
+: >"$OG_LOG"
 cat >"$CURL_STUB/curl" <<STUB
 #!/bin/sh
 printf '0.200000'
 STUB
 chmod +x "$CURL_STUB/curl"
-: >"$WS_LOG"
+: >"$OG_LOG"
 php_remi_speed_check 'https://fast.example/remi/' '8.4'
-hasnt "$(cat "$WS_LOG")" 'remi 源下载偏慢' '快源不告警'
+hasnt "$(cat "$OG_LOG")" 'remi 源下载偏慢' '快源不告警'
 
 echo '== 7) 关掉测速仍能工作（回到首个可达） =='
-: >"$WS_LOG"
+: >"$OG_LOG"
 MIRROR_MEASURE_SPEED=no
 MIRROR_PROBE_CACHE=()
 MIRROR_PROBE_ENABLED=no
@@ -186,17 +186,17 @@ eq "$got" 'https://slow.example/remi/' '不测速时沿用原行为'
 
 echo '== 8) 源文件原子写入与登记表 =='
 STATE_DIR=$TMP/mirror-state
-WS_BACKUP_DIR=$TMP/mirror-backup
-mkdir -p "$STATE_DIR" "$WS_BACKUP_DIR"
-repo=$TMP/webstack-test.list
+OG_BACKUP_DIR=$TMP/mirror-backup
+mkdir -p "$STATE_DIR" "$OG_BACKUP_DIR"
+repo=$TMP/oneghost-test.list
 printf 'deb https://deb.debian.org/debian bookworm main\n' >"$repo"
 chmod 0640 "$repo"
 mirror_rewrite_repo_file "$repo" 'https://deb.debian.org/debian' 'https://mirrors.aliyun.com/debian'
 has "$(cat "$repo")" 'https://mirrors.aliyun.com/debian' '仓库前缀已替换为镜像'
-[[ -f "$repo.webstack-orig" ]] && ok '保留 .webstack-orig' || bad '未保留原始文件'
+[[ -f "$repo.oneghost-orig" ]] && ok '保留 .oneghost-orig' || bad '未保留原始文件'
 eq "$(stat -c '%a' "$repo")" '640' '原子替换后保留权限位'
 reg=$(mirror_registry_file)
-[[ -f $reg ]] && grep -qxF "$repo.webstack-orig" "$reg" \
+[[ -f $reg ]] && grep -qxF "$repo.oneghost-orig" "$reg" \
     && ok '登记表记录被改写的源文件' || bad '登记表未记录源文件'
 # dry-run 不得改写源文件
 printf 'deb https://deb.debian.org/debian bookworm main\n' >"$repo"

@@ -48,7 +48,7 @@ MYSQL_KEY_FINGERPRINT='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
 verify_key_fingerprint() { return 0; }
 DB_REPO_YUM_DIR=$TMP/yum.repos.d
 mkdir -p "$DB_REPO_YUM_DIR"
-REPO=$DB_REPO_YUM_DIR/webstack-mysql.repo
+REPO=$DB_REPO_YUM_DIR/oneghost-mysql.repo
 OFFICIAL='https://repo.mysql.com/yum'
 MIRROR='https://mirrors.tuna.tsinghua.edu.cn/mysql/yum'
 mirror_tpl() { local s=$1; shift; local kv; for kv in "$@"; do s=${s//%${kv%%=*}%/${kv#*=}}; done; printf '%s' "$s"; }
@@ -134,8 +134,8 @@ grep -qF '{{' <<<"$out" && bad '仍有未替换占位符' || ok '无未替换占
 
 echo '== 8) MariaDB 源改写（新版 dlm 路径 / 旧版域名） =='
 MARIA_APT=$TMP/mariadb.sources
-mirror_backup_repo_file() { WS_MIRROR_ORIG_FILES+=("$1"); printf '%s.webstack-orig' "$1"; }
-WS_MIRROR_ORIG_FILES=()
+mirror_backup_repo_file() { OG_MIRROR_ORIG_FILES+=("$1"); printf '%s.oneghost-orig' "$1"; }
+OG_MIRROR_ORIG_FILES=()
 USTC='https://mirrors.ustc.edu.cn/mariadb/repo'
 # 新版 repo_setup 的 deb822 写法：路径比国内镜像多 mariadb-server/ 与第二个 repo/
 printf 'Types: deb\nURIs: https://dlm.mariadb.com/repo/mariadb-server/11.8/repo/debian\nSuites: trixie\nComponents: main\n' >"$MARIA_APT"
@@ -171,10 +171,10 @@ has '列出实际可用的版本' '11.8 11.4' "$out"
 has '给出系统自带候选' '11.8.3' "$out"
 
 echo '== 10) MySQL apt 源组件名 =='
-line=$(db_mysql_apt_repo_line /usr/share/keyrings/mysql-webstack.gpg https://repo.mysql.com/apt/debian trixie 8.4)
+line=$(db_mysql_apt_repo_line /usr/share/keyrings/mysql-oneghost.gpg https://repo.mysql.com/apt/debian trixie 8.4)
 has '8.4 组件为 mysql-8.4-lts' 'mysql-8.4-lts' "$line"
 grep -qF 'mysql-8.4-lts-community' <<<"$line" && bad '组件名仍带 -community' || ok '组件名无 -community 后缀'
-has 'signed-by 与套件保留' 'signed-by=/usr/share/keyrings/mysql-webstack.gpg] https://repo.mysql.com/apt/debian trixie' "$line"
+has 'signed-by 与套件保留' 'signed-by=/usr/share/keyrings/mysql-oneghost.gpg] https://repo.mysql.com/apt/debian trixie' "$line"
 line=$(db_mysql_apt_repo_line k https://mirrors.ustc.edu.cn/mysql-repo/apt/debian bookworm 9.7)
 has '9.7 组件为 mysql-9.7-lts' 'mysql-9.7-lts' "$line"
 
@@ -189,21 +189,21 @@ out=$(db_repo_setup mysql 8.4 2>&1); rc=$?
 [[ $rc -ne 0 ]] && ok 'arm64 返回失败' || bad 'arm64 未被拦截'
 has '说明官方源只提供 amd64/i386' '只提供 amd64/i386' "$out"
 has '建议改用 MariaDB' 'MariaDB' "$out"
-[[ -f $DB_REPO_APT_DIR/webstack-mysql.list ]] && bad 'arm64 仍写入了源文件' || ok 'arm64 未写源文件'
+[[ -f $DB_REPO_APT_DIR/oneghost-mysql.list ]] && bad 'arm64 仍写入了源文件' || ok 'arm64 未写源文件'
 # 用户自建源可能是内网 arm64 源：不拦、不改
-printf '[my-mysql]\nbaseurl=https://example.com/mysql/8.4/\n' >"$DB_REPO_APT_DIR/webstack-mysql.list"
+printf '[my-mysql]\nbaseurl=https://example.com/mysql/8.4/\n' >"$DB_REPO_APT_DIR/oneghost-mysql.list"
 out=$(db_repo_setup mysql 8.4 2>&1); rc=$?
 [[ $rc -eq 0 ]] && ok '用户自建源不拦截' || bad '误拦用户自建源'
-has '用户内容保持不变' 'example.com/mysql/8.4' "$(cat "$DB_REPO_APT_DIR/webstack-mysql.list")"
+has '用户内容保持不变' 'example.com/mysql/8.4' "$(cat "$DB_REPO_APT_DIR/oneghost-mysql.list")"
 unset -f uname
 
 # --- RHEL MariaDB 12.3 repo_setup 的 dlm 布局：必须改写成 CN 镜像布局 ---
-WS_MIRROR_ORIG_FILES=()
+OG_MIRROR_ORIG_FILES=()
 backup_path() { printf '%s' "$1"; }
 mirror_backup_repo_file() {
-    local f=$1 orig="${1}.webstack-orig"
+    local f=$1 orig="${1}.oneghost-orig"
     cp -a -- "$f" "$orig" 2>/dev/null || return 1
-    WS_MIRROR_ORIG_FILES+=("$f")
+    OG_MIRROR_ORIG_FILES+=("$f")
     printf '%s' "$orig"
 }
 MARIA_YUM=$TMP/mariadb.repo
@@ -265,7 +265,7 @@ curl() {
     return 22
 }
 db_mariadb_setup_from_yum 12.3 && ok 'RHEL 直写 yum 源成功' || bad 'RHEL 直写 yum 源失败'
-MARIA_YUM=$DB_REPO_YUM_DIR/webstack-mariadb.repo
+MARIA_YUM=$DB_REPO_YUM_DIR/oneghost-mariadb.repo
 has '镜像路径使用 <ver>/rhel/<el>/<arch>' \
     'baseurl=https://mirrors.ustc.edu.cn/mariadb/yum/12.3/rhel/8/x86_64/' "$(cat "$MARIA_YUM")"
 has '带 module_hotfixes（RHEL8 模块屏蔽）' 'module_hotfixes=1' "$(cat "$MARIA_YUM")"
@@ -316,9 +316,9 @@ uname() { printf 'aarch64\n'; }
 DB_REPO_APT_DIR=$TMP/apt-mysql
 mkdir -p "$DB_REPO_APT_DIR"
 db_mysql_apt_arch_blocked && ok 'arm64 + 无自建源：提前拦截 MySQL' || bad 'arm64 未拦截 MySQL'
-printf '[my-mysql]\nbaseurl=https://example.com/mysql/8.4/\n' >"$DB_REPO_APT_DIR/webstack-mysql.list"
+printf '[my-mysql]\nbaseurl=https://example.com/mysql/8.4/\n' >"$DB_REPO_APT_DIR/oneghost-mysql.list"
 db_mysql_apt_arch_blocked && bad '用户自建 arm64 源仍被拦' || ok '用户自建源允许继续'
-rm -f "$DB_REPO_APT_DIR/webstack-mysql.list"
+rm -f "$DB_REPO_APT_DIR/oneghost-mysql.list"
 unset -f uname
 OS_FAMILY=debian
 
@@ -405,7 +405,7 @@ pkg_available() { :; }
 run_nofail() { return 0; }
 db_mariadb_setup_from_yum 12.3 && ok 'Anolis 23 回落 EL8 成功' || bad 'Anolis 23 回落失败'
 has '回落写入 EL8 路径' 'baseurl=https://mirrors.ustc.edu.cn/mariadb/yum/12.3/rhel/8/x86_64/' \
-    "$(cat "$DB_REPO_YUM_DIR/webstack-mariadb.repo")"
+    "$(cat "$DB_REPO_YUM_DIR/oneghost-mariadb.repo")"
 unset -f uname mirror_enabled curl pkg_available
 
 echo '== 14) MySQL GPG 公钥自动校验与更新 =='
@@ -487,7 +487,7 @@ curl() {
     return 0
 }
 db_mysql_repo_yum 8.4 2>/dev/null
-MYSQL_REPO=$DB_REPO_YUM_DIR/webstack-mysql.repo
+MYSQL_REPO=$DB_REPO_YUM_DIR/oneghost-mysql.repo
 has '目录索引发现最新公钥并落到不带年份的文件' 'RPM-GPG-KEY-mysql-2025' "$(cat "$KEYCUR" 2>/dev/null)"
 has 'gpgkey 指向不带年份的本地公钥' "gpgkey=file://$KEYCUR" "$(cat "$MYSQL_REPO")"
 has '仍使用镜像 baseurl' "baseurl=$MYSQL_MIRROR/mysql-8.4-community/el/10/" "$(cat "$MYSQL_REPO")"
@@ -537,7 +537,7 @@ unset -f uname mirror_enabled mirror_pick curl
 grep -qE 'run_nofail[^#]*makecache' "$ROOT/lib/db.sh" \
     && bad 'db.sh 仍有静默 makecache' || ok 'db.sh 不再静默执行 makecache'
 mac=$(sed -n '/^pkg_makecache()/,/^}/p' "$ROOT/lib/common.sh")
-has 'pkg_makecache 挂心跳（tail 末行）' 'WS_LIVE_KIND=tail' "$mac"
+has 'pkg_makecache 挂心跳（tail 末行）' 'OG_LIVE_KIND=tail' "$mac"
 has 'pkg_makecache 复用输出捕获' '_ws_run_capture' "$mac"
 
 echo '== 公钥下载必须验证内容确实是 PGP 公钥 =='

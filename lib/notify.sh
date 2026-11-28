@@ -6,7 +6,7 @@ if [ -z "${BASH_VERSION:-}" ]; then
     exit 1
 fi
 # 通知模块：续期失败 / 安装异常时推送。任何通知失败都只告警，绝不中断主流程。
-# 依赖 common.sh 提供的 log_*、STATE_DIR、WS_LOG。
+# 依赖 common.sh 提供的 log_*、STATE_DIR、OG_LOG。
 # NOTIFY_SENT=1 表示「至少有一个通道真的发送成功」——只有成功才写节流时间戳，
 # 否则网络/配置错误会让告警在 12 小时内被永久静音。
 NOTIFY_SENT=0
@@ -93,7 +93,7 @@ notify_webhook() {
     local code
     code=$(curl -sS -o "$tmp" -w '%{http_code}' --max-time "${NOTIFY_TIMEOUT:-10}" \
         -H 'Content-Type: application/json' -X POST --data "$payload" \
-        --config "$cfg" 2>>"$WS_LOG") || code="000"
+        --config "$cfg" 2>>"$OG_LOG") || code="000"
     rm -f "$cfg"
     if [[ $code == 2* ]]; then
         NOTIFY_SENT=1
@@ -127,18 +127,18 @@ notify_mail() {
         mail)
             # 注意：Debian 的 bsd-mailx 里 -r 是「read」而非 From，传 From 会被当成收件人。
             # 这里只用标准 -s；From 由 MTA 或 sendmail/msmtp 分支的头控制。
-            printf '%s\n' "$body" | mail -s "$subject" "$NOTIFY_MAIL_TO" 2>>"$WS_LOG" \
+            printf '%s\n' "$body" | mail -s "$subject" "$NOTIFY_MAIL_TO" 2>>"$OG_LOG" \
                 && { NOTIFY_SENT=1; log_info "邮件提醒已发送至 $NOTIFY_MAIL_TO"; } \
                 || log_warn "邮件提醒发送失败（检查本机 MTA）" ;;
         sendmail)
             { printf 'To: %s\nFrom: %s\nSubject: %s\n\n' \
                 "$NOTIFY_MAIL_TO" "$from_addr" "$subject"
-              printf '%s\n' "$body"; } | sendmail -t 2>>"$WS_LOG" \
+              printf '%s\n' "$body"; } | sendmail -t 2>>"$OG_LOG" \
                 && { NOTIFY_SENT=1; log_info "邮件提醒已发送"; } || log_warn "邮件提醒发送失败" ;;
         msmtp)
             { printf 'To: %s\nFrom: %s\nSubject: %s\n\n' \
                 "$NOTIFY_MAIL_TO" "$from_addr" "$subject"
-              printf '%s\n' "$body"; } | msmtp -t 2>>"$WS_LOG" \
+              printf '%s\n' "$body"; } | msmtp -t 2>>"$OG_LOG" \
                 && { NOTIFY_SENT=1; log_info "邮件提醒已发送"; } || log_warn "邮件提醒发送失败" ;;
     esac
 }

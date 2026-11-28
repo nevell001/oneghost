@@ -10,7 +10,7 @@
 #   4) config check 对仓库自带配置通过；语法错误 / 非法行 / 非法枚举 / 相对路径 /
 #      宽松权限能被点名（权限只 WARN，不判失败）；
 #   5) config init 到 mktemp 目录：文件 600、二次执行不带 --force 失败、带 --force 成功；
-#      默认目标为 ./webstack.local（在临时 cwd 里验证，不污染仓库）；
+#      默认目标为 ./oneghost.local（在临时 cwd 里验证，不污染仓库）；
 #   6) config get 已知键返回值、未知键 exit 1；
 #   7) config path 列出默认配置路径；
 #   8) 只读动作前后不写仓库；补全脚本可 source 且补全动作/组件/镜像档位生效。
@@ -21,7 +21,7 @@ set -uo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
-# 公共库提供 WS_ROOT / WS_CONFIG_DIR / log_*；模块本身不强依赖 common.sh，
+# 公共库提供 OG_ROOT / OG_CONFIG_DIR / log_*；模块本身不强依赖 common.sh，
 # 这里按 Lead 的真实加载顺序（common.sh → 配置文件 → config_cmd.sh）验证。
 # shellcheck disable=SC1091
 . "$ROOT/lib/common.sh"
@@ -58,7 +58,7 @@ run() {
     LAST_RC=$?
     LAST_ERR=$(cat "$ERRF" 2>/dev/null)
 }
-# 在指定 cwd 里执行（用于验证 config init 的默认目标 ./webstack.local）。
+# 在指定 cwd 里执行（用于验证 config init 的默认目标 ./oneghost.local）。
 run_in() {
     local dir=$1
     shift
@@ -111,24 +111,24 @@ file_mode() {
 }
 
 echo '== 0) 三个交付文件语法 + 补全脚本可 source =='
-for f in lib/config_cmd.sh tools/webstack-completion.bash tests/test-config-cmd-offline.sh; do
+for f in lib/config_cmd.sh tools/oneghost-completion.bash tests/test-config-cmd-offline.sh; do
     if bash -n "$ROOT/$f" 2>"$ERRF"; then
         ok "bash -n $f"
     else
         bad "bash -n $f：$(cat "$ERRF")"
     fi
 done
-if ( . "$ROOT/tools/webstack-completion.bash" ) 2>"$ERRF"; then
-    ok 'source tools/webstack-completion.bash 不报错'
+if ( . "$ROOT/tools/oneghost-completion.bash" ) 2>"$ERRF"; then
+    ok 'source tools/oneghost-completion.bash 不报错'
 else
-    bad "source tools/webstack-completion.bash 报错：$(cat "$ERRF")"
+    bad "source tools/oneghost-completion.bash 报错：$(cat "$ERRF")"
 fi
 # shellcheck disable=SC1091
-. "$ROOT/tools/webstack-completion.bash"
-if [[ $(type -t _webstack_complete) == function ]]; then
-    ok '补全函数 _webstack_complete 已定义'
+. "$ROOT/tools/oneghost-completion.bash"
+if [[ $(type -t _oneghost_complete) == function ]]; then
+    ok '补全函数 _oneghost_complete 已定义'
 else
-    bad '补全函数 _webstack_complete 未定义'
+    bad '补全函数 _oneghost_complete 未定义'
 fi
 
 # 补全结果断言：避免在空数组上展开 ${arr[@]}（bash 4.2 + set -u 的兼容写法）
@@ -153,7 +153,7 @@ comp_dump() {
 COMP_WORDS=(oneghost '')
 COMP_CWORD=1
 COMPREPLY=()
-_webstack_complete
+_oneghost_complete
 if comp_has install && comp_has config; then
     ok '动作补全包含 install / config'
 else
@@ -163,7 +163,7 @@ fi
 COMP_WORDS=(oneghost config '')
 COMP_CWORD=2
 COMPREPLY=()
-_webstack_complete
+_oneghost_complete
 if comp_has show && comp_has check && comp_has get; then
     ok 'config 子命令补全包含 show / check / get'
 else
@@ -173,7 +173,7 @@ fi
 COMP_WORDS=(oneghost install --with '')
 COMP_CWORD=3
 COMPREPLY=()
-_webstack_complete
+_oneghost_complete
 if comp_has nginx && comp_has mariadb; then
     ok '--with 补全包含默认组件（nginx / mariadb）'
 else
@@ -183,7 +183,7 @@ fi
 COMP_WORDS=(oneghost --mirror '')
 COMP_CWORD=2
 COMPREPLY=()
-_webstack_complete
+_oneghost_complete
 if comp_has off && comp_has cn && comp_has auto; then
     ok '--mirror 补全包含 off / cn / auto'
 else
@@ -193,7 +193,7 @@ fi
 COMP_WORDS=(oneghost config get 'NGINX')
 COMP_CWORD=3
 COMPREPLY=()
-_webstack_complete
+_oneghost_complete
 if comp_has NGINX_VERSION_DEFAULT; then
     ok 'config get 补全配置文件里的键名'
 else
@@ -295,19 +295,19 @@ has 'JSON 来源点名自定义副本路径' "\"source\":\"file:$TMP/custom/vers
 run config_cmd_main show --sources --config "$TMP/custom/versions.conf"
 expect_rc 'show --sources 退出码 0' 0
 has '--sources 同样显示来源列' '来源'
-LAST_OUT=$(WEBSTACK_NGINX_VERSION_DEFAULT='9.9.9' config_cmd_main show 2>"$ERRF")
+LAST_OUT=$(ONEGHOST_NGINX_VERSION_DEFAULT='9.9.9' config_cmd_main show 2>"$ERRF")
 LAST_RC=$?
 expect_rc 'WEBSTACK_<KEY> 覆盖时 show 退出码 0' 0
 has '环境覆盖值参与展示' '9.9.9'
 has '环境覆盖来源标为 env' 'env'
-# common.sh 的 --set 覆盖记录（WS_SET_KEYS）：来源应标 cli
-WS_SET_KEYS=(NGINX_VERSION_DEFAULT)
+# common.sh 的 --set 覆盖记录（OG_SET_KEYS）：来源应标 cli
+OG_SET_KEYS=(NGINX_VERSION_DEFAULT)
 run config_cmd_main show
 expect_rc '存在 --set 覆盖时 show 退出码 0' 0
 has '--set 覆盖来源标为 cli' 'cli'
 run config_cmd_main show --json
 has 'JSON 中 --set 覆盖来源标为 cli' '"source":"cli"'
-WS_SET_KEYS=()
+OG_SET_KEYS=()
 
 echo '== 5) config check：仓库自带配置通过 =='
 run config_cmd_main check "$ROOT/config/versions.conf" "$ROOT/config/mirrors.conf" "$ROOT/config/notify.conf"
@@ -455,14 +455,14 @@ else
     bad 'init --config 未生成目标文件'
 fi
 
-echo '== 9) config init：默认目标 ./webstack.local（在临时 cwd 验证，不写仓库） =='
+echo '== 9) config init：默认目标 ./oneghost.local（在临时 cwd 验证，不写仓库） =='
 mkdir -p "$TMP/sandbox"
 run_in "$TMP/sandbox" config_cmd_main init
 expect_rc '默认目标 init 成功' 0
-if [[ -f "$TMP/sandbox/webstack.local/versions.conf" ]]; then
-    ok '默认目标为 ./webstack.local'
+if [[ -f "$TMP/sandbox/oneghost.local/versions.conf" ]]; then
+    ok '默认目标为 ./oneghost.local'
 else
-    bad '默认目标不是 ./webstack.local'
+    bad '默认目标不是 ./oneghost.local'
 fi
 
 echo '== 10) config get：已知键 / 未知键 / 敏感值脱敏 =='
@@ -517,10 +517,10 @@ fi
         bad '仓库出现 .run/ 运行目录'
     fi
 }
-if [[ ! -e $ROOT/webstack.local ]]; then
-    ok '未在仓库根目录创建 webstack.local'
+if [[ ! -e $ROOT/oneghost.local ]]; then
+    ok '未在仓库根目录创建 oneghost.local'
 else
-    bad '仓库根目录出现 webstack.local'
+    bad '仓库根目录出现 oneghost.local'
 fi
 
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"

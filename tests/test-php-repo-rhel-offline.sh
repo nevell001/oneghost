@@ -36,18 +36,18 @@ hasnt(){ case ${2:-} in *"$3"*) bad "$1（不应出现：$3）" ;; *) ok "$1" ;;
 # shellcheck disable=SC1091
 . "$ROOT/lib/php.sh"
 
-WS_LOG=$TMP/ws.log; : >"$WS_LOG"
+OG_LOG=$TMP/ws.log; : >"$OG_LOG"
 OS_FAMILY=rhel; PKG_MGR=dnf; OS_MAJOR=9; OS_ID=rocky; OS_CODENAME=rocky
 MIRROR_PROFILE=none          # 不走镜像，避免测速
 REMI_VERSION_DEFAULT=8.4
 
-log_info()  { printf 'info:%s\n'  "$*" >>"$WS_LOG"; }
-log_warn()  { printf 'warn:%s\n'  "$*" >>"$WS_LOG"; }
-log_error() { printf 'error:%s\n' "$*" >>"$WS_LOG"; }
+log_info()  { printf 'info:%s\n'  "$*" >>"$OG_LOG"; }
+log_warn()  { printf 'warn:%s\n'  "$*" >>"$OG_LOG"; }
+log_error() { printf 'error:%s\n' "$*" >>"$OG_LOG"; }
 log_debug() { :; }
 die() { log_error "$@"; return 1; }
-run() { "$@" >>"$WS_LOG" 2>&1; }
-run_nofail() { "$@" >>"$WS_LOG" 2>&1 || true; }
+run() { "$@" >>"$OG_LOG" 2>&1; }
+run_nofail() { "$@" >>"$OG_LOG" 2>&1 || true; }
 mirror_enabled() { return 1; }
 mirror_pick() { printf 'https://mirror.example/remi/'; }
 mirror_rewrite_repo_file() { return 0; }

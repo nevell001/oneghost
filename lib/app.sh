@@ -16,7 +16,7 @@ if [ -z "${BASH_VERSION:-}" ]; then
 fi
 
 APP_UNIT_DIR=${APP_UNIT_DIR:-/etc/systemd/system}
-APP_ENV_DIR=${APP_ENV_DIR:-/etc/webstack/apps}
+APP_ENV_DIR=${APP_ENV_DIR:-/etc/oneghost/apps}
 APP_NAME_MAX=${APP_NAME_MAX:-32}
 
 _app_info()  { if declare -F log_info  >/dev/null 2>&1; then log_info  "$*"; else printf '[ OK ] %s\n' "$*" >&2; fi; }
@@ -29,10 +29,10 @@ _app_is_managed() {
     [[ -f $f ]] && grep -qF "${MANAGED_MARKER:-Managed by oneghost}" "$f" 2>/dev/null
 }
 
-# app 生成的 unit 一定带类型注释；webstack-renew.service 等其它托管 unit 没有。
+# app 生成的 unit 一定带类型注释；oneghost-renew.service 等其它托管 unit 没有。
 _app_file_is_app_unit() {
     local f=${1:-}
-    [[ -f $f ]] && grep -q '^# webstack-app-type=' "$f" 2>/dev/null
+    [[ -f $f ]] && grep -q '^# oneghost-app-type=' "$f" 2>/dev/null
 }
 
 _app_state_get() {
@@ -57,7 +57,7 @@ _app_state_clear() {
     return 0
 }
 
-_app_unit_name() { printf 'webstack-%s.service' "${1:-}"; }
+_app_unit_name() { printf 'oneghost-%s.service' "${1:-}"; }
 _app_unit_path() { printf '%s/%s' "${APP_UNIT_DIR%/}" "$(_app_unit_name "$1")"; }
 _app_env_path()  { printf '%s/%s.env' "${APP_ENV_DIR%/}" "${1:-}"; }
 
@@ -73,7 +73,7 @@ app_valid_name() {
         return 1
     }
     case $name in
-        webstack|nginx|php|mysql|mariadb|redis|systemd) _app_error "应用名称与系统组件冲突，请换一个：$name"; return 1 ;;
+        oneghost|nginx|php|mysql|mariadb|redis|systemd) _app_error "应用名称与系统组件冲突，请换一个：$name"; return 1 ;;
     esac
     return 0
 }
@@ -227,11 +227,11 @@ _app_find_bin() {
 
 _app_render_unit() {
     local name=$1 type=$2 dir=$3 env=$4 bin=$5 args=$6 out=$7 user=$8 group=$9 home=${10}
-    [[ -f "${WS_TPL_DIR:-}/webstack-app.service.tpl" ]] || {
-        _app_error "缺少模板：${WS_TPL_DIR:-}/webstack-app.service.tpl"
+    [[ -f "${OG_TPL_DIR:-}/oneghost-app.service.tpl" ]] || {
+        _app_error "缺少模板：${OG_TPL_DIR:-}/oneghost-app.service.tpl"
         return 1
     }
-    render_tpl "$WS_TPL_DIR/webstack-app.service.tpl" "$out" \
+    render_tpl "$OG_TPL_DIR/oneghost-app.service.tpl" "$out" \
         "APP_NAME=$name" "APP_TYPE=$type" "APP_DIR=$dir" "APP_ENV=$env" \
         "APP_BIN=$bin" "APP_ARGS=$args" \
         "APP_USER=$user" "APP_GROUP=$group" "APP_PROTECT_HOME=$home"
@@ -241,7 +241,7 @@ _app_render_env() {
     local name=$1 type=$2 port=$3 out=$4
     cat >"$out" <<EOF
 # Managed by oneghost — DO NOT EDIT
-# 应用：${name}（${type}）；修改后执行 systemctl restart webstack-${name}
+# 应用：${name}（${type}）；修改后执行 systemctl restart oneghost-${name}
 APP_NAME=${name}
 APP_PORT=${port}
 EOF
@@ -346,7 +346,7 @@ app_add() {
         return 0
     fi
 
-    mark=${#WS_CHANGED_DST[@]}
+    mark=${#OG_CHANGED_DST[@]}
     tmp_u=$(mktemp) || { _app_error '无法创建临时文件'; return 1; }
     tmp_e=$(mktemp) || { rm -f "$tmp_u"; _app_error '无法创建临时文件'; return 1; }
     if ! _app_render_env "$name" "$type" "$port" "$tmp_e" \
@@ -478,15 +478,15 @@ app_list() {
         return 0
     fi
     local found=0
-    for f in "$dir"/webstack-*.service; do
+    for f in "$dir"/oneghost-*.service; do
         [[ -f $f ]] || continue
         _app_is_managed "$f" || continue
         name=${f##*/}
-        name=${name#webstack-}
+        name=${name#oneghost-}
         name=${name%.service}
         type=$(_app_state_get "$name" type)
-        [[ -n $type ]] || type=$(sed -n 's/^# webstack-app-type=//p' "$f" 2>/dev/null | head -n1)
-        # 证书续期等其它 webstack-*.service 也带托管标记，但没有 app 类型注释
+        [[ -n $type ]] || type=$(sed -n 's/^# oneghost-app-type=//p' "$f" 2>/dev/null | head -n1)
+        # 证书续期等其它 oneghost-*.service 也带托管标记，但没有 app 类型注释
         [[ -n $type ]] || continue
         port=$(_app_state_get "$name" port)
         if [[ -z $port ]]; then
@@ -521,7 +521,7 @@ app_usage() {
 
 add 选项:
   --type jar|node       应用类型；省略时按 --jar / --node 推断
-  --name NAME           服务名（小写字母/数字/-/_，生成 webstack-NAME.service）
+  --name NAME           服务名（小写字母/数字/-/_，生成 oneghost-NAME.service）
   --port PORT           应用监听端口（1-65535；写盘前检查占用）
   --jar PATH            JAR 文件（type=jar），ExecStart=java -jar PATH
   --node PATH           Node 入口文件（type=node），ExecStart=node PATH
@@ -536,8 +536,8 @@ add 选项:
   * unit 以 www（或 --user 指定用户）运行，并启用 NoNewPrivileges /
     ProtectSystem=full / ProtectHome 等最小权限选项；
   * unit 固定 Restart=always，stdout/stderr 写 journald：
-      systemctl status webstack-NAME
-      journalctl -u webstack-NAME -f
+      systemctl status oneghost-NAME
+      journalctl -u oneghost-NAME -f
   * app remove 只删除带托管标记的 unit / 环境文件与状态记录；
     应用目录、日志与数据不会删除。环境文件被手工改过（去掉托管标记）时保留。
 EOF

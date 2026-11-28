@@ -72,7 +72,7 @@ _composer_cache_dir() {
         printf '%s' "$COMPOSER_CACHE_DIR"
         return 0
     fi
-    printf '%s/%s' "${SRC_CACHE_DIR:-/var/cache/webstack/src}" "${COMPOSER_CACHE_SUBDIR:-composer}"
+    printf '%s/%s' "${SRC_CACHE_DIR:-/var/cache/oneghost/src}" "${COMPOSER_CACHE_SUBDIR:-composer}"
 }
 
 _composer_cache_file() {
@@ -307,7 +307,7 @@ composer_install() {
             _composer_die "已存在且不由本脚本托管：$bin（版本 ${cur:-未知}）；确认覆盖请加 --force（会先备份）或手工移除"
             return 1
         else
-            bak="${bin}.webstack.bak.$(date +%Y%m%d%H%M%S)"
+            bak="${bin}.oneghost.bak.$(date +%Y%m%d%H%M%S)"
             if ! cp -p -- "$bin" "$bak" 2>/dev/null; then
                 _composer_die "无法备份现有 Composer：$bin"
                 return 1

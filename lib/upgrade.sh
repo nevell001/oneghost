@@ -639,7 +639,7 @@ do_upgrade() {
     done
     if (( need_db_backup )); then
         if is_true "${DB_BACKUP_BEFORE_UPGRADE:-yes}"; then
-            db_backup_dump "${WS_BACKUP_DIR:+$WS_BACKUP_DIR/db-pre-upgrade}" '升级前数据库备份' \
+            db_backup_dump "${OG_BACKUP_DIR:+$OG_BACKUP_DIR/db-pre-upgrade}" '升级前数据库备份' \
                 || { log_error "升级前数据库备份失败，已中止升级；数据库未被改动。手工备份：mariadb-dump -uroot -p --all-databases | gzip > /root/db.sql.gz"; return 1; }
         else
             log_warn 'DB_BACKUP_BEFORE_UPGRADE=no：跳过升级前数据库备份'
@@ -647,7 +647,7 @@ do_upgrade() {
     fi
     if (( need_pg_backup )); then
         if is_true "${DB_BACKUP_BEFORE_UPGRADE:-yes}"; then
-            postgresql_backup_dump "${WS_BACKUP_DIR:+$WS_BACKUP_DIR/postgresql-pre-upgrade}" '升级前 PostgreSQL 备份' \
+            postgresql_backup_dump "${OG_BACKUP_DIR:+$OG_BACKUP_DIR/postgresql-pre-upgrade}" '升级前 PostgreSQL 备份' \
                 || { log_error '升级前 PostgreSQL 备份失败，已中止升级；数据库未被改动。'; return 1; }
         else
             log_warn 'DB_BACKUP_BEFORE_UPGRADE=no：跳过升级前 PostgreSQL 备份'

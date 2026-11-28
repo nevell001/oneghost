@@ -49,7 +49,7 @@ _https_try_urls() {
         [[ -n $u ]] || continue
         log_warn "主下载源不可用，尝试备用源：$u"
         if curl -fsSL --retry 2 --retry-delay 1 --connect-timeout 10 \
-                --max-time "${MIRROR_DOWNLOAD_TIMEOUT:-300}" -o "${dest}.part" "$u" 2>>"${WS_LOG:-/dev/null}"; then
+                --max-time "${MIRROR_DOWNLOAD_TIMEOUT:-300}" -o "${dest}.part" "$u" 2>>"${OG_LOG:-/dev/null}"; then
             if [[ $is_tar == 1 ]]; then
                 ws_tar_validate "${dest}.part"; rc=$?
                 if (( rc != 0 )); then
@@ -207,8 +207,8 @@ https_install_acme() {
     fi
 
     ( cd "$src" && ./acme.sh --install --home "$ACME_HOME" \
-        --accountemail "${email:-}" --nocron ) >>"$WS_LOG" 2>&1 \
-        || die "acme.sh 安装失败，详见 $WS_LOG"
+        --accountemail "${email:-}" --nocron ) >>"$OG_LOG" 2>&1 \
+        || die "acme.sh 安装失败，详见 $OG_LOG"
     [[ -x $ACME_HOME/acme.sh ]] || die 'acme.sh 安装后未找到可执行文件'
     _https_record_acme_provenance install || true
     log_info "acme.sh 安装完成：$ACME_HOME（已用 --nocron 禁用其自带定时任务）"
@@ -264,7 +264,7 @@ _https_standalone_restore() {
     [[ ${HTTPS_STANDALONE_STOPPED:-0} == 1 ]] || return 0
     [[ ${HTTPS_STANDALONE_RESTORED:-0} == 1 ]] && return 0
     HTTPS_STANDALONE_RESTORED=1
-    if systemctl start nginx >>"${WS_LOG:-/dev/null}" 2>&1; then
+    if systemctl start nginx >>"${OG_LOG:-/dev/null}" 2>&1; then
         log_info 'nginx 已恢复运行'
         return 0
     fi
@@ -349,7 +349,7 @@ https_issue() {
             HTTPS_STANDALONE_STOPPED=0
             HTTPS_STANDALONE_RESTORED=0
             if has_systemd && ws_systemctl_probe is-active --quiet nginx 2>/dev/null; then
-                if systemctl stop nginx >>"$WS_LOG" 2>&1; then
+                if systemctl stop nginx >>"$OG_LOG" 2>&1; then
                     HTTPS_STANDALONE_STOPPED=1
                 else
                     log_warn 'systemctl stop nginx 失败：80 端口可能仍被占用，standalone 签发可能失败'
@@ -359,8 +359,8 @@ https_issue() {
             # EXIT 出口（_ws_on_exit），不能直接 trap - EXIT 把它丢掉。
             HTTPS_PREV_EXIT_TRAP=$(trap -p EXIT)
             trap '_https_standalone_restore || true; eval "${HTTPS_PREV_EXIT_TRAP:-}"' EXIT
-            WS_CMD_LABEL="acme.sh 签发 $primary（standalone）"
-            WS_LIVE_KIND=tail
+            OG_CMD_LABEL="acme.sh 签发 $primary（standalone）"
+            OG_LIVE_KIND=tail
             _ws_run_capture acme "${args[@]}" --standalone || rc=$?
             _https_standalone_restore || restore_rc=$?
             if [[ -n ${HTTPS_PREV_EXIT_TRAP:-} ]]; then
@@ -373,13 +373,13 @@ https_issue() {
             if (( restore_rc != 0 )); then
                 ws_show_cmd_tail 2>/dev/null || true
                 if (( rc != 0 )); then
-                    die "standalone 签发失败（退出码 $rc），且 nginx 恢复失败：请立即执行 systemctl start nginx；详见 $WS_LOG"
+                    die "standalone 签发失败（退出码 $rc），且 nginx 恢复失败：请立即执行 systemctl start nginx；详见 $OG_LOG"
                 fi
                 die "standalone 签发完成，但 nginx 恢复失败：请立即执行 systemctl start nginx，否则站点不可用"
             fi
             if (( rc != 0 )); then
                 ws_show_cmd_tail
-                die "standalone 签发失败（退出码 $rc），nginx 已恢复；详见 $WS_LOG"
+                die "standalone 签发失败（退出码 $rc），nginx 已恢复；详见 $OG_LOG"
             fi
             log_info 'standalone 签发完成，nginx 已恢复'
             HTTPS_PRIMARY=$primary
@@ -390,13 +390,13 @@ https_issue() {
     if [[ -n ${OPT[force_renew]-} || ${ACME_FORCE_RENEW:-no} == yes ]]; then
         args+=(--force)
     fi
-    WS_CMD_LABEL="acme.sh 签发 $primary"
-    WS_LIVE_KIND=tail
+    OG_CMD_LABEL="acme.sh 签发 $primary"
+    OG_LIVE_KIND=tail
     if ! _ws_run_capture acme "${args[@]}"; then
         ws_show_cmd_tail
         log_error "证书签发失败。常见原因：DNS 未指向本机、80 端口被占（HTTP-01 必须能访问）、www 子域未解析、CA 限流"
         log_error "站点本身不受影响：HTTP 访问仍然正常，证书这一步可以单独重试"
-        die "acme.sh --issue 失败，详见 $WS_LOG 末尾（可加 --no-www，或改 --issue-mode dns）"
+        die "acme.sh --issue 失败，详见 $OG_LOG 末尾（可加 --no-www，或改 --issue-mode dns）"
     fi
     HTTPS_PRIMARY=$primary
 }
@@ -430,14 +430,14 @@ https_deploy_cert() {
     chmod 700 "$SSL_DIR/$fd"
     # --install-cert 只负责把证书同步到站点路径。reloadcmd 固定为 true：
     # 续期时的 reload 由 renew-all.sh 汇总执行一次，避免每张证书各 reload 一遍。
-    WS_CMD_LABEL="acme.sh 部署证书 $primary"
-    WS_LIVE_KIND=tail
+    OG_CMD_LABEL="acme.sh 部署证书 $primary"
+    OG_LIVE_KIND=tail
     if ! _ws_run_capture acme --install-cert -d "$primary" \
         --fullchain-file "$cert" \
         --key-file "$key" \
         --reloadcmd true; then
         ws_show_cmd_tail
-        die "证书部署失败：acme.sh --install-cert -d $primary（详见 $WS_LOG）"
+        die "证书部署失败：acme.sh --install-cert -d $primary（详见 $OG_LOG）"
     fi
     [[ -s $cert && -s $key ]] || die "证书文件未生成：$cert / $key"
     chmod 600 "$key"; chmod 644 "$cert"
@@ -496,13 +496,13 @@ https_render_ssl_params() {
     esac
     params=$(mktemp)
     if is_true "${OPT[hsts]-${NGINX_HSTS:-no}}"; then
-        render_tpl "$WS_TPL_DIR/ssl-params.conf" "$params" \
+        render_tpl "$OG_TPL_DIR/ssl-params.conf" "$params" \
             'HSTS_LINE=add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;' \
             "SSL_STAPLING=$stapling" \
             "SSL_OCSP_RESOLVER=$resolver"
         log_warn '已启用 HSTS：浏览器会在 max-age 内强制 HTTPS，请确认全站可正常访问'
     else
-        render_tpl "$WS_TPL_DIR/ssl-params.conf" "$params" \
+        render_tpl "$OG_TPL_DIR/ssl-params.conf" "$params" \
             'HSTS_LINE=# HSTS 默认关闭；确认全站 HTTPS 稳定后用 --hsts 开启' \
             "SSL_STAPLING=$stapling" \
             "SSL_OCSP_RESOLVER=$resolver"
@@ -551,8 +551,8 @@ https_render_conf_files() {
         "SSL_KEY=$key"
     )
     tmp_r=$(mktemp); tmp_s=$(mktemp); merged=$(mktemp)
-    render_tpl "$WS_TPL_DIR/vhost-redirect.tpl" "$tmp_r" "${common_kv[@]}"
-    render_tpl "$WS_TPL_DIR/vhost-https.tpl" "$tmp_s" "${common_kv[@]}"
+    render_tpl "$OG_TPL_DIR/vhost-redirect.tpl" "$tmp_r" "${common_kv[@]}"
+    render_tpl "$OG_TPL_DIR/vhost-https.tpl" "$tmp_s" "${common_kv[@]}"
     cat "$tmp_r" "$tmp_s" > "$merged"
     local rc=0
     safe_install "$merged" "$conf" 0644 || rc=$?
@@ -561,7 +561,7 @@ https_render_conf_files() {
         if [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
             log_error "HTTPS 站点配置被用户自定义文件挡住：$conf"
             log_error "  该文件非脚本托管（缺管理标记），脚本不覆盖；但 443 配置写不进去站点就无法启用 HTTPS。"
-            log_error "  处理：删掉该文件重跑，或手工把 443/证书配置合并进去后重跑。参考模板：$conf.webstack.dist"
+            log_error "  处理：删掉该文件重跑，或手工把 443/证书配置合并进去后重跑。参考模板：$conf.oneghost.dist"
         else
             log_error "HTTPS 站点配置写入失败：$conf（rc=$rc）"
         fi
@@ -574,7 +574,7 @@ https_render_conf_files() {
 https_render_vhost() {
     local domain=$1 fd=$2 cert=$3 key=$4 conf=$5
     local mark tmp_s merged
-    mark=${#WS_CHANGED_DST[@]}
+    mark=${#OG_CHANGED_DST[@]}
     # 老站点升级后首次开 / 重建 HTTPS：模板已引用自定义伪静态，先补生成说明文件，
     # 否则 include 指向不存在的文件会让 nginx -t 失败。
     vhost_rewrite_custom_setup "$fd"
@@ -618,7 +618,7 @@ https_render_vhost() {
             "SSL_KEY=$key"
         )
         tmp_s=$(mktemp); merged=$(mktemp)
-        render_tpl "$WS_TPL_DIR/vhost-https.tpl" "$tmp_s" "${common_kv[@]}"
+        render_tpl "$OG_TPL_DIR/vhost-https.tpl" "$tmp_s" "${common_kv[@]}"
         cat "$tmp_s" > "$merged"
         local target="$NGINX_VHOST_DIR/${fd}-ssl.conf"
         local rc=0
@@ -627,7 +627,7 @@ https_render_vhost() {
         if (( rc != 0 )) || [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
             if [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
                 log_error "独立 443 配置被用户自定义文件挡住：$target"
-                log_error "  处理：删掉该文件重跑，或手工合并 443 配置；参考模板：$target.webstack.dist"
+                log_error "  处理：删掉该文件重跑，或手工合并 443 配置；参考模板：$target.oneghost.dist"
             else
                 log_error "独立 443 配置写入失败：$target（rc=$rc）"
             fi
@@ -683,7 +683,7 @@ EOF
 
 https_install_renew_schedule() {
     log_step '配置证书自动续期与失败提醒'
-    local cfg=${CONFIG_FILE:-$WS_CONFIG_DIR/versions.conf} svc tmp
+    local cfg=${CONFIG_FILE:-$OG_CONFIG_DIR/versions.conf} svc tmp
     if has_systemd; then
         local oncal=${RENEW_CHECK_TIME:-*-*-* 03:17:00}
         local rdelay=${RENEW_RANDOM_DELAY:-6h}
@@ -703,11 +703,11 @@ https_install_renew_schedule() {
             rdelay=6h
         fi
         tmp=$(mktemp)
-        render_tpl "$WS_TPL_DIR/webstack-renew.service.tpl" "$tmp" \
-            "TOOLS_DIR=$WS_TOOLS_DIR" \
-            "TOOLS_EXEC_Q=$(ws_systemd_quote "$WS_TOOLS_DIR/renew-all.sh")" \
+        render_tpl "$OG_TPL_DIR/oneghost-renew.service.tpl" "$tmp" \
+            "TOOLS_DIR=$OG_TOOLS_DIR" \
+            "TOOLS_EXEC_Q=$(ws_systemd_quote "$OG_TOOLS_DIR/renew-all.sh")" \
             "CONFIG_Q=$(ws_systemd_quote "$cfg")"
-        safe_install "$tmp" /etc/systemd/system/webstack-renew.service 0644
+        safe_install "$tmp" /etc/systemd/system/oneghost-renew.service 0644
         rm -f "$tmp"
 
         tmp=$(mktemp)
@@ -720,16 +720,16 @@ Description=Daily OneGhost certificate renewal
 OnCalendar=$oncal
 RandomizedDelaySec=$rdelay
 Persistent=true
-Unit=webstack-renew.service
+Unit=oneghost-renew.service
 
 [Install]
 WantedBy=timers.target
 EOF
-        safe_install "$tmp" /etc/systemd/system/webstack-renew.timer 0644
+        safe_install "$tmp" /etc/systemd/system/oneghost-renew.timer 0644
         rm -f "$tmp"
         run systemctl daemon-reload
-        run systemctl enable --now webstack-renew.timer
-        log_info "已启用 systemd timer：$(systemctl list-timers webstack-renew.timer --no-pager 2>/dev/null | tail -n1)"
+        run systemctl enable --now oneghost-renew.timer
+        log_info "已启用 systemd timer：$(systemctl list-timers oneghost-renew.timer --no-pager 2>/dev/null | tail -n1)"
     else
         # cron 不支持 systemd 的 OnCalendar 表达式：从 RENEW_CHECK_TIME 里取 HH:MM，
         # 解析不到才回落 03:17（以前写死 03:17，用户改了配置也不生效）。
@@ -742,10 +742,10 @@ EOF
         fi
         tmp=$(mktemp)
         printf '# Managed by oneghost — DO NOT EDIT\n%d %d * * * root /bin/bash %s/renew-all.sh --config %s --quiet\n' \
-            "$rmin" "$rh" "$(ws_cron_quote "$WS_TOOLS_DIR")" "$(ws_cron_quote "$cfg")" > "$tmp"
-        safe_install "$tmp" /etc/cron.d/webstack-renew 0644
+            "$rmin" "$rh" "$(ws_cron_quote "$OG_TOOLS_DIR")" "$(ws_cron_quote "$cfg")" > "$tmp"
+        safe_install "$tmp" /etc/cron.d/oneghost-renew 0644
         rm -f "$tmp"
-        log_info "非 systemd 环境：已写入 /etc/cron.d/webstack-renew（每日 ${rh}:$(printf '%02d' "$rmin")，来自 RENEW_CHECK_TIME）"
+        log_info "非 systemd 环境：已写入 /etc/cron.d/oneghost-renew（每日 ${rh}:$(printf '%02d' "$rmin")，来自 RENEW_CHECK_TIME）"
     fi
 
     # 没配提醒通道就明确提示，避免"续期失败但没人知道"
@@ -754,7 +754,7 @@ EOF
     else
         log_info '续期失败提醒已启用（通道：'"${NOTIFY_CHANNELS:-none}"'）'
     fi
-    svc=$WS_TOOLS_DIR/renew-all.sh
+    svc=$OG_TOOLS_DIR/renew-all.sh
     chmod +x "$svc" 2>/dev/null || true
 }
 
@@ -790,7 +790,7 @@ https_enable() {
     enddate=$(openssl x509 -in "$cert" -noout -enddate 2>/dev/null || printf 'unknown')
     log_info "HTTPS 已生效：https://${domain}  （${enddate}）"
     log_info "证书：$cert  私钥：$key（600）"
-    log_info "手动续期：sudo bash $WS_TOOLS_DIR/renew-all.sh --domain ${domain}"
+    log_info "手动续期：sudo bash $OG_TOOLS_DIR/renew-all.sh --domain ${domain}"
 }
 
 https_list() {

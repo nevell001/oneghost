@@ -19,25 +19,25 @@ fi
 
 set -uo pipefail
 shopt -s nullglob 2>/dev/null || true
-WS_STARTED=0                     # 0=初始化阶段；1=已开始执行动作（die 据此分级提示）
+OG_STARTED=0                     # 0=初始化阶段；1=已开始执行动作（die 据此分级提示）
 
-WS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-WS_LIB_DIR="$WS_ROOT/lib"
-WS_TPL_DIR="$WS_ROOT/templates"
-WS_CONFIG_DIR="$WS_ROOT/config"
-WS_TOOLS_DIR="$WS_ROOT/tools"
+OG_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OG_LIB_DIR="$OG_ROOT/lib"
+OG_TPL_DIR="$OG_ROOT/templates"
+OG_CONFIG_DIR="$OG_ROOT/config"
+OG_TOOLS_DIR="$OG_ROOT/tools"
 
 MANAGED_MARKER="Managed by oneghost"
-WS_TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
-WS_LOG=""
-WS_BACKUP_DIR=""
+OG_TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
+OG_LOG=""
+OG_BACKUP_DIR=""
 LOG_LEVEL="INFO"
-WS_QUIET=0
+OG_QUIET=0
 FORCE=0
 DRY_RUN=0
 ASSUME_YES=0
-WS_DEFER_DIRS=0              # 1=延迟创建日志/备份目录，直到用户确认安装清单之后
-WS_DEPS_CHECK_ONLY=0         # 1=非安装动作：只检查依赖是否存在，绝不装包
+OG_DEFER_DIRS=0              # 1=延迟创建日志/备份目录，直到用户确认安装清单之后
+OG_DEPS_CHECK_ONLY=0         # 1=非安装动作：只检查依赖是否存在，绝不装包
 APT_UPDATED=0
 # 空 = 尚未探测。惰性探测让不过 check_prerequisites 的动作（db-passwd / 卸载）
 # 也能正确识别 systemd，而不是一律当成「非 systemd 环境」。
@@ -55,19 +55,19 @@ OS_LIKE=""
 OS_FAMILY=""
 PKG_MGR=""
 
-WS_CHANGED_DST=()
-WS_CHANGED_BAK=()
+OG_CHANGED_DST=()
+OG_CHANGED_BAK=()
 # safe_install 的显式结果：written / unchanged / skipped / dry-run。
 # 返回码之外再给一个变量，调用方不必靠 `$? -eq 3` 猜「是不是只写了 .dist」；
 # 关键配置（vhost / repo / php.ini）必须据此拒绝把「跳过」当成功。
 SAFE_INSTALL_RESULT=''
 # 本次实际加载的配置文件（透明横幅 / config 子命令 / 汇总里都会展示）。
-WS_LOADED_CONFIGS=()
+OG_LOADED_CONFIGS=()
 # --set KEY=VALUE 的输入与生效记录（由主入口解析，ws_init 里在配置加载后应用）。
-WS_SET_KEYS=()
-WS_RUN_START=0
+OG_SET_KEYS=()
+OG_RUN_START=0
 # 1 = 只读动作（status / check）：不建日志/备份/状态目录，日志写临时文件。
-WS_READONLY_RUN=${WS_READONLY_RUN:-0}
+OG_READONLY_RUN=${OG_READONLY_RUN:-0}
 
 # ---------------------------------------------------------------------------
 # 日志
@@ -76,12 +76,12 @@ log_raw() {
     local level=$1; shift
     local msg="$*" ts
     ts=$(date '+%Y-%m-%d %H:%M:%S')
-    # 向导阶段运行目录是延迟创建的：此时 WS_LOG 已有目标路径但文件还不存在。
+    # 向导阶段运行目录是延迟创建的：此时 OG_LOG 已有目标路径但文件还不存在。
     # 直接追加会让 bash 把 "No such file or directory" 打到终端（重定向错误
     # 不受命令自身 2>/dev/null 影响），用户会以为每一步都出错了。
-    [[ -n $WS_LOG && -w $WS_LOG ]] && \
-        printf '[%s] [%-5s] %s\n' "$ts" "$level" "$msg" >> "$WS_LOG" 2>/dev/null
-    [[ ${WS_QUIET:-0} -eq 1 ]] && return 0
+    [[ -n $OG_LOG && -w $OG_LOG ]] && \
+        printf '[%s] [%-5s] %s\n' "$ts" "$level" "$msg" >> "$OG_LOG" 2>/dev/null
+    [[ ${OG_QUIET:-0} -eq 1 ]] && return 0
     # 心跳是原地刷新的单行：日志直接写会粘在心跳行尾，再被下一次刷新擦掉。
     # 有活动心跳时先清行，让日志独占一行（progress.sh 未加载时该函数不存在）。
     if declare -F _ws_ticker_active >/dev/null 2>&1 && _ws_ticker_active; then
@@ -128,12 +128,12 @@ die_finish() {
     _ws_ticker_stop 2>/dev/null || true   # 先收掉心跳行，否则失败信息会被 \r 覆盖
     # 启动阶段（配置/模块加载、日志初始化）与执行阶段必须分开提示：
     # 前者没有日志可查、也没有"已完成的步骤"，混在一起会误导排查方向。
-    if [[ -n ${WS_LOG:-} && ${WS_LOG:-} != /dev/null && -f ${WS_LOG:-} ]]; then
-        log_error "操作已中止。排查日志：$WS_LOG"
+    if [[ -n ${OG_LOG:-} && ${OG_LOG:-} != /dev/null && -f ${OG_LOG:-} ]]; then
+        log_error "操作已中止。排查日志：$OG_LOG"
     else
         log_error '操作已中止（日志尚未初始化，错误详情见上方输出）。'
     fi
-    if (( ${WS_STARTED:-0} == 1 )); then
+    if (( ${OG_STARTED:-0} == 1 )); then
         log_error '修复后可重复执行同一命令；已完成的步骤会自动跳过，用户配置不会被覆盖。'
     else
         log_error '本次在启动阶段即失败，未对系统做任何变更；修正后重新运行即可。'
@@ -153,7 +153,7 @@ on_err() {
 ws_cancel() {
     _ws_ticker_stop 2>/dev/null || true
     printf '\n[CANCEL] 操作已取消，脚本已退出（退出码 130）。\n' >&2
-    if [[ ${WS_DEFER_DIRS:-0} -eq 1 ]]; then
+    if [[ ${OG_DEFER_DIRS:-0} -eq 1 ]]; then
         printf '[CANCEL] 未创建运行时目录、未安装任何组件、未修改任何系统配置，系统保持原样。\n' >&2
     else
         printf '[CANCEL] 未安装任何组件、未修改任何系统配置；最多只留下脚本自身的日志/备份空目录。\n' >&2
@@ -200,18 +200,18 @@ text_has_i() {
 # 进度显示与命令捕获
 # ---------------------------------------------------------------------------
 # 实现已抽到 lib/progress.sh 并做了增强（终端宽度自适应 / CJK 显示宽度 /
-# 颜色与字形降级 / 透明模式 WS_TRACE / 真实进度心跳）。公共 API 与全局变量
+# 颜色与字形降级 / 透明模式 OG_TRACE / 真实进度心跳）。公共 API 与全局变量
 # 保持不变，调用方（nginx / php / db / https / uninstall / OneGhost）无需改动。
-if [[ ! -f "$WS_LIB_DIR/progress.sh" ]]; then
-    die "缺少模块：$WS_LIB_DIR/progress.sh（检查文件完整性、行尾是否为 LF、以及是否用 bash 执行）"
+if [[ ! -f "$OG_LIB_DIR/progress.sh" ]]; then
+    die "缺少模块：$OG_LIB_DIR/progress.sh（检查文件完整性、行尾是否为 LF、以及是否用 bash 执行）"
 fi
 # shellcheck disable=SC1091
-. "$WS_LIB_DIR/progress.sh" || die "加载进度模块失败：$WS_LIB_DIR/progress.sh"
+. "$OG_LIB_DIR/progress.sh" || die "加载进度模块失败：$OG_LIB_DIR/progress.sh"
 
 # 把捕获到的失败输出打到 stderr（与 [FAIL] 前缀对齐，便于直接复制去搜）
-# 用法：ws_show_cmd_tail [文本]；省略参数时用最近一次捕获的 WS_CMD_TAIL
+# 用法：ws_show_cmd_tail [文本]；省略参数时用最近一次捕获的 OG_CMD_TAIL
 ws_show_cmd_tail() {
-    local text=${1:-${WS_CMD_TAIL:-}}
+    local text=${1:-${OG_CMD_TAIL:-}}
     [[ -n ${text:-} ]] || return 0
     local line n=0
     while IFS= read -r line; do n=$((n + 1)); done <<< "$text"
@@ -236,7 +236,7 @@ run() {
 run_nofail() {
     log_debug "探测: $*"
     [[ $DRY_RUN -eq 1 ]] && return 0
-    "$@" >>"$WS_LOG" 2>&1
+    "$@" >>"$OG_LOG" 2>&1
     return $?
 }
 
@@ -261,8 +261,8 @@ pkg_makecache() {
         dnf|yum) ;;
         *) return 0 ;;
     esac
-    log_info "$label（新加仓库 / 首次刷新可能需要数分钟，命令输出见 $WS_LOG）"
-    WS_CMD_LABEL="$label" WS_LIVE_KIND=tail _ws_run_capture pkg_makecache_raw
+    log_info "$label（新加仓库 / 首次刷新可能需要数分钟，命令输出见 $OG_LOG）"
+    OG_CMD_LABEL="$label" OG_LIVE_KIND=tail _ws_run_capture pkg_makecache_raw
 }
 
 # ---------------------------------------------------------------------------
@@ -438,12 +438,12 @@ _ws_systemctl_with_timeout() {
 
 ws_systemctl_probe() {
     # 只读探活：is-active / is-enabled / status
-    _ws_systemctl_with_timeout "${WS_SYSTEMCTL_PROBE_TIMEOUT:-5}" "$@"
+    _ws_systemctl_with_timeout "${OG_SYSTEMCTL_PROBE_TIMEOUT:-5}" "$@"
 }
 
 ws_systemctl_mutate() {
     # 有副作用的动作：enable / disable / start / stop / restart
-    _ws_systemctl_with_timeout "${WS_SYSTEMCTL_MUTATE_TIMEOUT:-15}" "$@"
+    _ws_systemctl_with_timeout "${OG_SYSTEMCTL_MUTATE_TIMEOUT:-15}" "$@"
 }
 
 pkg_installed() {
@@ -475,7 +475,7 @@ apt_update_once() {
         -o Acquire::https::Timeout=20
         -o Acquire::Retries=1
     )
-    local limit=${WS_APT_UPDATE_TIMEOUT:-300} rc=0
+    local limit=${OG_APT_UPDATE_TIMEOUT:-300} rc=0
     if command -v timeout >/dev/null 2>&1 && ! declare -F apt-get >/dev/null 2>&1; then
         run timeout "$limit" apt-get update -qq "${apt_opts[@]}" || rc=$?
     else
@@ -511,11 +511,11 @@ pkg_install() {
     [[ $DRY_RUN -eq 1 ]] && { log_info "[dry-run] 将安装: ${pkgs[*]}"; return 0; }
     [[ ${PKG_MGR:-} == apt ]] && apt_update_once
     local rc=0 n
-    WS_LIVE_KIND=pkgs
+    OG_LIVE_KIND=pkgs
     _ws_apt_prepare "${pkgs[@]}"
-    n=${WS_LIVE_TOTAL:-0}
+    n=${OG_LIVE_TOTAL:-0}
     (( n > 0 )) || n=${#pkgs[@]}
-    WS_LIVE_LABEL="安装 $n 个包"
+    OG_LIVE_LABEL="安装 $n 个包"
     _ws_run_capture pkg_install_raw "${pkgs[@]}" || rc=$?
     (( rc == 0 )) && return 0
     log_error "软件包安装失败（退出码 $rc）：${pkgs[*]}"
@@ -698,9 +698,9 @@ pkg_install_one() {
     [[ ${PKG_MGR:-} == apt ]] && apt_update_once
     for cand in $(pkg_candidates "$logical"); do
         rc=0
-        WS_LIVE_KIND=pkgs
+        OG_LIVE_KIND=pkgs
         _ws_apt_prepare "$cand"
-        WS_LIVE_LABEL="安装 $cand"
+        OG_LIVE_LABEL="安装 $cand"
         _ws_run_capture pkg_install_raw "$cand" || rc=$?
         if (( rc == 0 )); then
             log_info "依赖就绪：$logical（包 $cand）"
@@ -853,37 +853,37 @@ ensure_base_deps() {
             if ((${#batch[@]})); then
                 [[ ${PKG_MGR:-} == apt ]] && apt_update_once
                 log_info "整批尝试（一次事务）：${batch[*]}"
-                WS_LIVE_KIND=pkgs
+                OG_LIVE_KIND=pkgs
                 _ws_apt_prepare "${batch[@]}"
-                n=${WS_LIVE_TOTAL:-0}
+                n=${OG_LIVE_TOTAL:-0}
                 (( n > 0 )) || n=${#batch[@]}
-                WS_LIVE_LABEL="安装 $n 个依赖包"
+                OG_LIVE_LABEL="安装 $n 个依赖包"
                 if ! _ws_run_capture pkg_install_raw "${batch[@]}"; then
-                    batch_tail=${WS_CMD_TAIL:-}
+                    batch_tail=${OG_CMD_TAIL:-}
                     log_warn '整批安装未成功，改为逐个安装并按等级判定'
                 fi
             fi
             # 逐个兜底：已装上的会直接跳过，只重试真正没装上的。
-            # 失败瞬间就把报错存住 —— 后续成功的安装会把 WS_CMD_TAIL 清空。
+            # 失败瞬间就把报错存住 —— 后续成功的安装会把 OG_CMD_TAIL 清空。
             for name in "${miss_req[@]-}"; do
                 [[ -n $name ]] || continue
                 dep_satisfied "$name" && continue
                 if ! pkg_install_one "$name"; then
-                    bad_req+=("$name"); [[ -z $fail_tail && -n ${WS_CMD_TAIL:-} ]] && fail_tail=$WS_CMD_TAIL
+                    bad_req+=("$name"); [[ -z $fail_tail && -n ${OG_CMD_TAIL:-} ]] && fail_tail=$OG_CMD_TAIL
                 fi
             done
             for name in "${miss_build[@]-}"; do
                 [[ -n $name ]] || continue
                 dep_satisfied "$name" && continue
                 if ! pkg_install_one "$name"; then
-                    bad_build+=("$name"); [[ -z $fail_tail && -n ${WS_CMD_TAIL:-} ]] && fail_tail=$WS_CMD_TAIL
+                    bad_build+=("$name"); [[ -z $fail_tail && -n ${OG_CMD_TAIL:-} ]] && fail_tail=$OG_CMD_TAIL
                 fi
             done
             for name in "${miss_opt[@]-}"; do
                 [[ -n $name ]] || continue
                 dep_satisfied "$name" && continue
                 if ! pkg_install_one "$name"; then
-                    bad_opt+=("$name"); [[ -z $fail_tail && -n ${WS_CMD_TAIL:-} ]] && fail_tail=$WS_CMD_TAIL
+                    bad_opt+=("$name"); [[ -z $fail_tail && -n ${OG_CMD_TAIL:-} ]] && fail_tail=$OG_CMD_TAIL
                 fi
             done
         fi
@@ -986,25 +986,25 @@ check_prerequisites() {
     # 解析镜像档位、按需改写系统源、安装编译依赖。发行版/架构/权限/端口/已有软件
     # 等判定不再重复一遍，避免用户在两个不同环节看到同样的告警。
     log_step "清单已确认：准备依赖（阶段 0 的只读体检已通过）"
-    if [[ ${WS_PRECHECK_DONE:-0} -ne 1 ]] && declare -F preflight_check >/dev/null 2>&1; then
+    if [[ ${OG_PRECHECK_DONE:-0} -ne 1 ]] && declare -F preflight_check >/dev/null 2>&1; then
         preflight_check quiet
     fi
     if (( EUID != 0 )); then
-        if [[ ${WS_ALLOW_READONLY_CHECK:-0} -ne 1 ]]; then
-            die "需要 root 权限：sudo bash $WS_ROOT/oneghost <动作> [选项]（备份、systemd、软件源操作需要 root）"
+        if [[ ${OG_ALLOW_READONLY_CHECK:-0} -ne 1 ]]; then
+            die "需要 root 权限：sudo bash $OG_ROOT/oneghost <动作> [选项]（备份、systemd、软件源操作需要 root）"
         fi
-        WS_READONLY_CHECK=1
+        OG_READONLY_CHECK=1
     fi
     detect_os
     # check 动作与「非 root 只读检查」都不允许改系统源或装依赖
-    if [[ ${WS_READONLY_CHECK:-0} -eq 1 ]]; then
+    if [[ ${OG_READONLY_CHECK:-0} -eq 1 ]]; then
         log_warn '只读前提检查：跳过软件源改写与依赖安装'
         log_info "只读前提检查完成（$OS_ID $OS_VERSION_ID / ${PKG_MGR:-}）"
         return 0
     fi
     # 非安装动作：只确认依赖在场，绝不因为「缺个 tar / curl」就替用户装包，
     # 也不改写软件源（用户可能只是想备份 / 续期 / 重建 vhost）。
-    if [[ ${WS_DEPS_CHECK_ONLY:-0} -eq 1 ]]; then
+    if [[ ${OG_DEPS_CHECK_ONLY:-0} -eq 1 ]]; then
         if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
             HAS_SYSTEMD=1
         else
@@ -1013,10 +1013,10 @@ check_prerequisites() {
         fi
         # 仍然加载镜像 URL 表（https / renew 下载 acme.sh 需要），但不做 auto 探测、
         # 不持久化档位：临时按只读方式初始化，避免非安装动作写状态目录。
-        local _ro_save=${WS_READONLY_RUN:-0}
-        WS_READONLY_RUN=1
+        local _ro_save=${OG_READONLY_RUN:-0}
+        OG_READONLY_RUN=1
         declare -F mirror_init >/dev/null 2>&1 && mirror_init
-        WS_READONLY_RUN=$_ro_save
+        OG_READONLY_RUN=$_ro_save
         ws_check_base_deps_present || die '依赖检查未通过：本次未安装任何包、未修改软件源'
         log_info "依赖存在性检查通过（$OS_ID $OS_VERSION_ID / ${PKG_MGR:-}，未安装任何包）"
         return 0
@@ -1024,7 +1024,7 @@ check_prerequisites() {
     # 解析镜像档位（含 auto 探测与持久化）；默认 off 时不做任何额外网络请求
     mirror_init
     # 只有安装流程才允许改写系统软件源；check/status/vhost/https 均为只读
-    if [[ ${WS_APPLY_MIRROR:-0} -eq 1 ]]; then
+    if [[ ${OG_APPLY_MIRROR:-0} -eq 1 ]]; then
         mirror_setup_os_repos || true
     fi
     if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
@@ -1044,10 +1044,10 @@ backup_path() {
     local p=$1 rel dest
     [[ -e $p || -L $p ]] || return 0
     rel=${p#/}; rel=${rel//\//__}
-    dest="$WS_BACKUP_DIR/$rel"
+    dest="$OG_BACKUP_DIR/$rel"
     mkdir -p "$(dirname "$dest")" || die "无法创建备份目录 $(dirname "$dest")"
     cp -a -- "$p" "$dest" || die "备份失败：$p"
-    printf '%s\t->\t%s\n' "$p" "$dest" >> "$WS_BACKUP_DIR/MANIFEST.txt"
+    printf '%s\t->\t%s\n' "$p" "$dest" >> "$OG_BACKUP_DIR/MANIFEST.txt"
     log_info "已备份：$p → $dest"
     printf '%s' "$dest"
 }
@@ -1136,18 +1136,18 @@ ws_valid_timespan() {
 }
 
 mark_changed() {
-    WS_CHANGED_DST+=("$1")
-    WS_CHANGED_BAK+=("$2")
+    OG_CHANGED_DST+=("$1")
+    OG_CHANGED_BAK+=("$2")
 }
 
 # 只回滚「本次阶段」写入的文件（从下标 start 起），不影响更早完成的组件
 rollback_since() {
     local start=${1:-0} i dst bak reload=0
     (( start < 0 )) && start=0
-    ((${#WS_CHANGED_DST[@]} == 0 || start >= ${#WS_CHANGED_DST[@]})) && return 0
-    log_warn "回滚本阶段写入的 $((${#WS_CHANGED_DST[@]} - start)) 个文件"
-    for ((i=${#WS_CHANGED_DST[@]}-1; i>=start; i--)); do
-        dst=${WS_CHANGED_DST[$i]}; bak=${WS_CHANGED_BAK[$i]}
+    ((${#OG_CHANGED_DST[@]} == 0 || start >= ${#OG_CHANGED_DST[@]})) && return 0
+    log_warn "回滚本阶段写入的 $((${#OG_CHANGED_DST[@]} - start)) 个文件"
+    for ((i=${#OG_CHANGED_DST[@]}-1; i>=start; i--)); do
+        dst=${OG_CHANGED_DST[$i]}; bak=${OG_CHANGED_BAK[$i]}
         case $dst in /etc/systemd/system/*) reload=1 ;; esac
         if [[ -n $bak && -e $bak ]]; then
             cp -a -- "$bak" "$dst" && log_info "已还原：$dst"
@@ -1157,26 +1157,26 @@ rollback_since() {
     done
     # 单元文件被还原后必须让 systemd 重新读取，否则内存里仍是回滚前的那份
     if (( reload == 1 )) && command -v systemctl >/dev/null 2>&1; then
-        systemctl daemon-reload >>"${WS_LOG:-/dev/null}" 2>&1 || true
+        systemctl daemon-reload >>"${OG_LOG:-/dev/null}" 2>&1 || true
         log_info '已重新加载 systemd 单元（回滚后）'
     fi
     if (( start == 0 )); then
-        WS_CHANGED_DST=(); WS_CHANGED_BAK=()
+        OG_CHANGED_DST=(); OG_CHANGED_BAK=()
     else
         local newdst=() newbak=()
         for ((i=0; i<start; i++)); do
-            newdst+=("${WS_CHANGED_DST[$i]}")
-            newbak+=("${WS_CHANGED_BAK[$i]}")
+            newdst+=("${OG_CHANGED_DST[$i]}")
+            newbak+=("${OG_CHANGED_BAK[$i]}")
         done
-        WS_CHANGED_DST=("${newdst[@]}")
-        WS_CHANGED_BAK=("${newbak[@]}")
+        OG_CHANGED_DST=("${newdst[@]}")
+        OG_CHANGED_BAK=("${newbak[@]}")
     fi
 }
 rollback() { rollback_since 0; }
 
 # safe_install <生成好的文件> <目标路径> [权限]
 # 已存在且带托管标记 → 内容相同则跳过，否则备份后更新
-# 已存在但无标记     → 用户配置，默认绝不覆盖，只留 .webstack.dist 供对比
+# 已存在但无标记     → 用户配置，默认绝不覆盖，只留 .oneghost.dist 供对比
 
 # 原子写入：临时文件放在目标目录内，install 后核对权限，再用 mv 原子替换。
 # 目标本身是符号链接时调用方必须先拒绝，否则 mv 会替换链接而不是链接指向。
@@ -1187,7 +1187,7 @@ ws_install_file_atomic() {
         log_error "无法创建临时文件：${dst}.tmp.XXXXXX"
         return 1
     }
-    if ! install -m "$mode" -- "$src" "$tmp" 2>>"${WS_LOG:-/dev/null}"; then
+    if ! install -m "$mode" -- "$src" "$tmp" 2>>"${OG_LOG:-/dev/null}"; then
         rm -f -- "$tmp"
         log_error "写入临时文件失败：$tmp"
         return 1
@@ -1242,11 +1242,11 @@ safe_install() {
                 SAFE_INSTALL_RESULT=written
                 log_warn "--force 已覆盖用户配置（原文件在备份目录）：$dst"
             else
-                ws_install_file_atomic "$src" "${dst}.webstack.dist" "$mode" \
-                    || die "写入失败：${dst}.webstack.dist"
+                ws_install_file_atomic "$src" "${dst}.oneghost.dist" "$mode" \
+                    || die "写入失败：${dst}.oneghost.dist"
                 SAFE_INSTALL_RESULT=skipped
                 log_warn "检测到用户自定义配置，未覆盖：$dst"
-                log_warn "新版参考模板已放在 ${dst}.webstack.dist；确认后可手工合并或加 --force"
+                log_warn "新版参考模板已放在 ${dst}.oneghost.dist；确认后可手工合并或加 --force"
                 # 明确告知调用方「目标文件没有落盘」：仓库公钥 / repo 文件落到
                 # .dist 时绝不能继续 rpm --import 或假装配置已生效。
                 return 3
@@ -1265,22 +1265,22 @@ safe_install() {
 }
 
 # 脚本日志 / PHP-FPM pool 日志 / 数据库慢日志统一轮转；
-# 只写一个 webstack-core 文件，避免各组件安装时互相覆盖。
+# 只写一个 oneghost-core 文件，避免各组件安装时互相覆盖。
 ws_logrotate_install() {
     local tmp db_user=mysql db_group=mysql
-    local slow=${DB_SLOW_LOG_FILE:-/var/log/webstack/db-slow.log}
-    local logdir=${LOG_DIR:-/var/log/webstack}
-    [[ ${DRY_RUN:-0} -eq 1 ]] && { log_info '[dry-run] 将写入日志轮转规则：/etc/logrotate.d/webstack-core'; return 0; }
+    local slow=${DB_SLOW_LOG_FILE:-/var/log/oneghost/db-slow.log}
+    local logdir=${LOG_DIR:-/var/log/oneghost}
+    [[ ${DRY_RUN:-0} -eq 1 ]] && { log_info '[dry-run] 将写入日志轮转规则：/etc/logrotate.d/oneghost-core'; return 0; }
     id -u "$db_user" >/dev/null 2>&1 || { db_user=root; db_group=root; }
     tmp=$(mktemp) || return 1
-    render_tpl "$WS_TPL_DIR/webstack-logrotate.tpl" "$tmp" \
+    render_tpl "$OG_TPL_DIR/oneghost-logrotate.tpl" "$tmp" \
         "LOG_DIR=$logdir" \
         "RUN_USER=${RUN_USER:-www}" \
         "RUN_GROUP=${RUN_GROUP:-www}" \
         "DB_SLOW_LOG_FILE=$slow" \
         "DB_RUN_USER=$db_user" \
         "DB_RUN_GROUP=$db_group"
-    safe_install "$tmp" /etc/logrotate.d/webstack-core 0644
+    safe_install "$tmp" /etc/logrotate.d/oneghost-core 0644
     rm -f "$tmp"
 }
 
@@ -1294,10 +1294,10 @@ state_has() { [[ -f "$STATE_DIR/state/$(state_key "$1")" ]]; }
 
 # 站点根目录护栏：--root / --domain 在动系统之前先拦「明显危险」的路径。
 # 站点目录会被 mkdir -p + chown -R，指到 /etc 或 / 这类位置后果不可逆。
-# 第三参数 / WS_ALLOW_OUTSIDE_WEBROOT=1 必须由 --allow-outside-webroot 显式开启，
+# 第三参数 / OG_ALLOW_OUTSIDE_WEBROOT=1 必须由 --allow-outside-webroot 显式开启，
 # 才允许站点目录落在 WEB_ROOT_BASE 之外。
 ws_guard_site_root() {
-    local p=${1:-} base=${2:-} allow_outside=${3:-${WS_ALLOW_OUTSIDE_WEBROOT:-0}} segs
+    local p=${1:-} base=${2:-} allow_outside=${3:-${OG_ALLOW_OUTSIDE_WEBROOT:-0}} segs
     [[ -n $p ]] || return 0
     case $p in
         /*) : ;;
@@ -1399,8 +1399,8 @@ ws_guard_redis_data_dir() {
     return 1
 }
 
-# 数据库慢日志只允许落在 /var/log/webstack/ 下的叶子文件；父目录不参与 chown。
-ws_guard_webstack_log_file() {
+# 数据库慢日志只允许落在 /var/log/oneghost/ 下的叶子文件；父目录不参与 chown。
+ws_guard_oneghost_log_file() {
     local p=${1:-} real ld rl
     [[ -n $p ]] || { log_error '慢日志路径为空'; return 1; }
     case $p in
@@ -1410,7 +1410,7 @@ ws_guard_webstack_log_file() {
     [[ $p != *[[:space:]]* ]] || { log_error "慢日志路径不能包含空白字符：$p"; return 1; }
     real=$(realpath -m -- "$p" 2>/dev/null) || real=$p
     case $real in
-        /var/log/webstack/*) : ;;
+        /var/log/oneghost/*) : ;;
         *)
             # 允许配置的 LOG_DIR 下的日志文件，但 LOG_DIR 本身不能是宽系统目录。
             ld=${LOG_DIR:-}
@@ -1421,7 +1421,7 @@ ws_guard_webstack_log_file() {
                     *) [[ $real == "$rl"/* ]] && { printf '%s' "$real"; return 0; } ;;
                 esac
             fi
-            log_error "慢日志路径不在白名单内：$p（只允许 /var/log/webstack/ 或 LOG_DIR 下的文件）"
+            log_error "慢日志路径不在白名单内：$p（只允许 /var/log/oneghost/ 或 LOG_DIR 下的文件）"
             return 1 ;;
     esac
     [[ ! -L $p ]] || { log_error "拒绝把符号链接当慢日志文件：$p"; return 1; }
@@ -1553,7 +1553,7 @@ nginx_test() {
     [[ -x $NGINX_BIN ]] || die "找不到 nginx 可执行文件：$NGINX_BIN"
     out=$("$NGINX_BIN" -c "${NGINX_CONF:-/etc/nginx/nginx.conf}" -t 2>&1) || rc=$?
     NGINX_TEST_OUT=$out
-    [[ -n ${WS_LOG:-} ]] && printf '%s\n' "$out" >>"$WS_LOG" 2>/dev/null
+    [[ -n ${OG_LOG:-} ]] && printf '%s\n' "$out" >>"$OG_LOG" 2>/dev/null
     return $rc
 }
 
@@ -1568,9 +1568,9 @@ nginx_test_report() {
 }
 nginx_reload() {
     if has_systemd && ws_systemctl_probe is-active --quiet nginx 2>/dev/null; then
-        systemctl reload nginx >>"$WS_LOG" 2>&1
+        systemctl reload nginx >>"$OG_LOG" 2>&1
     elif [[ -f /run/nginx.pid ]]; then
-        kill -HUP "$(cat /run/nginx.pid)" >>"$WS_LOG" 2>&1
+        kill -HUP "$(cat /run/nginx.pid)" >>"$OG_LOG" 2>&1
     else
         log_warn "nginx 未在运行，跳过 reload"
         return 0
@@ -1662,9 +1662,9 @@ confirm() {
 ws_prepare_runtime_dirs() {
     local d old_umask
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
-        WS_LOG=$(mktemp "${TMPDIR:-/tmp}/webstack-dryrun.XXXXXX.log" 2>/dev/null) || WS_LOG=/dev/null
-        WS_BACKUP_DIR=''
-        log_info "dry-run：不创建日志 / 备份 / 状态目录（预演日志：$WS_LOG）"
+        OG_LOG=$(mktemp "${TMPDIR:-/tmp}/oneghost-dryrun.XXXXXX.log" 2>/dev/null) || OG_LOG=/dev/null
+        OG_BACKUP_DIR=''
+        log_info "dry-run：不创建日志 / 备份 / 状态目录（预演日志：$OG_LOG）"
         return 0
     fi
     # 日志里有域名、证书路径、数据库名；备份与状态目录还含凭据。
@@ -1674,28 +1674,28 @@ ws_prepare_runtime_dirs() {
     for d in "$LOG_DIR" "$BACKUP_ROOT" "$STATE_DIR" "$SRC_CACHE_DIR"; do
         mkdir -p "$d" 2>/dev/null || log_warn "无法创建 $d（只读动作可忽略）"
     done
-    WS_LOG="$LOG_DIR/webstack-$(date +%Y%m%d).log"
-    touch "$WS_LOG" 2>/dev/null || {
-        WS_LOG="$WS_ROOT/.run/log/webstack-$(date +%Y%m%d).log"
-        mkdir -p "$WS_ROOT/.run/log" 2>/dev/null
-        touch "$WS_LOG" 2>/dev/null || WS_LOG=/dev/null
+    OG_LOG="$LOG_DIR/oneghost-$(date +%Y%m%d).log"
+    touch "$OG_LOG" 2>/dev/null || {
+        OG_LOG="$OG_ROOT/.run/log/oneghost-$(date +%Y%m%d).log"
+        mkdir -p "$OG_ROOT/.run/log" 2>/dev/null
+        touch "$OG_LOG" 2>/dev/null || OG_LOG=/dev/null
     }
     # run 目录必须排他创建：同秒启动的两个进程共用 run-<时间戳> 会互相覆盖
     # MANIFEST 与备份副本。mktemp 带随机后缀，仍保持 run-* 命名供保留策略识别。
-    if ! WS_BACKUP_DIR=$(mktemp -d "$BACKUP_ROOT/run-$WS_TIMESTAMP-XXXXXX" 2>/dev/null); then
-        WS_BACKUP_DIR="$BACKUP_ROOT/run-$WS_TIMESTAMP-$$"
-        mkdir "$WS_BACKUP_DIR" 2>/dev/null || log_warn '备份目录不可写，回滚能力受限'
+    if ! OG_BACKUP_DIR=$(mktemp -d "$BACKUP_ROOT/run-$OG_TIMESTAMP-XXXXXX" 2>/dev/null); then
+        OG_BACKUP_DIR="$BACKUP_ROOT/run-$OG_TIMESTAMP-$$"
+        mkdir "$OG_BACKUP_DIR" 2>/dev/null || log_warn '备份目录不可写，回滚能力受限'
     fi
     umask "$old_umask"
     # 目录 / 日志可能早已存在（旧版本建的 755 / 644）：显式收紧，幂等执行。
     chmod 750 "$LOG_DIR" "$STATE_DIR" 2>/dev/null || true
-    chmod 700 "$BACKUP_ROOT" "$WS_BACKUP_DIR" 2>/dev/null || true
-    if [[ $WS_LOG != /dev/null ]]; then chmod 640 "$WS_LOG" 2>/dev/null || true; fi
-    if [[ -d $WS_BACKUP_DIR && ! -f $WS_BACKUP_DIR/MANIFEST.txt ]]; then
-        printf '# OneGhost 备份清单  %s\n' "$(date -Iseconds)" > "$WS_BACKUP_DIR/MANIFEST.txt"
-        printf '# 原始路径\t备份路径\n' >> "$WS_BACKUP_DIR/MANIFEST.txt"
+    chmod 700 "$BACKUP_ROOT" "$OG_BACKUP_DIR" 2>/dev/null || true
+    if [[ $OG_LOG != /dev/null ]]; then chmod 640 "$OG_LOG" 2>/dev/null || true; fi
+    if [[ -d $OG_BACKUP_DIR && ! -f $OG_BACKUP_DIR/MANIFEST.txt ]]; then
+        printf '# OneGhost 备份清单  %s\n' "$(date -Iseconds)" > "$OG_BACKUP_DIR/MANIFEST.txt"
+        printf '# 原始路径\t备份路径\n' >> "$OG_BACKUP_DIR/MANIFEST.txt"
     fi
-    log_info "日志：$WS_LOG   备份：$WS_BACKUP_DIR"
+    log_info "日志：$OG_LOG   备份：$OG_BACKUP_DIR"
     return 0
 }
 
@@ -1703,9 +1703,9 @@ ws_prepare_runtime_dirs() {
 # 但不落盘）。只允许覆盖「配置文件里已定义过的变量」，避免拼错键名静默无效。
 ws_apply_cli_sets() {
     local kv key val
-    [[ ${WS_SET_KVS+x} ]] || return 0
-    ((${#WS_SET_KVS[@]})) || return 0
-    for kv in "${WS_SET_KVS[@]}"; do
+    [[ ${OG_SET_KVS+x} ]] || return 0
+    ((${#OG_SET_KVS[@]})) || return 0
+    for kv in "${OG_SET_KVS[@]}"; do
         if [[ $kv != *=* ]]; then
             log_warn "--set 参数缺少 =：$kv（正确写法：--set KEY=VALUE）"
             continue
@@ -1721,9 +1721,9 @@ ws_apply_cli_sets() {
         fi
         # 白名单：必须是本次加载的配置文件里真正写过的键。否则 --set PATH=… / IFS=…
         # 这类内部变量也能被改，后续命令会莫名其妙失败。
-        if [[ ${WS_LOADED_CONFIGS+x} ]] && ((${#WS_LOADED_CONFIGS[@]})) \
-           && ! grep -hEq "^[[:space:]]*(export[[:space:]]+)?${key}=" "${WS_LOADED_CONFIGS[@]}" 2>/dev/null; then
-            log_warn "--set $key 不是配置文件里定义的键，已忽略（配置文件：${WS_LOADED_CONFIGS[*]}）"
+        if [[ ${OG_LOADED_CONFIGS+x} ]] && ((${#OG_LOADED_CONFIGS[@]})) \
+           && ! grep -hEq "^[[:space:]]*(export[[:space:]]+)?${key}=" "${OG_LOADED_CONFIGS[@]}" 2>/dev/null; then
+            log_warn "--set $key 不是配置文件里定义的键，已忽略（配置文件：${OG_LOADED_CONFIGS[*]}）"
             continue
         fi
         if [[ $val == *$'\n'* || $val == *$'\r'* ]]; then
@@ -1731,7 +1731,7 @@ ws_apply_cli_sets() {
             continue
         fi
         printf -v "$key" '%s' "$val"
-        WS_SET_KEYS+=("$key")
+        OG_SET_KEYS+=("$key")
         log_info "--set 覆盖：$key=$val（仅本次运行生效）"
     done
     return 0
@@ -1751,8 +1751,8 @@ ws_acquire_lock() {
         log_warn "未找到 flock，跳过 ${name} 并发锁"
         return 0
     fi
-    file="/run/lock/webstack-${name}.lock"
-    mkdir -p "$(dirname "$file")" 2>/dev/null || file="${TMPDIR:-/tmp}/webstack-${name}.lock"
+    file="/run/lock/oneghost-${name}.lock"
+    mkdir -p "$(dirname "$file")" 2>/dev/null || file="${TMPDIR:-/tmp}/oneghost-${name}.lock"
     [[ -n $fd_var ]] || { log_warn "内部错误：未指定锁 fd 变量名（${name}）"; return 0; }
     # 用动态 fd：调用方拿到的变量在调用前后不变，不会跟 self-update 的 fd 9 撞车
     local fd
@@ -1798,7 +1798,7 @@ ws_release_lock() {
 # 配置文件在 root 下 source，等同于以 root 执行其中的任意 shell 代码。
 # 因此 root 下要求属主为 root 且组/其他不可写；符号链接一律拒绝，避免把
 # 加载目标偷换到任意用户可改的位置。确需在共享目录里运行时，可用
-# WS_ALLOW_UNSAFE_CONFIG=1 显式放行（仅限用户主动选择，默认拒绝）。
+# OG_ALLOW_UNSAFE_CONFIG=1 显式放行（仅限用户主动选择，默认拒绝）。
 _ws_config_mode() {
     stat -L -c '%a' -- "$1" 2>/dev/null || stat -L -f '%Lp' -- "$1" 2>/dev/null
 }
@@ -1832,7 +1832,7 @@ _ws_config_try_fix_mode() {
 # 会被 source 的代码文件（lib/*.sh、公共库）与仓库目录：非 root 只确认文件
 # 存在（开发/只读场景）；root 下要求「本机其他账户无法改写」——拒绝符号链接、
 # 拒绝组/其他可写，且属主必须是 root 或调用 sudo 的用户（见 oneghost 顶部
-# 内联守卫的同款判据）。WS_ALLOW_UNSAFE_CODE=1 可显式放行。
+# 内联守卫的同款判据）。OG_ALLOW_UNSAFE_CODE=1 可显式放行。
 # 返回 0 = 可信；1 = 不可信，原因写入 _WS_TRUST_REASON。
 _ws_trust_caller_uid() {
     local u=${SUDO_UID:-0}
@@ -1871,18 +1871,18 @@ _ws_source_trust_check() {
 _ws_source_guard() {
     local p=${1:?} label=${2:-代码文件}
     if ! _ws_source_trust_check "$p"; then
-        # 符号链接、文件不存在、无法读取都属硬失败，WS_ALLOW_UNSAFE_CODE 不放行；
+        # 符号链接、文件不存在、无法读取都属硬失败，OG_ALLOW_UNSAFE_CODE 不放行；
         # 该开关只针对「属主/权限」这类部署形态问题。
         case $_WS_TRUST_REASON in
             '是符号链接'|'不存在'|'无法读取属主'|'无法读取权限') ;;
             *)
-                if [[ ${WS_ALLOW_UNSAFE_CODE:-0} == 1 ]]; then
-                    log_warn "加载 $label：$p $_WS_TRUST_REASON；WS_ALLOW_UNSAFE_CODE=1 已放行"
+                if [[ ${OG_ALLOW_UNSAFE_CODE:-0} == 1 ]]; then
+                    log_warn "加载 $label：$p $_WS_TRUST_REASON；OG_ALLOW_UNSAFE_CODE=1 已放行"
                     return 0
                 fi
                 ;;
         esac
-        die "拒绝加载 $label：$p ${_WS_TRUST_REASON}。以 root 运行时代码必须是普通文件、组/其他不可写，且属主为 root 或当前 sudo 用户（属主/权限例外放行：WS_ALLOW_UNSAFE_CODE=1）"
+        die "拒绝加载 $label：$p ${_WS_TRUST_REASON}。以 root 运行时代码必须是普通文件、组/其他不可写，且属主为 root 或当前 sudo 用户（属主/权限例外放行：OG_ALLOW_UNSAFE_CODE=1）"
     fi
     return 0
 }
@@ -1901,10 +1901,10 @@ _ws_config_guard() {
         fi
     fi
     if [[ $mode =~ ^[0-7]+$ ]] && (( (8#$mode) & 8#022 )); then
-        if [[ ${WS_ALLOW_UNSAFE_CONFIG:-0} == 1 ]]; then
-            log_warn "$label 对其他用户可写（$f，权限 $mode）；WS_ALLOW_UNSAFE_CONFIG=1 已放行"
+        if [[ ${OG_ALLOW_UNSAFE_CONFIG:-0} == 1 ]]; then
+            log_warn "$label 对其他用户可写（$f，权限 $mode）；OG_ALLOW_UNSAFE_CONFIG=1 已放行"
         else
-            die "拒绝加载 $label：$f 权限为 $mode（组/其他用户可写），本机其他账户可注入以 root 执行的代码；请执行 chmod go-w $f 后重试（确需放行：WS_ALLOW_UNSAFE_CONFIG=1）"
+            die "拒绝加载 $label：$f 权限为 $mode（组/其他用户可写），本机其他账户可注入以 root 执行的代码；请执行 chmod go-w $f 后重试（确需放行：OG_ALLOW_UNSAFE_CONFIG=1）"
         fi
     fi
     # 属主判定要与代码信任判定（_ws_source_trust_check）保持同一口径：
@@ -1919,10 +1919,10 @@ _ws_config_guard() {
         local _cfg_caller=${SUDO_UID:-0}
         [[ $_cfg_caller =~ ^[0-9]+$ ]] || _cfg_caller=0
         if (( uid != _cfg_caller )); then
-            if [[ ${WS_ALLOW_UNSAFE_CONFIG:-0} == 1 ]]; then
-                log_warn "$label 属主为 UID $uid（非 root、也非当前 sudo 用户）：$f；WS_ALLOW_UNSAFE_CONFIG=1 已放行"
+            if [[ ${OG_ALLOW_UNSAFE_CONFIG:-0} == 1 ]]; then
+                log_warn "$label 属主为 UID $uid（非 root、也非当前 sudo 用户）：$f；OG_ALLOW_UNSAFE_CONFIG=1 已放行"
             else
-                die "拒绝加载 $label：$f 属主为 UID $uid（既不是 root 也不是当前 sudo 用户），该账户可改写配置后借 sudo 执行；请 chown root:root $f 或 chown 到部署用户后重试（确需放行：WS_ALLOW_UNSAFE_CONFIG=1）"
+                die "拒绝加载 $label：$f 属主为 UID $uid（既不是 root 也不是当前 sudo 用户），该账户可改写配置后借 sudo 执行；请 chown root:root $f 或 chown 到部署用户后重试（确需放行：OG_ALLOW_UNSAFE_CONFIG=1）"
             fi
         elif (( uid != 0 )); then
             log_debug "$label 属主为当前 sudo 用户（UID $uid）：$f"
@@ -1973,16 +1973,16 @@ verify_key_fingerprint() {
 
 # ws_init <版本配置文件>：加载配置、（按需）建立运行目录、启用 DEBUG trap
 ws_init() {
-    local cfg=${1:-$WS_CONFIG_DIR/versions.conf}
+    local cfg=${1:-$OG_CONFIG_DIR/versions.conf}
     [[ -f $cfg ]] || die "找不到版本配置文件：$cfg"
     _ws_config_guard "$cfg" '版本配置'
     # shellcheck disable=SC1090
     . "$cfg"
     local cfgdir ncfg mcfg rcfg lcfg
     cfgdir=$(dirname "$cfg")
-    ncfg="$WS_CONFIG_DIR/notify.conf"
-    mcfg="$WS_CONFIG_DIR/mirrors.conf"
-    rcfg="$WS_CONFIG_DIR/runtimes.conf"
+    ncfg="$OG_CONFIG_DIR/notify.conf"
+    mcfg="$OG_CONFIG_DIR/mirrors.conf"
+    rcfg="$OG_CONFIG_DIR/runtimes.conf"
     # --config 副本所在目录优先；同时接受 <name>.local.conf（README 推荐的本地副本写法），
     # 否则照文档复制出来的 mirrors.local.conf / notify.local.conf 永远不会被加载。
     local cand
@@ -1998,31 +1998,31 @@ ws_init() {
     # local.conf 是「只写要改的键」的覆盖层，最后加载、优先级最高（仅低于 --set）。
     # 与整文件复制的 *.local.conf 不同：它不需要包含全部键，可直接留空。
     lcfg="$cfgdir/local.conf"
-    WS_LOADED_CONFIGS=("$cfg")
+    OG_LOADED_CONFIGS=("$cfg")
     # 运行时配置（Node.js / JDK / Maven）独立成文件：与 versions.conf 一起加载，
     # 默认值全部可被 --set / --config 副本覆盖。
     if [[ -f $rcfg ]]; then
         _ws_config_guard "$rcfg" '运行时配置'
-        . "$rcfg"; WS_LOADED_CONFIGS+=("$rcfg")
+        . "$rcfg"; OG_LOADED_CONFIGS+=("$rcfg")
     fi
     if [[ -f $ncfg ]]; then
         _ws_config_guard "$ncfg" '通知配置'
-        . "$ncfg"; WS_LOADED_CONFIGS+=("$ncfg")
+        . "$ncfg"; OG_LOADED_CONFIGS+=("$ncfg")
     fi
     if [[ -f $mcfg ]]; then
         _ws_config_guard "$mcfg" '镜像配置'
-        . "$mcfg"; WS_LOADED_CONFIGS+=("$mcfg")
+        . "$mcfg"; OG_LOADED_CONFIGS+=("$mcfg")
     fi
     if [[ -f $lcfg ]]; then
         _ws_config_guard "$lcfg" '本地覆盖配置'
-        . "$lcfg"; WS_LOADED_CONFIGS+=("$lcfg")
+        . "$lcfg"; OG_LOADED_CONFIGS+=("$lcfg")
     fi
     # 安全基线由方案版本统一维护，始终从仓库配置目录加载；不复制到自定义
     # --config 目录，避免副本里的版本停在复制当天。
-    local scfg="$WS_CONFIG_DIR/security.conf"
+    local scfg="$OG_CONFIG_DIR/security.conf"
     if [[ -f $scfg ]]; then
         _ws_config_guard "$scfg" '安全基线配置'
-        . "$scfg"; WS_LOADED_CONFIGS+=("$scfg")
+        . "$scfg"; OG_LOADED_CONFIGS+=("$scfg")
     fi
     # --set 覆盖在配置加载之后、任何路径计算之前应用，保证 LOG_DIR 之类的覆盖真实生效。
     ws_apply_cli_sets
@@ -2030,22 +2030,22 @@ ws_init() {
     # 非 root（例如仅查看 status）时回落到工作区，避免直接失败
     if (( EUID != 0 )); then
         # 只读动作允许非 root：把全部运行目录回落到工作区，避免 mkdir /var/... 的告警
-        LOG_DIR="$WS_ROOT/.run/log"
-        BACKUP_ROOT="$WS_ROOT/.run/backup"
-        SRC_CACHE_DIR="$WS_ROOT/.run/cache"
-        STATE_DIR="$WS_ROOT/.run/state"
+        LOG_DIR="$OG_ROOT/.run/log"
+        BACKUP_ROOT="$OG_ROOT/.run/backup"
+        SRC_CACHE_DIR="$OG_ROOT/.run/cache"
+        STATE_DIR="$OG_ROOT/.run/state"
     fi
     # 交互向导：阶段 1 允许用户改 LOG_DIR / BACKUP_ROOT，且「确认清单之前零变更」，
     # 所以这里只算出路径、不创建目录；目录在阶段 3 确认后由 ws_prepare_runtime_dirs 建立。
-    WS_LOG="$LOG_DIR/webstack-$(date +%Y%m%d).log"
-    WS_BACKUP_DIR="$BACKUP_ROOT/run-$WS_TIMESTAMP"
-    WS_RUN_START=$SECONDS
-    if [[ ${WS_READONLY_RUN:-0} -eq 1 ]]; then
+    OG_LOG="$LOG_DIR/oneghost-$(date +%Y%m%d).log"
+    OG_BACKUP_DIR="$BACKUP_ROOT/run-$OG_TIMESTAMP"
+    OG_RUN_START=$SECONDS
+    if [[ ${OG_READONLY_RUN:-0} -eq 1 ]]; then
         # status / check 声称只读：连日志目录都不该创建。日志写临时文件，退出即丢弃。
-        WS_LOG=$(mktemp "${TMPDIR:-/tmp}/webstack-readonly.XXXXXX.log" 2>/dev/null) || WS_LOG=/dev/null
-        WS_BACKUP_DIR=''
-        log_info "只读动作：不创建日志 / 备份 / 状态目录（临时日志：$WS_LOG）"
-    elif [[ ${WS_DEFER_DIRS:-0} -eq 0 ]]; then
+        OG_LOG=$(mktemp "${TMPDIR:-/tmp}/oneghost-readonly.XXXXXX.log" 2>/dev/null) || OG_LOG=/dev/null
+        OG_BACKUP_DIR=''
+        log_info "只读动作：不创建日志 / 备份 / 状态目录（临时日志：$OG_LOG）"
+    elif [[ ${OG_DEFER_DIRS:-0} -eq 0 ]]; then
         ws_prepare_runtime_dirs
     else
         log_debug "运行目录已延迟创建：$LOG_DIR（确认安装清单后才落盘）"
@@ -2055,16 +2055,16 @@ ws_init() {
     fi
     # 镜像层放在日志初始化之后：模块加载失败时 die 能给出真实日志路径，
     # 而不是 "<未初始化>"。镜像层只定义函数，真正初始化在 check_prerequisites。
-    if [[ -f "$WS_LIB_DIR/mirror.sh" ]]; then
+    if [[ -f "$OG_LIB_DIR/mirror.sh" ]]; then
         # shellcheck disable=SC1091
-        . "$WS_LIB_DIR/mirror.sh" || die "加载模块失败：mirror.sh（检查文件完整性、行尾是否为 LF、以及是否用 bash 执行）"
+        . "$OG_LIB_DIR/mirror.sh" || die "加载模块失败：mirror.sh（检查文件完整性、行尾是否为 LF、以及是否用 bash 执行）"
     fi
-    WS_STARTED=1                 # 此后 die 才提示"可重复执行同一命令"
-    log_step "OneGhost 启动（PID $$，代码版本 $(ws_code_version)，配置 ${WS_LOADED_CONFIGS[*]}）"
-    if ((${#WS_SET_KEYS[@]})); then
-        log_info "--set 生效项：${WS_SET_KEYS[*]}（仅本次运行，不写回配置文件）"
+    OG_STARTED=1                 # 此后 die 才提示"可重复执行同一命令"
+    log_step "OneGhost 启动（PID $$，代码版本 $(ws_code_version)，配置 ${OG_LOADED_CONFIGS[*]}）"
+    if ((${#OG_SET_KEYS[@]})); then
+        log_info "--set 生效项：${OG_SET_KEYS[*]}（仅本次运行，不写回配置文件）"
     fi
-    if [[ ${WS_DEFER_DIRS:-0} -eq 1 ]]; then
+    if [[ ${OG_DEFER_DIRS:-0} -eq 1 ]]; then
         log_info "日志/备份目录将在阶段 3 确认清单后创建：$LOG_DIR"
     fi
 }
@@ -2073,7 +2073,7 @@ ws_init() {
 # 「其实在跑旧代码」，启动横幅带上版本号，比对一眼就知道有没有更新到位。
 # VERSION 取文件里的第一行；离线包没有 .git 时仍能显示版本号。
 ws_version_value() {
-    local f="$WS_ROOT/VERSION" v=''
+    local f="$OG_ROOT/VERSION" v=''
     if [[ -f $f ]]; then
         v=$(sed -n '1{s/[[:space:]]//g;p;q;}' "$f" 2>/dev/null) || v=''
     fi
@@ -2083,11 +2083,11 @@ ws_version_value() {
 ws_code_version() {
     local ver v='' dirty=''
     ver=$(ws_version_value)
-    if [[ -d $WS_ROOT/.git ]] && command -v git >/dev/null 2>&1; then
-        v=$(git -C "$WS_ROOT" rev-parse --short HEAD 2>/dev/null) || v=''
+    if [[ -d $OG_ROOT/.git ]] && command -v git >/dev/null 2>&1; then
+        v=$(git -C "$OG_ROOT" rev-parse --short HEAD 2>/dev/null) || v=''
         if [[ -n $v ]]; then
             # 用 sed 读第一行而不是 `| head`：pipefail 下 git 写满管道会 SIGPIPE。
-            dirty=$(git -C "$WS_ROOT" status --porcelain --untracked-files=no 2>/dev/null | sed -n '1p') || dirty=''
+            dirty=$(git -C "$OG_ROOT" status --porcelain --untracked-files=no 2>/dev/null | sed -n '1p') || dirty=''
             if [[ -n $dirty ]]; then
                 printf '%s+改动未提交 (%s)' "$ver" "$v"
                 return 0
@@ -2096,7 +2096,7 @@ ws_code_version() {
             return 0
         fi
     fi
-    if [[ -d $WS_ROOT/.git ]] && ! command -v git >/dev/null 2>&1; then
+    if [[ -d $OG_ROOT/.git ]] && ! command -v git >/dev/null 2>&1; then
         printf '%s（未检测到 git）' "$ver"
         return 0
     fi
@@ -2104,17 +2104,17 @@ ws_code_version() {
 }
 
 ws_summary() {
-    local spent=$(( SECONDS - ${WS_RUN_START:-$SECONDS} ))
+    local spent=$(( SECONDS - ${OG_RUN_START:-$SECONDS} ))
     log_step "本次执行结束"
-    log_info "日志：$WS_LOG"
-    if [[ -n ${WS_BACKUP_DIR:-} && -f $WS_BACKUP_DIR/MANIFEST.txt ]]; then
-        log_info "配置备份清单：$WS_BACKUP_DIR/MANIFEST.txt"
+    log_info "日志：$OG_LOG"
+    if [[ -n ${OG_BACKUP_DIR:-} && -f $OG_BACKUP_DIR/MANIFEST.txt ]]; then
+        log_info "配置备份清单：$OG_BACKUP_DIR/MANIFEST.txt"
     fi
     # 全程透明：列出本次实际写入/更新的文件，而不是只给一句「已完成」。
-    if ((${#WS_CHANGED_DST[@]})); then
-        log_info "本次写入/更新 ${#WS_CHANGED_DST[@]} 个文件："
+    if ((${#OG_CHANGED_DST[@]})); then
+        log_info "本次写入/更新 ${#OG_CHANGED_DST[@]} 个文件："
         local f
-        for f in "${WS_CHANGED_DST[@]}"; do log_info "  - $f"; done
+        for f in "${OG_CHANGED_DST[@]}"; do log_info "  - $f"; done
     else
         log_info '本次没有写入或更新任何配置文件'
     fi
@@ -2146,9 +2146,9 @@ ws_install_report() {
     local step=1
     local script=${SCRIPT_DIR:-.}
 
-    list_contains "${WS_PLAN_COMPS:-}" nginx && planned_nginx=1
-    list_contains "${WS_PLAN_COMPS:-}" php && planned_php=1
-    case ${WS_PLAN_DBTYPE:-none} in
+    list_contains "${OG_PLAN_COMPS:-}" nginx && planned_nginx=1
+    list_contains "${OG_PLAN_COMPS:-}" php && planned_php=1
+    case ${OG_PLAN_DBTYPE:-none} in
         mysql|mariadb) planned_db=1 ;;
     esac
 
@@ -2160,13 +2160,13 @@ ws_install_report() {
         nginx_ver=$(nginx -v 2>&1 | sed -n 's#^nginx version: nginx/##p')
     fi
     # 状态标记代表「本脚本装过」；二进制存在但没标记的是本机原有，不能冒充本次安装
-    if (( planned_nginx )) && state_has "nginx-${WS_PLAN_NGVER:-$nginx_ver}"; then
+    if (( planned_nginx )) && state_has "nginx-${OG_PLAN_NGVER:-$nginx_ver}"; then
         nginx_src='本次已就绪'
     else
         nginx_src='沿用本机已有'
     fi
 
-    php_ver=${WS_PLAN_PHPVER:-}
+    php_ver=${OG_PLAN_PHPVER:-}
     if (( ! planned_php )); then
         # 没装 PHP 时别拿默认版本冒充本机已有版本
         php_ver=''
@@ -2190,7 +2190,7 @@ ws_install_report() {
         php_src='沿用本机已有'
     fi
 
-    db_type=${WS_PLAN_DBTYPE:-}
+    db_type=${OG_PLAN_DBTYPE:-}
     if db_server_present; then
         db_present=1
         if [[ -z $db_type || $db_type == none ]]; then
@@ -2201,7 +2201,7 @@ ws_install_report() {
     db_ver=${DB_INSTALLED_VERSION:-}
     [[ -n $db_ver ]] || db_ver=$(db_installed_version 2>/dev/null || printf '')
     if [[ -z $db_ver && ${DB_ADOPTED:-0} -ne 1 ]]; then
-        db_ver=${WS_PLAN_DBVER:-}
+        db_ver=${OG_PLAN_DBVER:-}
     fi
     case $db_type in
         mariadb) db_label='MariaDB' ;;
@@ -2266,7 +2266,7 @@ ws_install_report() {
     if (( db_present )); then
         db_unit=$(db_detect_unit "$db_type" 2>/dev/null || printf '')
         printf '    数据库   %s%s（%s）\n' "$db_label" "${db_ver:+ $db_ver}" "$db_src" >&2
-        printf '             调优配置 %s/99-webstack.cnf\n' "$(db_config_dir)" >&2
+        printf '             调优配置 %s/99-oneghost.cnf\n' "$(db_config_dir)" >&2
         for db_datadir in /var/lib/mysql /var/lib/mariadb; do
             [[ -d $db_datadir ]] && break
             db_datadir=''
@@ -2290,7 +2290,7 @@ ws_install_report() {
         local rt_ids; rt_ids=$(runtime_ids)
         for rt_id in $rt_ids; do
             rt_planned=0; rt_present=0
-            list_contains "${WS_PLAN_COMPS:-}" "$rt_id" && rt_planned=1
+            list_contains "${OG_PLAN_COMPS:-}" "$rt_id" && rt_planned=1
             declare -F runtime_present >/dev/null 2>&1 && runtime_present "$rt_id" && rt_present=1
             (( rt_planned || rt_present )) || continue
             (( rt_any == 0 )) && printf '    运行时\n' >&2
@@ -2345,7 +2345,7 @@ ws_install_report() {
             if composer_managed 2>/dev/null; then _csrc='本次已就绪'; else _csrc='本机已有、未改动'; fi
             printf '    Composer %s（%s）\n' "$_cver" "$_csrc" >&2
             printf '             可执行 %s\n' "$(_composer_bin)" >&2
-        elif list_contains "${WS_PLAN_COMPS:-}" composer; then
+        elif list_contains "${OG_PLAN_COMPS:-}" composer; then
             printf '    Composer 未安装（本次选择安装但未找到，请查看日志）\n' >&2
         fi
     fi
@@ -2363,7 +2363,7 @@ ws_install_report() {
         while IFS= read -r _rline; do
             [[ -n $_rline ]] && printf '             %s\n' "$_rline" >&2
         done < <(redis_report_lines 2>/dev/null)
-    elif list_contains "${WS_PLAN_COMPS:-}" redis; then
+    elif list_contains "${OG_PLAN_COMPS:-}" redis; then
         printf '    Redis    未安装（本次选择安装但未找到，请查看日志）\n' >&2
     fi
 
@@ -2377,7 +2377,7 @@ ws_install_report() {
             printf '             监听 %s:%s  托管 drop-in %s\n' \
                 "${MEMCACHED_BIND_ADDRESS:-127.0.0.1}" "${MEMCACHED_PORT:-11211}" \
                 "$(memcached_dropin)" >&2
-        elif list_contains "${WS_PLAN_COMPS:-}" memcached; then
+        elif list_contains "${OG_PLAN_COMPS:-}" memcached; then
             printf '    Memcached 未安装（本次选择安装但未找到，请查看日志）\n' >&2
         fi
     fi
@@ -2392,7 +2392,7 @@ ws_install_report() {
             while IFS= read -r _pgline; do
                 [[ -n $_pgline ]] && printf '             %s\n' "$_pgline" >&2
             done < <(postgresql_report_lines 2>/dev/null)
-        elif list_contains "${WS_PLAN_COMPS:-}" postgresql; then
+        elif list_contains "${OG_PLAN_COMPS:-}" postgresql; then
             printf '    PostgreSQL 未安装（本次选择安装但未找到，请查看日志）\n' >&2
         fi
     fi
@@ -2406,7 +2406,7 @@ ws_install_report() {
             if [[ $_fben == yes ]]; then _fbsrc='本次已启用'; else _fbsrc='未启用（只写配置）'; fi
             printf '    fail2ban %s（%s）\n' "$_fbver" "$_fbsrc" >&2
             printf '             托管 jail %s\n' "$(fail2ban_jail_file)" >&2
-        elif list_contains "${WS_PLAN_COMPS:-}" fail2ban; then
+        elif list_contains "${OG_PLAN_COMPS:-}" fail2ban; then
             printf '    fail2ban 未安装（本次选择安装但未找到，请查看日志）\n' >&2
         fi
     fi
@@ -2420,7 +2420,7 @@ ws_install_report() {
             if [[ -s $cert ]]; then
                 printf '    证书 %s\n' "$cert" >&2
                 printf '    私钥 %s（600）\n' "$key" >&2
-                printf '    自动续期已启用（webstack-renew，每日 %s）\n' "${RENEW_CHECK_TIME:-03:17}" >&2
+                printf '    自动续期已启用（oneghost-renew，每日 %s）\n' "${RENEW_CHECK_TIME:-03:17}" >&2
             else
                 printf '    HTTPS 已请求，但证书文件未找到：请检查日志定位签发失败原因\n' >&2
             fi
@@ -2496,19 +2496,19 @@ ws_install_report() {
     printf '    %d. 改完配置先校验再 reload：%s -t（PHP 为 php-fpm -t）\n' "$step" "$NGINX_BIN" >&2
 
     printf '  日志与备份\n' >&2
-    printf '    本次日志 %s\n' "$WS_LOG" >&2
-    if [[ -n ${WS_BACKUP_DIR:-} && -f $WS_BACKUP_DIR/MANIFEST.txt ]]; then
-        printf '    配置备份 %s/MANIFEST.txt\n' "$WS_BACKUP_DIR" >&2
+    printf '    本次日志 %s\n' "$OG_LOG" >&2
+    if [[ -n ${OG_BACKUP_DIR:-} && -f $OG_BACKUP_DIR/MANIFEST.txt ]]; then
+        printf '    配置备份 %s/MANIFEST.txt\n' "$OG_BACKUP_DIR" >&2
     fi
     # 全程透明：把本次实际写入/更新的文件列出来（密码只走终端，不在此列出）
     printf '  本次写入\n' >&2
-    if ((${#WS_CHANGED_DST[@]})); then
-        printf '    共 %d 个文件（原文件备份在 %s）\n' "${#WS_CHANGED_DST[@]}" "${WS_BACKUP_DIR:-（dry-run 不备份）}" >&2
+    if ((${#OG_CHANGED_DST[@]})); then
+        printf '    共 %d 个文件（原文件备份在 %s）\n' "${#OG_CHANGED_DST[@]}" "${OG_BACKUP_DIR:-（dry-run 不备份）}" >&2
         local wf i
-        for ((i=0; i<${#WS_CHANGED_DST[@]}; i++)); do
-            wf=${WS_CHANGED_DST[$i]}
+        for ((i=0; i<${#OG_CHANGED_DST[@]}; i++)); do
+            wf=${OG_CHANGED_DST[$i]}
             printf '    - %s\n' "$wf" >&2
-            (( i >= 11 && ${#WS_CHANGED_DST[@]} > 12 )) && { printf '    … 其余 %d 个见备份清单\n' "$(( ${#WS_CHANGED_DST[@]} - 12 ))" >&2; break; }
+            (( i >= 11 && ${#OG_CHANGED_DST[@]} > 12 )) && { printf '    … 其余 %d 个见备份清单\n' "$(( ${#OG_CHANGED_DST[@]} - 12 ))" >&2; break; }
         done
     else
         printf '    无（首次安装没写配置，或全部沿用已有文件）\n' >&2

@@ -73,8 +73,8 @@ has "$out" '拒绝加载' '拒绝提示明确'
 has "$out" 'chmod go-w' '给出修复命令'
 hasnt "$out" 'loaded' '被拒绝时没有继续 source'
 
-out=$(run_guard "$CFG/versions.conf" WS_ALLOW_UNSAFE_CONFIG=1); rc=$?
-[[ $rc -eq 0 ]] && ok 'WS_ALLOW_UNSAFE_CONFIG=1 可显式放行' || bad "override 应放行（rc=$rc，$out）"
+out=$(run_guard "$CFG/versions.conf" OG_ALLOW_UNSAFE_CONFIG=1); rc=$?
+[[ $rc -eq 0 ]] && ok 'OG_ALLOW_UNSAFE_CONFIG=1 可显式放行' || bad "override 应放行（rc=$rc，$out）"
 has "$out" '已放行' 'override 有告警留痕'
 
 chmod 664 "$CFG/versions.conf"
@@ -171,11 +171,11 @@ out=$(DRY_RUN=0 bash -c '
     STATE_DIR=$2/state; mkdir -p "$STATE_DIR/state"
     NGINX_CONF=$2/nginx/nginx.conf
     NGINX_SNIPPET_DIR=$2/nginx/snippets; mkdir -p "$NGINX_SNIPPET_DIR"
-    WS_TPL_DIR=$1/templates
-    WS_LOG=$2/vhost.log; : >"$WS_LOG"
-    log_info()  { printf "info:%s\n"  "$*" >>"$WS_LOG"; }
-    log_warn()  { printf "warn:%s\n"  "$*" >>"$WS_LOG"; }
-    log_error() { printf "error:%s\n" "$*" >>"$WS_LOG"; }
+    OG_TPL_DIR=$1/templates
+    OG_LOG=$2/vhost.log; : >"$OG_LOG"
+    log_info()  { printf "info:%s\n"  "$*" >>"$OG_LOG"; }
+    log_warn()  { printf "warn:%s\n"  "$*" >>"$OG_LOG"; }
+    log_error() { printf "error:%s\n" "$*" >>"$OG_LOG"; }
     log_debug() { :; }
     php_fpm_present() { return 0; }
     command() {
@@ -183,7 +183,7 @@ out=$(DRY_RUN=0 bash -c '
         builtin command "$@"
     }
     vhost_php_setup no-pool.example.com "$2/www" 8.4 no >/dev/null 2>&1
-    cat "$WS_LOG"
+    cat "$OG_LOG"
 ' _ "$ROOT" "$TMP" 2>&1)
 has "$out" '复用发行版默认 pool' '保留原有提示'
 has "$out" 'open_basedir' '明确说明丢失 open_basedir'
@@ -215,15 +215,15 @@ guard_no /etc/cron.d/evil/.. '路径穿越仍拒绝' file
 
 echo '== 7) 日志 / 状态 / 备份权限 =='
 out=$(LOG_DIR=$TMP/run/log BACKUP_ROOT=$TMP/run/backup STATE_DIR=$TMP/run/state \
-      SRC_CACHE_DIR=$TMP/run/src WS_ROOT=$TMP/run/ws WS_TIMESTAMP=test DRY_RUN=0 \
+      SRC_CACHE_DIR=$TMP/run/src OG_ROOT=$TMP/run/ws OG_TIMESTAMP=test DRY_RUN=0 \
       bash -c '
         . "$1/lib/common.sh"
         LOG_DIR=$2/run/log BACKUP_ROOT=$2/run/backup
         STATE_DIR=$2/run/state SRC_CACHE_DIR=$2/run/src
-        WS_ROOT=$2/run/ws WS_TIMESTAMP=test
+        OG_ROOT=$2/run/ws OG_TIMESTAMP=test
         log_info() { :; }; log_warn() { printf "warn:%s\n" "$*" >&2; }
         ws_prepare_runtime_dirs
-        stat -c "%a %n" "$LOG_DIR" "$STATE_DIR" "$BACKUP_ROOT" "$WS_BACKUP_DIR" "$WS_LOG"
+        stat -c "%a %n" "$LOG_DIR" "$STATE_DIR" "$BACKUP_ROOT" "$OG_BACKUP_DIR" "$OG_LOG"
 ' _ "$ROOT" "$TMP" 2>&1)
 has "$out" '750 ' '日志 / 状态目录 750'
 eq "$(grep -c '^750 ' <<<"$out")" '2' '日志与状态目录各一条 750'
@@ -236,7 +236,7 @@ eq "$(grep -c '^644 ' <<<"$out")" '0' '不再创建 644 日志'
 echo '== 8) install 互斥锁 =='
 # 直接测 flock 语义：同一进程内两次打开不会被自己拦住，用子进程模拟真正的并发
 ws_acquire_lock hardening_lock FD1 && ok '首次获取锁成功' || bad '首次获取锁失败'
-lock_file=/run/lock/webstack-hardening_lock.lock
+lock_file=/run/lock/oneghost-hardening_lock.lock
 [[ -f $lock_file ]] && ok '锁文件已创建' || bad '锁文件未创建'
 eq "$(cat "$lock_file" 2>/dev/null | wc -l | tr -d ' ')" '1' '锁文件只保留一行 PID'
 sub_rc=0
@@ -285,7 +285,7 @@ eq "$(check_https t-missing)" 'no' '不存在的站点不算 HTTPS'
 echo '== 10) 独立 FPM pool 注入 session.cookie_secure =='
 render_pool() {
     local out=$1 secure_line=$2
-    render_tpl "$WS_TPL_DIR/php-fpm-pool.conf.tpl" "$out" \
+    render_tpl "$OG_TPL_DIR/php-fpm-pool.conf.tpl" "$out" \
         "POOL_NAME=example.com" \
         "RUN_USER=www" "RUN_GROUP=www" \
         "PHP_SOCKET=/run/php/example.sock" \
@@ -309,9 +309,9 @@ grep -q '{{' "$TMP/pool-http.conf" \
     && bad 'pool 模板残留未替换占位符' || ok 'pool 模板占位符全部替换'
 
 echo '== 11) FPM 日志不重复捕获 =='
-pool_tpl=$(cat "$WS_TPL_DIR/php-fpm-pool.conf.tpl")
+pool_tpl=$(cat "$OG_TPL_DIR/php-fpm-pool.conf.tpl")
 # 只看生效的配置行（去掉 ; 注释）：注释里说明「为什么关掉它」是允许的
-pool_active=$(grep -v '^[[:space:]]*;' "$WS_TPL_DIR/php-fpm-pool.conf.tpl")
+pool_active=$(grep -v '^[[:space:]]*;' "$OG_TPL_DIR/php-fpm-pool.conf.tpl")
 case $pool_active in
     *catch_workers_output*) bad '仍启用 catch_workers_output（与独立 error_log 重复，日志分裂）' ;;
     *) ok '未启用 catch_workers_output' ;;
@@ -328,18 +328,18 @@ declare -A OPT=()
 redis_present() { return 1; }
 wants_overcommit() { _sysbase_wants_overcommit && printf 'yes' || printf 'no'; }
 SYSCTL_OVERCOMMIT_FOR_REDIS=auto
-WS_PLAN_COMPS="nginx php mariadb"
+OG_PLAN_COMPS="nginx php mariadb"
 eq "$(wants_overcommit)" 'no' '无 Redis 时不写 overcommit'
-WS_PLAN_COMPS="nginx php redis"
+OG_PLAN_COMPS="nginx php redis"
 eq "$(wants_overcommit)" 'yes' '计划含 Redis 时写入'
-WS_PLAN_COMPS="nginx php"
+OG_PLAN_COMPS="nginx php"
 redis_present() { return 0; }
 eq "$(wants_overcommit)" 'yes' '本机已装 Redis 时写入'
 SYSCTL_OVERCOMMIT_FOR_REDIS=yes; redis_present() { return 1; }
 eq "$(wants_overcommit)" 'yes' '显式 yes 时无条件写入'
 SYSCTL_OVERCOMMIT_FOR_REDIS=no; redis_present() { return 0; }
 eq "$(wants_overcommit)" 'no' '显式 no 时永不写入'
-SYSCTL_OVERCOMMIT_FOR_REDIS=auto; WS_PLAN_COMPS=""
+SYSCTL_OVERCOMMIT_FOR_REDIS=auto; OG_PLAN_COMPS=""
 grep -q 'net.core.somaxconn = 65535' < <(_sysbase_sysctl_content) \
     && ok '其它基线项不受影响' || bad '其它基线项丢失'
 

@@ -107,7 +107,7 @@ has "$(cat "$ROOT/lib/common.sh")" 'ws_looks_like_html()' '公共库提供 HTML 
 echo '== 6) apt-get update 有超时保护 =='
 c=$(cat "$ROOT/lib/common.sh")
 has "$c" 'Acquire::https::Timeout' 'apt 配置了 https 超时'
-has "$c" 'WS_APT_UPDATE_TIMEOUT' 'apt-get update 有外层超时变量'
+has "$c" 'OG_APT_UPDATE_TIMEOUT' 'apt-get update 有外层超时变量'
 has "$c" '未完成（网络慢？），先按现有索引继续' '超时后不阻塞流程'
 
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"

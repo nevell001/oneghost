@@ -44,7 +44,7 @@ command -v cygpath >/dev/null 2>&1 && TMP=$(cygpath -u "$TMP")
 trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
 
 LOG=$TMP/log; : >"$LOG"
-WS_LOG=$TMP/webstack.log; : >"$WS_LOG"
+OG_LOG=$TMP/oneghost.log; : >"$OG_LOG"
 DRY_RUN=0
 DB_CONFIG_DIR=$TMP/conf
 mkdir -p "$DB_CONFIG_DIR"
@@ -157,7 +157,7 @@ reset_db() {
     rm -f "$FAKE_DB/pass" "$FAKE_DB/socket" "$FAKE_DB/temppass" \
           "$FAKE_DB/skipgrant" "$FAKE_DB/deny" "$FAKE_DB/attempts" "$FAKE_DB/policy" \
           "$FAKE_DB/argv" "$FAKE_DB/argv-password"
-    : >"$LOG"; : >"$WS_LOG"
+    : >"$LOG"; : >"$OG_LOG"
 }
 set_policy() { printf '%s %s %s %s %s\n' "$@" >"$FAKE_DB/policy"; }
 

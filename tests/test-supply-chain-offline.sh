@@ -31,7 +31,7 @@ trap 'rm -rf -- "$TMP"' EXIT
 # shellcheck disable=SC1091
 . "$ROOT/lib/mirror.sh"
 
-WS_LOG=$TMP/ws.log; : >"$WS_LOG"
+OG_LOG=$TMP/ws.log; : >"$OG_LOG"
 SRC_CACHE_DIR=$TMP/src; mkdir -p "$SRC_CACHE_DIR"
 
 PASS=0

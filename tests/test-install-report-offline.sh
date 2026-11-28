@@ -59,11 +59,11 @@ PATH=$TMP/bin:$PATH
 
 setup() {
     OPT=(); OPT[domain]=example.com
-    WS_PLAN_COMPS='nginx php mariadb'
-    WS_PLAN_NGVER=1.30.6
-    WS_PLAN_PHPVER=8.4
-    WS_PLAN_DBTYPE=mariadb
-    WS_PLAN_DBVER=11.8
+    OG_PLAN_COMPS='nginx php mariadb'
+    OG_PLAN_NGVER=1.30.6
+    OG_PLAN_PHPVER=8.4
+    OG_PLAN_DBTYPE=mariadb
+    OG_PLAN_DBVER=11.8
     DB_INSTALLED_VERSION=11.8
     DB_ADOPTED=0; FAKE_NO_DB_VER=0
     NGINX_BIN=$TMP/bin/nginx
@@ -76,8 +76,8 @@ setup() {
     BACKUP_ROOT=$TMP/backup
     STATE_DIR=$TMP/state
     SSL_DIR=$TMP/ssl
-    WS_LOG=$TMP/webstack.log
-    WS_BACKUP_DIR=$TMP/backup/run-1
+    OG_LOG=$TMP/oneghost.log
+    OG_BACKUP_DIR=$TMP/backup/run-1
     SCRIPT_DIR=$TMP/script
     RUN_USER=www
     RUN_GROUP=www
@@ -86,7 +86,7 @@ setup() {
     PHP_CACHE_DEFAULT='opcache,apcu,redis'
     PHP_EXT_DEFAULT='curl,gd,zip'
     RENEW_CHECK_TIME='*-*-* 03:17:00'
-    : > "$WS_LOG"
+    : > "$OG_LOG"
     : > "$TMP/db-present"
     mkdir -p "$TMP/php-fpm"
     rm -f "$TMP/cred"
@@ -116,7 +116,7 @@ hasnt() { if grep -qF -- "$2" "$TMP/stderr"; then bad "$1（不该出现：$2）
 echo '== 1) 完整安装：组件、路径、账号、站点、收尾 =='
 setup
 write_cred_ok
-mkdir -p "$WS_BACKUP_DIR" && : > "$WS_BACKUP_DIR/MANIFEST.txt"
+mkdir -p "$OG_BACKUP_DIR" && : > "$OG_BACKUP_DIR/MANIFEST.txt"
 run_report
 has '输出安装完成标题' '========== 安装完成 =========='
 has 'Nginx 版本来自真实二进制' 'Nginx    1.30.6（本次已就绪）'
@@ -129,7 +129,7 @@ has 'PHP-FPM 服务名' 'php8.4-fpm'
 has 'PHP pool 目录' '/etc/php/8.4/fpm/pool.d'
 has 'PHP 缓存与扩展' '缓存 opcache,apcu,redis'
 has '数据库类型与版本' 'MariaDB 11.8（本次已就绪）'
-has '数据库调优配置' '/etc/mysql/mariadb.conf.d/99-webstack.cnf'
+has '数据库调优配置' '/etc/mysql/mariadb.conf.d/99-oneghost.cnf'
 has '数据库服务单元' '服务 mariadb'
 has '数据库监听地址' '127.0.0.1:3306'
 has '站点地址与根目录' "http://example.com → $TMP/data/wwwroot/example.com"
@@ -137,11 +137,11 @@ has '站点 Nginx 配置路径' "$NGINX_VHOST_DIR/example.com.conf"
 has 'root 账号' '账号 root@localhost'
 has 'root 密码显示在终端' '密码 Secret!Pass9'
 has '凭据文件路径与权限' "$TMP/cred（600，仅 root 可读）"
-has '本次日志路径' "本次日志 $WS_LOG"
-has '备份清单' "$WS_BACKUP_DIR/MANIFEST.txt"
+has '本次日志路径' "本次日志 $OG_LOG"
+has '备份清单' "$OG_BACKUP_DIR/MANIFEST.txt"
 has '重置密码命令' 'oneghost db-passwd'
 has '下一步提示' 'DNS 已指向本机'
-if [[ ! -s $WS_LOG ]]; then ok '汇总不写日志（密码无泄漏路径）'; else bad "日志被写入：$(cat "$WS_LOG")"; fi
+if [[ ! -s $OG_LOG ]]; then ok '汇总不写日志（密码无泄漏路径）'; else bad "日志被写入：$(cat "$OG_LOG")"; fi
 if [[ ! -s $TMP/stdout ]]; then ok '汇总只走 stderr，不污染 stdout'; else bad 'stdout 出现内容'; fi
 
 echo '== 2) HTTPS：证书、私钥、续期 =='
@@ -155,7 +155,7 @@ run_report
 has '站点地址切换为 https' 'https://example.com'
 has '证书路径' "$SSL_DIR/example.com/fullchain.pem"
 has '私钥路径与权限' "$SSL_DIR/example.com/privkey.pem（600）"
-has '自动续期说明' 'webstack-renew'
+has '自动续期说明' 'oneghost-renew'
 has '手动续期命令' 'oneghost renew'
 
 echo '== 3) 密码未生效：不打印不可用密码，给出重跑命令 =='
@@ -175,7 +175,7 @@ setup
 DB_ADOPTED=1
 DB_INSTALLED_VERSION=''
 FAKE_NO_DB_VER=1
-WS_PLAN_DBVER=10.11
+OG_PLAN_DBVER=10.11
 cat > "$TMP/cred" <<'EOS'
 DB_ROOT_PASSWORD=OldNotWorking!9
 DB_ROOT_PASSWORD_STATUS=未生效（旧记录）
@@ -190,8 +190,8 @@ hasnt '不拿目标版本冒充实际版本' 'MariaDB 10.11'
 echo '== 4) 数据库未安装：不能出现 root 账号与重置命令 =='
 setup
 rm -f "$TMP/db-present"
-WS_PLAN_COMPS='nginx php'
-WS_PLAN_DBTYPE=none
+OG_PLAN_COMPS='nginx php'
+OG_PLAN_DBTYPE=none
 run_report
 has '数据库标记为未安装' '数据库   未安装'
 hasnt '不展示 root 账号' 'root@localhost'
@@ -200,9 +200,9 @@ hasnt '不给重置密码命令' 'db-passwd'
 echo '== 5) 组件沿用本机已有：不冒充本次安装 =='
 setup
 rm -f "$STATE_DIR"/state/*
-WS_PLAN_COMPS=''
-WS_PLAN_DBTYPE=''
-WS_PLAN_DBVER=''
+OG_PLAN_COMPS=''
+OG_PLAN_DBTYPE=''
+OG_PLAN_DBVER=''
 run_report
 if [[ $(grep -c '沿用本机已有' "$TMP/stderr") -ge 3 ]]; then
     ok 'Nginx / PHP / 数据库标注沿用已有'

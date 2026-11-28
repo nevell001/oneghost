@@ -38,7 +38,7 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-dbunit.XXXXXX")
 command -v cygpath >/dev/null 2>&1 && TMP=$(cygpath -u "$TMP")
 trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
 
-WS_LOG=/dev/null
+OG_LOG=/dev/null
 DRY_RUN=0
 STATE_DIR=$TMP/state
 mkdir -p "$STATE_DIR/state"
@@ -303,9 +303,9 @@ has '无法判断类型：只告警' '无法从包名 / 服务单元判断'
 hasnt '无法判断类型：不去启动' 'svc:start'
 
 echo '== 8) 进度条基础件 =='
-OLD=$WS_QUIET
-WS_QUIET=0
-WS_LOG=/dev/null
+OLD=$OG_QUIET
+OG_QUIET=0
+OG_LOG=/dev/null
 bar=$(_ws_bar 3 6 6)
 eq '进度条一半' "$bar" '███░░░'
 eq '时长格式化：秒'   "$(ws_human_time 45)"   '45s'
@@ -336,7 +336,7 @@ case $out in
 esac
 # 没有总格数（例如单独执行 vhost / https 动作）时，退化成普通步骤行
 : >"$LOG"
-{ WS_TASK_TOTAL=0; progress_step '组件：Nginx'; } >/dev/null 2>&1
+{ OG_TASK_TOTAL=0; progress_step '组件：Nginx'; } >/dev/null 2>&1
 grep -qF 'step:组件：Nginx' "$LOG" && ok '没有总格数时退化为普通步骤行' \
     || bad "退化为普通步骤行失败（实际：$(tr '\n' ' ' <"$LOG")）"
 
@@ -358,15 +358,15 @@ esac
 # file：下载进度（字节 / 百分比 / 速度）
 part=$TMP/nginx.tar.gz.part
 printf '%0100d' 0 >"$part"
-out=$( WS_LIVE_KIND=file WS_LIVE_FILE=$part WS_LIVE_TOTAL=200 \
-       WS_LIVE_LABEL='下载 Nginx' _ws_live_render 5 50 2>&1 )
+out=$( OG_LIVE_KIND=file OG_LIVE_FILE=$part OG_LIVE_TOTAL=200 \
+       OG_LIVE_LABEL='下载 Nginx' _ws_live_render 5 50 2>&1 )
 case $out in
     *'下载 Nginx'*'50%'*'100B/200B'*'50B/s'*'5s'*)
         ok '下载进度：百分比 + 字节 + 速度' ;;
     *) bad "下载进度不符：$out" ;;
 esac
-out=$( WS_LIVE_KIND=file WS_LIVE_FILE=$part WS_LIVE_TOTAL=0 \
-       WS_LIVE_LABEL='下载 Nginx' _ws_live_render 5 0 2>&1 )
+out=$( OG_LIVE_KIND=file OG_LIVE_FILE=$part OG_LIVE_TOTAL=0 \
+       OG_LIVE_LABEL='下载 Nginx' _ws_live_render 5 0 2>&1 )
 case $out in
     *'已下载 100B'*'%'*) bad "没有总大小时不该出现百分比：$out" ;;
     *'已下载 100B'*) ok '拿不到总大小时只报已下载字节' ;;
@@ -377,21 +377,21 @@ esac
 _ws_pkg_installed_quiet() { [[ $1 == nginx ]]; }
 PKG_MGR=dnf
 _ws_live_pkgs nginx php
-if [[ ${#WS_LIVE_PKGS[@]} -eq 1 && ${WS_LIVE_PKGS[0]} == php && $WS_LIVE_TOTAL -eq 1 ]]; then
+if [[ ${#OG_LIVE_PKGS[@]} -eq 1 && ${OG_LIVE_PKGS[0]} == php && $OG_LIVE_TOTAL -eq 1 ]]; then
     ok '待装清单剔除已装包'
 else
-    bad "待装清单未剔除已装包：total=$WS_LIVE_TOTAL pkgs=${WS_LIVE_PKGS[*]-}"
+    bad "待装清单未剔除已装包：total=$OG_LIVE_TOTAL pkgs=${OG_LIVE_PKGS[*]-}"
 fi
-WS_LIVE_KIND=pkgs
-WS_LIVE_TOTAL=2
-WS_LIVE_PKGS=(nginx php)
+OG_LIVE_KIND=pkgs
+OG_LIVE_TOTAL=2
+OG_LIVE_PKGS=(nginx php)
 out=$(_ws_live_render 12 0 2>&1)
 case $out in
     *'1/2 个包'*'12s'*) ok '安装包进度按已装数量推进' ;;
     *) bad "安装包进度不符：$out" ;;
 esac
-WS_LIVE_TOTAL=0
-WS_LIVE_PKGS=()
+OG_LIVE_TOTAL=0
+OG_LIVE_PKGS=()
 out=$(_ws_live_render 3 0 2>&1)
 case $out in
     *'无需新装（已是最新）'*) ok '全部已装时不显示误导性的 0/0' ;;
@@ -399,15 +399,15 @@ case $out in
 esac
 
 # 外层进度条：阶段 4/4 从 75% 起步，按下载字节推进（100/200 → 87%）
-out=$( { WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
-         WS_LIVE_KIND=file WS_LIVE_FILE=$part WS_LIVE_TOTAL=200 WS_LIVE_LABEL='下载 Nginx'
+out=$( { OG_TASK_TOTAL=4; OG_TASK_IDX=4; OG_STAGE_BASE=75; OG_STAGE_SPAN=25
+         OG_LIVE_KIND=file OG_LIVE_FILE=$part OG_LIVE_TOTAL=200 OG_LIVE_LABEL='下载 Nginx'
          _ws_live_render 5 50; } 2>&1 )
 case $out in
     *'[4/4'*'87%'*'下载 Nginx'*'50%'*'100B/200B'*) ok '外层进度条按下载字节推进' ;;
     *) bad "外层进度不符：$out" ;;
 esac
-out=$( { WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
-         WS_LIVE_KIND=file WS_LIVE_FILE=$part WS_LIVE_TOTAL=100 WS_LIVE_LABEL='下载 Nginx'
+out=$( { OG_TASK_TOTAL=4; OG_TASK_IDX=4; OG_STAGE_BASE=75; OG_STAGE_SPAN=25
+         OG_LIVE_KIND=file OG_LIVE_FILE=$part OG_LIVE_TOTAL=100 OG_LIVE_LABEL='下载 Nginx'
          _ws_live_render 5 0; } 2>&1 )
 case $out in
     *'99%'*) ok '阶段结束前进度封顶 99%' ;;
@@ -418,9 +418,9 @@ esac
 # apt 下载进度：Get: 行数 / 待下包数，和解包安装数一起折算
 printf 'Get:1 http://m/a.deb nginx 1 MB\nGet:2 http://m/b.deb php 1 MB\n' >"$TMP/apt.log"
 out=$( { PKG_MGR=apt
-         WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
-         WS_LIVE_KIND=pkgs WS_LIVE_TOTAL=2 WS_LIVE_PKGS=(nginx php) WS_LIVE_DL_TOTAL=4
-         WS_LIVE_TAIL_FILE=$TMP/apt.log WS_LIVE_LABEL='安装 2 个包'
+         OG_TASK_TOTAL=4; OG_TASK_IDX=4; OG_STAGE_BASE=75; OG_STAGE_SPAN=25
+         OG_LIVE_KIND=pkgs OG_LIVE_TOTAL=2 OG_LIVE_PKGS=(nginx php) OG_LIVE_DL_TOTAL=4
+         OG_LIVE_TAIL_FILE=$TMP/apt.log OG_LIVE_LABEL='安装 2 个包'
          _ws_live_render 12 0; } 2>&1 )
 case $out in
     *'[4/4'*'82%'*'正在下载 2/4'*'12s'*) ok '装包进度说明正在下载并推进' ;;
@@ -429,9 +429,9 @@ esac
 
 # dnf/yum 用 (n/m) 下载计数说明正在下载哪个包
 printf 'Downloading Packages:\n(1/2): mysql-community-server-8.4.13 aarch64 120 MB\n' >"$TMP/dnf.log"
-out=$( { WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
-         WS_LIVE_KIND=pkgs WS_LIVE_TOTAL=2 WS_LIVE_PKGS=(mysql-community-server)
-         WS_LIVE_DL_TOTAL=0 WS_LIVE_TAIL_FILE=$TMP/dnf.log WS_LIVE_LABEL='安装 2 个包'
+out=$( { OG_TASK_TOTAL=4; OG_TASK_IDX=4; OG_STAGE_BASE=75; OG_STAGE_SPAN=25
+         OG_LIVE_KIND=pkgs OG_LIVE_TOTAL=2 OG_LIVE_PKGS=(mysql-community-server)
+         OG_LIVE_DL_TOTAL=0 OG_LIVE_TAIL_FILE=$TMP/dnf.log OG_LIVE_LABEL='安装 2 个包'
          _ws_live_render 20 0; } 2>&1 )
 case $out in
     *'正在下载 1/2'*'mysql-community-server'*) ok 'dnf 装包进度说明正在下载' ;;
@@ -444,9 +444,9 @@ mkdir -p "$TMP/build/src" "$TMP/build/objs"
 : >"$TMP/build/src/c.c"; : >"$TMP/build/src/d.c"
 : >"$TMP/build/objs/a.o"; : >"$TMP/build/objs/b.o"
 printf 'CC src/a.c\n' >"$TMP/build/make.log"
-out=$( { COLUMNS=100; WS_TASK_TOTAL=4; WS_TASK_IDX=4; WS_STAGE_BASE=75; WS_STAGE_SPAN=25
-         WS_LIVE_KIND=make WS_LIVE_MAKE_SRC=$TMP/build/src WS_LIVE_MAKE_OBJ=$TMP/build/objs
-         WS_LIVE_TAIL_FILE=$TMP/build/make.log WS_LIVE_LABEL='Nginx'
+out=$( { COLUMNS=100; OG_TASK_TOTAL=4; OG_TASK_IDX=4; OG_STAGE_BASE=75; OG_STAGE_SPAN=25
+         OG_LIVE_KIND=make OG_LIVE_MAKE_SRC=$TMP/build/src OG_LIVE_MAKE_OBJ=$TMP/build/objs
+         OG_LIVE_TAIL_FILE=$TMP/build/make.log OG_LIVE_LABEL='Nginx'
          _ws_live_render 60 0; } 2>&1 )
 case $out in
     *'[4/4'*'91%'*'正在编译 Nginx'*'2/4 个目标'*'最后输出：CC src/a.c'*) ok '编译进度按 .o / .c 推进' ;;
@@ -464,18 +464,18 @@ apt-get() {
 progress_supported() { return 0; }
 PKG_MGR=apt
 _ws_apt_prepare nginx
-if [[ $WS_LIVE_TOTAL -eq 2 && ${WS_LIVE_PKGS[0]} == nginx && ${WS_LIVE_PKGS[1]} == php \
-      && $WS_LIVE_DL_TOTAL -eq 2 ]]; then
+if [[ $OG_LIVE_TOTAL -eq 2 && ${OG_LIVE_PKGS[0]} == nginx && ${OG_LIVE_PKGS[1]} == php \
+      && $OG_LIVE_DL_TOTAL -eq 2 ]]; then
     ok 'apt 模拟得到真实待装清单与待下包数'
 else
-    bad "apt 计划不符：total=$WS_LIVE_TOTAL dl=$WS_LIVE_DL_TOTAL pkgs=${WS_LIVE_PKGS[*]-}"
+    bad "apt 计划不符：total=$OG_LIVE_TOTAL dl=$OG_LIVE_DL_TOTAL pkgs=${OG_LIVE_PKGS[*]-}"
 fi
 apt-get() { return 1; }
 _ws_apt_prepare nginx php
-if [[ $WS_LIVE_TOTAL -eq 1 && ${WS_LIVE_PKGS[0]} == php && $WS_LIVE_DL_TOTAL -eq 0 ]]; then
+if [[ $OG_LIVE_TOTAL -eq 1 && ${OG_LIVE_PKGS[0]} == php && $OG_LIVE_DL_TOTAL -eq 0 ]]; then
     ok 'apt 模拟失败时退回逐包探测'
 else
-    bad "apt 回退不符：total=$WS_LIVE_TOTAL dl=$WS_LIVE_DL_TOTAL"
+    bad "apt 回退不符：total=$OG_LIVE_TOTAL dl=$OG_LIVE_DL_TOTAL"
 fi
 unset -f apt-get progress_supported
 PKG_MGR=dnf
@@ -484,7 +484,7 @@ unset -f _ws_pkg_installed_quiet
 # tail：编译类长命令显示日志末行，能看出卡在 configure 还是 make
 taillog=$TMP/make.log
 printf 'checking for C compiler...\nobjs/ngx_modules.o\n' >"$taillog"
-out=$( WS_LIVE_KIND=tail WS_LIVE_TAIL_FILE=$taillog WS_LIVE_LABEL='Nginx make' \
+out=$( OG_LIVE_KIND=tail OG_LIVE_TAIL_FILE=$taillog OG_LIVE_LABEL='Nginx make' \
        _ws_live_render 90 0 2>&1 )
 case $out in
     *'Nginx make'*'1m30s'*'最后输出：objs/ngx_modules.o'*) ok '长命令显示日志末行' ;;
@@ -498,24 +498,24 @@ curl() { printf 'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n'; }
 eq '无 Content-Length 时返回 0' "$(_ws_http_size 'http://example.com/a')" '0'
 unset -f curl
 
-WS_CMD_LABEL='上一条命令'
+OG_CMD_LABEL='上一条命令'
 _ws_run_capture true >/dev/null 2>&1
-[[ -z $WS_CMD_LABEL ]] && ok '命令结束后清掉一次性标签' \
-    || bad "一次性标签残留：$WS_CMD_LABEL，下一条命令会顶着旧名字刷心跳"
+[[ -z $OG_CMD_LABEL ]] && ok '命令结束后清掉一次性标签' \
+    || bad "一次性标签残留：$OG_CMD_LABEL，下一条命令会顶着旧名字刷心跳"
 
-WS_LIVE_KIND=file WS_LIVE_FILE=$part WS_LIVE_TOTAL=200
-WS_LIVE_PKGS=(nginx) WS_LIVE_TAIL_FILE=$taillog WS_LIVE_LABEL=demo
-WS_LIVE_DL_TOTAL=3 WS_LIVE_SUB=42 WS_LIVE_MAKE_SRC=$TMP/build/src WS_LIVE_MAKE_OBJ=$TMP/build/objs
+OG_LIVE_KIND=file OG_LIVE_FILE=$part OG_LIVE_TOTAL=200
+OG_LIVE_PKGS=(nginx) OG_LIVE_TAIL_FILE=$taillog OG_LIVE_LABEL=demo
+OG_LIVE_DL_TOTAL=3 OG_LIVE_SUB=42 OG_LIVE_MAKE_SRC=$TMP/build/src OG_LIVE_MAKE_OBJ=$TMP/build/objs
 _ws_live_reset
-if [[ -z $WS_LIVE_KIND && -z $WS_LIVE_FILE && $WS_LIVE_TOTAL -eq 0 \
-      && ${#WS_LIVE_PKGS[@]} -eq 0 && -z $WS_LIVE_TAIL_FILE && -z $WS_LIVE_LABEL \
-      && $WS_LIVE_DL_TOTAL -eq 0 && $WS_LIVE_SUB -eq 0 \
-      && -z $WS_LIVE_MAKE_SRC && -z $WS_LIVE_MAKE_OBJ ]]; then
+if [[ -z $OG_LIVE_KIND && -z $OG_LIVE_FILE && $OG_LIVE_TOTAL -eq 0 \
+      && ${#OG_LIVE_PKGS[@]} -eq 0 && -z $OG_LIVE_TAIL_FILE && -z $OG_LIVE_LABEL \
+      && $OG_LIVE_DL_TOTAL -eq 0 && $OG_LIVE_SUB -eq 0 \
+      && -z $OG_LIVE_MAKE_SRC && -z $OG_LIVE_MAKE_OBJ ]]; then
     ok '命令结束后清空实时进度来源'
 else
     bad '实时进度来源未清空，下一条命令会显示上一条的数据'
 fi
-WS_QUIET=$OLD
+OG_QUIET=$OLD
 
 echo '== 9) 安装前停止残留数据库进程 =='
 out=$( { sleep() { :; }; ps() { printf '  123 mariadbd\n  456 bash\n  789 mysqld_safe\n'; }
@@ -603,14 +603,14 @@ PROBE_BIN=$TMP/probebin
 mkdir -p "$PROBE_BIN"
 cat >"$PROBE_BIN/mysqladmin" <<'EOS'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >>"$WS_PROBE_LOG"
+printf '%s\n' "$*" >>"$OG_PROBE_LOG"
 for a in "$@"; do [[ $a == --socket=* ]] && exit 0; done
 exit 1
 EOS
 chmod +x "$PROBE_BIN/mysqladmin"
 PROBE_LOG=$TMP/probe.log
 : >"$PROBE_LOG"
-( export WS_PROBE_LOG=$PROBE_LOG
+( export OG_PROBE_LOG=$PROBE_LOG
   DB_CLIENT_DIRS=$PROBE_BIN DB_SOCKET=/usr/local/mysql/data/mysql.sock db_wait_ready 1 )
 (( $? == 0 )) && ok '带自定义 socket 时判为就绪' || bad '应判为就绪'
 grep -qF -- '--socket=/usr/local/mysql/data/mysql.sock' "$PROBE_LOG" \

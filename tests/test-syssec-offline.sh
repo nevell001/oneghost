@@ -21,7 +21,7 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-syssec.XXXXXX")
 trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
 BIN=$TMP/bin; mkdir -p "$BIN"
 CALLS=$TMP/calls.log; : >"$CALLS"
-WS_LOG=$TMP/ws.log; : >"$WS_LOG"
+OG_LOG=$TMP/ws.log; : >"$OG_LOG"
 SAVED_PATH=$PATH
 PATH=$BIN:$PATH
 
@@ -54,13 +54,13 @@ eq '无防火墙不产生写入' "$(wc -l <"$CALLS" | tr -d ' ')" '0'
 echo '== 2) firewalld：检测缺口并放行 =='
 clear_stubs
 mkstub systemctl 'echo active'
-mkstub firewall-cmd 'echo "firewall-cmd $*" >>"$WS_CALL_LOG"'
-export WS_CALL_LOG=$CALLS
+mkstub firewall-cmd 'echo "firewall-cmd $*" >>"$OG_CALL_LOG"'
+export OG_CALL_LOG=$CALLS
 export FIREWALL_HTTP_OPEN=0 FIREWALL_HTTPS_OPEN=0
 # 查询按文件开关返回，便于模拟缺口
 cat >"$BIN/firewall-cmd" <<'STUB'
 #!/bin/sh
-echo "firewall-cmd $*" >>"$WS_CALL_LOG"
+echo "firewall-cmd $*" >>"$OG_CALL_LOG"
 case "$*" in
     *--query-service=http*)  [ "${FIREWALL_HTTP_OPEN:-0}" = 1 ] ;;
     *--query-service=https*) [ "${FIREWALL_HTTPS_OPEN:-0}" = 1 ] ;;
@@ -91,7 +91,7 @@ echo '== 3) ufw：识别与放行 =='
 clear_stubs
 cat >"$BIN/ufw" <<'STUB'
 #!/bin/sh
-echo "ufw $*" >>"$WS_CALL_LOG"
+echo "ufw $*" >>"$OG_CALL_LOG"
 if [ "$1" = status ]; then
     echo 'Status: active'
     [ "${UFW_WEB_OPEN:-0}" = 1 ] && printf '80/tcp ALLOW Anywhere\n443/tcp ALLOW Anywhere\n'
@@ -113,10 +113,10 @@ echo '== 4) SELinux Enforcing：布尔值 + 站点标签 =='
 clear_stubs
 mkstub getenforce 'echo Enforcing'
 mkstub getsebool 'echo "httpd_can_network_connect_db --> ${SEBOOL_STATE:-off}"'
-mkstub setsebool 'echo "setsebool $*" >>"$WS_CALL_LOG"'
-mkstub semanage 'echo "semanage $*" >>"$WS_CALL_LOG"'
-mkstub restorecon 'echo "restorecon $*" >>"$WS_CALL_LOG"'
-export WS_CALL_LOG=$CALLS
+mkstub setsebool 'echo "setsebool $*" >>"$OG_CALL_LOG"'
+mkstub semanage 'echo "semanage $*" >>"$OG_CALL_LOG"'
+mkstub restorecon 'echo "restorecon $*" >>"$OG_CALL_LOG"'
+export OG_CALL_LOG=$CALLS
 export SEBOOL_STATE=off
 eq '识别 Enforcing' "$(syssec_selinux_state)" 'Enforcing'
 syssec_selinux_enforcing && ok 'enforcing 判定为真' || bad 'enforcing 判定失败'
@@ -136,10 +136,10 @@ hasnt '已开启时不重复 setsebool' 'setsebool' "$(cat "$CALLS")"
 echo '== 5) Permissive / Disabled 不写入 =='
 clear_stubs
 mkstub getenforce 'echo Permissive'
-mkstub setsebool 'echo "setsebool $*" >>"$WS_CALL_LOG"'
-mkstub semanage 'echo "semanage $*" >>"$WS_CALL_LOG"'
-mkstub restorecon 'echo "restorecon $*" >>"$WS_CALL_LOG"'
-export WS_CALL_LOG=$CALLS
+mkstub setsebool 'echo "setsebool $*" >>"$OG_CALL_LOG"'
+mkstub semanage 'echo "semanage $*" >>"$OG_CALL_LOG"'
+mkstub restorecon 'echo "restorecon $*" >>"$OG_CALL_LOG"'
+export OG_CALL_LOG=$CALLS
 : >"$CALLS"
 syssec_selinux_apply >/dev/null 2>&1
 syssec_selinux_label_root /var/www/example.com >/dev/null 2>&1
@@ -155,7 +155,7 @@ clear_stubs
 mkstub systemctl 'echo active'
 cat >"$BIN/firewall-cmd" <<'STUB'
 #!/bin/sh
-echo "firewall-cmd $*" >>"$WS_CALL_LOG"
+echo "firewall-cmd $*" >>"$OG_CALL_LOG"
 case "$*" in
     *--query-service=http*)  exit 1 ;;
     *--query-service=https*) exit 1 ;;
@@ -164,7 +164,7 @@ case "$*" in
 esac
 STUB
 chmod +x "$BIN/firewall-cmd"
-export WS_CALL_LOG=$CALLS
+export OG_CALL_LOG=$CALLS
 FIREWALL_AUTO_OPEN=yes
 syssec_sensitive_listeners() { printf '6379|0.0.0.0\n'; }
 : >"$CALLS"

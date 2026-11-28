@@ -14,7 +14,7 @@ has(){ case ${2:-} in *"$3"*) ok "$1" ;; *) bad "$1（未出现：$3）" ;; esac
 . "$ROOT/lib/php.sh"
 . "$ROOT/config/versions.conf"
 STATE_DIR=$TMP/state; mkdir -p "$STATE_DIR/state"
-WS_LOG=$TMP/log; : >"$WS_LOG"; BACKUP_ROOT=$TMP/backup; mkdir -p "$BACKUP_ROOT"
+OG_LOG=$TMP/log; : >"$OG_LOG"; BACKUP_ROOT=$TMP/backup; mkdir -p "$BACKUP_ROOT"
 VERSION_PIN_APT_DIR=$TMP/pins; mkdir -p "$VERSION_PIN_APT_DIR"
 PKG_MGR=apt; OS_FAMILY=debian; DRY_RUN=0; PHP_VERSION_POLICY=pin
 LOG=$TMP/actions; : >"$LOG"

@@ -40,15 +40,15 @@ eq()  { if [[ ${1:-} == "${2:-}" ]]; then ok "$3"; else bad "$3（期望：${2:-
 
 STATE_DIR=$TMP/state
 mkdir -p "$STATE_DIR/state"
-WS_LOG=$TMP/ws.log; : >"$WS_LOG"
+OG_LOG=$TMP/ws.log; : >"$OG_LOG"
 TASKS_LOG_DIR=$TMP/tasks
 WEB_ROOT_BASE=$TMP/www
 NGINX_LOG_DIR=$TMP/nginx
 mkdir -p "$TASKS_LOG_DIR" "$WEB_ROOT_BASE" "$NGINX_LOG_DIR"
 
-log_info()  { printf 'info:%s\n'  "$*" >>"$WS_LOG"; }
-log_warn()  { printf 'warn:%s\n'  "$*" >>"$WS_LOG"; }
-log_error() { printf 'error:%s\n' "$*" >>"$WS_LOG"; }
+log_info()  { printf 'info:%s\n'  "$*" >>"$OG_LOG"; }
+log_warn()  { printf 'warn:%s\n'  "$*" >>"$OG_LOG"; }
+log_error() { printf 'error:%s\n' "$*" >>"$OG_LOG"; }
 log_debug() { :; }
 
 # crontab 桩：用文件模拟 root crontab
@@ -93,9 +93,9 @@ out=$(do_tasks add --name 'z' --schedule '* * * *' --command 'y' 2>&1)
 has "$out" '5 段' '4 段计划被拒绝'
 
 echo '== 3) 重复添加与删除 =='
-: >"$WS_LOG"
+: >"$OG_LOG"
 out=$(do_tasks add --name wp-cron --schedule '0 * * * *' --command 'dup' 2>&1)
-has "$(cat "$WS_LOG")" '已存在' '重复添加被拒绝'
+has "$(cat "$OG_LOG")" '已存在' '重复添加被拒绝'
 eq "$(grep -c 'oneghost-task: wp-cron' "$CRONFILE" 2>/dev/null)" '1' '重复添加未写入第二份'
 
 # 用户自己写的 cron 必须在 add / remove 后都原样保留
@@ -122,9 +122,9 @@ do_tasks add --name bad-task --schedule '0 * * * *' --command 'no-such-cmd-xyz' 
 ( do_tasks run --name bad-task ) >/dev/null 2>&1; rc=$?
 [[ $rc -ne 0 ]] && ok '失败命令返回非 0' || bad '失败命令却返回 0'
 # 不存在的任务
-: >"$WS_LOG"
+: >"$OG_LOG"
 out=$(do_tasks run --name ghost-task 2>&1)
-has "$(cat "$WS_LOG")" '没有这个托管任务' '不存在的任务报错'
+has "$(cat "$OG_LOG")" '没有这个托管任务' '不存在的任务报错'
 
 echo '== 5) dry-run 不写 crontab =='
 : >"$CRONFILE"
@@ -156,22 +156,22 @@ out=$(do_logs --type app 2>&1)
 has "$out" 'app-line' 'app 类型含应用日志'
 
 echo '== 7) logs：错误与边界 =='
-: >"$WS_LOG"
+: >"$OG_LOG"
 out=$(do_logs --site 'bad domain' 2>&1)
-has "$(cat "$WS_LOG")" '域名不合法' '非法域名报错'
+has "$(cat "$OG_LOG")" '域名不合法' '非法域名报错'
 out=$(do_logs --type bogus 2>&1)
 has "$out" '只接受' '未知类型报错'
 # 没有日志时不静默：给出可操作提示
 NGINX_LOG_DIR=$TMP/empty; mkdir -p "$TMP/empty"
-: >"$WS_LOG"
+: >"$OG_LOG"
 out=$(NGINX_LOG_DIR=$TMP/empty do_logs --site a.com --type nginx 2>&1)
-has "$(cat "$WS_LOG")" '没有匹配的日志文件' '无日志时明确提示'
+has "$(cat "$OG_LOG")" '没有匹配的日志文件' '无日志时明确提示'
 NGINX_LOG_DIR=$TMP/nginx
 
 echo '== 8) 接线检查 =='
 sw=$(cat "$ROOT/oneghost")
 has "$sw" 'tasks logs' '主入口加载 tasks 与 logs 模块'
-has "$sw" 'status|health|check|version-check|slow|logs|top-sites) WS_READONLY_RUN=1' 'logs 标记为只读'
+has "$sw" 'status|health|check|version-check|slow|logs|top-sites) OG_READONLY_RUN=1' 'logs 标记为只读'
 has "$sw" 'slow|logs|top-sites|backup' 'logs 已注册为动作（tasks 走独立分支）'
 has "$sw" 'do_logs' '主入口分发 do_logs'
 has "$sw" 'do_tasks' '主入口分发 do_tasks'
@@ -223,13 +223,13 @@ has "$js" '"shared_pool":[' 'JSON 含 shared_pool'
 hasnt "$js" '"cpu": ' 'cpu 数字无多余空格'
 # 无 FPM 进程：明确提示且非 0
 ps() { :; }
-: >"$WS_LOG"
+: >"$OG_LOG"
 ( do_top_sites ) >/dev/null 2>&1; rc=$?
 [[ $rc -ne 0 ]] && ok '无 worker 时返回非 0' || bad '无 worker 却返回 0'
-has "$(cat "$WS_LOG")" '未检测到 PHP-FPM worker' '无 worker 时有明确提示'
+has "$(cat "$OG_LOG")" '未检测到 PHP-FPM worker' '无 worker 时有明确提示'
 # 共享 pool 的站点要单独提示（无法按站点拆分）
 state_set 'vhost-shared.com-php-pool' 'no'
-: >"$WS_LOG"
+: >"$OG_LOG"
 ps() { printf 'php-fpm: pool dedicated.com 1.0 1000\n'; }
 out=$(do_top_sites 2>&1)
 has "$out" 'shared.com' '共享 pool 站点被单独列出'

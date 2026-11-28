@@ -3,9 +3,9 @@
 # sysbaseline.sh —— 系统基线：sysctl / swap / 自动安全更新
 # ---------------------------------------------------------------------------
 # 约定：
-#   * sysctl 只写一个脚本托管文件（默认 /etc/sysctl.d/99-webstack.conf），
+#   * sysctl 只写一个脚本托管文件（默认 /etc/sysctl.d/99-oneghost.conf），
 #     不改编用户已有的 sysctl 配置；文件无托管标记时绝不覆盖。
-#   * swap 只创建/启用脚本自己的 swapfile（默认 /swapfile.webstack），
+#   * swap 只创建/启用脚本自己的 swapfile（默认 /swapfile.oneghost），
 #     fstab 条目带托管标记；卸载时只删这一条，用户自己的 swap 配置不动。
 #   * 自动安全更新只写托管 drop-in / 配置文件，且只做安全更新、不自动重启；
 #     RHEL 系用 systemd drop-in 覆盖 dnf-automatic 的配置路径，不改发行版
@@ -20,12 +20,12 @@ fi
 # ---------------------------------------------------------------------------
 # 路径（测试用环境变量覆盖，生产环境走默认值）
 # ---------------------------------------------------------------------------
-_sysbase_sysctl_file() { printf '%s' "${SYSBASE_SYSCTL_FILE:-/etc/sysctl.d/99-webstack.conf}"; }
+_sysbase_sysctl_file() { printf '%s' "${SYSBASE_SYSCTL_FILE:-/etc/sysctl.d/99-oneghost.conf}"; }
 _sysbase_fstab_file() { printf '%s' "${SYSBASE_FSTAB:-/etc/fstab}"; }
-_sysbase_swapfile() { printf '%s' "${SYSBASE_SWAPFILE:-/swapfile.webstack}"; }
-_sysbase_apt_conf() { printf '%s' "${SYSBASE_APT_CONF:-/etc/apt/apt.conf.d/99-webstack-security}"; }
-_sysbase_dnf_conf() { printf '%s' "${SYSBASE_DNF_CONF:-/etc/dnf/automatic.conf.webstack}"; }
-_sysbase_dnf_dropin() { printf '%s' "${SYSBASE_DNF_DROPIN:-/etc/systemd/system/dnf-automatic.service.d/99-webstack.conf}"; }
+_sysbase_swapfile() { printf '%s' "${SYSBASE_SWAPFILE:-/swapfile.oneghost}"; }
+_sysbase_apt_conf() { printf '%s' "${SYSBASE_APT_CONF:-/etc/apt/apt.conf.d/99-oneghost-security}"; }
+_sysbase_dnf_conf() { printf '%s' "${SYSBASE_DNF_CONF:-/etc/dnf/automatic.conf.oneghost}"; }
+_sysbase_dnf_dropin() { printf '%s' "${SYSBASE_DNF_DROPIN:-/etc/systemd/system/dnf-automatic.service.d/99-oneghost.conf}"; }
 
 _sysbase_dnf_bin() {
     local b
@@ -67,7 +67,7 @@ _sysbase_wants_overcommit() {
         *) return 0 ;;          # yes / on / true / 1：一律开启
     esac
     # auto：只在本次要装 Redis、或本机已有 Redis 时开启
-    case " ${WS_PLAN_COMPS:-} " in *" redis "*) return 0 ;; esac
+    case " ${OG_PLAN_COMPS:-} " in *" redis "*) return 0 ;; esac
     # OPT 关联数组由主入口声明；单测 / 只读调用里可能不存在，不能直接展开
     if declare -p OPT >/dev/null 2>&1; then
         case ${OPT[components]:-} in *redis*) return 0 ;; esac
@@ -307,7 +307,7 @@ sysbase_remove_swap() {
         fi
     fi
     _sysbase_fstab_remove "$file"
-    if [[ -f $file ]] && { state_has sysbase-swapfile || [[ $file == *.webstack ]]; }; then
+    if [[ -f $file ]] && { state_has sysbase-swapfile || [[ $file == *.oneghost ]]; }; then
         if rm -f -- "$file"; then
             log_info "已删除 swapfile：$file"
         else

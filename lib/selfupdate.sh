@@ -12,60 +12,60 @@ fi
 #   * refresh 不重写站点 vhost、不碰用户手写文件、不改软件源；
 #   * 工作区有受跟踪改动时拒绝更新；配置覆盖层 config/local.conf 不随代码更新。
 
-WS_SU_TARGET=''
-WS_SU_AHEAD=0
-WS_SU_BEHIND=0
-WS_SU_REMOTE_VER=''
-WS_SU_FETCH_NEEDED=1
-WS_SU_APPLYING=0
-WS_SELF_UPDATE_LOCK_FILE=''
+OG_SU_TARGET=''
+OG_SU_AHEAD=0
+OG_SU_BEHIND=0
+OG_SU_REMOTE_VER=''
+OG_SU_FETCH_NEEDED=1
+OG_SU_APPLYING=0
+OG_SELF_UPDATE_LOCK_FILE=''
 # 默认不强制签名校验：多数部署没有导入上游维护者公钥，强制会让更新直接不可用。
 # 风险：git merge 走 HTTPS/SSH，首次连接仍是 TOFU；能控制远端的人可推送任意代码。
-# 上游提供签名时建议设 WS_SELF_UPDATE_VERIFY_SIGNATURES=1。
-: "${WS_SELF_UPDATE_VERIFY_SIGNATURES:=0}"
+# 上游提供签名时建议设 OG_SELF_UPDATE_VERIFY_SIGNATURES=1。
+: "${OG_SELF_UPDATE_VERIFY_SIGNATURES:=0}"
 
-ws_su_git_ok() { [[ -d $WS_ROOT/.git ]] && command -v git >/dev/null 2>&1; }
+ws_su_git_ok() { [[ -d $OG_ROOT/.git ]] && command -v git >/dev/null 2>&1; }
 
 # 以仓库属主身份执行 Git：root 通常没有用户的 SSH 私钥，直接 fetch 会失败；
 # merge / reset 若由 root 执行还会把工作区文件改成 root 属主。单测会定义 git
 # shell 函数，此时必须原地调用，不能切到子进程里换用户。
 ws_su_repo_owner() {
-    stat -c '%U' "$WS_ROOT/.git" 2>/dev/null || stat -f '%Su' "$WS_ROOT/.git" 2>/dev/null
+    stat -c '%U' "$OG_ROOT/.git" 2>/dev/null || stat -f '%Su' "$OG_ROOT/.git" 2>/dev/null
 }
 
 ws_su_git() {
     local owner='' home=''
     local -a envcmd
     if (( EUID != 0 )) || declare -F git >/dev/null 2>&1; then
-        git -C "$WS_ROOT" "$@"
+        git -C "$OG_ROOT" "$@"
         return
     fi
     owner=$(ws_su_repo_owner)
     if [[ -z $owner || $owner == root ]]; then
-        git -C "$WS_ROOT" "$@"
+        git -C "$OG_ROOT" "$@"
         return
     fi
     home=$(getent passwd "$owner" 2>/dev/null | cut -d: -f6)
     if [[ -z $home || ! -d $home ]]; then
-        git -C "$WS_ROOT" "$@"
+        git -C "$OG_ROOT" "$@"
         return
     fi
     envcmd=(env HOME="$home" USER="$owner" LOGNAME="$owner")
     [[ -n ${GIT_TERMINAL_PROMPT:-} ]] && envcmd+=(GIT_TERMINAL_PROMPT="$GIT_TERMINAL_PROMPT")
     [[ -n ${SSH_AUTH_SOCK:-} ]] && envcmd+=(SSH_AUTH_SOCK="$SSH_AUTH_SOCK")
     if command -v runuser >/dev/null 2>&1; then
-        runuser -u "$owner" -- "${envcmd[@]}" git -C "$WS_ROOT" "$@"
+        runuser -u "$owner" -- "${envcmd[@]}" git -C "$OG_ROOT" "$@"
         return
     fi
     if command -v sudo >/dev/null 2>&1; then
-        sudo -u "$owner" -H "${envcmd[@]}" git -C "$WS_ROOT" "$@"
+        sudo -u "$owner" -H "${envcmd[@]}" git -C "$OG_ROOT" "$@"
         return
     fi
-    git -C "$WS_ROOT" "$@"
+    git -C "$OG_ROOT" "$@"
 }
 
 # 只读快照写入 root 的备份目录，不能换用户（属主无法写 700 的备份目录）。
-ws_su_git_root() { git -c safe.directory="$WS_ROOT" -C "$WS_ROOT" "$@"; }
+ws_su_git_root() { git -c safe.directory="$OG_ROOT" -C "$OG_ROOT" "$@"; }
 
 # 上游分支：优先跟踪分支；没有 upstream 时回落到 origin/main、origin/master。
 ws_su_upstream() {
@@ -91,7 +91,7 @@ ws_su_fetch() {
     local out='' owner=''
     # 禁止 git 在无 TTY 时等待账号密码，否则 self-update 会静默挂住。
     if ! out=$(GIT_TERMINAL_PROMPT=0 ws_su_git fetch --prune --tags origin 2>&1); then
-        log_warn "git fetch 失败：请检查网络 / 远端地址 / Git 凭据（手工排查：git -C $WS_ROOT fetch origin）"
+        log_warn "git fetch 失败：请检查网络 / 远端地址 / Git 凭据（手工排查：git -C $OG_ROOT fetch origin）"
         owner=$(ws_su_repo_owner)
         if (( EUID == 0 )) && [[ -n $owner && $owner != root ]]; then
             log_warn "  已尝试以仓库属主 $owner 身份 fetch；请确认该用户能访问远端"
@@ -114,7 +114,7 @@ ws_su_remote_version() {
 ws_su_remote_schema() {
     local target=$1 v=''
     v=$(ws_su_git show "$target:lib/migrations.sh" 2>/dev/null \
-        | sed -n 's/^WS_SCHEMA_TARGET=\([0-9][0-9]*\).*/\1/p' | sed -n '1p') || v=''
+        | sed -n 's/^OG_SCHEMA_TARGET=\([0-9][0-9]*\).*/\1/p' | sed -n '1p') || v=''
     [[ $v =~ ^[0-9]+$ ]] || v=0
     printf '%s' "$v"
 }
@@ -126,8 +126,8 @@ ws_su_counts() {
     ahead=${out%%[[:space:]]*}
     behind=${out##*[[:space:]]}
     [[ $ahead =~ ^[0-9]+$ && $behind =~ ^[0-9]+$ ]] || return 1
-    WS_SU_AHEAD=$ahead
-    WS_SU_BEHIND=$behind
+    OG_SU_AHEAD=$ahead
+    OG_SU_BEHIND=$behind
     return 0
 }
 
@@ -136,49 +136,49 @@ ws_su_dirty() { ws_su_git status --porcelain --untracked-files=no 2>/dev/null; }
 # 可选：验证目标提交 / 标签签名。开启后校验失败即中止更新（不降级为告警）。
 ws_su_verify_target() {
     local target=$1 type=''
-    [[ ${WS_SELF_UPDATE_VERIFY_SIGNATURES:-0} == 1 ]] || return 0
+    [[ ${OG_SELF_UPDATE_VERIFY_SIGNATURES:-0} == 1 ]] || return 0
     type=$(ws_su_git cat-file -t "$target" 2>/dev/null) || type=''
     if [[ $type == tag ]]; then
-        ws_su_git verify-tag "$target" >>"${WS_LOG:-/dev/null}" 2>&1 && return 0
+        ws_su_git verify-tag "$target" >>"${OG_LOG:-/dev/null}" 2>&1 && return 0
     else
-        ws_su_git verify-commit "$target" >>"${WS_LOG:-/dev/null}" 2>&1 && return 0
+        ws_su_git verify-commit "$target" >>"${OG_LOG:-/dev/null}" 2>&1 && return 0
         # 轻量标签指向提交时 verify-tag 也能覆盖；两条都失败才算失败。
-        ws_su_git verify-tag "$target" >>"${WS_LOG:-/dev/null}" 2>&1 && return 0
+        ws_su_git verify-tag "$target" >>"${OG_LOG:-/dev/null}" 2>&1 && return 0
     fi
-    log_error "目标 ${target} 的 Git 签名校验失败（WS_SELF_UPDATE_VERIFY_SIGNATURES=1）"
+    log_error "目标 ${target} 的 Git 签名校验失败（OG_SELF_UPDATE_VERIFY_SIGNATURES=1）"
     log_error '  请先把上游维护者公钥导入本机 git 信任库，或确认 --to 指向的是已签名的提交/标签'
     return 1
 }
 
-# 解析目标 ref；WS_SU_FETCH_NEEDED=1 时先 fetch（整个进程只 fetch 一次）。
+# 解析目标 ref；OG_SU_FETCH_NEEDED=1 时先 fetch（整个进程只 fetch 一次）。
 ws_su_inspect() {
-    WS_SU_TARGET=$(ws_su_target)
-    if [[ -z $WS_SU_TARGET ]]; then
+    OG_SU_TARGET=$(ws_su_target)
+    if [[ -z $OG_SU_TARGET ]]; then
         log_warn '未找到上游分支（没有 origin/main 或 origin/master），也没有用 --to 指定目标'
         return 1
     fi
-    if (( WS_SU_FETCH_NEEDED )); then
+    if (( OG_SU_FETCH_NEEDED )); then
         if ! ws_su_fetch; then
             # --to 指定的 ref 若本地已存在，允许离线检查 / 更新；
             # 默认上游分支不做这种回落，避免把上次 fetch 的旧状态当成远端最新。
             if [[ -n $(opt self_update_to) ]] \
-               && ws_su_git rev-parse --verify --quiet "$WS_SU_TARGET^{commit}" >/dev/null; then
-                log_warn "远端不可达：改用本机已有的 $WS_SU_TARGET（可能不是最新）"
+               && ws_su_git rev-parse --verify --quiet "$OG_SU_TARGET^{commit}" >/dev/null; then
+                log_warn "远端不可达：改用本机已有的 $OG_SU_TARGET（可能不是最新）"
             else
                 return 1
             fi
         fi
-        WS_SU_FETCH_NEEDED=0
+        OG_SU_FETCH_NEEDED=0
     fi
-    if ! ws_su_git rev-parse --verify --quiet "$WS_SU_TARGET^{commit}" >/dev/null; then
-        log_warn "目标 ref 不存在：$WS_SU_TARGET（可先 git fetch，或改用 --to <分支/标签/提交>）"
+    if ! ws_su_git rev-parse --verify --quiet "$OG_SU_TARGET^{commit}" >/dev/null; then
+        log_warn "目标 ref 不存在：$OG_SU_TARGET（可先 git fetch，或改用 --to <分支/标签/提交>）"
         return 1
     fi
-    if ! ws_su_counts "$WS_SU_TARGET"; then
-        log_warn "无法比较 HEAD 与 $WS_SU_TARGET（可能没有共同祖先）"
+    if ! ws_su_counts "$OG_SU_TARGET"; then
+        log_warn "无法比较 HEAD 与 $OG_SU_TARGET（可能没有共同祖先）"
         return 1
     fi
-    WS_SU_REMOTE_VER=$(ws_su_remote_version "$WS_SU_TARGET")
+    OG_SU_REMOTE_VER=$(ws_su_remote_version "$OG_SU_TARGET")
     return 0
 }
 
@@ -193,63 +193,63 @@ ws_self_update_check() {
     local dirty cur_schema remote_schema local_conf
     printf '\n===== OneGhost 方案升级检查（只读，不改系统）=====\n'
     printf '  当前版本   %s\n' "$(ws_code_version)"
-    printf '  代码目录   %s\n' "$WS_ROOT"
+    printf '  代码目录   %s\n' "$OG_ROOT"
     if (( EUID == 0 )); then
-        printf '  运行用户   %s（root）\n' "${WS_ENV_USER:-root}"
+        printf '  运行用户   %s（root）\n' "${OG_ENV_USER:-root}"
     else
-        printf '  运行用户   %s（普通用户：只做检查，不写系统）\n' "${WS_ENV_USER:-?}"
+        printf '  运行用户   %s（普通用户：只做检查，不写系统）\n' "${OG_ENV_USER:-?}"
     fi
 
     if ! command -v git >/dev/null 2>&1; then
         printf '  更新方式   当前环境未安装 git，无法自动检查更新\n'
         printf '\n  请先安装 git（apt install git / dnf install git），或下载新版本解压覆盖后执行：\n'
-        printf '    sudo bash %s/oneghost refresh\n' "$WS_ROOT"
+        printf '    sudo bash %s/oneghost refresh\n' "$OG_ROOT"
         return 0
     fi
     if ! ws_su_git_ok; then
         printf '  更新方式   非 git 目录（离线包）\n'
         printf '\n  离线包无法自动比较版本：请下载新版本解压覆盖，再执行：\n'
-        printf '    sudo bash %s/oneghost refresh\n' "$WS_ROOT"
+        printf '    sudo bash %s/oneghost refresh\n' "$OG_ROOT"
         return 0
     fi
     if ! ws_su_git rev-parse HEAD >/dev/null 2>&1; then
         printf '  检查失败   当前用户无法读取 git 仓库（常见原因：仓库属主为 root）\n'
-        printf '  处理建议   sudo bash %s/oneghost self-update\n' "$WS_ROOT"
+        printf '  处理建议   sudo bash %s/oneghost self-update\n' "$OG_ROOT"
         return 1
     fi
 
-    WS_SU_FETCH_NEEDED=1
+    OG_SU_FETCH_NEEDED=1
     if ! ws_su_inspect; then
         printf '\n  检查结果   无法完成（见上方提示）\n'
         return 1
     fi
 
-    printf '  远端来源   %s\n' "$WS_SU_TARGET"
-    printf '  远端版本   %s\n' "${WS_SU_REMOTE_VER:-未标注版本}"
+    printf '  远端来源   %s\n' "$OG_SU_TARGET"
+    printf '  远端版本   %s\n' "${OG_SU_REMOTE_VER:-未标注版本}"
 
-    if (( WS_SU_AHEAD == 0 && WS_SU_BEHIND == 0 )); then
+    if (( OG_SU_AHEAD == 0 && OG_SU_BEHIND == 0 )); then
         printf '  检查结果   已是最新\n'
         return 0
     fi
-    if (( WS_SU_AHEAD > 0 && WS_SU_BEHIND > 0 )); then
-        printf '  检查结果   本地与远端分叉（本地 %d / 远端 %d 个提交）\n' "$WS_SU_AHEAD" "$WS_SU_BEHIND"
+    if (( OG_SU_AHEAD > 0 && OG_SU_BEHIND > 0 )); then
+        printf '  检查结果   本地与远端分叉（本地 %d / 远端 %d 个提交）\n' "$OG_SU_AHEAD" "$OG_SU_BEHIND"
         printf '  处理建议   先手工 git pull --rebase 或合并；本命令拒绝自动处理分叉\n'
         return 0
     fi
-    if (( WS_SU_AHEAD > 0 )); then
-        printf '  检查结果   本地领先远端 %d 个提交（未推送），无需更新\n' "$WS_SU_AHEAD"
+    if (( OG_SU_AHEAD > 0 )); then
+        printf '  检查结果   本地领先远端 %d 个提交（未推送），无需更新\n' "$OG_SU_AHEAD"
         return 0
     fi
 
-    printf '  检查结果   可更新：%d 个新提交\n' "$WS_SU_BEHIND"
-    printf '\n  更新内容（HEAD..%s，最多显示 25 条）：\n' "$WS_SU_TARGET"
-    ws_su_git log --oneline --no-decorate -n 25 "HEAD..$WS_SU_TARGET" 2>/dev/null | sed 's/^/    /'
-    if (( WS_SU_BEHIND > 25 )); then
-        printf '    ...（其余 %d 个提交略）\n' "$((WS_SU_BEHIND - 25))"
+    printf '  检查结果   可更新：%d 个新提交\n' "$OG_SU_BEHIND"
+    printf '\n  更新内容（HEAD..%s，最多显示 25 条）：\n' "$OG_SU_TARGET"
+    ws_su_git log --oneline --no-decorate -n 25 "HEAD..$OG_SU_TARGET" 2>/dev/null | sed 's/^/    /'
+    if (( OG_SU_BEHIND > 25 )); then
+        printf '    ...（其余 %d 个提交略）\n' "$((OG_SU_BEHIND - 25))"
     fi
 
     cur_schema=$(ws_schema_current)
-    remote_schema=$(ws_su_remote_schema "$WS_SU_TARGET")
+    remote_schema=$(ws_su_remote_schema "$OG_SU_TARGET")
     if (( remote_schema > cur_schema )); then
         printf '\n  配置迁移   refresh 时执行 schema %s → %s\n' "$cur_schema" "$remote_schema"
     fi
@@ -266,13 +266,13 @@ ws_self_update_check() {
 
     printf '\n  更新方式   git merge --ff-only + refresh（重建 Nginx/PHP 托管配置）\n'
     printf '  不会做     安装/升级组件、重写站点 vhost、修改软件源\n'
-    if [[ ${WS_SELF_UPDATE_VERIFY_SIGNATURES:-0} == 1 ]]; then
+    if [[ ${OG_SELF_UPDATE_VERIFY_SIGNATURES:-0} == 1 ]]; then
         printf '  签名校验   已启用（apply 前验证目标提交/标签）\n'
     else
-        printf '  签名校验   未启用（默认；上游有签名时可设 WS_SELF_UPDATE_VERIFY_SIGNATURES=1）\n'
+        printf '  签名校验   未启用（默认；上游有签名时可设 OG_SELF_UPDATE_VERIFY_SIGNATURES=1）\n'
     fi
-    if (( ! WS_SU_APPLYING )); then
-        printf '\n  执行更新：sudo bash %s/oneghost self-update -y\n' "$WS_ROOT"
+    if (( ! OG_SU_APPLYING )); then
+        printf '\n  执行更新：sudo bash %s/oneghost self-update -y\n' "$OG_ROOT"
     fi
     return 0
 }
@@ -281,12 +281,12 @@ ws_su_lock() {
     local dir=/run/lock
     command -v flock >/dev/null 2>&1 || { log_warn '未找到 flock，跳过并发锁'; return 0; }
     mkdir -p "$dir" 2>/dev/null || dir=${TMPDIR:-/tmp}
-    WS_SELF_UPDATE_LOCK_FILE="$dir/webstack-self-update.lock"
-    exec 9>"$WS_SELF_UPDATE_LOCK_FILE" || {
-        log_warn "无法创建锁文件 $WS_SELF_UPDATE_LOCK_FILE，跳过并发锁"
+    OG_SELF_UPDATE_LOCK_FILE="$dir/oneghost-self-update.lock"
+    exec 9>"$OG_SELF_UPDATE_LOCK_FILE" || {
+        log_warn "无法创建锁文件 $OG_SELF_UPDATE_LOCK_FILE，跳过并发锁"
         return 0
     }
-    flock -n 9 || die '另一个 self-update / refresh 正在执行（锁：'"$WS_SELF_UPDATE_LOCK_FILE"')'
+    flock -n 9 || die '另一个 self-update / refresh 正在执行（锁：'"$OG_SELF_UPDATE_LOCK_FILE"')'
     return 0
 }
 
@@ -345,8 +345,8 @@ ws_su_snapshot() {
     local old=$1 dir snap
     dir="${BACKUP_ROOT}/self-update"
     mkdir -p "$dir" 2>/dev/null || { log_error "无法创建代码快照目录：$dir"; return 1; }
-    snap="$dir/webstack-code-$old-$(date +%Y%m%d-%H%M%S).tar.gz"
-    if ! ws_su_git_root archive --format=tar.gz -o "$snap" "$old" >>"${WS_LOG:-/dev/null}" 2>&1; then
+    snap="$dir/oneghost-code-$old-$(date +%Y%m%d-%H%M%S).tar.gz"
+    if ! ws_su_git_root archive --format=tar.gz -o "$snap" "$old" >>"${OG_LOG:-/dev/null}" 2>&1; then
         rm -f "$snap"
         log_error "代码快照失败：$snap"
         return 1
@@ -360,23 +360,23 @@ ws_su_snapshot() {
 # 因此必须启动子进程读取新代码；回滚同理。
 ws_su_run_refresh() {
     local -a args=(refresh --no-progress)
-    if [[ $CONFIG_FILE != "$WS_CONFIG_DIR/versions.conf" ]]; then
+    if [[ $CONFIG_FILE != "$OG_CONFIG_DIR/versions.conf" ]]; then
         args=(--config "$CONFIG_FILE" "${args[@]}")
     fi
-    if ((${#WS_SET_KVS[@]})); then
+    if ((${#OG_SET_KVS[@]})); then
         local kv
-        for kv in "${WS_SET_KVS[@]}"; do
+        for kv in "${OG_SET_KVS[@]}"; do
             args=(--set "$kv" "${args[@]}")
         done
     fi
-    bash "$WS_ROOT/oneghost" "${args[@]}"
+    bash "$OG_ROOT/oneghost" "${args[@]}"
 }
 
 ws_self_update_apply() {
     local old oldshort snap cfg_backup out
     ws_su_git_ok || die '当前目录不是 git 仓库：离线包请解压新版后执行 refresh'
     # check 已完成 fetch / 目标解析，并把计划打印出来；这里只做执行前复核。
-    WS_SU_APPLYING=1
+    OG_SU_APPLYING=1
     ws_self_update_check || die '升级检查未通过，未对系统做任何变更'
 
     out=$(ws_su_dirty)
@@ -384,19 +384,19 @@ ws_self_update_apply() {
         ws_su_print_dirty "$out"
         die '工作区不干净，拒绝自动更新'
     fi
-    if (( WS_SU_BEHIND == 0 )); then
+    if (( OG_SU_BEHIND == 0 )); then
         log_info '已是最新版本，无需更新'
         return 0
     fi
-    if (( WS_SU_AHEAD > 0 )); then
-        die "本地与远端分叉（本地领先 $WS_SU_AHEAD 个提交），拒绝自动更新"
+    if (( OG_SU_AHEAD > 0 )); then
+        die "本地与远端分叉（本地领先 $OG_SU_AHEAD 个提交），拒绝自动更新"
     fi
-    ws_su_verify_target "$WS_SU_TARGET" || die '目标提交/标签签名校验失败，已中止更新'
+    ws_su_verify_target "$OG_SU_TARGET" || die '目标提交/标签签名校验失败，已中止更新'
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
-        log_info "[dry-run] 将更新 $WS_SU_TARGET（$WS_SU_REMOTE_VER）并执行 refresh；本次不做任何变更"
+        log_info "[dry-run] 将更新 $OG_SU_TARGET（$OG_SU_REMOTE_VER）并执行 refresh；本次不做任何变更"
         return 0
     fi
-    if ! confirm "确认更新到 $WS_SU_TARGET（${WS_SU_REMOTE_VER:-未标注版本}）？"; then
+    if ! confirm "确认更新到 $OG_SU_TARGET（${OG_SU_REMOTE_VER:-未标注版本}）？"; then
         log_info '已取消，未对系统做任何变更'
         return 0
     fi
@@ -407,7 +407,7 @@ ws_self_update_apply() {
 
     if flag backup_db && declare -F db_backup_dump >/dev/null 2>&1; then
         log_step '更新前备份数据库（--backup-db）'
-        db_backup_dump "$WS_BACKUP_DIR/db" '方案更新前数据库备份' \
+        db_backup_dump "$OG_BACKUP_DIR/db" '方案更新前数据库备份' \
             || die '数据库备份失败，已中止更新（代码未变更）'
     fi
 
@@ -415,9 +415,9 @@ ws_self_update_apply() {
         || die '配置备份失败，已中止更新（代码未变更）'
     snap=$(ws_su_snapshot "$old") || die '代码快照失败，已中止更新（代码未变更）'
 
-    if ! out=$(ws_su_git merge --ff-only "$WS_SU_TARGET" 2>&1); then
+    if ! out=$(ws_su_git merge --ff-only "$OG_SU_TARGET" 2>&1); then
         log_error 'git merge --ff-only 失败，代码未变更'
-        [[ -n $out ]] && printf '%s\n' "$out" >> "${WS_LOG:-/dev/null}"
+        [[ -n $out ]] && printf '%s\n' "$out" >> "${OG_LOG:-/dev/null}"
         return 1
     fi
 
@@ -432,8 +432,8 @@ ws_self_update_apply() {
     log_step '用新代码重建脚本托管的系统配置（refresh）'
     if ! ws_su_run_refresh; then
         log_error '代码已更新，但 refresh 失败；系统可能处于「新代码 + 旧托管配置」状态'
-        log_error "排查后重跑：sudo bash $WS_ROOT/oneghost refresh"
-        log_error "或回退代码：sudo bash $WS_ROOT/oneghost self-update --rollback"
+        log_error "排查后重跑：sudo bash $OG_ROOT/oneghost refresh"
+        log_error "或回退代码：sudo bash $OG_ROOT/oneghost self-update --rollback"
         return 1
     fi
     log_info '方案更新完成（组件版本、站点 vhost、用户自定义配置均未改动）'
@@ -480,7 +480,7 @@ ws_self_update_rollback() {
     else
         log_warn '未找到更新前的配置备份记录（可能是旧版本执行的更新）：本次只回滚代码'
     fi
-    if ! ws_su_git reset --hard "$prev" >>"${WS_LOG:-/dev/null}" 2>&1; then
+    if ! ws_su_git reset --hard "$prev" >>"${OG_LOG:-/dev/null}" 2>&1; then
         die '回滚失败（git reset --hard）'
     fi
     rm -f "$STATE_DIR/state/$(state_key self-update-prev)"
@@ -526,8 +526,8 @@ ws_refresh_php_branch() {
         *)      fpm=php-fpm ;;
     esac
     if command -v "$fpm" >/dev/null 2>&1; then
-        if ! "$fpm" -t >>"${WS_LOG:-/dev/null}" 2>&1; then
-            die "PHP ${b} 配置校验失败（$fpm -t），详见 ${WS_LOG:-日志}"
+        if ! "$fpm" -t >>"${OG_LOG:-/dev/null}" 2>&1; then
+            die "PHP ${b} 配置校验失败（$fpm -t），详见 ${OG_LOG:-日志}"
         fi
     fi
     unit=$(php_fpm_unit "$b")
@@ -553,6 +553,9 @@ ws_refresh() {
         log_info '[dry-run] 将执行 schema 迁移并重建 Nginx / PHP / systemd / 证书续期配置；本次不做任何变更'
         return 0
     fi
+    # 命名迁移要先于 schema 迁移：schema 版本记在状态目录里，
+    # 状态目录还在旧路径时迁移会被当成「全新机器」（版本 0）而重跑一遍。
+    declare -F og_rename_migrate >/dev/null 2>&1 && { og_rename_migrate || log_warn '旧命名迁移未完成'; }
     # 新代码可能带来新的 schema 迁移；必须在重渲染配置之前执行。
     ws_schema_migrate || die '配置 schema 迁移失败'
 
@@ -573,8 +576,8 @@ ws_refresh() {
 
     # refresh 严格限定在 Nginx / PHP / systemd / 证书配置：防火墙、SELinux、
     # sysctl、swap 属于系统基线，更新代码时顺带重放会改变正在运行的机器。
-    # 需要时由用户显式设 WS_REFRESH_SYSTEM_BASELINE=1 或重跑 install。
-    if [[ ${WS_REFRESH_SYSTEM_BASELINE:-0} -eq 1 ]]; then
+    # 需要时由用户显式设 OG_REFRESH_SYSTEM_BASELINE=1 或重跑 install。
+    if [[ ${OG_REFRESH_SYSTEM_BASELINE:-0} -eq 1 ]]; then
         log_step 'refresh：按显式开关重建系统基线（防火墙 / SELinux / sysctl / swap）'
         if declare -F syssec_firewall_open_web >/dev/null 2>&1; then
             syssec_firewall_open_web || log_warn '防火墙放行检查未通过，请按提示手工处理'
@@ -586,7 +589,7 @@ ws_refresh() {
             sysbase_apply_all || log_warn '系统基线配置失败；请检查 SYSCTL_TUNE / SWAP_SIZE / AUTO_SECURITY_UPDATES'
         fi
     else
-        log_info 'refresh 不修改防火墙 / SELinux / sysctl / swap（需要时设 WS_REFRESH_SYSTEM_BASELINE=1）'
+        log_info 'refresh 不修改防火墙 / SELinux / sysctl / swap（需要时设 OG_REFRESH_SYSTEM_BASELINE=1）'
     fi
 
     if [[ -d $STATE_DIR/certs ]] && compgen -G "$STATE_DIR/certs/*" >/dev/null; then
@@ -597,7 +600,7 @@ ws_refresh() {
     fi
 
     if declare -F ws_logrotate_install >/dev/null 2>&1; then
-        ws_logrotate_install || log_warn '日志轮转规则写入失败；请检查 /etc/logrotate.d/webstack-core'
+        ws_logrotate_install || log_warn '日志轮转规则写入失败；请检查 /etc/logrotate.d/oneghost-core'
     fi
     if declare -F backup_install_schedule >/dev/null 2>&1; then
         backup_install_schedule || log_warn '备份定时任务配置失败；请检查 BACKUP_SCHEDULE / systemd / cron'

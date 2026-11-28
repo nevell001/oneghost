@@ -6,8 +6,8 @@
 # 发起的；同一台机器跑十几个站点时，看到一条慢 SQL 无法定位到具体站点。
 #
 # 聚合靠两层标记：
-#   1) 数据库慢日志：PHP-FPM pool 注入 env[WEBSTACK_SITE]，应用在连接串上加
-#      ?site=... 或执行 SET @webstack_site=...，慢日志的 # User@Host / SQL 注释
+#   1) 数据库慢日志：PHP-FPM pool 注入 env[ONEGHOST_SITE]，应用在连接串上加
+#      ?site=... 或执行 SET @oneghost_site=...，慢日志的 # User@Host / SQL 注释
 #      里会带上站点名。规范化写法是让连接执行：
 #        SET SESSION varbinary_...    （不使用，见下）
 #      实际推荐：在 SQL 里带注释 /* site:example.com */，解析时按注释归组。
@@ -76,7 +76,7 @@ _slow_usage_text() {
   * 输出首行显示当前阈值；「没有记录」时先看阈值是否过大，再怀疑没配置；
   * --fpm 只看 PHP-FPM 慢请求（每站点一个 slowlog 文件）；
   * 需要读取 DB_SLOW_LOG_FILE 与 /var/log/php-fpm/*.slow.log，权限不足会明确提示；
-  * 站点标记由 PHP-FPM pool 的 env[WEBSTACK_SITE] 提供（建站时自动写入），
+  * 站点标记由 PHP-FPM pool 的 env[ONEGHOST_SITE] 提供（建站时自动写入），
     应用侧需要在 SQL 里带上注释，例如：
       /* site:example.com */ SELECT ...    或连接后 SET 一次全局变量。
 EOF
@@ -230,13 +230,13 @@ do_slow() {
     done
     (( limit > 0 )) || limit=20
 
-    local dbfile=${DB_SLOW_LOG_FILE:-/var/log/webstack/db-slow.log}
+    local dbfile=${DB_SLOW_LOG_FILE:-/var/log/oneghost/db-slow.log}
     local rc=0
 
     # JSON 模式：一次输出完整结构并返回，不掺杂任何人类可读文本
     # （否则调用方 json.loads 会因混入提示行而失败）
     if [[ $json -eq 1 ]]; then
-        _slow_json_output "${DB_SLOW_LOG_FILE:-/var/log/webstack/db-slow.log}" \
+        _slow_json_output "${DB_SLOW_LOG_FILE:-/var/log/oneghost/db-slow.log}" \
             "$limit" "$site_filter" "$only_fpm" "$by_site"
         return 0
     fi
@@ -283,9 +283,9 @@ do_slow() {
     _slow_fpm_by_site "$limit" || fpm_rc=1
 
     if (( ! only_fpm )) && [[ $by_site -eq 1 ]]; then
-        printf '\n提示：站点标记来自 PHP-FPM pool 的 env[WEBSTACK_SITE]（建站时自动写入）。\n'
+        printf '\n提示：站点标记来自 PHP-FPM pool 的 env[ONEGHOST_SITE]（建站时自动写入）。\n'
         printf '      应用侧需在 SQL 里带注释才会出现在数据库慢日志里，例如：\n'
-        printf '        /* site:example.com */ SELECT ...    （站点名取自 WEBSTACK_SITE）\n'
+        printf '        /* site:example.com */ SELECT ...    （站点名取自 ONEGHOST_SITE）\n'
     fi
 
     printf '\n'
