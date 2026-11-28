@@ -1083,7 +1083,7 @@ fi
 OG_DB_PASSWORD_CONF=${DB_ROOT_PASSWORD:-}
 
 # 加载功能模块（顶层仅定义函数，无副作用）
-for m in components runtime version_pin jdk_security php_security composer redis memcached postgresql fail2ban notify nginx php db backup health sysbaseline app vhost https uninstall upgrade version_check rename_migrate migrations selfupdate slow tasks logs topsites; do
+for m in components runtime version_pin jdk_security php_security composer redis memcached postgresql fail2ban notify nginx php db backup health sysbaseline app vhost https uninstall upgrade version_check migrations selfupdate slow tasks logs topsites; do
     [[ -f "$OG_LIB_DIR/$m.sh" ]] || die "缺少模块：$OG_LIB_DIR/$m.sh"
     _ws_source_guard "$OG_LIB_DIR/$m.sh" '模块'
     # shellcheck disable=SC1091
@@ -1813,9 +1813,6 @@ do_install() {
     # 交互向导的运行时目录此刻才创建：阶段 1 允许改 LOG_DIR / BACKUP_ROOT，
     # 且确认清单之前必须保持零变更。
     if [[ ${OG_DEFER_DIRS:-0} -eq 1 ]]; then ws_prepare_runtime_dirs; fi
-    # 旧命名（webstack → oneghost）迁移必须在读状态之前完成：
-    # 否则状态目录对不上，重跑会把「已装过」当成「全新机器」，重复安装并覆盖用户配置。
-    og_rename_migrate || log_warn '旧命名迁移未完成；如状态/日志/备份出现在新路径以外的位置，请手工核查'
     # 旧版本升级到新脚本后首次 install：先把托管配置 schema 迁到当前代码要求。
     ws_schema_migrate || die '配置 schema 迁移失败'
     # 仅安装流程允许改写系统软件源；vhost/https/check/status 均保持只读
@@ -2130,9 +2127,6 @@ do_status_json() {
 do_status() {
     local mode=${1:-text}
     mirror_init
-    # status 是只读的，不会触发旧命名迁移；但如果不提醒，用户升级后跑 status
-    # 看到的全是「未安装 / 无站点」——因为数据还在旧路径上，会误以为部署丢了。
-    og_rename_notice_if_pending
     if [[ $mode == json ]]; then
         do_status_json
         return 0

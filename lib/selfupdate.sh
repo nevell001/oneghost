@@ -553,9 +553,6 @@ ws_refresh() {
         log_info '[dry-run] 将执行 schema 迁移并重建 Nginx / PHP / systemd / 证书续期配置；本次不做任何变更'
         return 0
     fi
-    # 命名迁移要先于 schema 迁移：schema 版本记在状态目录里，
-    # 状态目录还在旧路径时迁移会被当成「全新机器」（版本 0）而重跑一遍。
-    declare -F og_rename_migrate >/dev/null 2>&1 && { og_rename_migrate || log_warn '旧命名迁移未完成'; }
     # 新代码可能带来新的 schema 迁移；必须在重渲染配置之前执行。
     ws_schema_migrate || die '配置 schema 迁移失败'
 

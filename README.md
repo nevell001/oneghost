@@ -4,14 +4,17 @@
 >
 > **1.3.0 起命名全量统一**：目录、systemd 单元、配置文件、环境变量前缀
 > （`WS_*` → `OG_*`、`WEBSTACK_*` → `ONEGHOST_*`）都改为 `oneghost`。
-> 已部署的机器首次用新版本运行时，会**自动把旧路径迁移到新路径**
-> （`/var/lib/webstack` → `/var/lib/oneghost` 等），迁移记录写在
-> `$STATE_DIR/state/renamed_from_webstack`，只做一次、可重复执行。
-> 迁移只移动脚本自己的东西，不碰用户数据。
+>
+> **这一版不做旧路径迁移**（有意为之）。从 1.2.x 升级的机器，旧的
+> `/var/lib/webstack`、`/var/log/webstack`、`/var/backups/webstack`
+> 不会被自动搬动，新版本会以空状态启动。两条路：
+> - **推荐**：把旧目录当归档留着，按需手工拷贝要保留的文件；
+> - 需要接着用旧状态时：`sudo mv /var/lib/webstack /var/lib/oneghost`
+>   （日志、备份同理），再做一次 `status` 复核。
 >
 > **升级注意**：
-> - 如果你的 `config/versions.conf` 里写过 `WS_` 开头的自定义配置，需改成 `OG_`
-> - 用 `WEBSTACK_<KEY>=... oneghost config show` 方式覆盖配置的，前缀改 `ONEGHOST_`
+> - 自定义配置里 `WS_` 开头的键需改成 `OG_`
+> - 用 `WEBSTACK_<KEY>=... oneghost config show` 覆盖配置的，前缀改 `ONEGHOST_`
 > - 旧命令 `webstack.sh` 保留为转发入口，后续版本移除
 
 类 oneinstack 的 Web 运行环境部署脚本。面向全新或半全新的 Linux 服务器，用「配置文件 + 模板」描述目标状态：Nginx + PHP-FPM + MySQL/MariaDB/PostgreSQL、Node.js / JDK / Maven、Redis / Memcached、Composer、站点与 HTTPS、备份 / 健康检查，以及可选的 fail2ban。
