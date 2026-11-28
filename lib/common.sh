@@ -2343,7 +2343,6 @@ ws_install_report() {
                 _cbin=$(_composer_bin 2>/dev/null || printf '')
                 [[ -n $_cbin ]] && printf '             可执行 %s\n' "$_cbin" >&2
             fi
-            printf '             可执行 %s\n' "$(_composer_bin)" >&2
         elif list_contains "${OG_PLAN_COMPS:-}" composer; then
             printf '    Composer 未安装（本次选择安装但未找到，请查看日志）\n' >&2
         fi
