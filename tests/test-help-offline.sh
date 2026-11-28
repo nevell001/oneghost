@@ -67,5 +67,58 @@ if [[ $OH == *'--source-check'* ]]; then ok 'CLI 支持 --source-check'; else ba
 # 只读动作，不该要求 root
 if [[ $OH == *'flag mirror_source_check'* ]]; then ok '源自检按只读动作处理'; else bad '源自检未按只读处理'; fi
 
+echo '== 统一配色 =='
+CM=$(cat "$ROOT/lib/common.sh")
+# 用 bash 内置的 [[ == *..* ]] 而不是 grep 管道：前一个测试跑过 oneghost
+# 子进程，管道的退出码在 pipefail 下会受 SIGPIPE 干扰，导致 grep 明明命中
+# 却报失败（实测：本地单跑通过、整套跑失败）。
+for c in OG_CLR_OK OG_CLR_WARN OG_CLR_ERR OG_CLR_STEP OG_CLR_DEBUG OG_CLR_DIM; do
+    if [[ $CM == *"$c="* ]]; then ok "定义 $c"; else bad "缺 $c"; fi
+done
+# 语义正确：绿(32)=成功 黄(33)=警告 红(31)=错误
+_chk_clr() {  # $1=变量名 $2=期望的码 $3=描述
+    local line=${CM#*"$1="}
+    line=${line%%$'\n'*}
+    if [[ $line == *"$2"* ]]; then ok "$3"; else bad "$3（$1=$line 不含 $2）"; fi
+}
+_chk_clr OG_CLR_OK   '32' '成功为绿色'
+_chk_clr OG_CLR_WARN '33' '警告为黄色'
+_chk_clr OG_CLR_ERR  '31' '错误为红色'
+_chk_clr OG_CLR_DIM  '90' '禁用为灰色'
+# log 级别必须用这些常量，不能自己写裸码
+if [[ $CM == *"color=\$OG_CLR_ERR"* ]]; then
+    ok 'log ERROR 用统一红色'
+else
+    bad 'log ERROR 未用 OG_CLR_ERR'
+fi
+if [[ $CM == *"color=\$OG_CLR_WARN"* ]]; then
+    ok 'log WARN 用统一黄色'
+else
+    bad 'log WARN 未用 OG_CLR_WARN'
+fi
+
+# 全项目不该再有裸 ANSI 彩色码（定义处除外）
+raw=0
+for f in "$ROOT"/lib/*.sh "$ROOT/oneghost"; do
+    [[ -f $f ]] || continue
+    n=$(grep -cE '\033\[(3[0-9]|9[0-9]|1;)m' "$f" 2>/dev/null || printf '0')
+    case $(basename "$f") in
+        common.sh|progress.sh) continue ;;
+    esac
+    if (( n > 0 )); then raw=$((raw + n)); printf '        裸码 %d 处：%s\n' "$n" "$(basename "$f")"; fi
+done
+if (( raw == 0 )); then ok '其他模块无裸 ANSI 彩色码'; else bad "仍有 $raw 处裸码"; fi
+
+# 非终端 / NO_COLOR 必须降级为无色
+_nc=$(bash -c '. "$1/lib/common.sh" 2>/dev/null; og_colorize ok "[ OK ]"' _ "$ROOT" 2>/dev/null)
+if [[ $_nc == '[ OK ]' ]]; then ok '非终端自动降级无色'; else bad "降级失败（$_nc）"; fi
+
+echo '== 源自检着色 =='
+if printf '%s\n' "$(cat "$ROOT/lib/mirror.sh")" | grep -qF "og_colorize err '[FAIL]'"; then
+    ok '自检失败项标红'
+else
+    bad '自检失败项未标红'
+fi
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

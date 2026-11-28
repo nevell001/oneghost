@@ -762,16 +762,25 @@ mirror_source_check() {
             # 403 也算可达（目录列表常被禁），至少说明能连上
             ok_n=$((ok_n + 1))
             [[ $name != "$last_name" ]] && { printf '  %-10s\n' "$name"; last_name=$name; }
-            printf '    [ OK ] %-3s %-14s %s\n' "$code" "$note" "${url#https://}"
+            # 成功用绿色标签，URL 保持默认色（可复制，不该被颜色干扰）
+            printf '    %s %-3s %-14s %s\n' \
+                "$(og_colorize ok '[ OK ]')" "$code" "$note" "${url#https://}"
         else
             bad_n=$((bad_n + 1))
             bad_list+=("$name|$url|$code")
             [[ $name != "$last_name" ]] && { printf '  %-10s\n' "$name"; last_name=$name; }
-            printf '    [FAIL] %-3s %-14s %s\n' "$code" "$note" "${url#https://}"
+            # 失败整行标红：这是报告里最需要一眼看到的信息
+            printf '    %s %-3s %-14s %s\n' \
+                "$(og_colorize err '[FAIL]')" "$code" "$note" "${url#https://}"
         fi
     done
 
-    printf '\n  小结：%d 个可达，%d 个不可达\n' "$ok_n" "$bad_n"
+    if (( bad_n == 0 )); then
+        printf '\n  小结：%s\n' "$(og_colorize ok "${ok_n} 个可达，0 个不可达")"
+    else
+        printf '\n  小结：%s 个可达，%s 个不可达\n' \
+            "$(og_colorize ok "$ok_n")" "$(og_colorize err "$bad_n")"
+    fi
     if (( bad_n == 0 )); then
         printf '  ✓ 全部可达，安装时不会有下载卡顿\n\n'
         return 0
@@ -780,7 +789,8 @@ mirror_source_check() {
     # 全部不可达 → 基本可以断定是断网 / DNS 故障，而不是某个源挂了。
     # 这种时候给「换镜像」「自建源」之类的建议是误导，用户要先解决网络。
     if (( ok_n == 0 )); then
-        printf '\n  ⚠ 所有源都不可达：本机很可能没有外网，或 DNS 解析失败。\n'
+        printf '\n  %s 所有源都不可达：本机很可能没有外网，或 DNS 解析失败。\n' \
+            "$(og_colorize warn '⚠')"
         printf '    这不是镜像问题，换档位也不会变好。逐项确认：\n'
         local _dns='' _ip='' _gw=''
         _dns=$(getent hosts mirrors.aliyun.com 2>/dev/null | head -1 || printf '')
@@ -823,9 +833,11 @@ mirror_source_check() {
             [[ $c2 == 200 || $c2 == 301 || $c2 == 302 || $c2 == 403 ]] && good=$((good + 1))
         done
         if (( good > 0 )); then
-            printf '    %-10s %d/%d 可用 → 正常\n' "$comp" "$good" "$total"
+            printf '    %-10s %s %d/%d 可用 → 正常\n' "$comp" \
+                "$(og_colorize ok '✓')" "$good" "$total"
         else
-            printf '    %-10s 0/%d 可用 → 该组件将安装失败\n' "$comp" "$total"
+            printf '    %-10s %s 0/%d 可用 → 该组件将安装失败\n' "$comp" \
+                "$(og_colorize err '✗')" "$total"
         fi
     done
     printf '\n  处理建议：\n'

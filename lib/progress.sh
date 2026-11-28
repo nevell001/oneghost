@@ -376,8 +376,19 @@ _ws_with_detail() {
 }
 
 # 着色（仅在允许 ANSI 时）；用于低频的阶段行 / 收尾行，ticker 里不走这里。
+# 语义色名 → ANSI 码。与 lib/common.sh 的 OG_CLR_* 一一对应，
+# 这样 progress 里的调用点写 _ws_paint ok，而不是 _ws_paint 32。
 _ws_paint() {
     local code=$1 text=${2-}
+    case $code in
+        ok|green)  code=32 ;;
+        warn|yellow) code=33 ;;
+        err|red)   code=31 ;;
+        step|blue) code=34 ;;
+        debug|cyan) code=36 ;;
+        dim|gray)  code=90 ;;
+        *)         code=${code//[!0-9]/} ;;
+    esac
     if _ws_ansi_allowed; then
         printf '\033[%sm%s\033[0m' "$code" "$text"
     else
@@ -557,8 +568,8 @@ progress_step() {
         fi
         if _ws_ansi_allowed; then
             printf '%s %s %s  %s%s\n' \
-                "$(_ws_paint 34 "$idxpart")" "$(_ws_bar "$pct" 100 "$barw")" \
-                "$(_ws_paint 36 "$pctpart")" "$label" "$(_ws_paint 90 "$tail")" >&2
+                "$(_ws_paint step "$idxpart")" "$(_ws_bar "$pct" 100 "$barw")" \
+                "$(_ws_paint debug "$pctpart")" "$label" "$(_ws_paint dim "$tail")" >&2
         else
             printf '%s %s %s  %s%s\n' \
                 "$idxpart" "$(_ws_bar "$pct" 100 "$barw")" "$pctpart" "$label" "$tail" >&2
@@ -609,8 +620,8 @@ progress_finish() {
         fi
         if _ws_ansi_allowed; then
             printf '%s %s %s  %s\n' \
-                "$(_ws_paint 32 '[done]')" "$(_ws_bar 1 1 "$barw")" \
-                "$(_ws_paint 32 '100%')" "$tail" >&2
+                "$(_ws_paint ok '[done]')" "$(_ws_bar 1 1 "$barw")" \
+                "$(_ws_paint ok '100%')" "$tail" >&2
         else
             printf '[done] %s 100%%  %s\n' "$(_ws_bar 1 1 "$barw")" "$tail" >&2
         fi
@@ -960,8 +971,8 @@ _ws_live_render() {
         local wrc=0
         if [[ -n $head ]] && _ws_ansi_allowed; then
             printf '%s %s %s  %s' \
-                "$(_ws_paint 36 "$head")" "$(_ws_bar "$overall" 100 "$barw")" \
-                "$(_ws_paint 36 "$pctpart")" "$body" >&2 || wrc=1
+                "$(_ws_paint debug "$head")" "$(_ws_bar "$overall" 100 "$barw")" \
+                "$(_ws_paint debug "$pctpart")" "$body" >&2 || wrc=1
         elif [[ -n $head ]]; then
             printf '%s %s %s  %s' "$head" "$(_ws_bar "$overall" 100 "$barw")" "$pctpart" "$body" >&2 || wrc=1
         else
@@ -988,7 +999,10 @@ _ws_live_render() {
         _ws_begin_line
         local wrc2=0
         if [[ -n $head ]] && _ws_ansi_allowed; then
-            printf '  \033[36m⋯\033[0m %s' "$body" >&2 || wrc2=1
+            # 用 _ws_paint 而不是手拼转义：单引号里的 \033 是四个普通字符，
+            # 不是 ESC，拼出来会变成字面量 "\033[36m"（实测就显示成了这样）。
+            printf '  %s⋯%s %s' \
+                "$(_ws_paint debug '')" "$(_ws_paint dim '')" "$body" >&2 || wrc2=1
         elif [[ -n $head ]]; then
             printf '  ⋯ %s' "$body" >&2 || wrc2=1
         else

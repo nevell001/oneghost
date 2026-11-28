@@ -57,17 +57,18 @@ menu_item() {
     case $state in
         active)
             prefix=' > '
-            if menu_tty; then printf '%s\033[1;32m%s   [已选]\033[0m\n' "$prefix" "$line" >&2
+            if menu_tty; then printf '%s%s%s   %s\n' "$prefix" "$OG_CLR_OK" "$line" "$OG_CLR_RST" >&2
             else printf '%s%s   [已选]\n' "$prefix" "$line" >&2; fi ;;
         locked)
-            if menu_tty; then printf '%s\033[90m%s   [不可选]\033[0m\n' "$prefix" "$line" >&2
+            # 不可选用灰色（与其他模块统一），终端下才上色
+            if menu_tty; then printf '%s%s%s   [不可选]%s\n' "$prefix" "$OG_CLR_DIM" "$line" "$OG_CLR_RST" >&2
             else printf '%s%s   [灰显·不可选]\n' "$prefix" "$line" >&2; fi ;;
         *) printf '%s%s\n' "$prefix" "$line" >&2 ;;
     esac
 }
 
 menu_dim() {
-    if menu_tty; then printf '  \033[90m%s\033[0m\n' "$*" >&2
+    if menu_tty; then printf '  %s%s%s\n' "$OG_CLR_DIM" "$*" "$OG_CLR_RST" >&2
     else printf '  %s   [灰显·不可选]\n' "$*" >&2; fi
 }
 

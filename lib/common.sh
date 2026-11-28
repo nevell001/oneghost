@@ -72,6 +72,48 @@ OG_READONLY_RUN=${OG_READONLY_RUN:-0}
 # ---------------------------------------------------------------------------
 # 日志
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# 统一配色
+# ---------------------------------------------------------------------------
+# 全项目只用这几个颜色，含义固定，不要在各模块里再写裸 ANSI 码：
+#   绿 成功 / 通过          黄 警告 / 需要注意但不阻断
+#   红 失败 / 错误          蓝 步骤 / 进度
+#   青 调试 / 次要信息      灰 禁用 / 不可选 / 注释
+# 关闭条件：非终端、NO_COLOR、TERM=dumb、OG_NO_COLOR=1
+OG_CLR_OK='\033[32m'
+OG_CLR_WARN='\033[33m'
+OG_CLR_ERR='\033[31m'
+OG_CLR_STEP='\033[34m'
+OG_CLR_DEBUG='\033[36m'
+OG_CLR_DIM='\033[90m'
+OG_CLR_RST='\033[0m'
+
+# og_color_ok <文本>：按状态给文本上色（终端不支持时原样返回）
+# 状态取值与 log 级别一致：ok / warn / err / dim / step
+og_colorize() {
+    local status=${1:-} text=${2:-}
+    [[ -n $text ]] || return 0
+    if [[ ! -t 2 ]] || [[ ${NO_COLOR:-} != '' ]] || [[ ${TERM:-} == dumb ]] \
+       || [[ ${OG_NO_COLOR:-0} == 1 ]]; then
+        printf '%s' "$text"
+        return 0
+    fi
+    local c=''
+    case $status in
+        ok)    c=$OG_CLR_OK ;;
+        warn)  c=$OG_CLR_WARN ;;
+        err)   c=$OG_CLR_ERR ;;
+        step)  c=$OG_CLR_STEP ;;
+        dim)   c=$OG_CLR_DIM ;;
+        *)     c='' ;;
+    esac
+    if [[ -n $c ]]; then
+        printf '%s%s%s' "$c" "$text" "$OG_CLR_RST"
+    else
+        printf '%s' "$text"
+    fi
+}
+
 log_raw() {
     local level=$1; shift
     local msg="$*" ts
@@ -89,12 +131,12 @@ log_raw() {
     fi
     local prefix color
     case $level in
-        INFO)  prefix='[ OK ]'; color='\033[32m' ;;
-        WARN)  prefix='[WARN]'; color='\033[33m' ;;
-        ERROR) prefix='[FAIL]'; color='\033[31m' ;;
-        DEBUG) prefix='[ DBG]'; color='\033[36m' ;;
-        STEP)  prefix='[ >> ]'; color='\033[34m' ;;
-        *)     prefix='[    ]'; color='\033[0m'  ;;
+        INFO)  prefix='[ OK ]'; color=$OG_CLR_OK ;;
+        WARN)  prefix='[WARN]'; color=$OG_CLR_WARN ;;
+        ERROR) prefix='[FAIL]'; color=$OG_CLR_ERR ;;
+        DEBUG) prefix='[ DBG]'; color=$OG_CLR_DEBUG ;;
+        STEP)  prefix='[ >> ]'; color=$OG_CLR_STEP ;;
+        *)     prefix='[    ]'; color=$OG_CLR_RST  ;;
     esac
     if [[ -t 2 ]]; then
         printf "${color}%s\033[0m %s\n" "$prefix" "$msg" >&2
