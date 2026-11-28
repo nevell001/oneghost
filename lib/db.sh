@@ -3364,8 +3364,25 @@ db_install_type_switch_guard() {
     log_error "       或：mysqldump --all-databases --single-transaction --routines --events > /root/pre-switch.sql"
     log_error "    2) 卸载 ${label_other}："
     case ${PKG_MGR:-} in
-        dnf|yum) log_error "       sudo dnf remove -y ${others_pkgs:-<${label_other} 相关包>}" ;;
-        apt)     log_error "       sudo apt purge -y ${others_pkgs:-<${label_other} 相关包>}" ;;
+        dnf|yum)
+            # 探测失败时给出一份可直接执行的保守清单，而不是占位符——
+            # 用户看到「<MariaDB 相关包>」还得自己猜该删哪些，猜漏 -compat
+            # 就会重演文件冲突（这正是反复出问题的根源之一）。
+            if [[ -n $others_pkgs ]]; then
+                log_error "       sudo dnf remove -y ${others_pkgs}"
+            elif [[ $other == mariadb ]]; then
+                log_error "       sudo dnf remove -y MariaDB-server MariaDB-client MariaDB-common MariaDB-shared MariaDB-server-compat MariaDB-client-compat"
+            else
+                log_error "       sudo dnf remove -y mysql-community-server mysql-community-client mysql-community-common mysql-community-libs"
+            fi ;;
+        apt)
+            if [[ -n $others_pkgs ]]; then
+                log_error "       sudo apt purge -y ${others_pkgs}"
+            elif [[ $other == mariadb ]]; then
+                log_error "       sudo apt purge -y mariadb-server mariadb-server-core mariadb-client mariadb-client-core mariadb-common"
+            else
+                log_error "       sudo apt purge -y mysql-server mysql-server-core mysql-client mysql-client-core mysql-common"
+            fi ;;
     esac
     log_error "    3) 移走旧数据目录（不要删）：sudo mv /var/lib/mysql /var/lib/mysql.${other}-bak"
     log_error "    4) 重新安装即可：sudo bash ${SCRIPT_DIR:-.}/oneghost install --with ${want}"
