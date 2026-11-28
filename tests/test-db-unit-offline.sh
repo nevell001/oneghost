@@ -713,6 +713,21 @@ has_src '守卫给出重装命令' 'install --with'
 has_src '守卫给出恢复命令' 'oneghost restore --file'
 has_src '守卫说明文件互斥' '装在一起必然文件冲突'
 
+echo '== X Protocol 端口必须单独绑定 =='
+# bind-address 不管 33060：实测即使设了 127.0.0.1，`ss -tlnp` 仍显示 *:33060。
+tpl_has_x() { if grep -qF -- "$2" "$ROOT/templates/db-tuning.cnf.tpl"; then ok "$1"; else bad "$1（模板缺：$2）"; fi; }
+tpl_has_x '模板含 mysqlx 占位' '{{DB_MYSQLX_LINE}}'
+tpl_has_x '注释说明不跟随 bind-address' '不受 bind-address 控制'
+has_src '生成 mysqlx_bind_address' 'mysqlx_bind_address = '
+has_src '支持 mysqlx = OFF' 'mysqlx = OFF'
+has_src '默认跟随 DB_BIND_ADDRESS' '${DB_MYSQLX_BIND_ADDRESS:-$_bind}'
+_cfg=$(cat "$ROOT/config/versions.conf")
+if [[ $_cfg == *DB_MYSQLX_BIND_ADDRESS* && $_cfg == *DB_MYSQLX_DISABLE* ]]; then
+    ok 'versions.conf 暴露两个开关'
+else
+    bad 'versions.conf 缺 mysqlx 开关'
+fi
+
 echo '== 配置目录必须真的被加载（否则全是死配置）=='
 # 实测 Rocky 10 + Oracle 官方 mysql-community-server：/etc/my.cnf 没有
 # !includedir /etc/my.cnf.d，脚本写进去的 bind-address / innodb_* /

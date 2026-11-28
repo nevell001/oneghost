@@ -1798,7 +1798,17 @@ db_configure() {
         log_warn "DB_SLOW_TIME 不是合法秒数（$slow_time），回退为 2"
         slow_time=2
     fi
+    # X Protocol 端口单独绑定：它不跟随 bind-address。默认与 DB_BIND_ADDRESS 一致；
+    # DB_MYSQLX_DISABLE=yes 时直接关掉（不用 X Protocol 的站点可省一个监听端口）。
+    local mysqlx_line=''
+    local _bind=${DB_BIND_ADDRESS:-127.0.0.1}
+    if is_true "${DB_MYSQLX_DISABLE:-no}"; then
+        mysqlx_line='mysqlx = OFF'
+    else
+        mysqlx_line="mysqlx_bind_address = ${DB_MYSQLX_BIND_ADDRESS:-$_bind}"
+    fi
     render_tpl "$WS_TPL_DIR/db-tuning.cnf.tpl" "$tmp" \
+        "DB_MYSQLX_LINE=$mysqlx_line" \
         "DB_BIND_ADDRESS=${DB_BIND_ADDRESS:-127.0.0.1}" \
         "DB_INNODB_BUFFER_POOL=$pool" \
         "DB_INNODB_LOG_SETTING=$setting" \
