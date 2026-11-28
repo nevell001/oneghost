@@ -598,6 +598,28 @@ printf 'baseurl=https://example.invalid/custom\n' >"$TMP/unknown.repo"
 db_grep '与目标 ${ver} 不一致' '版本不一致时明确拒绝'
 db_grep 'DB_REPO_FORCE_VERSION=1 重跑' '版本不一致时给出重写开关'
 
+echo '== 写仓库后必须让可用包索引失效 =='
+# dnf_avail_cache_init 是「建一次就不再重建」的快照。安装序列是
+# nginx → php（强制刷新过）→ mysql（此时才写官方仓库），所以探测时用的是
+# 还没有 MySQL 仓库的旧快照：明明上游有 mysql-community-server，却只看到
+# -debug 包，报「仓库中找不到服务端包」。实测 Rocky 10 aarch64 踩过。
+DB=$(cat "$ROOT/lib/db.sh")
+_n=$(grep -c 'dnf_avail_cache_init force' <<<"$DB")
+if (( _n >= 3 )); then
+    ok "写仓库后失效索引（${_n} 处：MariaDB 两处 + MySQL）"
+else
+    bad "失效索引的调用不足（${_n} 处，至少要 3）"
+fi
+
+echo '== MySQL 官方包名优先 =='
+# 官方仓库已配置、公钥已校验、元数据已刷新，就应当优先用官方包名；
+# 把发行版版本化包排在前面会装成 appstream 的包（文件互斥、升级走错源）。
+if grep -qE 'candidates=\(mysql-community-server "mysql\$\{_branch\}-server" mysql-server\)' <<<"$DB"; then
+    ok '候选顺序：官方 → 发行版版本化 → 发行版无版本号'
+else
+    bad 'MySQL 候选包顺序不是官方优先'
+fi
+
 echo '== 仓库公钥指纹必须全部配置 =='
 # 实测：MYSQL_KEY_FINGERPRINT 留空时，装 mysql 走到配置官方仓库就报
 # 「未配置指纹，拒绝导入」并中止——用户卡在安装中途，且不知道填什么。

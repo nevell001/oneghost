@@ -905,6 +905,11 @@ db_mariadb_setup_from_yum() {
     DB_REPO_SOURCE=$base
     pkg_makecache '刷新 MariaDB 仓库元数据' || \
         log_warn 'MariaDB 仓库缓存刷新失败，继续尝试安装（详见日志）'
+    # 同 MySQL：脚本自己的可用包索引是独立快照，写了新仓库必须让它失效，
+    # 否则后续 pkg_available 仍用旧快照判断（见 db_mysql_repo_yum 处的说明）。
+    if declare -F dnf_avail_cache_init >/dev/null 2>&1; then
+        dnf_avail_cache_init force >/dev/null 2>&1 || true
+    fi
     log_info "MariaDB ${ver} 使用 yum 源：${base}（EL ${el}/${arch}，不依赖 repo_setup）"
     return 0
 }
@@ -1467,6 +1472,9 @@ db_mysql_repo_yum() {
         log_warn "检测到用户自建 MySQL 仓库：$file（不覆盖，只校验它能否提供 mysql-community-server）"
         DB_REPO_SOURCE='用户自建（脚本未改动）'
         pkg_makecache '刷新 MySQL 仓库元数据' || log_warn '仓库缓存刷新失败，请手工执行 makecache'
+        if declare -F dnf_avail_cache_init >/dev/null 2>&1; then
+            dnf_avail_cache_init force >/dev/null 2>&1 || true
+        fi
         return 0
     fi
 
@@ -1491,7 +1499,17 @@ db_mysql_repo_yum() {
     fi
     db_mysql_repo_write "$ver" "$base" "$file" "$gpgkey"
     DB_REPO_SOURCE=$base
+    # pkg_makecache 只刷新 dnf 自己的元数据；脚本里那个「可用包索引」
+    # （_DNF_AVAIL_CACHE，供 pkg_available 判断用）是独立的快照，
+    # 一旦建立就不再重建（dnf_avail_cache_init 的 early-return）。
+    # 安装序列是 nginx → php（强制刷新过索引）→ mysql（此处才写新仓库），
+    # 所以探测时用的是「还没有 MySQL 仓库」的旧快照，导致明明上游有
+    # mysql-community-server，却只能看到 -debug 包并报「找不到服务端包」。
+    # 实测 Rocky 10 aarch64 踩过。
     pkg_makecache '刷新 MySQL 仓库元数据' || log_warn '仓库缓存刷新失败，继续尝试安装（详见日志）'
+    if declare -F dnf_avail_cache_init >/dev/null 2>&1; then
+        dnf_avail_cache_init force >/dev/null 2>&1 || true
+    fi
 }
 
 db_pick_package() {
@@ -1505,22 +1523,26 @@ db_pick_package() {
                 dnf|yum) candidates=(MariaDB-server mariadb-server) ;;
                 *)       candidates=(mariadb-server) ;;
             esac ;;
-        # MySQL 在 RHEL 系有三种包名形态，必须都试：
-        #   mysql-community-server   Oracle 官方仓库（RHEL 8 / 9）
+        # MySQL 在 RHEL 系有三种包名形态：
+        #   mysql-community-server   Oracle 官方仓库（本脚本配置的那个）
         #   mysql-server             AppStream（RHEL 9，无版本号）
         #   mysql8.4-server          AppStream（RHEL 10，包名里嵌大版本）
-        # 实测 Rocky 10 aarch64：官方仓库只有 mysql-community-server-debug，
-        # 正式包不存在；而 AppStream 提供 mysql8.4-server。此时若只认官方名，
-        # 会被判成「仓库中找不到服务端包」，而真正可用的发行版包就在手边。
+        #
+        # 顺序必须是**官方优先**：脚本前面已经配好了官方仓库、验过公钥指纹、
+        # 刷新过元数据，用户选的版本也据此确定。若先探发行版的 mysql8.4-server，
+        # 会把「官方仓库可用」装成 appstream 的包，且两者文件互斥、后续升级
+        # 走错源。只有官方包确实拿不到时才回落到发行版名。
+        #
+        # （曾把这个顺序写反，理由写的是「官方仓库只有 -debug、正式包不存在」——
+        #  实测不成立：repo.mysql.com 与中科大镜像的 el/10/aarch64 都有
+        #  mysql-community-server-8.4.x.rpm，当时看不到是因为包索引快照没刷新。）
         mysql)
             local _mv=${ver:-${MYSQL_VERSION:-}}
             local _branch=${_mv%.*}
             case ${PKG_MGR:-} in
                 dnf|yum)
-                    # 发行版自带的版本化包优先：它与官方包互斥（会抢同一批文件），
-                    # 且随系统安全更新，比手工加第三方仓库更稳。
                     if [[ -n $_branch ]]; then
-                        candidates=("mysql${_branch}-server" mysql-community-server mysql-server)
+                        candidates=(mysql-community-server "mysql${_branch}-server" mysql-server)
                     else
                         candidates=(mysql-community-server mysql-server)
                     fi ;;
