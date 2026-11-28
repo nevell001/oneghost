@@ -267,6 +267,9 @@ sudo usermod -aG www youruser                    # 之后必须重新登录
 | 失败追踪 | 记录连续失败次数（含锁冲突跳过）；`health` 在连续失败 ≥2 时告警、≥3 时严重 |
 | 系统基线 | `SYSCTL_TUNE`、`SWAP_SIZE`、`AUTO_SECURITY_UPDATES` 写托管配置；卸载只清理托管内容 |
 
+> 备份的设计取舍（为什么保留策略改了语义、为什么 verify 不导入、
+> 为什么站点保持默认不备）见 [docs/backup-design.md](docs/backup-design.md)。
+
 备份可恢复性验证：
 
 ```bash
