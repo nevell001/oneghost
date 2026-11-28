@@ -585,14 +585,36 @@ rt_download() {
         # 同一个 URL 既成功又失败（实测日志里就是这个观感）。
         if declare -F log_raw >/dev/null 2>&1; then log_raw STEP "下载 ${desc}：$url"
         else printf '  [ ..  ] 下载 %s：%s\n' "$desc" "$url" >&2; fi
+        # 超时按文件大小估算，而不是一律 1800 秒。
+        # 原来固定 --max-time 1800 且 --retry 2：单个源最坏 1800×3 = 90 分钟，
+        # Node.js 有 3 个源就是 4.5 小时——源不可达时表现为长时间静默卡死
+        # （Composer 那次 34 分钟就是这个模式，只是这里的上限更离谱）。
+        # 估算方式：按 512 KB/s 的保守国内带宽算预计耗时，再给 3 倍余量，
+        # 并夹在 [120s, 1800s] 之间。小文件（几 MB）几十秒就能判死，
+        # 大文件（JDK 196MB）仍然给足时间。
+        local _max_time=1800 _need
+        if (( size > 0 )); then
+            _need=$(( size / 524288 * 3 + 60 ))
+            (( _need < 120 )) && _need=120
+            (( _need > 1800 )) && _need=1800
+            _max_time=$_need
+        else
+            # 拿不到大小（_ws_http_size 失败）说明这个源大概率也有问题，
+            # 给较短的超时，尽快换下一个源。
+            _max_time=${RT_FETCH_MAX_TIME_UNKNOWN:-180}
+        fi
+        local _retry=${RT_FETCH_RETRY:-1}
+        [[ $_retry =~ ^[0-9]+$ ]] || _retry=1
         rc=0
         if declare -F _ws_run_capture >/dev/null 2>&1; then
             OG_LIVE_KIND=file OG_LIVE_FILE="$part" OG_LIVE_TOTAL="$size" \
             OG_CMD_LABEL="下载 ${desc}" \
-                _ws_run_capture curl -fsSL -L --retry 2 --connect-timeout 15 \
-                    --max-time 1800 -o "$part" "$url" || rc=$?
+                _ws_run_capture curl -fsSL -L --retry "$_retry" --retry-delay 2 \
+                    --connect-timeout 15 --max-time "$_max_time" \
+                    -o "$part" "$url" || rc=$?
         else
-            curl -fsSL -L --retry 2 --connect-timeout 15 --max-time 1800 \
+            curl -fsSL -L --retry "$_retry" --retry-delay 2 \
+                --connect-timeout 15 --max-time "$_max_time" \
                 -o "$part" "$url" >>"${OG_LOG:-/dev/null}" 2>&1 || rc=$?
         fi
         if (( rc == 0 )) && [[ -s $part ]]; then
