@@ -174,12 +174,27 @@ _composer_fetch() {
     [[ -n $url && -n $dest ]] || return 1
     mkdir -p -- "$(dirname "$dest")" 2>/dev/null || return 1
     rm -f -- "$dest.part" 2>/dev/null || true
+    # 超时策略：原来 --max-time 600 + --retry 2，最坏情况要卡 30 分钟。
+    # 实测 Debian arm64 + 国内网络访问 getcomposer.org：20:10:10 开始下载，
+    # 20:44:09 才结束——整整 34 分钟，全程无输出，用户以为卡死按了回车。
+    # Composer 的 phar 只有约 3MB，正常情况 10 秒内就该完成。
+    # 改为：连接 10s、整体 120s、重试 1 次（总计最多约 4 分钟），
+    # 并把「慢」如实报出来，而不是静默等待。
+    local _max=${COMPOSER_FETCH_MAX_TIME:-120}
+    [[ $_max =~ ^[0-9]+$ ]] || _max=120
+    local _retry=${COMPOSER_FETCH_RETRY:-1}
+    [[ $_retry =~ ^[0-9]+$ ]] || _retry=1
+    local _t0=$SECONDS
     if declare -F _ws_run_capture >/dev/null 2>&1; then
-        _ws_run_capture curl -fsSL -L --retry 2 --retry-delay 1 \
-            --connect-timeout 15 --max-time 600 -o "$dest.part" "$url" || rc=$?
+        _ws_run_capture curl -fsSL -L --retry "$_retry" --retry-delay 2 \
+            --connect-timeout 10 --max-time "$_max" -o "$dest.part" "$url" || rc=$?
     else
-        curl -fsSL -L --retry 2 --retry-delay 1 \
-            --connect-timeout 15 --max-time 600 -o "$dest.part" "$url" || rc=$?
+        curl -fsSL -L --retry "$_retry" --retry-delay 2 \
+            --connect-timeout 10 --max-time "$_max" -o "$dest.part" "$url" || rc=$?
+    fi
+    local _dt=$(( SECONDS - _t0 ))
+    if (( _dt >= 30 )); then
+        _composer_warn "下载耗时 ${_dt}s：$url（国内网络建议配置 COMPOSER_DOWNLOAD_BASE 指向可达镜像）"
     fi
     if (( rc != 0 )) || [[ ! -s $dest.part ]]; then
         rm -f -- "$dest.part" 2>/dev/null || true
@@ -210,10 +225,41 @@ _composer_prepare_cache() {
         _composer_warn "Composer 缓存哈希不符，删除后重新下载：$file"
         rm -f -- "$file" 2>/dev/null || true
     fi
-    url=$(_composer_url "$ver")
-    _composer_info "下载 Composer ${ver}：$url"
-    if ! _composer_fetch "$url" "$file"; then
-        _composer_die "下载 Composer ${ver} 失败：$url（检查网络 / COMPOSER_DOWNLOAD_BASE）"
+    # 依次尝试候选源：官方 → 镜像（仅当启用国内镜像时）。
+    # 每个候选都必须通过 SHA256 校验才算成功——镜像站若同步了别的版本，
+    # 哈希不符会被拒，不会把错版本装上。所以「多试一个源」是安全的。
+    local -a _srcs=()
+    _srcs+=("$(_composer_url "$ver")")
+    # 国内镜像档位开启时（cn / auto），额外给两个公共 Composer 镜像作为候选。
+    # 它们只提供「最新版」phar，若与 COMPOSER_VERSION 不符，SHA256 校验会拒绝
+    # 并自动换下一个来源——不会把错版本装上，所以多试是安全的。
+    if [[ ${MIRROR_PROFILE:-off} != off ]]; then
+        _srcs+=("https://mirrors.aliyun.com/composer/composer.phar")
+        _srcs+=("https://mirrors.cloud.tencent.com/composer/composer.phar")
+    fi
+    local _u _ok=0 _tried=0
+    for _u in "${_srcs[@]}"; do
+        _tried=$((_tried + 1))
+        _composer_info "下载 Composer ${ver}：$_u"
+        if _composer_fetch "$_u" "$file"; then
+            got=$(_composer_sha256 "$file" 2>/dev/null || printf '')
+            if [[ $got == "$sha" ]]; then
+                _ok=1
+                local _sz
+                _sz=$(wc -c <"$file" 2>/dev/null | tr -d ' ')
+                [[ $_sz =~ ^[0-9]+$ ]] && \
+                    _composer_info "已下载：$file（$(ws_human_bytes "$_sz" 2>/dev/null || printf '%s B' "$_sz")）"
+                break
+            fi
+            _composer_warn "来源哈希不符，换下一个：$_u"
+            _composer_info "  期望 ${sha:0:16}…  实际 ${got:0:16}…"
+            rm -f -- "$file" 2>/dev/null || true
+        else
+            _composer_warn "下载失败，换下一个来源：$_u"
+        fi
+    done
+    if (( !_ok )); then
+        _composer_die "下载 Composer ${ver} 失败（已尝试 ${_tried} 个来源；检查网络 / COMPOSER_DOWNLOAD_BASE）"
         return 1
     fi
     got=$(_composer_sha256 "$file" 2>/dev/null || printf '')

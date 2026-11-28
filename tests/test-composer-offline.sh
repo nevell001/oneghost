@@ -170,7 +170,12 @@ DRY_RUN=0
 echo '== 4) 固定哈希 =='
 out=$(composer_install composer 2.11.2 2>&1); rc=$?
 eq "$rc" '1' '哈希不符时安装失败'
-has "$out" 'SHA256 校验失败' '哈希不符有明确报错'
+# 现在会先报「来源哈希不符，换下一个」，全部来源都失败才终止
+if [[ $out == *'哈希不符'* ]] || [[ $out == *'SHA256 校验失败'* ]]; then
+    ok '哈希不符有明确报错'
+else
+    bad '哈希不符有明确报错（输出里没有：哈希不符 / SHA256 校验失败）'
+fi
 eq "$(dl_hits)" '1' '哈希不符前确实尝试了下载'
 no '哈希不符不创建目标文件' "$COMPOSER_BIN"
 no '哈希不符删除坏缓存' "$(_composer_cache_file 2.11.2)"
@@ -339,6 +344,22 @@ has "$un_src" 'MariaDB-common' 'RHEL 包列表含大写 MariaDB-common'
 # dnf 没有 autoremove 子命令，走 --unneeded / repoquery 两条路径
 has "$un_src" 'remove -y --unneeded' 'RHEL 用 dnf remove --unneeded 清依赖'
 has "$un_src" 'repoquery --unneeded' '兼容 dnf5 的 repoquery 路径'
+
+echo '== 下载超时与镜像回退 =='
+CMP=$(cat "$ROOT/lib/composer.sh")
+if [[ $CMP == *'COMPOSER_FETCH_MAX_TIME'* ]]; then ok '超时可配置'; else bad '超时硬编码'; fi
+# 只看非注释行（注释里说明历史原因时提到 600 是正常的）
+if printf '%s\n' "$CMP" | grep -v '^[[:space:]]*#' | grep -q -- '--max-time 600'; then
+    bad '仍用 600 秒超时（实测导致 34 分钟静默等待）'
+else
+    ok '不再用 600 秒超时'
+fi
+if [[ $CMP == *'MIRROR_PROFILE'* ]]; then ok '镜像档位参与候选'; else bad '未接镜像档位'; fi
+if [[ $CMP == *'mirrors.aliyun.com/composer'* ]]; then ok '含阿里云候选'; else bad '缺阿里云候选'; fi
+# 镜像候选必须仍然校验哈希，否则可能装上错版本
+if [[ $CMP == *'来源哈希不符，换下一个'* ]]; then ok '镜像来源也校验哈希'; else bad '镜像来源未校验'; fi
+_cfg=$(cat "$ROOT/config/versions.conf")
+if [[ $_cfg == *COMPOSER_FETCH_MAX_TIME* ]]; then ok '配置项已暴露'; else bad '缺少 COMPOSER_FETCH_MAX_TIME'; fi
 
 printf '\nPASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
