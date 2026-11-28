@@ -653,6 +653,130 @@ _backup_pick_from_list() {
     return 0
 }
 
+# 恢复的交互入口：选备份 → 选范围 → 确认。
+# 返回 0 = 已设置 RESTORE_FROM / RESTORE_ONLY 可以继续；1 = 取消。
+# 与备份菜单同样的兼容策略：非终端 / 已带 --from 或 --latest 时不进菜单。
+# set -u 下未初始化的变量会被读成错误，这里显式给默认值
+: "${RESTORE_FROM:=}"
+: "${RESTORE_ONLY:=}"
+: "${RESTORE_ONLY_PICK:=}"
+
+restore_wants_interactive() {
+    [[ ${ASSUME_YES:-0} -eq 1 ]] && return 1
+    [[ ${DRY_RUN:-0} -eq 1 ]] && return 1
+    flag restore_list && return 1
+    [[ -n ${RESTORE_FROM:-} ]] && return 1
+    flag restore_latest && return 1
+    [[ -t 0 ]] || return 1
+    return 0
+}
+
+restore_interactive_menu() {
+    local -a names=() lines=() 
+    local line n t k sz desc i ans pick idx
+    while IFS= read -r line; do
+        [[ -n $line ]] || continue
+        lines+=("$line")
+        names+=("${line%%$'\t'*}")
+    done < <(backup_list_with_detail)
+
+    if (( ${#names[@]} == 0 )); then
+        printf '\n===== OneGhost 恢复 =====\n' >&2
+        printf '  备份目录 %s 下没有可用备份（需要 .backup-meta）\n' \
+            "${BACKUP_ROOT:-/var/backups/oneghost}" >&2
+        printf '  先执行一次备份：sudo bash %s/oneghost backup\n\n' "${SCRIPT_DIR:-.}" >&2
+        return 1
+    fi
+
+    printf '\n===== OneGhost 恢复 =====\n' >&2
+    printf '  备份目录 %s（共 %d 份）\n\n' "${BACKUP_ROOT:-/var/backups/oneghost}" "${#names[@]}" >&2
+    for i in "${!lines[@]}"; do
+        IFS=$'\t' read -r n t k sz desc <<<"${lines[$i]}"
+        printf '  %2d) %-11s %s  %-9s %-6s %s\n' "$((i+1))" "$t" "" "$k" "$sz" "$desc" >&2
+    done
+    printf '   0) 退出\n' >&2
+    printf '  选择要恢复的备份 [1]: ' >&2
+    read -r ans || return 1
+    [[ ${ans:-1} == 0 || ${ans:-1} == q ]] && return 1
+    [[ ${ans:-1} =~ ^[0-9]+$ ]] || { printf '  无效选择\n' >&2; return 1; }
+    idx=$(( ${ans:-1} - 1 ))
+    (( idx >= 0 && idx < ${#names[@]} )) || { printf '  序号超出范围\n' >&2; return 1; }
+
+    local dir=${BACKUP_ROOT:-/var/backups/oneghost}/${names[$idx]}
+    local meta=$dir/.backup-meta
+    IFS=$'\t' read -r n t k sz desc <<<"${lines[$idx]}"
+
+    # 展示这份备份到底含什么，再选范围
+    printf '\n===== 恢复 %s =====\n' "${names[$idx]}" >&2
+    printf '  备份时间 %s\n' "$t" >&2
+    printf '  来源     %s\n' "$k" >&2
+    printf '  体积     %s\n' "$sz" >&2
+    printf '  包含     %s\n\n' "$desc" >&2
+
+    local has_db has_sites has_cfg
+    has_db=0; has_sites=0; has_cfg=0
+    [[ -n $(_backup_meta_get "$meta" BACKUP_DB_FILE 2>/dev/null || printf '') ]] && has_db=1
+    [[ -n $(_backup_meta_get "$meta" BACKUP_PG_FILE 2>/dev/null || printf '') ]] && has_db=1
+    [[ -n $(_backup_meta_get "$meta" BACKUP_SITES_FILE 2>/dev/null || printf '') ]] && has_sites=1
+    [[ $(_backup_meta_get "$meta" BACKUP_CONFIG_COUNT 2>/dev/null || printf '0') =~ ^[1-9] ]] && has_cfg=1
+
+    printf '  1) 全部恢复（按备份范围）\n' >&2
+    (( has_db ))    && printf '  2) 只恢复数据库\n' >&2
+    (( has_sites )) && printf '  3) 只恢复站点\n' >&2
+    (( has_cfg ))   && printf '  4) 只恢复配置\n' >&2
+    printf '  0) 取消\n' >&2
+    printf '  选择 [1]: ' >&2
+    read -r ans || return 1
+    case ${ans:-1} in
+        0|q) return 1 ;;
+        1) RESTORE_ONLY_PICK=all ;;
+        2) (( has_db ))    || { printf '  这份备份不含数据库\n' >&2; return 1; }; RESTORE_ONLY_PICK=db ;;
+        3) (( has_sites )) || { printf '  这份备份不含站点\n' >&2; return 1; }; RESTORE_ONLY_PICK=sites ;;
+        4) (( has_cfg ))   || { printf '  这份备份不含配置\n' >&2; return 1; }; RESTORE_ONLY_PICK=config ;;
+        *) printf '  无效选择\n' >&2; return 1 ;;
+    esac
+    RESTORE_FROM=$dir
+    return 0
+}
+
+# 列出备份：每行「目录名<TAB>时间<TAB>来源<TAB>体积<TAB>范围描述」
+# 给恢复菜单用。范围描述从 .backup-meta 读，让人一眼看出这份备份
+# 到底含哪些库 / 站点——只看目录名根本判断不出来。
+backup_list_with_detail() {
+    local base=${BACKUP_ROOT:-/var/backups/oneghost} d meta kind created size
+    local db_scope db_names sites_scope sites_names cfg desc
+    for d in "$base"/run-*; do
+        [[ -d $d && -f $d/.backup-meta ]] || continue
+        meta=$d/.backup-meta
+        created=$(_backup_meta_get "$meta" BACKUP_CREATED_AT 2>/dev/null || printf '')
+        kind=$(_backup_meta_get "$meta" BACKUP_KIND 2>/dev/null || printf '未知')
+        size=$(du -sm -- "$d" 2>/dev/null | awk '{print $1}')
+        [[ $size =~ ^[0-9]+$ ]] || size=0
+        db_scope=$(_backup_meta_get "$meta" BACKUP_DB_SCOPE 2>/dev/null || printf 'all')
+        db_names=$(_backup_meta_get "$meta" BACKUP_DB_NAMES 2>/dev/null || printf '')
+        sites_scope=$(_backup_meta_get "$meta" BACKUP_SITES_SCOPE 2>/dev/null || printf 'all')
+        sites_names=$(_backup_meta_get "$meta" BACKUP_SITES_NAMES 2>/dev/null || printf '')
+        cfg=$(_backup_meta_get "$meta" BACKUP_CONFIG_INCLUDED 2>/dev/null || printf '1')
+        desc=''
+        [[ $cfg != 0 ]] && desc='配置'
+        if [[ $db_scope == selected && -n $db_names ]]; then
+            desc+="${desc:+ · }库:${db_names//,/,}"
+        elif [[ $db_scope == all ]]; then
+            desc+="${desc:+ · }全库"
+        fi
+        if [[ $sites_scope == selected && -n $sites_names ]]; then
+            desc+="${desc:+ · }站点:${sites_names//,/,}"
+        elif [[ -n $(_backup_meta_get "$meta" BACKUP_SITES_FILE 2>/dev/null || printf '') ]]; then
+            desc+="${desc:+ · }全部站点"
+        fi
+        # 时间压缩成 2026-11-28 18:53：原始 ISO 串太长，列表里会挤掉后面的信息
+        if [[ $created =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2}) ]]; then
+            created="${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"
+        fi
+        printf '%s\t%s\t%s\t%sMB\t%s\n' "${d##*/}" "$created" "$kind" "$size" "$desc"
+    done | sort -r
+}
+
 # 选择备份位置。只改本次运行的 BACKUP_ROOT，不写配置文件。
 # 返回 0 = 继续；1 = 取消（保持原目录）
 backup_choose_location() {
@@ -1561,6 +1685,11 @@ _restore_pg_apply() {
 # 只读列表 / dry-run 不拿锁；真正写入前与备份互斥，避免恢复过程中 timer 又做一次备份。
 do_restore() {
     local lock rc=0 lock_fd
+    # 交互入口：没给 --from / --latest 时进菜单选备份与范围。
+    # 选了 0 就整段跳过（不要继续走到「缺参数」的 die）。
+    if restore_wants_interactive; then
+        restore_interactive_menu || { log_info '已取消恢复'; return 0; }
+    fi
     if flag restore_list || [[ ${DRY_RUN:-0} -eq 1 ]] || ! command -v flock >/dev/null 2>&1; then
         _do_restore_locked
         return $?
@@ -1628,7 +1757,10 @@ _restore_show_scope() {
 }
 
 _do_restore_locked() {
-    local dir='' only=${RESTORE_ONLY:-all} only_db=0 only_config=0 only_sites=0
+    # 菜单里选的范围存在 RESTORE_ONLY_PICK（主入口会在分发前把 RESTORE_ONLY
+    # 重置成 --only 的值或 all，直接用 RESTORE_ONLY 会被覆盖掉）。
+    local dir='' only=${RESTORE_ONLY_PICK:-${RESTORE_ONLY:-all}}
+    local only_db=0 only_config=0 only_sites=0
     local meta db_file pg_file sites_file safety pg_port=''
     only=${only,,}
 

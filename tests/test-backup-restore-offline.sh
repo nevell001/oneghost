@@ -506,5 +506,32 @@ _s=$(bash -c '. "$1/lib/common.sh" 2>/dev/null; . "$1/lib/backup.sh" 2>/dev/null
 if [[ $_s == "a.com b.com " ]]; then ok '站点枚举过滤正确'; else bad "站点枚举异常：[$_s]"; fi
 rm -rf "$_sb"
 
+echo '== 恢复菜单 =='
+has '详细列表' 'backup_list_with_detail' "$BK"
+has '恢复交互菜单' 'restore_interactive_menu' "$BK"
+has '列表含范围描述' 'BACKUP_DB_SCOPE' "$BK"
+has '范围存 RESTORE_ONLY_PICK' 'RESTORE_ONLY_PICK' "$BK"
+# 菜单选的范围不能被主入口的默认值覆盖：_do_restore_locked 必须优先读 PICK
+has '恢复优先用菜单选择' 'only=${RESTORE_ONLY_PICK:-' "$BK"
+# set -u 下未初始化会直接报错，三个变量都要有默认值
+for v in RESTORE_FROM RESTORE_ONLY RESTORE_ONLY_PICK; do
+    # 用 -e 传字面量模式，避免 ${...} 在双引号里被 shell 展开
+    if grep -qe "$v:=" <<<"$BK"; then ok "$v 有默认值"; else bad "$v 未初始化（set -u 会报错）"; fi
+done
+
+# 兼容策略：这几个场景不得进菜单
+_ct=$(bash -c '. "$1/lib/common.sh" 2>/dev/null; . "$1/lib/backup.sh" 2>/dev/null
+    flag(){ [[ -n ${OPT[$1]-} ]]; }; declare -A OPT=()
+    ASSUME_YES=1; restore_wants_interactive && echo menu || echo direct' _ "$ROOT" 2>/dev/null)
+if [[ $_ct == direct ]]; then ok '--yes 不进菜单'; else bad '--yes 会卡菜单'; fi
+_ct=$(bash -c '. "$1/lib/common.sh" 2>/dev/null; . "$1/lib/backup.sh" 2>/dev/null
+    flag(){ [[ -n ${OPT[$1]-} ]]; }; declare -A OPT=()
+    RESTORE_FROM=/x; restore_wants_interactive && echo menu || echo direct' _ "$ROOT" 2>/dev/null)
+if [[ $_ct == direct ]]; then ok '--from 不进菜单'; else bad '--from 会卡菜单'; fi
+_ct=$(bash -c '. "$1/lib/common.sh" 2>/dev/null; . "$1/lib/backup.sh" 2>/dev/null
+    flag(){ [[ -n ${OPT[$1]-} ]]; }; declare -A OPT=()
+    OPT[restore_latest]=1; restore_wants_interactive && echo menu || echo direct' _ "$ROOT" 2>/dev/null)
+if [[ $_ct == direct ]]; then ok '--latest 不进菜单'; else bad '--latest 会卡菜单'; fi
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

@@ -270,6 +270,23 @@ sudo usermod -aG www youruser                    # 之后必须重新登录
 > 备份的设计取舍（为什么保留策略改了语义、为什么 verify 不导入、
 > 为什么站点保持默认不备）见 [docs/backup-design.md](docs/backup-design.md)。
 
+恢复同样有交互菜单（不带 `--from` / `--latest` 时自动进入）：
+
+```
+sudo bash oneghost restore
+  ===== OneGhost 恢复 =====
+  1) run-20261128-185332  2026-11-28 18:53  manual     47MB  配置 · 库:app_db,blog_db · 站点:example.com
+  2) run-20261128-180000  2026-11-28 18:00  scheduled  45MB  配置 · 全库
+  ↓ 选中后
+  1) 全部恢复（按备份范围）
+  2) 只恢复数据库
+  3) 只恢复站点
+  4) 只恢复配置
+  ↓ 最后展示「将覆盖什么」并要求输入 yes
+```
+
+备份列表直接显示时间、来源、体积与**内容范围**，不必先 `--list` 再拼 `--from`。
+
 选择性备份（只手动备份可选，定时备份始终全量）：
 
 ```
