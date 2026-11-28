@@ -598,6 +598,32 @@ printf 'baseurl=https://example.invalid/custom\n' >"$TMP/unknown.repo"
 db_grep '与目标 ${ver} 不一致' '版本不一致时明确拒绝'
 db_grep 'DB_REPO_FORCE_VERSION=1 重跑' '版本不一致时给出重写开关'
 
+echo '== appstream 版本化包名必须保留完整小版本号 =='
+# appstream 的包叫 mysql8.4-server，不是 mysql8-server。
+# 原来用 ${ver%.*} 截成 "8"，拼出的名字永远查不到 → install_weak_deps=False
+# 从不生效 → appstream 的 mysql8.4-* 被当弱依赖拉进来，与官方包整批冲突。
+# 你的日志里「探测仓库中的服务端包：mysql8-server」就是这条路径的痕迹。
+if grep -q 'mysql\${ver}-server' <<<"${DB:-$(cat "$ROOT/lib/db.sh")}"; then
+    ok '用完整版本号拼包名'
+else
+    bad 'appstream 包名仍用截断后的大版本'
+fi
+if grep -q 'branch=\${ver%.\*}' <<<"$(cat "$ROOT/lib/db.sh")"; then
+    bad '仍存在 ${ver%.*} 截断'
+else
+    ok '不再截断版本号'
+fi
+# 行为验证：8.4 → 会查 mysql8.4-server
+# 先 source，再覆盖 pkg_available（否则会被 common.sh 的定义盖掉）
+_v=$(bash -c '
+    . "$1/lib/common.sh" 2>/dev/null
+    eval "$(sed -n "/^db_mysql_appstream_variant_present()/,/^}/p" "$1/lib/db.sh")"
+    pkg_available() { [[ $1 == mysql8.4-server ]]; }
+    PKG_MGR=dnf; _DNF_AVAIL_CACHE=""
+    db_mysql_appstream_variant_present 8.4 && echo yes || echo no
+' _ "$ROOT" 2>/dev/null)
+if [[ $_v == yes ]]; then ok '8.4 能识别到 mysql8.4-server'; else bad "8.4 未识别（$_v）"; fi
+
 echo '== 写仓库后必须让可用包索引失效 =='
 # dnf_avail_cache_init 是「建一次就不再重建」的快照。安装序列是
 # nginx → php（强制刷新过）→ mysql（此时才写官方仓库），所以探测时用的是

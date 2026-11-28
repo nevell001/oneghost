@@ -1437,12 +1437,25 @@ EOF
 # 自动拉进来，导致事务测试整批报文件冲突——这不是「装不上」，加
 # --setopt=install_weak_deps=False 就能干净地只装官方包。
 db_mysql_appstream_variant_present() {
-    local ver=${1:-} branch=${ver%.*} p
-    [[ -n $branch ]] || return 1
+    local ver=${1:-} p
+    [[ -n $ver ]] || return 1
     [[ ${PKG_MGR:-} == dnf || ${PKG_MGR:-} == yum ]] || return 1
-    for p in "mysql${branch}-server" "mysql${branch}"; do
+    # 注意：appstream 的版本化包名保留**完整小版本号**（mysql8.4-server），
+    # 不是只取大版本（mysql8-server 并不存在）。
+    # 之前用 ${ver%.*} 截成 "8"，拼出 mysql8-server / mysql8，永远查不到，
+    # 于是 install_weak_deps=False 从不生效 —— 而正是这个开关才拦住了
+    # appstream 的 mysql8.4-* 被当作弱依赖拉进来、与官方包抢文件。
+    # 实测 Rocky 10 aarch64：日志里出现「探测仓库中的服务端包：mysql8-server」
+    # 就是这条路径留下的痕迹。
+    for p in "mysql${ver}-server" "mysql${ver}"; do
         pkg_available "$p" 2>/dev/null && return 0
     done
+    # 兜底：包名里嵌的版本号写法可能不带小版本（如 mysql84-server 这种变体），
+    # 用前缀匹配在索引里找一次，避免又因为命名差异漏判。
+    if [[ -n ${_DNF_AVAIL_CACHE:-} && -s ${_DNF_AVAIL_CACHE:-} ]]; then
+        grep -qE "^mysql${ver:0:1}${ver#*.}-server\.|^mysql${ver//./}-server\." \
+            "$_DNF_AVAIL_CACHE" 2>/dev/null && return 0
+    fi
     return 1
 }
 
