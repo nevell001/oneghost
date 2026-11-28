@@ -2130,6 +2130,9 @@ do_status_json() {
 do_status() {
     local mode=${1:-text}
     mirror_init
+    # status 是只读的，不会触发旧命名迁移；但如果不提醒，用户升级后跑 status
+    # 看到的全是「未安装 / 无站点」——因为数据还在旧路径上，会误以为部署丢了。
+    og_rename_notice_if_pending
     if [[ $mode == json ]]; then
         do_status_json
         return 0

@@ -135,6 +135,25 @@ og_rename_migrate >/dev/null 2>&1
 if [[ -f $OG_SYSTEMD_DIR/oneghost-backup.timer ]]; then ok; else bad 'timer 未改名'; fi
 if [[ -f $OG_SYSTEMD_DIR/oneghost-backup.service ]]; then ok; else bad 'service 未改名'; fi
 
+echo '== 只读动作给出待迁移提醒（不改动）=='
+load; setup notice; DRY_RUN=0
+mkdir -p "$OLD_STATE_DIR/state"
+_msg=$(og_rename_notice_if_pending 2>&1)
+if [[ $_msg == *'尚未迁移'* ]]; then ok; else bad '未提示旧命名待迁移'; fi
+if [[ $_msg == *"$OLD_STATE_DIR"* ]]; then ok; else bad '提示里没有旧路径'; fi
+if [[ -d $OLD_STATE_DIR ]]; then ok; else bad '提醒不该移动目录'; fi
+if [[ -f $STATE_DIR/state/renamed_from_webstack ]]; then bad '提醒不该写标记'; else ok; fi
+
+echo '== 迁移完成后不再提醒 =='
+load; setup notice2; DRY_RUN=0
+mkdir -p "$OLD_STATE_DIR/state"
+og_rename_migrate >/dev/null 2>&1
+_msg2=$(og_rename_notice_if_pending 2>&1)
+if [[ -z $_msg2 ]]; then ok; else bad "迁移后仍在提醒：$_msg2"; fi
+
+echo '== status 会调用提醒（源码约束）=='
+if grep -q 'og_rename_notice_if_pending' "$ROOT/oneghost"; then ok; else bad 'do_status 未接入提醒'; fi
+
 echo '== 迁移标记字段完整 =='
 has '记录来源' 'from=webstack' "$STATE_DIR/state/renamed_from_webstack"
 has '记录去向' 'to=oneghost'   "$STATE_DIR/state/renamed_from_webstack"

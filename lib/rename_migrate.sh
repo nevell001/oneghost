@@ -183,3 +183,22 @@ og_rename_mark_write() {
     } > "$m" 2>/dev/null || return 1
     return 0
 }
+# 只读动作里的提醒：只报告、不改动（只读动作必须保持零变更）。
+# 有旧路径数据但还没迁移时，告诉用户跑一次 install（或 --dry-run 看计划）。
+og_rename_notice_if_pending() {
+    og_rename_done && return 0
+    [[ -n ${OLD_STATE_DIR:-} && -d $OLD_STATE_DIR ]] || return 0
+    local n=0
+    [[ -d $OLD_STATE_DIR ]] && (( n++ ))
+    [[ -n ${OLD_LOG_DIR:-} && -d $OLD_LOG_DIR ]] && (( n++ ))
+    [[ -n ${OLD_BACKUP_ROOT:-} && -d $OLD_BACKUP_ROOT ]] && (( n++ ))
+    (( n > 0 )) || return 0
+    printf '\n[ATTN] 检测到旧命名（webstack）的运行时数据尚未迁移：\n' >&2
+    [[ -d ${OLD_STATE_DIR:-} ]] && printf '         状态目录 %s\n' "$OLD_STATE_DIR" >&2
+    [[ -n ${OLD_LOG_DIR:-} && -d ${OLD_LOG_DIR:-} ]] && printf '         日志目录 %s\n' "$OLD_LOG_DIR" >&2
+    [[ -n ${OLD_BACKUP_ROOT:-} && -d ${OLD_BACKUP_ROOT:-} ]] && printf '         备份目录 %s\n' "$OLD_BACKUP_ROOT" >&2
+    printf '       下面显示的是新路径（%s）的内容，可能为空。\n' "${STATE_DIR:-}" >&2
+    printf '       执行一次 install 会自动迁移（先看计划：sudo bash %s/oneghost install --dry-run）。\n\n' \
+        "${SCRIPT_DIR:-.}" >&2
+    return 0
+}
