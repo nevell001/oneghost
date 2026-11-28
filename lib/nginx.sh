@@ -728,6 +728,11 @@ nginx_install_source() {
         [[ -n $cur ]] && log_warn "检测到现有 Nginx $cur，将升级为 $ver；已有配置文件不会被覆盖"
         nginx_compile "$ver"
         state_set "$key" "$ver"
+        # 记录安装方式：卸载时据此判断该删软件包还是删源码产物。
+        # 原来只有仓库安装写 nginx-method（nginx.sh:687），源码安装不写，
+        # 于是卸载时 method='' 走 else 分支，全靠「文件不被任何包拥有」兜底
+        # 才没误删；判定路径反了，遇到 dpkg -S/rpm -qf 判不准就会出错。
+        state_set nginx-method source
     fi
 
     mark=${#OG_CHANGED_DST[@]}

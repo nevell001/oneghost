@@ -1189,10 +1189,14 @@ backup_prune() {
     ((count > 0)) || return 0
     # 只统计完整备份：每次写操作都会创建一个 run-* 回滚目录（没有 .backup-meta），
     # 把它们算进份数会把真正的备份挤掉。没有元数据的目录交给按天清理。
-    while IFS= read -r d; do
+    # 按目录 mtime 排序（新→旧），而不是按名字 sort -r：
+    # 目录名形如 run-<时间戳>-<6位随机>，同一秒内创建的几份备份，
+    # 字典序由随机后缀决定，与真实先后无关——清理时可能删掉更新的那份。
+    while IFS=$'\t' read -r _mt d; do
         [[ -n $d && -f $d/.backup-meta ]] || continue
         dirs+=("$d")
-    done < <(find "$BACKUP_ROOT" -maxdepth 1 -type d -name 'run-*' -print 2>/dev/null | sort -r)
+    done < <(find "$BACKUP_ROOT" -maxdepth 1 -type d -name 'run-*' \
+                 -printf '%T@\t%p\n' 2>/dev/null | sort -rn -k1,1)
     n=${#dirs[@]}
     for ((i = count; i < n; i++)); do
         d=${dirs[$i]}

@@ -88,7 +88,15 @@ vhost_rewrite_custom_setup() {
 # none 不写文件，返回「只认真实文件」的 try_files。
 vhost_rewrite_setup() {
     local fd=$1 preset tpl target tmp
-    preset=$(vhost_rewrite_normalize "${2:-}") || preset=$(vhost_rewrite_default)
+    # 用户敲错伪静态名（--rewrite wordpres）时不能静默换成默认的 wordpress：
+    # 站点会按一套不匹配的规则落盘，表现为各种 404，而用户以为自己指定的生效了。
+    local _rw_in=${2:-}
+    if ! preset=$(vhost_rewrite_normalize "$_rw_in"); then
+        preset=$(vhost_rewrite_default)
+        if [[ -n $_rw_in ]]; then
+            log_warn "未知的伪静态预设：$_rw_in（可选：$(vhost_rewrite_choices 2>/dev/null || printf 'wordpress thinkphp laravel other none')）；已回退为 $preset"
+        fi
+    fi
     if [[ $preset == none ]]; then
         printf 'try_files $uri $uri/ =404;'
         return 0
@@ -596,7 +604,11 @@ vhost_add() {
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
         local rw_note=''
         (( no_php == 0 )) && rw_note="，伪静态=$rewrite"
-        log_info "[dry-run] 将创建站点 $domain（根目录 $root，PHP=${phpver}，纯静态=$([[ $no_php -eq 1 ]] && printf 是 || printf 否)${rw_note}）"
+        # 用字符串比较而不是 -eq：no_php 若为空或非数字，[[ -eq ]] 会把
+        # "integer expression expected" 打到 stderr，还把日志行搅乱。
+        local _static_note='否'
+        [[ $no_php == 1 ]] && _static_note='是'
+        log_info "[dry-run] 将创建站点 $domain（根目录 $root，PHP=${phpver}，纯静态=${_static_note}${rw_note}）"
         return 0
     fi
     [[ -x $NGINX_BIN ]] || die 'Nginx 尚未安装，请先执行 install --with nginx'
