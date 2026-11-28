@@ -110,8 +110,12 @@ og_colorize() {
         dim)   c=$OG_CLR_DIM ;;
         *)     c='' ;;
     esac
+    # 用 %b 而不是 %s：OG_CLR_* 里存的是字面量 \033[32m（反斜杠 + 0 3 3），
+    # %s 会原样输出成可见文本 "\033[32m"——用户看到的就是一串转义码。
+    # （log_raw 里没踩到，是因为它把颜色拼进了 printf 的**格式串**，
+    #   格式串里的反斜杠转义会被解释；这里颜色是作为 %s 参数传的，不会。）
     if [[ -n $c ]]; then
-        printf '%s%s%s' "$c" "$text" "$OG_CLR_RST"
+        printf '%b%s%b' "$c" "$text" "$OG_CLR_RST"
     else
         printf '%s' "$text"
     fi

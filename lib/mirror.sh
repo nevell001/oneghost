@@ -733,19 +733,30 @@ mirror_source_check() {
     items+=("Composer|https://mirrors.aliyun.com/composer/composer.phar|阿里云（仅最新版）")
     items+=("Composer|https://mirrors.cloud.tencent.com/composer/composer.phar|腾讯云（仅最新版）")
 
-    case $arch in
-        x86_64|amd64) local na=x64 ;;
-        aarch64|arm64) local na=arm64 ;;
-        *) local na=$arch ;;
-    esac
+    # 架构名各组件不同：Node 用 arm64/x64，JDK 用 aarch64/x64。
+    # 必须调 rt_arch，不能自己映射——之前我在这里把 JDK 也映射成 arm64，
+    # 于是清华的 .../21/jdk/arm64/linux/ 必然 404（真实目录是 aarch64），
+    # 报告里显示「清华不可达」，而实际下载路径是对的。
+    local na_node na_jdk
+    if declare -F rt_arch >/dev/null 2>&1; then
+        na_node=$(rt_arch node 2>/dev/null || printf '%s' "$arch")
+        na_jdk=$(rt_arch jdk 2>/dev/null || printf '%s' "$arch")
+    else
+        case $arch in
+            x86_64|amd64) na_node=x64;  na_jdk=x64 ;;
+            aarch64|arm64) na_node=arm64; na_jdk=aarch64 ;;
+            *) na_node=$arch; na_jdk=$arch ;;
+        esac
+    fi
+    local na=$na_node
     items+=("Node.js|https://npmmirror.com/mirrors/node/v${ndv}/node-v${ndv}-linux-${na}.tar.gz|npmmirror")
     items+=("Node.js|https://mirrors.huaweicloud.com/nodejs/v${ndv}/node-v${ndv}-linux-${na}.tar.gz|华为云")
 
     items+=("Maven|https://mirrors.tuna.tsinghua.edu.cn/apache/maven/maven-3/${mav}/binaries/apache-maven-${mav}-bin.tar.gz|清华")
     items+=("Maven|https://archive.apache.org/dist/maven/maven-3/${mav}/binaries/apache-maven-${mav}-bin.tar.gz|Apache")
 
-    items+=("JDK|https://mirrors.tuna.tsinghua.edu.cn/Adoptium/${jdv}/jdk/${na}/linux/|清华（需解析文件名）")
-    items+=("JDK|https://mirrors.huaweicloud.com/adoptium/${jdv}/jdk/${na}/linux/|华为云")
+    items+=("JDK|https://mirrors.tuna.tsinghua.edu.cn/Adoptium/${jdv}/jdk/${na_jdk}/linux/|清华（目录，需解析文件名）")
+    items+=("JDK|https://mirrors.huaweicloud.com/adoptium/${jdv}/jdk/${na_jdk}/linux/|华为云（目录，需解析文件名）")
 
     items+=("acme.sh|https://get.acme.sh|官方")
     items+=("acme.sh|https://mirrors.huaweicloud.com/acme.sh/master.zip|华为云")
