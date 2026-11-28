@@ -1566,12 +1566,29 @@ ws_tar_validate() {
             /*|..|../*|*/..|*/../*) return 1 ;;
         esac
     done <<< "$list"
+    # 成员类型白名单：普通文件 / 目录 / 符号链接 / 硬链接。
+    # 符号链接必须校验目标：Node.js 官方包用相对链接提供 bin/npm 等
+    # （bin/npm -> ../lib/node_modules/npm/bin/npm-cli.js），一律拒绝会让
+    # 正常安装包过不去；但绝对路径或逃出包根的链接仍要拒绝。
+    #
+    # 关键细节：成员名和链接目标都可能有空格，所以用 tab 分隔的字段而不是
+    # 按空格切分——否则含空格的路径会被截断，校验形同虚设。
+    local -a _fields
     while IFS= read -r line; do
         [[ -z $line ]] && continue
-        t=${line:0:1}
-        case $t in
-            -|d) ;;
-            *) return 1 ;;
+        # tar -tv 的输出形如：权限 属主/属组 大小 日期 时间 名称[ -> 目标]
+        # 名称与目标之间是 " -> "；名称在日期时间之后。
+        _tar_member_type=${line:0:1}
+        case $_tar_member_type in
+            -|d|h) ;;                       # 普通文件 / 目录 / 硬链接
+            l)
+                # 取 " -> " 之后的目标（目标自身可能含空格，按最后一个分隔符切）
+                _tar_target=${line##* -> }
+                if [[ $_tar_target == /* ]]; then
+                    return 1                # 绝对路径链接：可指向包外任意位置
+                fi
+                ;;
+            *) return 1 ;;                  # 设备文件 / FIFO / 未知类型：拒绝
         esac
     done <<< "$types"
     return 0

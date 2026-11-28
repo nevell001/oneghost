@@ -109,20 +109,30 @@ ws_tar_validate "$TMP/abs.tar.gz"; eq '拒绝绝对路径成员' "$?" '1'
 printf 'not a tar\n' > "$TMP/broken.tar.gz"
 ws_tar_validate "$TMP/broken.tar.gz"; eq '损坏归档返回 2' "$?" '2'
 
-# 链接 / 设备 / FIFO 一律拒绝：只允许普通文件与目录
+# 成员类型策略：普通文件 / 目录 / 包内相对链接 / 硬链接允许；
+# 绝对路径链接、设备、FIFO 拒绝。
+# 允许相对链接是必须的：Node.js 官方包就用 bin/npm -> ../lib/node_modules/...
+# 提供命令入口（实测 24.22.3 有 3 个）。一律拒绝会让正常安装包过不去。
 mkdir -p "$TMP/members"
 printf 'ok\n' > "$TMP/members/file.txt"
 ln -sf file.txt "$TMP/members/link.txt"
 ln -f "$TMP/members/file.txt" "$TMP/members/hard.txt"
 mkfifo "$TMP/members/pipe"
 tar czf "$TMP/symlink.tar.gz" -C "$TMP/members" file.txt link.txt
-ws_tar_validate "$TMP/symlink.tar.gz"; eq '拒绝符号链接成员' "$?" '1'
+ws_tar_validate "$TMP/symlink.tar.gz"; eq '包内相对符号链接允许' "$?" '0'
 tar czf "$TMP/hardlink.tar.gz" -C "$TMP/members" file.txt hard.txt
-ws_tar_validate "$TMP/hardlink.tar.gz"; eq '拒绝硬链接成员' "$?" '1'
+ws_tar_validate "$TMP/hardlink.tar.gz"; eq '硬链接允许' "$?" '0'
 tar czf "$TMP/fifo.tar.gz" -C "$TMP/members" file.txt pipe
 ws_tar_validate "$TMP/fifo.tar.gz"; eq '拒绝 FIFO 成员' "$?" '1'
 tar czf "$TMP/dir-ok.tar.gz" -C "$TMP/members" file.txt
 ws_tar_validate "$TMP/dir-ok.tar.gz"; eq '普通文件归档仍通过' "$?" '0'
+
+# 绝对路径符号链接必须拒绝：可指向 /etc/passwd 等包外任意位置
+mkdir -p "$TMP/evil"
+printf 'x\n' > "$TMP/evil/f.txt"
+ln -sf /etc/passwd "$TMP/evil/esc"
+tar czf "$TMP/abslink.tar.gz" -C "$TMP/evil" f.txt esc 2>/dev/null
+ws_tar_validate "$TMP/abslink.tar.gz"; eq '拒绝绝对路径符号链接' "$?" '1'
 
 echo '== 6) Nginx 遇到不安全归档不编译 =='
 mkdir -p "$TMP/nginx-src/nginx-9.9.9"
