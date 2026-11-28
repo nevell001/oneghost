@@ -701,10 +701,14 @@ backup_summary() {
     db_f=$(find "$dir" -maxdepth 2 -name 'db-*.sql.gz' -printf '%s\n' 2>/dev/null | awk '{s+=$1} END{print s+0}')
     pg_f=$(find "$dir" -maxdepth 2 -name '*.sql*' -path '*/pg/*' -printf '%s\n' 2>/dev/null | awk '{s+=$1} END{print s+0}')
     sites_f=$(find "$dir" -maxdepth 1 -name 'sites-*.tar*' -printf '%s\n' 2>/dev/null | awk '{s+=$1} END{print s+0}')
-    log_info "备份统计：总计 $(ws_human_bytes "$total"M 2>/dev/null || printf '%sMB' "$total")"
-    (( db_f > 0 ))    && log_info "  数据库   $(ws_human_bytes "$db_f" 2>/dev/null || printf '%sB' "$db_f")"
+    # ws_human_bytes 接收的是**字节数**；du 给的是 MB，要先乘 1048576。
+    # 之前直接把 "${total}M" 传进去，算出来是 "1B1MB" 这种乱码。
+    local _b
+    _b=$(( total * 1048576 ))
+    log_info "备份统计：总计 $(ws_human_bytes "$_b" 2>/dev/null || printf '%sMB' "$total")"
+    (( db_f > 0 ))    && log_info "  数据库     $(ws_human_bytes "$db_f" 2>/dev/null || printf '%sB' "$db_f")"
     (( pg_f > 0 ))    && log_info "  PostgreSQL $(ws_human_bytes "$pg_f" 2>/dev/null || printf '%sB' "$pg_f")"
-    (( sites_f > 0 )) && log_info "  站点     $(ws_human_bytes "$sites_f" 2>/dev/null || printf '%sB' "$sites_f")"
+    (( sites_f > 0 )) && log_info "  站点       $(ws_human_bytes "$sites_f" 2>/dev/null || printf '%sB' "$sites_f")"
     (( sites_f == 0 )) && log_info '  站点     未包含（BACKUP_INCLUDE_SITES=no）'
 }
 
