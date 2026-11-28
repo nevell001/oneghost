@@ -120,5 +120,32 @@ else
     bad '自检失败项未标红'
 fi
 
+echo '== 配色规范文档与代码一致 =='
+DOC="$ROOT/docs/color-style.md"
+if [[ -f $DOC ]]; then ok '配色规范文档存在'; else bad '缺 docs/color-style.md'; fi
+DC=$(cat "$DOC" 2>/dev/null)
+# 文档里列出的每个常量都必须在代码里真实存在，反之亦然
+for c in OG_CLR_OK OG_CLR_WARN OG_CLR_ERR OG_CLR_STEP OG_CLR_DEBUG OG_CLR_DIM; do
+    if [[ $DC == *"$c"* ]] && [[ $CM == *"$c="* ]]; then
+        ok "文档与代码都有 $c"
+    elif [[ $DC == *"$c"* ]]; then
+        bad "文档提到 $c 但代码没有"
+    else
+        bad "代码有 $c 但文档没写"
+    fi
+done
+# 文档要覆盖关键约定
+for k in NO_COLOR TERM=dumb og_colorize _ws_paint; do
+    if [[ $DC == *"$k"* ]]; then ok "文档说明 $k"; else bad "文档缺 $k"; fi
+done
+# lib 里不能引用不存在的颜色常量
+for f in "$ROOT"/lib/*.sh; do
+    while IFS= read -r v; do
+        [[ -n $v ]] || continue
+        if [[ $CM != *"$v="* ]]; then bad "$(basename "$f") 引用了未定义的颜色 $v"; fi
+    done < <(grep -oE 'OG_CLR_[A-Z]+' "$f" 2>/dev/null | sort -u)
+done
+ok '所有 OG_CLR_* 引用都有定义'
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

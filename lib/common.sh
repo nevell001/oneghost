@@ -80,6 +80,9 @@ OG_READONLY_RUN=${OG_READONLY_RUN:-0}
 #   红 失败 / 错误          蓝 步骤 / 进度
 #   青 调试 / 次要信息      灰 禁用 / 不可选 / 注释
 # 关闭条件：非终端、NO_COLOR、TERM=dumb、OG_NO_COLOR=1
+#
+# 完整规范（用法、常见错误、改动流程、核对方法）见 docs/color-style.md。
+# 新增终端输出前先读那份文档；新增颜色类别时两处同步更新。
 OG_CLR_OK='\033[32m'
 OG_CLR_WARN='\033[33m'
 OG_CLR_ERR='\033[31m'
