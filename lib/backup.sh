@@ -67,12 +67,29 @@ _backup_sites_archive() {
     local -a ex=() pats=()
     local x
     [[ -d $WEB_ROOT_BASE ]] || return 0
+    # 排除规则要在「全量 / 选择性」两条路径上都生效。
+    # 原来只建在下面的全量分支里，导致「只备份某几个站点」时
+    # cache / node_modules / logs 全被打进归档——备份体积可能翻几倍。
+    read -r -a pats <<<"${BACKUP_SITE_EXCLUDES:-}"
+    for x in "${pats[@]}"; do
+        [[ -n $x ]] || continue
+        ex+=("--exclude=$x")
+        case $x in
+            ./*) ;;
+            *) ex+=("--exclude=./$x") ;;
+        esac
+    done
     # 指定站点时只打包这些目录（仍从 $WEB_ROOT_BASE 相对打包，
     # 保持与全量备份相同的归档结构，恢复逻辑不用区分两种形态）。
     # BACKUP_SITE_NAMES 可能是数组（菜单选的）或逗号串（测试/外部注入），两种都接受
     local _site_sel=''
     if declare -p BACKUP_SITE_NAMES >/dev/null 2>&1; then
-        _site_sel="${BACKUP_SITE_NAMES[*]:-}"
+        # ${arr[*]} 在空数组 + set -u 下会展开成字面量 "()"（某些 bash 版本），
+        # 直接拼进 tar 参数会变成 "站点目录不存在：/path/()"。
+        # 用 ${arr[@]+"${arr[@]}"} 惯用法，空数组时得到空串。
+        if (( ${#BACKUP_SITE_NAMES[@]} > 0 )); then
+            _site_sel="${BACKUP_SITE_NAMES[*]}"
+        fi
     fi
     _site_sel=${_site_sel//,/ }
     if [[ -n ${_site_sel// /} ]]; then
@@ -88,7 +105,7 @@ _backup_sites_archive() {
         done
         if (( ${#members[@]} )); then
             log_info "站点范围：指定 ${#members[@]} 个目录（${members[*]}）"
-            tar -czf "$out" -C "$WEB_ROOT_BASE" "${members[@]}" >>"${OG_LOG:-/dev/null}" 2>&1 \
+            tar -czf "$out" -C "$WEB_ROOT_BASE" "${ex[@]}" "${members[@]}" >>"${OG_LOG:-/dev/null}" 2>&1 \
                 || { log_error "站点归档失败：$WEB_ROOT_BASE"; return 1; }
             printf '%s' "$out"
             return 0
@@ -96,15 +113,7 @@ _backup_sites_archive() {
     fi
     # read -a 只按空白拆分，不做路径展开；全局 shopt nullglob 下
     # `for x in */cache/*` 会被展开成零个词，导致排除规则静默丢失。
-    read -r -a pats <<<"${BACKUP_SITE_EXCLUDES:-}"
-    for x in "${pats[@]}"; do
-        [[ -n $x ]] || continue
-        ex+=("--exclude=$x")
-        case $x in
-            ./*) ;;
-            *) ex+=("--exclude=./$x") ;;
-        esac
-    done
+    # （排除规则已在函数开头统一构建，这里直接使用 $ex）
     local rc=0
     if ((${#ex[@]})); then
         tar -czf "$out" -C "$WEB_ROOT_BASE" "${ex[@]}" . >>"${OG_LOG:-/dev/null}" 2>&1 || rc=$?

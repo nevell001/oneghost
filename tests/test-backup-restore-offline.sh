@@ -563,5 +563,46 @@ _r=$(bash -c '
     echo "$only_sites"' 2>/dev/null)
 if [[ $_r == 0 ]]; then ok '全部恢复时站点项被跳过'; else bad "全部恢复仍会中止（$_r）"; fi
 
+echo '== 站点归档：空数组与排除规则 =='
+# 空数组 BACKUP_SITE_NAMES=() 在 set -u 下会被展开成字面量 "()"，
+# 拼进 tar 参数变成「站点目录不存在：/path/()」，全量归档直接失败。
+# 这个 bug 存在于「全量备份」路径上，测试没覆盖到空数组场景。
+_sb2=$(mktemp -d); mkdir -p "$_sb2"/{a.com,b.com}/cache "$_sb2"/{a.com,b.com}/logs
+for x in a.com b.com; do
+    echo h > "$_sb2/$x/index.html"
+    echo c > "$_sb2/$x/cache/x"
+    echo l > "$_sb2/$x/logs/y"
+done
+_ob=$(mktemp -d)
+_r=$(bash -c '
+    . "$1/lib/common.sh" 2>/dev/null; . "$1/lib/backup.sh" 2>/dev/null
+    export WEB_ROOT_BASE=$2 OG_BACKUP_DIR=$3 OG_LOG=/dev/null
+    export BACKUP_SITE_EXCLUDES="*/cache/* */logs/*"
+    BACKUP_SITE_NAMES=()
+    out=$(_backup_sites_archive 2>/dev/null) || exit 1
+    [[ -s $out ]] && echo ok || echo empty' _ "$ROOT" "$_sb2" "$_ob" 2>/dev/null)
+if [[ $_r == ok ]]; then ok '空数组时全量归档成功'; else bad "空数组导致全量归档失败（$_r）"; fi
+# 排除规则在两种模式下都要生效
+if [[ -f $_ob/sites.tar.gz ]] && ! tar -tzf "$_ob/sites.tar.gz" 2>/dev/null | grep -q 'cache/x'; then
+    ok '全量归档排除 cache'
+else
+    bad '全量归档未排除 cache'
+fi
+_ob2=$(mktemp -d)
+_r=$(bash -c '
+    . "$1/lib/common.sh" 2>/dev/null; . "$1/lib/backup.sh" 2>/dev/null
+    export WEB_ROOT_BASE=$2 OG_BACKUP_DIR=$3 OG_LOG=/dev/null
+    export BACKUP_SITE_EXCLUDES="*/cache/* */logs/*"
+    BACKUP_SITE_NAMES=("a.com")
+    out=$(_backup_sites_archive 2>/dev/null) || exit 1
+    [[ -s $out ]] && echo ok || echo empty' _ "$ROOT" "$_sb2" "$_ob2" 2>/dev/null)
+if [[ $_r == ok ]]; then ok '选择性归档成功'; else bad "选择性归档失败（$_r）"; fi
+if [[ -f $_ob2/sites.tar.gz ]]; then
+    _lst=$(tar -tzf "$_ob2/sites.tar.gz" 2>/dev/null)
+    if [[ $_lst == *a.com* && $_lst != *b.com* ]]; then ok '只含选中站点'; else bad '站点过滤错误'; fi
+    if [[ $_lst != *cache/x* ]]; then ok '选择性归档排除 cache'; else bad '选择性归档未排除 cache'; fi
+fi
+rm -rf "$_sb2" "$_ob" "$_ob2"
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
