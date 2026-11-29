@@ -450,11 +450,27 @@ _ws_repo_lines() {
     local mgr=${OG_ENV_PKG_MGR:-unknown} out='' flags f
     case $mgr in
         dnf|yum)
+            # 依次尝试：缓存优先 → 联网 → 直读 .repo 文件。
+            # 实测 openEuler 24.03：`dnf -q repolist --enabled` 能正常列出
+            # 三个仓库，但输出只有「repo id / repo name」两列（没有包数列），
+            # 原来的 awk 'NF>2' 把它们全滤掉，于是误报「未检测到启用的仓库」。
+            # 改为：表头之外的每一行都算一个仓库（>=2 列即可）。
             for flags in '-C' ''; do
                 out=$(_ws_tmo 25 "$mgr" $flags -q repolist --enabled 2>/dev/null \
-                      | awk 'NF>2 && $1 != "repo"' || true)
+                      | awk 'NF>=2 && tolower($1) != "repo" && $1 !~ /^[Rr]epo/ { print }' || true)
                 [[ -n $out ]] && break
-            done ;;
+            done
+            # 两种 repolist 都空（元数据拉不到 / 命令异常）时直读仓库文件：
+            # 有至少一个 [section] 就算配了仓库。
+            if [[ -z $out ]]; then
+                local _rf
+                for _rf in /etc/yum.repos.d/*.repo; do
+                    [[ -f $_rf && -r $_rf ]] || continue
+                    if _ws_tmo 4 grep -qE '^[[:space:]]*\[' "$_rf" 2>/dev/null; then
+                        out="${out}${_rf}"$'\n'
+                    fi
+                done
+            fi ;;
         apt)
             # 只读普通文件并整体加超时：sources.list.d 里若有 FIFO、指向设备或
             # 网络挂载的符号链接，`grep -r` 会一直阻塞，向导看起来就像卡死在

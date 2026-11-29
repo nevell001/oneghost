@@ -77,5 +77,21 @@ DB=$(cat "$ROOT/lib/db.sh")
 # openEuler 24.03 应映射到 EL9
 if [[ $DB == *'24|25) printf'* ]]; then ok 'openEuler 24/25 → EL9'; else bad 'openEuler 24 映射缺失'; fi
 
+echo '== 软件仓库探测（两列输出）=='
+PF2=$(cat "$ROOT/lib/preflight.sh")
+# openEuler 的 repolist 只有两列，旧的 NF>2 会全滤掉
+if printf '%s\n' "$PF2" | grep -qF 'NF>=2'; then ok '仓库行按 >=2 列识别'; else bad '仍用 NF>2（两列输出会被滤空）'; fi
+# 必须有直读 .repo 的兜底
+if printf '%s\n' "$PF2" | grep -qF '/etc/yum.repos.d/*.repo'; then ok '有直读 .repo 兜底'; else bad '缺 .repo 兜底'; fi
+
+# 行为验证：模拟 openEuler 的两列 repolist
+_n=$(printf 'repo id                       repo name\nopenEuler-EPOL                openEuler-epol\nopenEuler-everything          openEuler-everything\nopenEuler-update              openEuler-update\n' \
+     | awk 'NF>=2 && tolower($1) != "repo" && $1 !~ /^[Rr]epo/ { print }' | grep -c .)
+if [[ $_n == 3 ]]; then ok '两列输出识别出 3 个仓库'; else bad "两列输出只识别出 $_n 个"; fi
+# 旧写法对照：必须漏掉
+_n_old=$(printf 'repo id                       repo name\nopenEuler-EPOL                openEuler-epol\n' \
+     | awk 'NF>2 && $1 != "repo"' | grep -c .)
+if [[ $_n_old == 0 ]]; then ok '旧写法确实漏掉（已修复）'; else bad '旧写法未复现问题'; fi
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
