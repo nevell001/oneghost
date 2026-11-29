@@ -461,11 +461,11 @@ https_detect_php_lines() {
             rewrite=$(vhost_rewrite_normalize "$rewrite") || rewrite=$(vhost_rewrite_default)
             if [[ $rewrite == none ]]; then
                 rules='try_files $uri $uri/ =404;'
-            elif [[ -f $(vhost_rewrite_snippet_path "$fd") ]]; then
-                rules="include $(vhost_rewrite_snippet_path "$fd");"
+            elif _rwf=$(vhost_rewrite_snippet_path "$fd" "$rewrite" 2>/dev/null) && [[ -f $_rwf ]]; then
+                rules="include $_rwf;"
             else
                 # 片段被手工删掉时退回通用回退，否则 include 不存在的文件会让 nginx -t 失败
-                log_warn "伪静态片段不存在：$(vhost_rewrite_snippet_path "$fd")，本次按通用 PHP 回退生成"
+                log_warn "伪静态片段不存在：$(vhost_rewrite_snippet_path "$fd" "$rewrite" 2>/dev/null || printf '%s/%s-rewrite-%s.conf' "$NGINX_SNIPPET_DIR" "$fd" "$rewrite")，本次按通用 PHP 回退生成"
                 rules='try_files $uri $uri/ /index.php?$query_string;'
             fi
         else

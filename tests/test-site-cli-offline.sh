@@ -264,7 +264,9 @@ rc=$?
 has "$(cat "$OG_LOG")" '已还原' '失败后按备份还原'
 [[ -f $NGINX_VHOST_DIR/fail.example.com.conf ]] && ok 'vhost 已还原' || bad 'vhost 未还原'
 [[ -f $NGINX_SNIPPET_DIR/php-fail.example.com.conf ]] && ok 'PHP 片段已还原' || bad 'PHP 片段未还原'
-[[ -f $NGINX_SNIPPET_DIR/rewrite-fail.example.com.conf ]] && ok '伪静态片段已还原' || bad '伪静态片段未还原'
+# 伪静态片段现在带预设名：<fd>-rewrite-<preset>.conf
+_ls_rw=$(ls "$NGINX_SNIPPET_DIR"/fail.example.com-rewrite-*.conf 2>/dev/null | head -n1)
+[[ -n $_ls_rw ]] && ok '伪静态片段已还原' || bad '伪静态片段未还原'
 [[ -f "$TMP/pools/8.4/fail.example.com.conf" ]] && ok 'pool 已还原' || bad 'pool 未还原'
 NGINX_TEST_OK=0
 

@@ -507,10 +507,14 @@ un_plan_site() {
     if [[ -n $frag && -f $frag ]] && is_managed "$frag"; then
         un_add file "$scope" "$frag" 'PHP location 片段（脚本托管）'
     fi
-    rw=$(vhost_rewrite_snippet_path "$fd")
-    if [[ -f $rw ]] && is_managed "$rw"; then
-        un_add file "$scope" "$rw" '伪静态规则片段（脚本托管）'
-    fi
+    # 伪静态片段现在带预设名（<fd>-rewrite-<preset>.conf），可能不止一个；
+    # 旧命名 rewrite-<fd>.conf 也要一并纳入。
+    local _rwf
+    for _rwf in "$NGINX_SNIPPET_DIR/$fd"-rewrite-*.conf "$NGINX_SNIPPET_DIR/rewrite-$fd.conf"; do
+        [[ -f $_rwf ]] || continue
+        [[ $(basename "$_rwf") == "$fd-rewrite-custom.conf" ]] && continue
+        is_managed "$_rwf" && un_add file "$scope" "$_rwf" '伪静态规则片段（脚本托管）'
+    done
     # 自定义伪静态是用户内容：填过规则就保留，仍为纯说明时才随站点清理。
     custom=$(vhost_rewrite_custom_path "$fd")
     if [[ -f $custom ]]; then

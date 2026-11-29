@@ -1420,7 +1420,7 @@ configure_site() {
                 if [[ $rw == other ]]; then
                     # 选「自定义」时，生成的文件路径要当场告诉用户——
                     # 否则他装完不知道去哪改，只会以为是配置没生效。
-                    _other_path=$(vhost_rewrite_snippet_path "$(opt domain '')")
+                    _other_path=$(vhost_rewrite_snippet_path "$(vhost_file_domain "$(opt domain '')")" other 2>/dev/null || printf '')
                     menu_note "将生成规则模板：${_other_path}"
                     menu_note '模板内有 8 类常用示例（跳转/重写/屏蔽/反代/缓存等），去掉行首 # 即可生效'
                     menu_note '装完编辑该文件，再执行 nginx -t && systemctl reload nginx'

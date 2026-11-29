@@ -63,7 +63,28 @@ vhost_rewrite_normalize() {
     printf '%s' "$v"
 }
 
+# 伪静态片段的路径：<站点>-rewrite-<预设>.conf
+# 文件名里带预设名，一眼能看出用的是哪套规则：
+#   localhost-rewrite-wordpress.conf
+#   localhost-rewrite-thinkphp.conf
+# 旧命名是 rewrite-<站点>.conf —— 看不出预设，而且 `rewrite` 在前容易和
+# `php-<站点>.conf` 混读成「php 静态配置」。
+#
+# 参数：$1=fd  $2=预设（可选）。不给预设时从状态里读；都没有则返回「无」。
+# 返回 1 表示该站点没有伪静态片段（none / 未启用 PHP / 老版本未记录）。
 vhost_rewrite_snippet_path() {
+    local fd=${1:-} preset=${2:-} f
+    [[ -n $fd ]] || return 1
+    if [[ -z $preset ]]; then
+        preset=$(state_get "vhost-${fd}-rewrite" 2>/dev/null || printf '')
+        preset=$(vhost_rewrite_normalize "$preset" 2>/dev/null || printf '')
+    fi
+    [[ -n $preset && $preset != none ]] || return 1
+    printf '%s/%s-rewrite-%s.conf' "$NGINX_SNIPPET_DIR" "$fd" "$preset"
+}
+
+# 旧命名（rewrite-<fd>.conf）：只为迁移与清理保留
+vhost_rewrite_snippet_path_legacy() {
     printf '%s/rewrite-%s.conf' "$NGINX_SNIPPET_DIR" "$1"
 }
 
@@ -105,7 +126,7 @@ vhost_rewrite_setup() {
     # 注意**不返回默认 try_files 回退**——用户既然选了「自己写」，就不该给他
     # 塞一条可能不符合预期的兜底规则；只 include 这个文件。
     if [[ $preset == other ]]; then
-        target=$(vhost_rewrite_snippet_path "$fd")
+        target=$(vhost_rewrite_snippet_path "$fd" "$preset")
         if [[ -e $target ]]; then
             log_info "保留已有自定义伪静态：$target"
         else
@@ -124,7 +145,20 @@ vhost_rewrite_setup() {
         printf 'try_files $uri $uri/ /index.php?$query_string;'
         return 0
     fi
-    target=$(vhost_rewrite_snippet_path "$fd")
+    target=$(vhost_rewrite_snippet_path "$fd" "$preset")
+    # 换预设时要清掉旧预设的片段：否则 localhost-rewrite-wordpress.conf 会
+    # 和 localhost-rewrite-laravel.conf 同时存在，两套规则谁也说不清哪个生效。
+    local _old _o
+    for _o in wordpress thinkphp laravel other none; do
+        _old=$(vhost_rewrite_snippet_path "$fd" "$_o" 2>/dev/null || printf '')
+        [[ -n $_old && $_old != "$target" && -f $_old ]] || continue
+        rm -f -- "$_old" && log_info "已移除旧预设的伪静态片段：$_old"
+    done
+    # 旧命名 rewrite-<fd>.conf 也一并清掉（迁移）
+    _old=$(vhost_rewrite_snippet_path_legacy "$fd")
+    if [[ -f $_old ]]; then
+        rm -f -- "$_old" && log_info "已移除旧命名的伪静态片段：$_old"
+    fi
     tmp=$(mktemp)
     render_tpl "$tpl" "$tmp"
     safe_install "$tmp" "$target" 0644
@@ -1468,8 +1502,16 @@ vhost_site_remove() {
     grep -qF "$MANAGED_MARKER" "$conf" || die "站点 $domain 的配置没有托管标记，拒绝删除：$conf（用户自建配置请手工处理）"
     root=$(vhost_site_root_of "$fd")
     frag=$(state_get "vhost-${fd}-php" 2>/dev/null || printf '')
-    rw=$(vhost_rewrite_snippet_path "$fd")
+    # 伪静态片段现在带预设名（<fd>-rewrite-<preset>.conf），可能有多个
+    # （换过预设时理论上只会剩一个，但手工操作可能留下多个），全删。
+    rw=''
     custom=$(vhost_rewrite_custom_path "$fd")
+    local _rwf
+    for _rwf in "$NGINX_SNIPPET_DIR/$fd"-rewrite-*.conf "$NGINX_SNIPPET_DIR/rewrite-$fd.conf"; do
+        [[ -f $_rwf ]] || continue
+        [[ $_rwf == "$custom" ]] && continue    # 自定义伪静态单独处理
+        vhost_site_rm_file "$_rwf"
+    done
     certdir=''
     if [[ -n ${SSL_DIR:-} ]]; then
         certdir=$(ws_guard_ssl_cert_dir "$SSL_DIR" "$SSL_DIR/$fd") \
@@ -1479,7 +1521,6 @@ vhost_site_remove() {
 
     log_info "将删除 vhost：$conf"
     [[ -n $frag && -f $frag ]] && log_info "将删除 PHP 片段：$frag"
-    [[ -f $rw ]] && log_info "将删除伪静态片段：$rw"
     if [[ -f $custom ]]; then
         if grep -qvE '^[[:space:]]*(#|$)' "$custom" 2>/dev/null; then
             log_warn "自定义伪静态含规则，保留：$custom"
@@ -1519,7 +1560,6 @@ vhost_site_remove() {
 
     VSITE_REMOVED=(); VSITE_BACKUPS=()
     [[ -n $frag ]] && vhost_site_rm_file "$frag"
-    [[ -f $rw ]] && vhost_site_rm_file "$rw"
     [[ -n $custom && -f $custom ]] && vhost_site_rm_file "$custom"
     while IFS= read -r f; do
         [[ -n $f && -f $f ]] && vhost_site_rm_file "$f"

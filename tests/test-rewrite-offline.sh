@@ -3,7 +3,7 @@
 #
 # 锁死几件容易回退的事：
 #   1) 别名归一化：wp / tp / 关闭 / static 都要落到内置四档，未知值必须报错；
-#   2) 片段落盘：只有 PHP 站点写 rewrite-<fd>.conf，none 不写预设文件；
+#   2) 片段落盘：只有 PHP 站点写 <fd>-rewrite-<preset>.conf（文件名带预设名），none 不写预设文件；
 #      所有站点都会生成 rewrite-<fd>-custom.conf 说明文件，重跑不覆盖；
 #   3) HTTPS 重建只引用已有片段，不重新生成（该函数在子 shell 里执行）；
 #   4) 老站点（没有 vhost-<fd>-rewrite 状态）按 vhost 里已有的 include 复用，
@@ -94,7 +94,7 @@ grep -q 'warn_non_utf8_locale' "$ROOT/oneghost" \
 
 echo '== 3) 片段生成 =='
 out=$(vhost_rewrite_setup example.com thinkphp)
-target="$NGINX_SNIPPET_DIR/rewrite-example.com.conf"
+target="$NGINX_SNIPPET_DIR/example.com-rewrite-thinkphp.conf"
 eq "$out" "include $target;" '返回可直接写入 location / 的 include'
 [[ -f $target ]] && ok '片段已落盘' || bad "片段未生成：$target"
 grep -qF 'rewrite ^(.*)$ /index.php?s=$1 last;' "$target" \
@@ -105,9 +105,9 @@ eq "$out" 'try_files $uri $uri/ =404;' 'none 返回只认真实文件的 try_fil
 [[ -e $NGINX_SNIPPET_DIR/rewrite-other.com.conf ]] \
     && bad 'none 不应写片段文件' || ok 'none 不写片段文件'
 out=$(vhost_rewrite_setup third.com '')
-eq "$out" "include $NGINX_SNIPPET_DIR/rewrite-third.com.conf;" '空值按默认档生成'
+eq "$out" "include $NGINX_SNIPPET_DIR/third.com-rewrite-wordpress.conf;" '空值按默认档生成'
 grep -qF 'try_files $uri $uri/ /index.php?$query_string;' \
-    "$NGINX_SNIPPET_DIR/rewrite-third.com.conf" \
+    "$NGINX_SNIPPET_DIR/third.com-rewrite-wordpress.conf" \
     && ok '默认档内容为通用 PHP 回退' || bad '默认档内容不对'
 
 echo '== 3b) 用户自定义伪静态说明文件 =='
@@ -147,7 +147,7 @@ printf 'fastcgi_pass unix:/run/php/php8.4-fpm-ex.sock;\n' > "$frag"
 state_set 'vhost-ex.com-php' "$frag"
 state_set 'vhost-ex.com-rewrite' 'thinkphp'
 vhost_rewrite_setup ex.com thinkphp >/dev/null
-snippet="$NGINX_SNIPPET_DIR/rewrite-ex.com.conf"
+snippet="$NGINX_SNIPPET_DIR/ex.com-rewrite-thinkphp.conf"
 before=$(cksum "$snippet")
 out=$(https_detect_php_lines ex.com "$TMP/nginx/conf.d/ex.com.conf")
 eq "$(sed -n '1p' <<<"$out")" "include $frag;" '第 1 行仍是 PHP include'
@@ -217,12 +217,24 @@ has 'CLI 校验伪静态取值' 'vhost_rewrite_choices' "$ROOT/oneghost"
 has 'CLI 建站传入伪静态' '"$(opt rewrite)"' "$ROOT/oneghost"
 has '向导询问伪静态' 'OPT[rewrite]=$rw' "$ROOT/lib/wizard.sh"
 has '向导清理旧选择' "'OPT[rewrite]'" "$ROOT/lib/wizard.sh"
-has '卸载清理伪静态片段' 'vhost_rewrite_snippet_path' "$ROOT/lib/uninstall.sh"
+# 伪静态片段现在带预设名，卸载按通配符清理（<fd>-rewrite-*.conf + 旧命名）
+has '卸载清理伪静态片段' '-rewrite-*.conf' "$ROOT/lib/uninstall.sh"
 has '卸载区分自定义伪静态是否填写' 'vhost_rewrite_custom_path' "$ROOT/lib/uninstall.sh"
 has '建站生成自定义伪静态' 'vhost_rewrite_custom_setup' "$ROOT/lib/vhost.sh"
 has 'HTTPS 重建补生成自定义伪静态' 'vhost_rewrite_custom_setup' "$ROOT/lib/https.sh"
 has '配置含伪静态默认档' 'REWRITE_DEFAULT=' "$ROOT/config/versions.conf"
 has '状态记录伪静态档位' 'vhost-${fd}-rewrite' "$ROOT/lib/vhost.sh"
+
+echo '== 文件名带预设（改名后可读性）=='
+eq "$(vhost_rewrite_snippet_path ex.com wordpress)" "$NGINX_SNIPPET_DIR/ex.com-rewrite-wordpress.conf" 'wordpress → <fd>-rewrite-wordpress.conf'
+eq "$(vhost_rewrite_snippet_path ex.com laravel)" "$NGINX_SNIPPET_DIR/ex.com-rewrite-laravel.conf" 'laravel → <fd>-rewrite-laravel.conf'
+eq "$(vhost_rewrite_snippet_path ex.com none 2>/dev/null || printf 无)" '无' 'none 不产生文件路径'
+eq "$(vhost_rewrite_snippet_path_legacy ex.com)" "$NGINX_SNIPPET_DIR/rewrite-ex.com.conf" '旧命名仍可算出来（供迁移）'
+# 换预设时必须清掉旧预设的文件，否则两套规则并存
+state_set 'vhost-ex.com-rewrite' wordpress
+vhost_rewrite_setup ex.com laravel >/dev/null 2>&1
+[[ -f $NGINX_SNIPPET_DIR/ex.com-rewrite-laravel.conf ]] && ok '新预设文件已生成' || bad '新预设文件缺失'
+[[ ! -f $NGINX_SNIPPET_DIR/ex.com-rewrite-wordpress.conf ]] && ok '旧预设文件已清理' || bad '旧预设文件残留（两套规则并存）'
 
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
