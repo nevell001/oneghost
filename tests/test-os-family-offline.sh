@@ -156,5 +156,26 @@ done
 # 反向：大小写转换不能把不该匹配的也放进来
 if [[ $(_fam_case Alpine) == no ]]; then ok 'Alpine 仍被拒'; else bad 'Alpine 被误放行'; fi
 
+echo '== Remi 依赖预检（防止 openEuler 上 dnf 一行报错中止）=='
+PH=$(cat "$ROOT/lib/php.sh")
+if printf '%s\n' "$PH" | grep -qF 'php_remi_missing_requires'; then
+    ok '提供 Remi 依赖预检'
+else
+    bad '缺 php_remi_missing_requires（openEuler 会卡在 dnf 冲突）'
+fi
+# 各发行版的 release 包判定
+_rel_ok() {  # $1=release 包名 → 是否被 remi 接受
+    printf '%s\n' "$1" | grep -qiE '^(redhat-release|rocky-release|almalinux-release|oraclelinux-release|centos-linux-release|centos-stream-release)' \
+        && echo yes || echo no
+}
+for p in redhat-release rocky-release almalinux-release centos-stream-release; do
+    if [[ $(_rel_ok "$p") == yes ]]; then ok "$p 被 Remi 接受"; else bad "$p 被误拒"; fi
+done
+for p in openEuler-release anolis-release kylin-release uos-release; do
+    if [[ $(_rel_ok "$p") == no ]]; then ok "$p 明确不被接受"; else bad "$p 被误接受"; fi
+done
+# 预检必须给出可执行的替代方案
+if printf '%s\n' "$PH" | grep -qF '用发行版自带的 PHP'; then ok '给出替代方案'; else bad '缺替代方案提示'; fi
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

@@ -217,7 +217,30 @@ php_repo_setup() {
             else
                 repo_rpm="enterprise/remi-release-$(os_el_major "${OS_MAJOR:-9}").rpm"
             fi
-            # remi-release RPM 本身也走镜像候选，失败自动回落官方
+            # 装 remi-release 之前先确认这台机器满足它的依赖。
+            # Remi 的 RPM 写死了 `redhat-release >= 9.8 or centos-stream-release >= 9`
+            # 与 `epel-release = 9`、`system-release(releasever) = 9`；
+            # RHEL 衍生版（openEuler / Anolis / Kylin / UOS）提供的是自己的
+            # xxx-release 包，给不出这些虚拟能力，dnf 会以一句中文「冲突的请求」
+            # 中止整个安装。提前判定并给出可执行的替代方案，比让用户对着一行
+            # dnf 报错猜要友好得多。
+            if ! rpm -q remi-release >/dev/null 2>&1; then
+                local _miss=''
+                _miss=$(php_remi_missing_requires 2>/dev/null || printf '')
+                if [[ -n $_miss ]]; then
+                    log_warn "本机不满足 Remi 仓库的依赖（$OS_ID $OS_VERSION_ID）："
+                    log_warn "  缺少：$_miss"
+                    log_warn "  原因：Remi 只面向 RHEL / CentOS Stream / Rocky / AlmaLinux / Fedora，"
+                    log_warn "        它们通过 redhat-release / centos-stream-release / epel-release 提供版本能力；"
+                    log_warn "        $OS_ID 提供的是自己的 ${OS_ID}-release，给不出这些虚拟包。"
+                    log_warn "  可选方案（按推荐顺序）："
+                    log_warn "    1) 用发行版自带的 PHP：sudo dnf install php php-fpm php-cli php-mysqlnd"
+                    log_warn "       （版本可能低于 8.4，且本脚本不会接管它）"
+                    log_warn "    2) 换用受支持的发行版（Rocky / AlmaLinux / Debian / Ubuntu）以获得 PHP 8.4"
+                    log_warn "    3) 手工装 EPEL 兼容层后再重试（community 方案，本脚本不代为处理）"
+                    die "PHP 源不可用：Remi 不支持 $OS_ID"
+                fi
+            fi
             if ! rpm -q remi-release >/dev/null 2>&1; then
                 repo_rpm=$(mirror_pick remi_rpm "PATH=$repo_rpm")
                 run "${PKG_MGR:-}" install -y "$repo_rpm"
@@ -346,6 +369,46 @@ _remi_mirrorlist_rewrite() {
     fi
     rm -f "$tmp"
     return $rc
+}
+
+# 检查本机是否满足 Remi 仓库 RPM 的硬依赖。
+# 返回：0 = 满足（或无法判断，交给 dnf 去试）；1 = 明确不满足（写明缺什么）
+#
+# Remi 的 remi-release RPM 要求：
+#   (redhat-release >= 9.8 or centos-stream-release >= 9)
+#   epel-release = 9
+#   system-release(releasever) = 9
+# RHEL 衍生版提供的是自己的 xxx-release（openEuler-release 等），
+# 这三项虚拟能力一个都给不出。
+php_remi_missing_requires() {
+    # 只对「非 RHEL 亲儿子」做判定：RHEL/Rocky/Alma/CentOS/Fedora 由 dnf 自己判断，
+    # 它们的仓库体系本来就能满足或给出准确的冲突说明。
+    local id=${OS_ID:-}
+    id=${id,,}
+    case $id in
+        rhel|centos|rocky|almalinux|ol|oraclelinux|redhat|fedora) return 0 ;;
+    esac
+    command -v rpm >/dev/null 2>&1 || return 0
+
+    # Remi 要求「发行版标识」这一项必须由 RHEL 系提供。
+    # 关键判据：本机的 release 包叫什么。
+    #   RHEL/Rocky/Alma → redhat-release 或 *-release 里含 rhel 系标识
+    #   openEuler       → openEuler-release（给不出 redhat-release）
+    local rel_pkgs='' miss=''
+    rel_pkgs=$(rpm -qa --qf '%{NAME}\n' 2>/dev/null | grep -iE 'release$' || true)
+    [[ -n $rel_pkgs ]] || return 0          # 判断不了就交给 dnf
+
+    local has_rh=0 has_cs=0 has_epel=0
+    printf '%s\n' "$rel_pkgs" | grep -qiE '^(redhat-release|rocky-release|almalinux-release|oraclelinux-release|centos-linux-release)' && has_rh=1
+    printf '%s\n' "$rel_pkgs" | grep -qiE '^centos-stream-release' && has_cs=1
+    printf '%s\n' "$rel_pkgs" | grep -qiE '^epel-release' && has_epel=1
+
+    (( has_rh || has_cs )) && return 0
+    # 走到这里说明是 RHEL 衍生版但没有任何 remi 认得的发行版标识
+    miss='redhat-release 或 centos-stream-release'
+    (( has_epel )) || miss="$miss, epel-release"
+    printf '%s' "$miss"
+    return 1
 }
 
 php_remi_speed_check() {
