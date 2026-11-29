@@ -337,7 +337,10 @@ php_repo_setup() {
                 # 依赖一旦落到龟速/半开连接的源上，安装会卡十几分钟而没有任何提示。
                 php_remi_speed_check "$remi_base" "$ver"
             fi
-            if command -v dnf >/dev/null 2>&1; then
+            # 跳过 remi 时整段模块流逻辑都不该跑：openEuler 上没有 remi-modular，
+            # dnf module enable php:remi-8.4 只会报「missing groups or modules」，
+            # 日志里多出一堆与当前路径无关的噪声（实测就是这样）。
+            if [[ ${PHP_REMI_ABORT:-0} != 1 ]] && command -v dnf >/dev/null 2>&1; then
                 # remi 把 php 模块流定义放在 remi-modular 仓库里，而该仓库默认
                 # enabled=0。不先启用它，dnf module enable php:remi-X 会因「找不到
                 # 模块流」失败，随后报「仓库中找不到核心包 php-cli」——报错位置
@@ -771,9 +774,15 @@ php_install() {
             pkg_available php-common && _distro_pkgs+=(php-common)
             pkg_available php-mysqlnd && _distro_pkgs+=(php-mysqlnd)
             pkg_available php-opcache && _distro_pkgs+=(php-opcache)
-            # 扩展按需装，装不上只告警
+            # 扩展按需装，装不上只告警。
+            # 必须先把逗号分隔的列表拆成数组：ext_list 形如 "curl,mbstring,gd,..."，
+            # 直接 `for _e in $ext_list` 在 IFS 为逗号时只会循环一次，整串被当成
+            # 一个包名 php-curl,mbstring,gd,... 去查，必然全部"不可用"。
+            #（实测 openEuler 上就是这样跳过了所有扩展，日志把那串原样打印出来。）
             local _e _ep
-            for _e in $ext_list; do
+            local -a _ext_items=()
+            IFS=',' read -r -a _ext_items <<<"$ext_list"
+            for _e in "${_ext_items[@]}"; do
                 _e=$(printf '%s' "$_e" | tr -d '[:space:]'); [[ -n $_e ]] || continue
                 _ep="php-${_e}"
                 pkg_available "$_ep" && _distro_pkgs+=("$_ep") || log_warn "发行版仓库无 $_ep，跳过扩展 $_e"

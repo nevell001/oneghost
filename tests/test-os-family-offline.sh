@@ -251,5 +251,39 @@ else
     bad '未刷新索引（EPOL 里的 php-fpm 会查不到）'
 fi
 
+echo '== PHP 扩展列表拆分 =='
+PH5=$(cat "$ROOT/lib/php.sh")
+# ext_list 是逗号分隔串，必须拆成数组再遍历
+if [[ $PH5 == *'read -r -a _ext_items'* ]]; then
+    ok '扩展列表按逗号拆分'
+else
+    bad '扩展列表未拆分（整串会被当成一个包名）'
+fi
+if [[ $PH5 == *'for _e in "${_ext_items[@]}"'* ]]; then
+    ok '遍历拆分后的数组'
+else
+    bad '仍遍历原始串'
+fi
+
+echo '== 跳过 remi 时不该跑模块流逻辑 =='
+if [[ $PH5 == *'PHP_REMI_ABORT:-0} != 1 ]] && command -v dnf'* ]]; then
+    ok 'dnf module 段有守卫'
+else
+    bad '跳过 remi 后仍会执行 dnf module enable（openEuler 上必然报错）'
+fi
+
+echo '== fail2ban 找不到时给对不同发行版的正确建议 =='
+FB=$(cat "$ROOT/lib/fail2ban.sh")
+if [[ $FB == *'openEuler：EPEL 不适用'* ]]; then
+    ok '区分 openEuler 与 RHEL 的建议'
+else
+    bad '对 openEuler 仍建议装 EPEL（错误）'
+fi
+if [[ $FB == *'在未启用的仓库'* ]]; then
+    ok '先探测包在哪个未启用仓库'
+else
+    bad '未探测未启用仓库'
+fi
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

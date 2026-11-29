@@ -420,7 +420,24 @@ fail2ban_install() {
         fi
         if declare -F pkg_available >/dev/null 2>&1 && ! pkg_available "$pkg"; then
             if [[ ${OS_FAMILY:-} == rhel ]]; then
-                _fail2ban_die "软件源中找不到 $pkg：RHEL / Rocky 需要先启用 EPEL（dnf install epel-release）后重跑"
+                # 先看看包是不是在「未启用」的仓库里（EPEL / openEuler 的 EPOL /
+                # 其它自带额外包的仓库）。直接笼统地说「装 epel-release」在
+                # openEuler 上是错的——它不用 EPEL。
+                local _alt='' _altrepo=''
+                if command -v dnf >/dev/null 2>&1; then
+                    _alt=$(dnf -q list --available "$pkg" --setopt=timeout=20 --setopt=retries=1 2>/dev/null \
+                           | awk 'NF>=3 && $1 ~ /\.(noarch|x86_64|aarch64|arm64)$/ { print $0; exit }') || _alt=''
+                fi
+                if [[ -n $_alt ]]; then
+                    _altrepo=$(printf '%s' "$_alt" | awk '{ print $NF }')
+                    _fail2ban_die "软件源中找不到 $pkg：它在未启用的仓库 $_altrepo 里；先启用后重跑：
+  sudo dnf config-manager --set-enabled $_altrepo   （或 dnf --enablerepo=$_altrepo install $pkg）"
+                else
+                    _fail2ban_die "软件源中找不到 $pkg（也没有出现在任何未启用的仓库里）。
+  RHEL / Rocky / Alma：先启用 EPEL —— sudo dnf install -y epel-release
+  openEuler：EPEL 不适用，请确认 openEuler-EPOL 已启用 —— sudo dnf config-manager --set-enabled openEuler-EPOL
+  若发行版确实没有 fail2ban，可在阶段 2 取消勾选 14) fail2ban 后重跑。"
+                fi
             else
                 _fail2ban_die "软件源中找不到 $pkg：请检查系统源后重跑"
             fi
