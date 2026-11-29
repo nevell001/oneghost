@@ -47,12 +47,27 @@ _fail2ban_warn() {
     else printf '[WARN] %s\n' "$*" >&2; fi
     return 0
 }
+# 不可恢复错误：直接终止整个安装（die 内部会 exit 1）。
+# 只用于「继续下去会把系统弄坏」的场景。
 _fail2ban_die() {
     if declare -F die >/dev/null 2>&1; then
         die "$*"
         return 1
     fi
     printf '[FAIL] %s\n' "$*" >&2
+    return 1
+}
+
+# 可恢复错误：只报错并返回非 0，不 exit。
+# fail2ban 是可降级组件（见 component_register 的第 9 个参数），
+# 它装不上不该让已装好的 Nginx/PHP/数据库全部作废。
+# 主循环拿到非 0 后会记入 _soft_failed 并继续装其余组件。
+_fail2ban_soft_die() {
+    if declare -F log_error >/dev/null 2>&1; then
+        log_error "$*"
+    else
+        printf '[FAIL] %s\n' "$*" >&2
+    fi
     return 1
 }
 _fail2ban_step() {
@@ -389,7 +404,7 @@ fail2ban_install() {
     _fail2ban_step 'fail2ban'
 
     if ! fail2ban_validate_config; then
-        _fail2ban_die 'fail2ban 配置无效：请按上方告警修正 config/versions.conf 后重跑'
+        _fail2ban_soft_die 'fail2ban 配置无效：请按上方告警修正 config/versions.conf 后重跑'
         return 1
     fi
 
@@ -430,27 +445,27 @@ fail2ban_install() {
                 fi
                 if [[ -n $_alt ]]; then
                     _altrepo=$(printf '%s' "$_alt" | awk '{ print $NF }')
-                    _fail2ban_die "软件源中找不到 $pkg：它在未启用的仓库 $_altrepo 里；先启用后重跑：
+                    _fail2ban_soft_die "软件源中找不到 $pkg：它在未启用的仓库 $_altrepo 里；先启用后重跑：
   sudo dnf config-manager --set-enabled $_altrepo   （或 dnf --enablerepo=$_altrepo install $pkg）"
                 else
                     local _osid=${OS_ID:-}
                     _osid=${_osid,,}
                     case $_osid in
                         openeuler|euleros|anolis|kylin|uos)
-                            _fail2ban_die "软件源中找不到 $pkg：$OS_ID 的基础仓库与 EPOL 都不提供 fail2ban
+                            _fail2ban_soft_die "软件源中找不到 $pkg：$OS_ID 的基础仓库与 EPOL 都不提供 fail2ban
   （本脚本不会跨发行版硬装 el9 包，那样装出来也可能跑不起来）
   可选：
     1) 跳过 fail2ban —— 重跑时在阶段 2 取消勾选 14) fail2ban
     2) 用 firewalld 的 ipset 方案做 SSH 防爆破（需自行配置）
     3) 换用受支持的发行版（Rocky / AlmaLinux / Debian / Ubuntu）" ;;
                         *)
-                            _fail2ban_die "软件源中找不到 $pkg
+                            _fail2ban_soft_die "软件源中找不到 $pkg
   RHEL / Rocky / Alma：先启用 EPEL —— sudo dnf install -y epel-release
   或在阶段 2 取消勾选 14) fail2ban 后重跑" ;;
                     esac
                 fi
             else
-                _fail2ban_die "软件源中找不到 $pkg：请检查系统源后重跑"
+                _fail2ban_soft_die "软件源中找不到 $pkg：请检查系统源后重跑"
             fi
             return 1
         fi

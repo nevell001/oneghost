@@ -302,5 +302,29 @@ if [[ $OH3 == *'COMP_OPTIONAL[$cid]:-0} == 1'* ]]; then ok '主循环区分可�
 # 核心组件仍必须中止
 if [[ $OH3 == *'die "组件 $cid 安装失败'* ]]; then ok '核心组件失败仍中止'; else bad '核心组件失败不再中止（危险）'; fi
 
+echo '== 可降级组件必须真的能降级 =='
+# 上一版加了 COMP_OPTIONAL 和主循环判断，但 fail2ban 内部仍调 _fail2ban_die
+# → die 直接 exit 1，根本回不到主循环的降级分支。实测又中止了整个安装。
+FB2=$(cat "$ROOT/lib/fail2ban.sh")
+if [[ $FB2 == *'_fail2ban_soft_die'* ]]; then
+    ok 'fail2ban 有软失败出口'
+else
+    bad 'fail2ban 缺软失败出口（die 会 exit，降级不生效）'
+fi
+# 包缺失这类可恢复场景不能用 _fail2ban_die
+_price_missing_die=$(printf '%s\n' "$FB2" | grep -c '_fail2ban_die "软件源中找不到' || true)
+[[ $_price_missing_die =~ ^[0-9]+$ ]] || _price_missing_die=0
+if (( _price_missing_die == 0 )); then
+    ok '包缺失不再用硬 die'
+else
+    bad "包缺失仍有 $_price_missing_die 处硬 die"
+fi
+# soft_die 自己不能调用 die
+if printf '%s\n' "$FB2" | awk '/_fail2ban_soft_die\(\)/,/^}/' | grep -q 'die "'; then
+    bad 'soft_die 内部仍调用 die'
+else
+    ok 'soft_die 不触发退出'
+fi
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
