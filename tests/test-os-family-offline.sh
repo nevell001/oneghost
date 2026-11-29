@@ -274,16 +274,33 @@ fi
 
 echo '== fail2ban 找不到时给对不同发行版的正确建议 =='
 FB=$(cat "$ROOT/lib/fail2ban.sh")
-if [[ $FB == *'openEuler：EPEL 不适用'* ]]; then
+# openEuler 上不能建议装 EPEL（它用 EPOL，且可能根本没有该包）
+if [[ $FB == *'基础仓库与 EPOL 都不提供'* ]] && [[ $FB == *'openeuler|euleros|anolis|kylin|uos'* ]]; then
     ok '区分 openEuler 与 RHEL 的建议'
 else
-    bad '对 openEuler 仍建议装 EPEL（错误）'
+    bad '对 openEuler 的建议不正确'
 fi
 if [[ $FB == *'在未启用的仓库'* ]]; then
     ok '先探测包在哪个未启用仓库'
 else
     bad '未探测未启用仓库'
 fi
+
+echo '== 可降级组件（装不上不中止安装）=='
+CS=$(cat "$ROOT/lib/components.sh")
+OH3=$(cat "$ROOT/oneghost")
+if [[ $CS == *'COMP_OPTIONAL=()'* ]]; then ok '注册表有 optional 标记'; else bad '缺 COMP_OPTIONAL'; fi
+if [[ $CS == *'COMP_OPTIONAL[$id]="$optional"'* ]]; then ok 'register 接受 optional 参数'; else bad '未写入 optional'; fi
+# fail2ban 必须标为可降级
+if [[ $(cat "$ROOT/lib/fail2ban.sh") == *'fail2ban_install 1 1'* ]]; then
+    ok 'fail2ban 标记为可降级'
+else
+    bad 'fail2ban 未标可降级（缺失会中止整个安装）'
+fi
+# 主循环必须区分可降级与核心组件
+if [[ $OH3 == *'COMP_OPTIONAL[$cid]:-0} == 1'* ]]; then ok '主循环区分可降级'; else bad '主循环未区分'; fi
+# 核心组件仍必须中止
+if [[ $OH3 == *'die "组件 $cid 安装失败'* ]]; then ok '核心组件失败仍中止'; else bad '核心组件失败不再中止（危险）'; fi
 
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

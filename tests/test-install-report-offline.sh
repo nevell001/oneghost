@@ -229,12 +229,16 @@ has '明确说明未创建站点' '本次未创建站点'
 has '给出 vhost 创建命令' 'oneghost vhost --domain example.com'
 
 echo '== 7) 入口接线：安装成功走完整汇总，dry-run 仍走原摘要 =='
-if awk '/^do_install\(\)/,/^}/' "$ROOT/oneghost" | grep -q 'ws_install_report'; then
+# 用变量接收 awk 输出再判断，不走 grep -q 管道：
+# do_install 有上百行，超过管道缓冲，grep -q 命中即退出会让 awk 收到 SIGPIPE，
+# pipefail 下整条管道判失败 —— 明明包含却报「未包含」。
+_DI=$(awk '/^do_install\(\)/,/^}/' "$ROOT/oneghost")
+if [[ $_DI == *'ws_install_report'* ]]; then
     ok 'do_install 调用完整汇总'
 else
     bad 'do_install 未调用 ws_install_report'
 fi
-if awk '/^do_install\(\)/,/^}/' "$ROOT/oneghost" | grep -q 'ws_summary'; then
+if [[ $_DI == *'ws_summary'* ]]; then
     ok 'dry-run 分支保留 ws_summary'
 else
     bad 'dry-run 分支丢了 ws_summary'

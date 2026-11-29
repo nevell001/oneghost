@@ -1921,9 +1921,20 @@ do_install() {
     # 顺序与注册顺序一致（Nginx → PHP → 数据库 → Node.js → JDK → Maven），
     # 每个安装函数内部自己打一格进度并挂真实进度心跳。
     local cid
+    local -a _soft_failed=()
     if declare -F component_selected_ids >/dev/null 2>&1; then
         for cid in $(component_selected_ids "$OG_PLAN_COMPS"); do
-            component_install_one "$cid" || die "组件 $cid 安装失败（详见日志 $OG_LOG）"
+            if component_install_one "$cid"; then
+                continue
+            fi
+            # 可降级组件（如 fail2ban）：装不上只记下，继续装其余组件。
+            # 核心组件失败仍然中止 —— 它们坏了整条链路都没法用。
+            if [[ ${COMP_OPTIONAL[$cid]:-0} == 1 ]]; then
+                log_warn "组件 $cid 未能安装，已跳过（不影响其余组件）"
+                _soft_failed+=("$cid")
+                continue
+            fi
+            die "组件 $cid 安装失败（详见日志 $OG_LOG）"
         done
     else
         # 兜底：注册表模块缺失时退回旧行为（正常安装不会走到这里）
@@ -1936,6 +1947,20 @@ do_install() {
         fi
     fi
 
+    # 可降级组件失败的汇总：装完其余组件后统一提一句，避免被后续输出淹没
+    if (( ${#_soft_failed[@]} )); then
+        log_warn "以下可选组件未能安装（不影响已完成的组件）：${_soft_failed[*]}"
+        local _sf
+        for _sf in "${_soft_failed[@]}"; do
+            case $_sf in
+                fail2ban)
+                    log_warn "  fail2ban：本发行版软件源未提供该包。"
+                    log_warn "    SSH 暴力破解防护可先用 firewalld 的 ipset 方案，或改用受支持的发行版。"
+                    log_warn "    不需要时可重跑并在阶段 2 取消勾选 14) fail2ban，日志就不会再报这一项。" ;;
+                *) log_warn "  $_sf：详见日志 $OG_LOG" ;;
+            esac
+        done
+    fi
     if [[ -n $(opt domain) ]]; then
         local domain root no_php=0
         domain=$(opt domain)

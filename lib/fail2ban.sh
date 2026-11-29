@@ -433,10 +433,21 @@ fail2ban_install() {
                     _fail2ban_die "软件源中找不到 $pkg：它在未启用的仓库 $_altrepo 里；先启用后重跑：
   sudo dnf config-manager --set-enabled $_altrepo   （或 dnf --enablerepo=$_altrepo install $pkg）"
                 else
-                    _fail2ban_die "软件源中找不到 $pkg（也没有出现在任何未启用的仓库里）。
+                    local _osid=${OS_ID:-}
+                    _osid=${_osid,,}
+                    case $_osid in
+                        openeuler|euleros|anolis|kylin|uos)
+                            _fail2ban_die "软件源中找不到 $pkg：$OS_ID 的基础仓库与 EPOL 都不提供 fail2ban
+  （本脚本不会跨发行版硬装 el9 包，那样装出来也可能跑不起来）
+  可选：
+    1) 跳过 fail2ban —— 重跑时在阶段 2 取消勾选 14) fail2ban
+    2) 用 firewalld 的 ipset 方案做 SSH 防爆破（需自行配置）
+    3) 换用受支持的发行版（Rocky / AlmaLinux / Debian / Ubuntu）" ;;
+                        *)
+                            _fail2ban_die "软件源中找不到 $pkg
   RHEL / Rocky / Alma：先启用 EPEL —— sudo dnf install -y epel-release
-  openEuler：EPEL 不适用，请确认 openEuler-EPOL 已启用 —— sudo dnf config-manager --set-enabled openEuler-EPOL
-  若发行版确实没有 fail2ban，可在阶段 2 取消勾选 14) fail2ban 后重跑。"
+  或在阶段 2 取消勾选 14) fail2ban 后重跑" ;;
+                    esac
                 fi
             else
                 _fail2ban_die "软件源中找不到 $pkg：请检查系统源后重跑"
@@ -526,8 +537,11 @@ fail2ban_register_components() {
         _fail2ban_warn '组件注册表（lib/components.sh）未加载：跳过 fail2ban 注册'
         return 1
     fi
+    # 第 9 个参数 optional=1：fail2ban 缺失只影响 SSH/Nginx 的暴力破解防护，
+    # 不影响站点运行。部分发行版（实测 openEuler 24.03）根本不提供这个包，
+    # 不能因此让已经装好的 Nginx / PHP / 数据库全部作废。
     component_register fail2ban 'fail2ban（SSH / Nginx 防护）' service \
-        '' '' '' fail2ban_install 1
+        '' '' '' fail2ban_install 1 1
     return 0
 }
 fail2ban_report_lines() {

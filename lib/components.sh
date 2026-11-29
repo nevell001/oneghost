@@ -27,6 +27,10 @@ declare -gA COMP_DEFAULT_VAR=()
 declare -gA COMP_INSTALL_FN=()
 declare -gA COMP_WEIGHT=()
 declare -gA COMP_DEPS=()
+# 可降级组件：装不上只告警、不中止整个安装。
+# 只用于「安全加固 / 辅助」类（fail2ban），核心组件（nginx/php/db/runtime）
+# 一律必须成功 —— 它们失败后整条链路都是坏的，继续装没有意义。
+declare -gA COMP_OPTIONAL=()
 
 # ---------------------------------------------------------------------------
 # 内部小工具：公共库未加载时也能安全降级（测试可只 source 必需文件）
@@ -81,9 +85,14 @@ component_register() {
         return 1
     fi
     shift 7
-    local weight=${1:-1} deps=''
+    local weight=${1:-1} optional=0 deps=''
     if (( $# > 0 )); then
         weight=$1
+        shift
+    fi
+    # 可选的第 9 个位置参数：optional（1 = 可降级）
+    if (( $# > 0 )) && [[ ${1:-} =~ ^[01]$ ]]; then
+        optional=$1
         shift
     fi
     local IFS=$' \t\n'
@@ -114,6 +123,7 @@ component_register() {
     COMP_INSTALL_FN[$id]="$fn"
     COMP_WEIGHT[$id]="$weight"
     COMP_DEPS[$id]="$deps"
+    COMP_OPTIONAL[$id]="$optional"
     return 0
 }
 
