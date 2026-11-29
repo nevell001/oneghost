@@ -42,6 +42,30 @@ php_fpm_present() {
     esac
 }
 
+# 读取已安装的发行版 PHP 版本（如 8.0.30）。取不到返回空。
+php_distro_version() {
+    local v=''
+    if command -v php >/dev/null 2>&1; then
+        v=$(php -r 'echo PHP_VERSION;' 2>/dev/null || printf '')
+    fi
+    [[ -n $v ]] || v=$(php -v 2>/dev/null | head -n1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || printf '')
+    printf '%s' "$v"
+}
+
+# 发行版仓库里有没有 php-fpm 可装（不依赖 Remi）。
+# 用于 RHEL 衍生版（openEuler / Anolis / Kylin / UOS）——它们的官方仓库
+# 通常自带 php-fpm，只是版本不一定是脚本默认的那个。
+php_distro_pkg_available() {
+    declare -F pkg_available >/dev/null 2>&1 || return 1
+    pkg_available php-fpm && return 0
+    pkg_available php8.4-fpm && return 0
+    pkg_available php8.3-fpm && return 0
+    pkg_available php8.2-fpm && return 0
+    pkg_available php8.1-fpm && return 0
+    pkg_available php8.0-fpm && return 0
+    return 1
+}
+
 # 本机是否已有可用的 PHP-FPM（不限版本）。
 # 用于「第三方源不可用、但用户已装了发行版 PHP」的场景——接管它比中止更好。
 php_fpm_present_any() {
@@ -252,14 +276,21 @@ php_repo_setup() {
                     log_warn "       装好后重跑本脚本，它会自动接管这个 PHP（写 pool / php.ini 托管片段）"
                     log_warn "    2) 换用受支持的发行版（Rocky / AlmaLinux / Debian / Ubuntu）以获得 PHP 8.4"
                     log_warn "    3) 手工装 EPEL 兼容层后再重试（community 方案，脚本不代为处理）"
-                    # 不再直接 die：用户完全可能就想用发行版自带的 PHP。
-                    # 先看看机器上现在有没有可用的 php-fpm —— 有就接管，没有才中止。
+                    # 不再直接 die。分三种处理，优先用现成的：
+                    #   1) 本机已有 php-fpm  → 接管
+                    #   2) 发行版仓库有 php-fpm → 装它（脚本本来就能装包，不该让用户手动做）
+                    #   3) 都没有 → 才中止
                     if php_fpm_present_any; then
                         log_info "检测到本机已有 PHP-FPM，改用「接管现有实例」路径（不安装 remi 源）"
                         PHP_REMI_ABORT=1
+                    elif php_distro_pkg_available; then
+                        PHP_REMI_ABORT=1
+                        PHP_DISTRO_FALLBACK=1
+                        log_info "改用发行版仓库安装 PHP-FPM（$OS_ID 自带，不依赖 Remi）"
                     else
-                        log_error "本机没有 php-fpm，而 Remi 源不可用：无法安装 PHP"
-                        die "PHP 源不可用：Remi 不支持 $OS_ID"
+                        log_error "本机没有 php-fpm，发行版仓库也没有 php-fpm，Remi 源又不可用"
+                        log_error "  请先手工安装 PHP，或换用受支持的发行版"
+                        die "PHP 源不可用：$OS_ID 无可用 PHP"
                     fi
                 fi
             fi
@@ -540,8 +571,9 @@ php_install() {
         return 0
     fi
     local key="php-${ver}" core_ok=0
-    # 接管场景：第三方源不可用（如 openEuler 上的 Remi），但用户已装了
-    # 发行版自带的 PHP-FPM。此时不装任何包，只写托管配置并接管。
+    # 接管场景：第三方源不可用（如 openEuler 上的 Remi）。
+    # 本机已有 PHP-FPM → 直接接管，不装包；
+    # 本机没有但发行版仓库有 → 先从发行版仓库装（PHP_DISTRO_FALLBACK）。
     if [[ ${PHP_REMI_ABORT:-0} == 1 ]] && php_fpm_present_any; then
         core_ok=1
         log_info "接管本机已有的 PHP-FPM（不安装任何 PHP 包）"
@@ -728,6 +760,33 @@ php_install() {
         # 2) state_set "php-<ver>-pkgs" "${uniq[*]}" 会被写成逗号分隔，
         #    卸载时整串当成一个包名 → 「软件包未安装，跳过」。线上真实踩过。
         IFS=$' \t\n'
+        # 发行版兜底：Remi 不可用、本机也没有 PHP 时，用发行版仓库装。
+        # 包名不带版本号（php-fpm 而非 php8.4-fpm），版本由仓库决定。
+        if [[ ${PHP_DISTRO_FALLBACK:-0} == 1 ]]; then
+            log_info "发行版兜底：从 $OS_ID 仓库安装 php-fpm（版本由仓库决定）"
+            local -a _distro_pkgs=(php-fpm php-cli)
+            pkg_available php-common && _distro_pkgs+=(php-common)
+            pkg_available php-mysqlnd && _distro_pkgs+=(php-mysqlnd)
+            pkg_available php-opcache && _distro_pkgs+=(php-opcache)
+            # 扩展按需装，装不上只告警
+            local _e _ep
+            for _e in $ext_list; do
+                _e=$(printf '%s' "$_e" | tr -d '[:space:]'); [[ -n $_e ]] || continue
+                _ep="php-${_e}"
+                pkg_available "$_ep" && _distro_pkgs+=("$_ep") || log_warn "发行版仓库无 $_ep，跳过扩展 $_e"
+            done
+            pkg_install "${_distro_pkgs[@]}" || die "发行版 php-fpm 安装失败（$OS_ID）"
+            php_fpm_present_any || die "安装后仍未找到 PHP-FPM 配置（php-fpm.conf）"
+            local _dv
+            _dv=$(php_distro_version 2>/dev/null || printf '')
+            [[ -n $_dv ]] && log_info "已安装发行版 PHP ${_dv}"
+            # 发行版 PHP 的配置目录与 Remi 不同，按实际探测结果写
+            state_set "$key" "${_dv:-$ver}"
+            php_fpm_present "$ver" || PHP_DISTRO_MODE=1
+            # 跳到缓存/扩展之后的配置段：缓存已随上面一起装
+            _skip_core_install=1
+        fi
+        if [[ ${_skip_core_install:-0} != 1 ]]; then
         # 核心包先装：cli/fpm/common/mysql 是 PHP 能启动的最低要求。
         log_info "将安装 ${#core_pkgs[@]} 个 PHP 核心包：${core_pkgs[*]}"
         if (( pin || exact )); then
@@ -747,6 +806,7 @@ php_install() {
         fi
         php_fpm_present "$ver" || die "安装核心包后仍未找到 PHP ${ver} FPM 配置目录，请检查 $OG_LOG"
         state_set "$key" "$ver"
+        fi   # _skip_core_install
 
         # 缓存/扩展单独一批：失败只告警，不让核心 PHP 和已装 Nginx 一起中止。
         local -a uniq=() x

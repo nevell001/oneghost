@@ -213,5 +213,23 @@ case $(_any) in
     *) bad 'php_fpm_present_any 行为异常' ;;
 esac
 
+echo '== 发行版 PHP 兜底 =='
+PH3=$(cat "$ROOT/lib/php.sh")
+if [[ $PH3 == *'php_distro_pkg_available'* ]]; then ok '有发行版包探测'; else bad '缺 php_distro_pkg_available'; fi
+if [[ $PH3 == *'PHP_DISTRO_FALLBACK'* ]]; then ok '有发行版兜底标记'; else bad '缺 PHP_DISTRO_FALLBACK'; fi
+if [[ $PH3 == *'php_distro_version'* ]]; then ok '有版本读取'; else bad '缺 php_distro_version'; fi
+# 三种处理都要在：接管 / 发行版安装 / 中止
+if [[ $PH3 == *'PHP_REMI_ABORT=1'* && $PH3 == *'PHP_DISTRO_FALLBACK=1'* ]]; then
+    ok '接管与发行版安装两条路都有'
+else
+    bad '缺少接管或发行版安装路径'
+fi
+# 发行版安装的包名不能带版本号（php-fpm 而非 php8.4-fpm）
+if [[ $PH3 == *'_distro_pkgs=(php-fpm php-cli)'* ]]; then
+    ok '发行版包名不带版本号'
+else
+    bad '发行版包名可能带了固定版本（openEuler 没有 php8.4-fpm）'
+fi
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
