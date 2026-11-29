@@ -93,5 +93,41 @@ _n_old=$(printf 'repo id                       repo name\nopenEuler-EPOL        
      | awk 'NF>2 && $1 != "repo"' | grep -c .)
 if [[ $_n_old == 0 ]]; then ok '旧写法确实漏掉（已修复）'; else bad '旧写法未复现问题'; fi
 
+echo '== EL 兼容版本映射（第三方仓库路径）=='
+_el() {  # $1=OS_FAMILY $2=OS_ID $3=OS_MAJOR → el 版本
+    bash -c '. "$1/lib/common.sh" 2>/dev/null
+        OS_FAMILY=$2 OS_ID=$3 OS_MAJOR=$4; os_el_major 9' _ "$ROOT" "$1" "$2" "$3" 2>/dev/null
+}
+_chk_el() {  # $1=期望 $2=id $3=major $4=描述
+    local got; got=$(_el rhel "$2" "$3")
+    if [[ $got == "$1" ]]; then ok "$4 → el$1"; else bad "$4 期望 el$1，实际 el$got"; fi
+}
+# openEuler 24.03 的版本号是 24，但第三方仓库只有 el8/el9 —— 直接拼会 404
+_chk_el 9  openeuler 24 'openEuler 24.03'
+_chk_el 8  openeuler 22 'openEuler 22.03'
+_chk_el 9  anolis    23 'Anolis 23'
+_chk_el 8  anolis    8  'Anolis 8'
+_chk_el 9  tencentos 4  'TencentOS 4'
+_chk_el 9  rocky     9  'Rocky 9'
+_chk_el 10 rocky     10 'Rocky 10'
+_chk_el 9  rhel      9  'RHEL 9'
+
+# remi-release 的真实可用版本号必须能被映射出来（el24 是 404）
+_got=$(_el rhel openeuler 24)
+if [[ $_got == 24 ]]; then bad 'openEuler 24 仍会拼出 el24（404）'; else ok 'openEuler 24 不会拼出 el24'; fi
+
+# php.sh 必须用映射函数而不是裸 OS_MAJOR
+PHP=$(cat "$ROOT/lib/php.sh")
+if printf '%s\n' "$PHP" | grep -qF 'remi-release-$(os_el_major'; then
+    ok 'remi-release 用 os_el_major'
+else
+    bad 'remi-release 仍用裸 OS_MAJOR'
+fi
+if printf '%s\n' "$PHP" | grep -q 'el=${OS_MAJOR:-9}'; then
+    bad 'php_remi_speed_check 仍用裸 OS_MAJOR'
+else
+    ok 'php_remi_speed_check 已用映射'
+fi
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

@@ -215,7 +215,7 @@ php_repo_setup() {
             if [[ ${OS_ID:-} == fedora ]]; then
                 repo_rpm="fedora/remi-release-${OS_MAJOR}.rpm"
             else
-                repo_rpm="enterprise/remi-release-${OS_MAJOR}.rpm"
+                repo_rpm="enterprise/remi-release-$(os_el_major "${OS_MAJOR:-9}").rpm"
             fi
             # remi-release RPM 本身也走镜像候选，失败自动回落官方
             if ! rpm -q remi-release >/dev/null 2>&1; then
@@ -356,7 +356,7 @@ php_remi_speed_check() {
     # 复用 mirror_pick 已测过的结果会直接命中缓存，这里要的是「改源之后」的真实速度
     MIRROR_PROBE_CACHE=()
     arch=$(uname -m 2>/dev/null || printf 'x86_64')
-    el=${OS_MAJOR:-9}
+    el=$(os_el_major 9)
     for f in "${base}/enterprise/${el}/php${ver/./}/${arch}/repodata/repomd.xml" \
              "${base}/enterprise/${el}/safe/${arch}/repodata/repomd.xml"; do
         if ! t=$(mirror_time_limited "$f" 2>/dev/null); then
@@ -614,7 +614,7 @@ php_install() {
                 case $c in
                     apcu|redis|memcached)
                         log_warn "仓库暂无 ${c} 的 PECL 包（php-pecl-${c}6/5/ 均不可用），跳过缓存组件 ${c}"
-                        log_warn "  稍后可用：sudo dnf install php-pecl-${c}（等 remi 为 el${OS_MAJOR:-?} 提供构建）" ;;
+                        log_warn "  稍后可用：sudo dnf install php-pecl-${c}（等 remi 为 el$(os_el_major "${OS_MAJOR:-9}") 提供构建）" ;;
                     *)
                         log_warn "未知缓存组件：$c（跳过）" ;;
                 esac

@@ -350,6 +350,60 @@ detect_os() {
     log_debug "系统识别：$OS_ID $OS_VERSION_ID (codename=$OS_CODENAME, pkg=${PKG_MGR:-})"
 }
 
+# EL 兼容版本号：把发行版自己的版本号映射成「它兼容哪个 RHEL 大版本」。
+# 第三方仓库（Remi / MariaDB / MySQL / PGDG）的目录只有 el8 / el9 / el10，
+# 直接用 $OS_MAJOR 会拼出 el24（openEuler 24.03）这种不存在的路径，
+# 结果是「仓库装不上」，而且报错只是一句 404，看不出根因是版本号写法。
+#
+# 用法：el=$(os_el_major 9)   # 9 = 无法判断时的兜底
+# 输出第一个（最优）候选；需要多候选时用 os_el_candidates。
+os_el_major() {
+    local fallback=${1:-9} el
+    el=$(os_el_candidates | head -n1)
+    [[ -n $el ]] || el=$fallback
+    printf '%s' "$el"
+}
+
+# EL 兼容版本候选（每行一个，最优在前）。非 RHEL 系返回空。
+os_el_candidates() {
+    [[ ${OS_FAMILY:-} == rhel ]] || return 0
+    local major=${OS_MAJOR:-0} id=${OS_ID:-}
+    id=${id,,}
+    case $id in
+        rhel|centos|rocky|almalinux|ol|oraclelinux|redhat)
+            case $major in
+                7|8|9|10) printf '%s\n' "$major" ;;
+            esac
+            return 0 ;;
+        fedora)
+            # Fedora 40+ 与 EL10 同时代，但没有一一对应关系；不猜
+            return 0 ;;
+        anolis)
+            case $major in
+                8)  printf '8\n' ;;
+                23) printf '9\n8\n' ;;
+            esac
+            return 0 ;;
+        openeuler|euleros)
+            case $major in
+                20|22) printf '8\n' ;;
+                24|25) printf '9\n8\n' ;;
+            esac
+            return 0 ;;
+        tencentos)
+            case $major in
+                3) printf '8\n' ;;
+                4) printf '9\n' ;;
+            esac
+            return 0 ;;
+    esac
+    # 未知 RHEL 衍生版：版本号恰好是 8/9/10 时直接用
+    case $major in
+        8|9|10) printf '%s\n' "$major" ;;
+    esac
+    return 0
+}
+
 # 惰性探测：任何动作只要用到包管理器，就先补齐 PKG_MGR，不再依赖
 # 「调用方记得先 detect_os」（安装流程会，卸载 / 状态 / 备份不会）。
 # 只按命令探测、不 die：只读或混装动作不该因为发行版不认识就整体中止；
