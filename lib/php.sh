@@ -283,7 +283,10 @@ php_repo_setup() {
                     if php_fpm_present_any; then
                         log_info "检测到本机已有 PHP-FPM，改用「接管现有实例」路径（不安装 remi 源）"
                         PHP_REMI_ABORT=1
-                    elif php_distro_pkg_available; then
+                    elif { declare -F dnf_avail_cache_init >/dev/null 2>&1 \
+                           && dnf_avail_cache_init force >/dev/null 2>&1; } ; php_distro_pkg_available; then
+                        # 先强制刷新可用包索引再判定：此刻还在 php_repo_setup 内部，
+                        # 而统一刷新在它之后，缓存可能建于 EPOL 启用之前（查不到 php-fpm）。
                         PHP_REMI_ABORT=1
                         PHP_DISTRO_FALLBACK=1
                         log_info "改用发行版仓库安装 PHP-FPM（$OS_ID 自带，不依赖 Remi）"
@@ -777,13 +780,22 @@ php_install() {
             done
             pkg_install "${_distro_pkgs[@]}" || die "发行版 php-fpm 安装失败（$OS_ID）"
             php_fpm_present_any || die "安装后仍未找到 PHP-FPM 配置（php-fpm.conf）"
-            local _dv
+            local _dv _dvshort
             _dv=$(php_distro_version 2>/dev/null || printf '')
-            [[ -n $_dv ]] && log_info "已安装发行版 PHP ${_dv}"
-            # 发行版 PHP 的配置目录与 Remi 不同，按实际探测结果写
+            # 取主.次（8.3.37 → 8.3）：后续所有配置路径、pool 名、服务名
+            # 都按这个走，不能继续用请求的 $ver。
+            _dvshort=${_dv%.*}
+            if [[ -n $_dv ]]; then
+                log_info "已安装发行版 PHP ${_dv}（开头的「PHP ${ver}」是请求版本，实际以这里为准）"
+            fi
+            if [[ -n $_dvshort && $_dvshort != "$ver" ]]; then
+                log_warn "本次请求 PHP ${ver}，$OS_ID 仓库提供的是 PHP ${_dvshort}；已按实际版本配置"
+                # 让后续配置段、状态键、pool 路径全部改用实际版本
+                ver=$_dvshort
+                key="php-${ver}"
+            fi
             state_set "$key" "${_dv:-$ver}"
-            php_fpm_present "$ver" || PHP_DISTRO_MODE=1
-            # 跳到缓存/扩展之后的配置段：缓存已随上面一起装
+            PHP_DISTRO_MODE=1
             _skip_core_install=1
         fi
         if [[ ${_skip_core_install:-0} != 1 ]]; then

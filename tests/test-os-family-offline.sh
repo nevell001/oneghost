@@ -231,5 +231,25 @@ else
     bad '发行版包名可能带了固定版本（openEuler 没有 php8.4-fpm）'
 fi
 
+echo '== 发行版 PHP 版本对齐 =='
+PH4=$(cat "$ROOT/lib/php.sh")
+# 实际版本与请求版本不同时，必须改用实际版本（openEuler 给 8.3，脚本默认要 8.4）
+if [[ $PH4 == *'ver=$_dvshort'* ]] && [[ $PH4 == *'key="php-${ver}"'* ]]; then
+    ok '接管发行版 PHP 时改用实际版本'
+else
+    bad '发行版 PHP 版本未对齐（配置会按 8.4 写，实际是 8.3）'
+fi
+if [[ $PH4 == *'已按实际版本配置'* ]] || [[ $PH4 == *'已被请求版本'* ]] || [[ $PH4 == *'实际以这里为准'* ]]; then
+    ok '有版本不一致的提示'
+else
+    bad '版本不一致时没有提示'
+fi
+# 检测前必须刷新索引（EPOL 仓库是在 php_repo_setup 里启用的）
+if [[ $PH4 == *'dnf_avail_cache_init force'* ]]; then
+    ok '检测前刷新可用包索引'
+else
+    bad '未刷新索引（EPOL 里的 php-fpm 会查不到）'
+fi
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
