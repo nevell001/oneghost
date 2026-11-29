@@ -43,6 +43,14 @@ echo "管道 rc=$?"          # → 0
 且匹配出现在输出**早期**。项目里因此提供了 `text_has` / `text_has_i`
 （`lib/common.sh`），对大文本做匹配时用它。
 
+**我们自己踩过一次**：`tests/test-os-family-offline.sh` 里用
+`printf '%s\n' "$CM" | grep -qF '...'` 检查 `lib/common.sh`（124KB）是否
+含某段代码——内容明明有，断言却报「未包含」。原因就是这里的 SIGPIPE。
+改成 bash 内置的 `[[ $CM == *'...'* ]]` 后正常。
+
+**经验法则**：管道另一端是「整份文件内容」时，一律用 `[[ ]]` 或
+`text_has`，不要用 `grep -q`。
+
 ```bash
 # 真正会触发的情形
 set -o pipefail

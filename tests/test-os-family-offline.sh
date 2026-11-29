@@ -80,9 +80,9 @@ if [[ $DB == *'24|25) printf'* ]]; then ok 'openEuler 24/25 → EL9'; else bad '
 echo '== 软件仓库探测（两列输出）=='
 PF2=$(cat "$ROOT/lib/preflight.sh")
 # openEuler 的 repolist 只有两列，旧的 NF>2 会全滤掉
-if printf '%s\n' "$PF2" | grep -qF 'NF>=2'; then ok '仓库行按 >=2 列识别'; else bad '仍用 NF>2（两列输出会被滤空）'; fi
+if [[ $PF2 == *'NF>=2'* ]]; then ok '仓库行按 >=2 列识别'; else bad '仍用 NF>2（两列输出会被滤空）'; fi
 # 必须有直读 .repo 的兜底
-if printf '%s\n' "$PF2" | grep -qF '/etc/yum.repos.d/*.repo'; then ok '有直读 .repo 兜底'; else bad '缺 .repo 兜底'; fi
+if [[ $PF2 == *'/etc/yum.repos.d/*.repo'* ]]; then ok '有直读 .repo 兜底'; else bad '缺 .repo 兜底'; fi
 
 # 行为验证：模拟 openEuler 的两列 repolist
 _n=$(printf 'repo id                       repo name\nopenEuler-EPOL                openEuler-epol\nopenEuler-everything          openEuler-everything\nopenEuler-update              openEuler-update\n' \
@@ -118,12 +118,12 @@ if [[ $_got == 24 ]]; then bad 'openEuler 24 仍会拼出 el24（404）'; else o
 
 # php.sh 必须用映射函数而不是裸 OS_MAJOR
 PHP=$(cat "$ROOT/lib/php.sh")
-if printf '%s\n' "$PHP" | grep -qF 'remi-release-$(os_el_major'; then
+if [[ $PHP == *'remi-release-$(os_el_major'* ]]; then
     ok 'remi-release 用 os_el_major'
 else
     bad 'remi-release 仍用裸 OS_MAJOR'
 fi
-if printf '%s\n' "$PHP" | grep -q 'el=${OS_MAJOR:-9}'; then
+if [[ $PHP == *'el=${OS_MAJOR:-9}'* ]]; then
     bad 'php_remi_speed_check 仍用裸 OS_MAJOR'
 else
     ok 'php_remi_speed_check 已用映射'
@@ -133,12 +133,16 @@ echo '== 大小写：OS_ID 来自 os-release，可能是驼峰 =='
 # openEuler 的 ID 就是 "openEuler"，EulerOS 是 "EulerOS"。
 # 匹配模式全小写，不转小写就匹配不上 —— 实测出现过「体检能过（preflight
 # 做了小写转换）、安装被拦（detect_os 没做）」的错位。
-if printf '%s\n' "$CM" | grep -qF 'case "${OS_ID,,} ${OS_LIKE,,}" in'; then
+# 用内置 [[ ]] 而不是 printf | grep -q：common.sh 有 120KB+，超过管道缓冲，
+# grep -q 命中即退出会让 printf 收到 SIGPIPE(141)，pipefail 下整条管道判失败
+# —— 明明包含却报「未包含」。（这正是 docs/false-positives.md 第 1 条的变体：
+# 小输出不会触发，大输出会。）
+if [[ $CM == *'case "${OS_ID,,} ${OS_LIKE,,}" in'* ]]; then
     ok 'detect_os 匹配前转小写'
 else
     bad 'detect_os 未转小写（驼峰 ID 会匹配失败）'
 fi
-if printf '%s\n' "$PF" | grep -qF '${OG_ENV_OS_ID,,}'; then
+if [[ $PF == *'${OG_ENV_OS_ID,,}'* ]]; then
     ok 'preflight 匹配前转小写'
 else
     bad 'preflight 未转小写'
@@ -158,7 +162,7 @@ if [[ $(_fam_case Alpine) == no ]]; then ok 'Alpine 仍被拒'; else bad 'Alpine
 
 echo '== Remi 依赖预检（防止 openEuler 上 dnf 一行报错中止）=='
 PH=$(cat "$ROOT/lib/php.sh")
-if printf '%s\n' "$PH" | grep -qF 'php_remi_missing_requires'; then
+if [[ $PH == *'php_remi_missing_requires'* ]]; then
     ok '提供 Remi 依赖预检'
 else
     bad '缺 php_remi_missing_requires（openEuler 会卡在 dnf 冲突）'
@@ -175,20 +179,20 @@ for p in openEuler-release anolis-release kylin-release uos-release; do
     if [[ $(_rel_ok "$p") == no ]]; then ok "$p 明确不被接受"; else bad "$p 被误接受"; fi
 done
 # 预检必须给出可执行的替代方案
-if printf '%s\n' "$PH" | grep -qF '用发行版自带的 PHP'; then ok '给出替代方案'; else bad '缺替代方案提示'; fi
+if [[ $PH == *'用发行版自带的 PHP'* ]]; then ok '给出替代方案'; else bad '缺替代方案提示'; fi
 
 echo '== PHP 接管路径（源不可用但本机已有 php-fpm）=='
 PH2=$(cat "$ROOT/lib/php.sh")
-if printf '%s\n' "$PH2" | grep -qF 'php_fpm_present_any'; then ok '有 php_fpm_present_any'; else bad '缺 php_fpm_present_any'; fi
-if printf '%s\n' "$PH2" | grep -qF 'PHP_REMI_ABORT'; then ok '有接管标记'; else bad '缺 PHP_REMI_ABORT'; fi
+if [[ $PH2 == *'php_fpm_present_any'* ]]; then ok '有 php_fpm_present_any'; else bad '缺 php_fpm_present_any'; fi
+if [[ $PH2 == *'PHP_REMI_ABORT'* ]]; then ok '有接管标记'; else bad '缺 PHP_REMI_ABORT'; fi
 # 接管时不该再装 remi 包
-if printf '%s\n' "$PH2" | grep -qF 'if [[ ${PHP_REMI_ABORT:-0} != 1 ]]'; then
+if [[ $PH2 == *'if [[ ${PHP_REMI_ABORT:-0} != 1 ]]'* ]]; then
     ok '接管时跳过 remi 安装'
 else
     bad '接管后仍会装 remi-release'
 fi
 # core_ok 必须在接管时置 1，否则会去装发行版没有的 php84 包
-if printf '%s\n' "$PH2" | grep -qF 'PHP_REMI_ABORT:-0} == 1 ]] && php_fpm_present_any'; then
+if [[ $PH2 == *'PHP_REMI_ABORT:-0} == 1 ]] && php_fpm_present_any'* ]]; then
     ok '接管时 core_ok=1（不装包）'
 else
     bad '接管时仍会尝试装包'
