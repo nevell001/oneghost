@@ -57,18 +57,20 @@ menu_item() {
     case $state in
         active)
             prefix=' > '
-            if menu_tty; then printf '%s%s%s   %s\n' "$prefix" "$OG_CLR_OK" "$line" "$OG_CLR_RST" >&2
+            # %b 而不是 %s：OG_CLR_* 存的是字面量 "\033[32m"，%s 不解释反斜杠转义，
+            # 终端上会打出可见的 \033[32m（实测就显示成了这样）。
+            if menu_tty; then printf '%s%b%s%b\n' "$prefix" "$OG_CLR_OK" "$line" "$OG_CLR_RST" >&2
             else printf '%s%s   [已选]\n' "$prefix" "$line" >&2; fi ;;
         locked)
             # 不可选用灰色（与其他模块统一），终端下才上色
-            if menu_tty; then printf '%s%s%s   [不可选]%s\n' "$prefix" "$OG_CLR_DIM" "$line" "$OG_CLR_RST" >&2
+            if menu_tty; then printf '%s%b%s   [不可选]%b\n' "$prefix" "$OG_CLR_DIM" "$line" "$OG_CLR_RST" >&2
             else printf '%s%s   [灰显·不可选]\n' "$prefix" "$line" >&2; fi ;;
         *) printf '%s%s\n' "$prefix" "$line" >&2 ;;
     esac
 }
 
 menu_dim() {
-    if menu_tty; then printf '  %s%s%s\n' "$OG_CLR_DIM" "$*" "$OG_CLR_RST" >&2
+    if menu_tty; then printf '  %b%s%b\n' "$OG_CLR_DIM" "$*" "$OG_CLR_RST" >&2
     else printf '  %s   [灰显·不可选]\n' "$*" >&2; fi
 }
 

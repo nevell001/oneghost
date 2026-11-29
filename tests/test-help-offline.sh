@@ -101,10 +101,14 @@ fi
 raw=0
 for f in "$ROOT"/lib/*.sh "$ROOT/oneghost"; do
     [[ -f $f ]] || continue
-    n=$(grep -cE '\033\[(3[0-9]|9[0-9]|1;)m' "$f" 2>/dev/null || printf '0')
     case $(basename "$f") in
         common.sh|progress.sh) continue ;;
     esac
+    # 只看彩色码（3Xm / 9Xm / 1;Xm），不看 \033[K 这类光标控制；
+    # 注释行里提到 \033[32m 是说明文字，不算违规。
+    n=$(grep -vE '^[[:space:]]*#' "$f" 2>/dev/null \
+        | grep -cE '\033\[(3[0-9]|9[0-9]|1;)' 2>/dev/null || true)
+    [[ $n =~ ^[0-9]+$ ]] || n=0
     if (( n > 0 )); then raw=$((raw + n)); printf '        裸码 %d 处：%s\n' "$n" "$(basename "$f")"; fi
 done
 if (( raw == 0 )); then ok '其他模块无裸 ANSI 彩色码'; else bad "仍有 $raw 处裸码"; fi
@@ -146,6 +150,33 @@ for f in "$ROOT"/lib/*.sh; do
     done < <(grep -oE 'OG_CLR_[A-Z]+' "$f" 2>/dev/null | sort -u)
 done
 ok '所有 OG_CLR_* 引用都有定义'
+
+echo '== 颜色变量必须用 %b 而非 %s =='
+# OG_CLR_* 存的是字面量 "\033[32m"（反斜杠 + 0 3 3）。printf 只在两处解释它：
+# 格式串本身，或 %b 对应的参数。%s 参数会原样输出成可见文本。
+# 这个错误已经出现过两次（og_colorize、menu_item），所以加自动检查。
+_bad=0
+for f in "$ROOT"/lib/*.sh; do
+    # 找 printf 语句里同时出现 %s 与 OG_CLR_ 的行（格式串里的 \033 不算）
+    while IFS= read -r ln; do
+        [[ -n $ln ]] || continue
+        # 格式串里已经写了 \033[ 的没问题（如 _ws_paint）
+        [[ $ln == *'\033['* ]] && continue
+        _bad=$((_bad + 1))
+        printf '        可疑：%s\n' "$(basename "$f"): $ln"
+    done < <(grep -n 'printf' "$f" 2>/dev/null | grep 'OG_CLR_' | grep '%s' | grep -v '%b' | sed 's/^[0-9]*://')
+done
+if (( _bad == 0 )); then
+    ok '没有用 %s 传颜色变量的地方'
+else
+    bad "有 $_bad 处用 %s 传颜色（会打出可见转义码）"
+fi
+
+# 行为验证：%b 与 %s 的输出必须不同
+_vb=$(bash -c '. "$1/lib/common.sh" 2>/dev/null; printf "%bX%b" "$OG_CLR_OK" "$OG_CLR_RST"' _ "$ROOT" 2>/dev/null | cat -v)
+_vs=$(bash -c '. "$1/lib/common.sh" 2>/dev/null; printf "%sX%s" "$OG_CLR_OK" "$OG_CLR_RST"' _ "$ROOT" 2>/dev/null | cat -v)
+if [[ $_vb == *$'\033'* ]] || [[ $_vb == *'^['* ]]; then ok '%b 输出真转义序列'; else bad '%b 未产生转义序列'; fi
+if [[ $_vs == *'\033'* ]]; then ok '%s 确实输出字面量（反证）'; else bad '%s 行为异常'; fi
 
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
