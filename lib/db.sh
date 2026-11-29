@@ -2158,6 +2158,31 @@ db_backup_dump() {
     fi
     type=$(db_installed_type 2>/dev/null || printf 'database')
     pass=$(db_cred_password 2>/dev/null || printf '')
+    # 沿用本机实例（不是脚本装的）时，脚本没有它的 root 密码。
+    # 此时直接跑 mysqldump 会以退出码 2（连接/认证失败）结束，让整份备份
+    # 判为失败——但这不是备份逻辑的问题，是「本来就没有权限」。
+    # 先探一下到底能不能连上，连不上就明确跳过并说明原因。
+    # 实测 openEuler + 自带的 MySQL 8.0（datadir=/data/mysql/data，root 走
+    # socket 认证）就是这种情况：安装完成后的基线备份因此失败。
+    local _can_connect=0
+    if [[ -n $pass ]]; then
+        if declare -F db_root_login_ok >/dev/null 2>&1 && db_root_login_ok "$pass" 2>/dev/null; then
+            _can_connect=1
+        fi
+    else
+        if declare -F db_root_socket_ok >/dev/null 2>&1 && db_root_socket_ok 2>/dev/null; then
+            _can_connect=1
+        fi
+    fi
+    if (( _can_connect == 0 )); then
+        log_warn "跳过数据库备份：无法登录本机数据库（没有可用于备份的 root 凭据）"
+        log_warn "  该实例不是本脚本安装的，脚本不持有它的密码。"
+        log_warn "  需要备份时请手工执行，例如："
+        log_warn "    sudo mysqldump --all-databases --single-transaction --routines --events \\"
+        log_warn "         | gzip > /var/backups/oneghost/manual-\$(date +%F).sql.gz"
+        log_warn "  或用 mariadb-backup / 先在本机配置 root 的 socket 认证。"
+        return 0
+    fi
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
         log_info "[dry-run] 将备份数据库到 $dir（$dump）"
         return 0

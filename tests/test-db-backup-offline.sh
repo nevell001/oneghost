@@ -45,6 +45,10 @@ export DUMP_ARGS DUMP_ENV DUMP_MODE=ok
 
 db_server_present() { return 0; }
 db_installed_type() { printf 'mariadb'; }
+# 连接预检：测试环境没有真实数据库，直接放行。
+# （真实场景里连不上会跳过备份并说明原因，见 db.sh 的「无法登录本机数据库」）
+db_root_login_ok() { return 0; }
+db_root_socket_ok() { return 0; }
 
 echo '== 1) 有凭据：TCP + 一致性参数 + 600/700 + 内容可解压 =='
 printf 'DB_ROOT_PASSWORD=s3cret\nDB_ROOT_PASSWORD_STATUS=ok\n' >"$DB_CRED_FILE"
@@ -134,6 +138,32 @@ eq "$rc" '0' '关闭自动备份后仍可升级'
 [[ ! -s $TMP/backup-calls ]] && ok '关闭开关后不备份' || bad '关闭开关仍备份'
 has "$out" '跳过升级前数据库备份' '明确提示跳过备份'
 DB_BACKUP_BEFORE_UPGRADE=yes
+
+echo '== 连不上数据库时跳过备份而不是失败 =='
+DBB=$(cat "$ROOT/lib/db.sh")
+if [[ $DBB == *'无法登录本机数据库'* ]]; then ok '有连接预检'; else bad '缺连接预检'; fi
+if [[ $DBB == *'跳过数据库备份'* ]]; then ok '连不上时跳过'; else bad '连不上时仍会失败'; fi
+# 跳过时必须返回 0，否则备 Overall 仍判失败
+if printf '%s\n' "$DBB" | awk '/无法登录本机数据库/,/^    fi$/' | grep -q 'return 0'; then
+    ok '跳过时返回成功'
+else
+    bad '跳过时仍返回非 0（备份整体会判失败）'
+fi
+# 行为验证：连不上 → 不产生文件、返回 0
+_out=$(bash -c '
+    . "$1/lib/common.sh" 2>/dev/null; . "$1/lib/db.sh" 2>/dev/null
+    db_server_present(){ return 0; }
+    db_dump_bin(){ echo /bin/true; }
+    db_installed_type(){ echo mysql; }
+    db_cred_password(){ return 1; }
+    db_root_socket_ok(){ return 1; }
+    log_warn(){ echo "WARN: $*"; }; log_info(){ :; }; log_error(){ :; }
+    db_backup_dump "$2/db" T; echo "rc=$?"' _ "$ROOT" "$TMP" 2>/dev/null)
+if [[ $_out == *'跳过数据库备份'* && $_out == *'rc=0'* ]]; then
+    ok '连不上时跳过且返回 0'
+else
+    bad "连不上时行为异常：$_out"
+fi
 
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

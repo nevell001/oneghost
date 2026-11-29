@@ -136,11 +136,24 @@ memcached_bin() {
 }
 
 memcached_installed_version() {
-    local bin out
+    local bin out='' v=''
     bin=$(memcached_bin)
     [[ -x $bin ]] || return 1
-    out=$("$bin" -h 2>&1 | head -n1) || return 1
-    printf '%s' "$out" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1
+    # 版本号出没的位置随版本不同：多数在 `memcached -h` 的**首行**，但有些
+    # 构建把它放在后面几行（实测 openEuler 上首行是用法提示，版本在更下面）。
+    # 所以不要只取 head -n1，扫整个输出。
+    out=$("$bin" -h 2>&1 || true)
+    v=$(printf '%s\n' "$out" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1)
+    if [[ -z $v ]]; then
+        # 最后一招：rpm / dpkg 直接查
+        if command -v rpm >/dev/null 2>&1; then
+            v=$(rpm -q --qf '%{VERSION}\n' memcached 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1)
+        elif command -v dpkg-query >/dev/null 2>&1; then
+            v=$(dpkg-query -W -f='${Version}' memcached 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1)
+        fi
+    fi
+    printf '%s' "${v:-}"
+    [[ -n $v ]]
 }
 
 # 归属：state 记录的 drop-in 路径一致，且文件仍带托管标记。
