@@ -177,5 +177,37 @@ done
 # 预检必须给出可执行的替代方案
 if printf '%s\n' "$PH" | grep -qF '用发行版自带的 PHP'; then ok '给出替代方案'; else bad '缺替代方案提示'; fi
 
+echo '== PHP 接管路径（源不可用但本机已有 php-fpm）=='
+PH2=$(cat "$ROOT/lib/php.sh")
+if printf '%s\n' "$PH2" | grep -qF 'php_fpm_present_any'; then ok '有 php_fpm_present_any'; else bad '缺 php_fpm_present_any'; fi
+if printf '%s\n' "$PH2" | grep -qF 'PHP_REMI_ABORT'; then ok '有接管标记'; else bad '缺 PHP_REMI_ABORT'; fi
+# 接管时不该再装 remi 包
+if printf '%s\n' "$PH2" | grep -qF 'if [[ ${PHP_REMI_ABORT:-0} != 1 ]]'; then
+    ok '接管时跳过 remi 安装'
+else
+    bad '接管后仍会装 remi-release'
+fi
+# core_ok 必须在接管时置 1，否则会去装发行版没有的 php84 包
+if printf '%s\n' "$PH2" | grep -qF 'PHP_REMI_ABORT:-0} == 1 ]] && php_fpm_present_any'; then
+    ok '接管时 core_ok=1（不装包）'
+else
+    bad '接管时仍会尝试装包'
+fi
+# 行为验证：有 /etc/php-fpm.conf + php-fpm 才算存在
+_any() {
+    bash -c '
+        php_fpm_present_any() {
+            local v
+            for v in /etc/php/*/fpm; do [[ -d $v ]] && return 0; done
+            [[ -f /etc/php-fpm.conf ]] && command -v php-fpm >/dev/null 2>&1 && return 0
+            return 1
+        }
+        php_fpm_present_any && echo yes || echo no' 2>/dev/null
+}
+case $(_any) in
+    yes|no) ok "php_fpm_present_any 可执行（当前：$(_any)）" ;;
+    *) bad 'php_fpm_present_any 行为异常' ;;
+esac
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

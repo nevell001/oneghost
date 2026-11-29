@@ -42,6 +42,19 @@ php_fpm_present() {
     esac
 }
 
+# 本机是否已有可用的 PHP-FPM（不限版本）。
+# 用于「第三方源不可用、但用户已装了发行版 PHP」的场景——接管它比中止更好。
+php_fpm_present_any() {
+    local v
+    # Debian 系：/etc/php/<ver>/fpm 存在即有
+    for v in /etc/php/*/fpm; do
+        [[ -d $v ]] && return 0
+    done
+    # RHEL 系：php-fpm.conf + 可执行文件
+    [[ -f /etc/php-fpm.conf ]] && command -v php-fpm >/dev/null 2>&1 && return 0
+    return 1
+}
+
 php_fpm_bin() {
     local ver=${1:-}
     command -v "php-fpm${ver}" 2>/dev/null \
@@ -234,18 +247,29 @@ php_repo_setup() {
                     log_warn "        它们通过 redhat-release / centos-stream-release / epel-release 提供版本能力；"
                     log_warn "        $OS_ID 提供的是自己的 ${OS_ID}-release，给不出这些虚拟包。"
                     log_warn "  可选方案（按推荐顺序）："
-                    log_warn "    1) 用发行版自带的 PHP：sudo dnf install php php-fpm php-cli php-mysqlnd"
-                    log_warn "       （版本可能低于 8.4，且本脚本不会接管它）"
+                    log_warn "    1) 用发行版自带的 PHP（推荐，见下）："
+                    log_warn "         sudo dnf install php php-fpm php-cli php-mysqlnd php-opcache"
+                    log_warn "       装好后重跑本脚本，它会自动接管这个 PHP（写 pool / php.ini 托管片段）"
                     log_warn "    2) 换用受支持的发行版（Rocky / AlmaLinux / Debian / Ubuntu）以获得 PHP 8.4"
-                    log_warn "    3) 手工装 EPEL 兼容层后再重试（community 方案，本脚本不代为处理）"
-                    die "PHP 源不可用：Remi 不支持 $OS_ID"
+                    log_warn "    3) 手工装 EPEL 兼容层后再重试（community 方案，脚本不代为处理）"
+                    # 不再直接 die：用户完全可能就想用发行版自带的 PHP。
+                    # 先看看机器上现在有没有可用的 php-fpm —— 有就接管，没有才中止。
+                    if php_fpm_present_any; then
+                        log_info "检测到本机已有 PHP-FPM，改用「接管现有实例」路径（不安装 remi 源）"
+                        PHP_REMI_ABORT=1
+                    else
+                        log_error "本机没有 php-fpm，而 Remi 源不可用：无法安装 PHP"
+                        die "PHP 源不可用：Remi 不支持 $OS_ID"
+                    fi
                 fi
             fi
-            if ! rpm -q remi-release >/dev/null 2>&1; then
-                repo_rpm=$(mirror_pick remi_rpm "PATH=$repo_rpm")
-                run "${PKG_MGR:-}" install -y "$repo_rpm"
-            else
-                log_info 'remi-release 已安装，跳过'
+            if [[ ${PHP_REMI_ABORT:-0} != 1 ]]; then
+                if ! rpm -q remi-release >/dev/null 2>&1; then
+                    repo_rpm=$(mirror_pick remi_rpm "PATH=$repo_rpm")
+                    run "${PKG_MGR:-}" install -y "$repo_rpm"
+                else
+                    log_info 'remi-release 已安装，跳过'
+                fi
             fi
             # 安装 remi-release 后生成的 .repo 仍指向官方域名，逐文件做前缀替换
             if mirror_enabled; then
@@ -516,7 +540,13 @@ php_install() {
         return 0
     fi
     local key="php-${ver}" core_ok=0
-    if php_fpm_present "$ver" && state_has "$key"; then
+    # 接管场景：第三方源不可用（如 openEuler 上的 Remi），但用户已装了
+    # 发行版自带的 PHP-FPM。此时不装任何包，只写托管配置并接管。
+    if [[ ${PHP_REMI_ABORT:-0} == 1 ]] && php_fpm_present_any; then
+        core_ok=1
+        log_info "接管本机已有的 PHP-FPM（不安装任何 PHP 包）"
+    fi
+    if (( core_ok == 0 )) && php_fpm_present "$ver" && state_has "$key"; then
         core_ok=1
         if (( pin || exact )); then
             local _curpkg _curup
