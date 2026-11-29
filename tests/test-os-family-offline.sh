@@ -129,5 +129,32 @@ else
     ok 'php_remi_speed_check 已用映射'
 fi
 
+echo '== 大小写：OS_ID 来自 os-release，可能是驼峰 =='
+# openEuler 的 ID 就是 "openEuler"，EulerOS 是 "EulerOS"。
+# 匹配模式全小写，不转小写就匹配不上 —— 实测出现过「体检能过（preflight
+# 做了小写转换）、安装被拦（detect_os 没做）」的错位。
+if printf '%s\n' "$CM" | grep -qF 'case "${OS_ID,,} ${OS_LIKE,,}" in'; then
+    ok 'detect_os 匹配前转小写'
+else
+    bad 'detect_os 未转小写（驼峰 ID 会匹配失败）'
+fi
+if printf '%s\n' "$PF" | grep -qF '${OG_ENV_OS_ID,,}'; then
+    ok 'preflight 匹配前转小写'
+else
+    bad 'preflight 未转小写'
+fi
+
+# 行为验证：驼峰 ID 必须能被匹配到
+_fam_case() {  # $1=ID → 是否命中 rhel 家族
+    bash -c 'case "${1,,} " in
+        *rhel*|*openeuler*|*euleros*|*anolis*|*kylin*|*uos*) echo yes ;;
+        *) echo no ;; esac' _ "$1" 2>/dev/null
+}
+for id in openEuler EulerOS Anolis Kylin UOS RHEL; do
+    if [[ $(_fam_case "$id") == yes ]]; then ok "驼峰 $id 能被匹配"; else bad "驼峰 $id 匹配失败"; fi
+done
+# 反向：大小写转换不能把不该匹配的也放进来
+if [[ $(_fam_case Alpine) == no ]]; then ok 'Alpine 仍被拒'; else bad 'Alpine 被误放行'; fi
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

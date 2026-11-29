@@ -335,7 +335,11 @@ detect_os() {
     # 也一样，一旦 ID_LIKE 缺失就会在这里被判为「暂不支持」而直接 die，
     # 走不到后面的 preflight（那里还有更友好的提示）。
     # 与 lib/preflight.sh 的家族判定、lib/db.sh 的 EL 版本映射保持同一份名单。
-    case "$OS_ID $OS_LIKE" in
+    # 必须转小写再匹配：OS_ID 原样来自 /etc/os-release，
+    # openEuler 的 ID 就是 "openEuler"（驼峰），EulerOS 是 "EulerOS"。
+    # 不转小写时 *openeuler* / *euleros* 都匹配不上，会被判为不支持——
+    # 而 preflight 那边做了小写转换，于是出现「体检能过、安装被拦」的错位。
+    case "${OS_ID,,} ${OS_LIKE,,}" in
         *debian*|*ubuntu*)
             PKG_MGR=apt; OS_FAMILY=debian ;;
         *rhel*|*fedora*|*centos*|*rocky*|*almalinux*|*ol*|*redhat*| \
