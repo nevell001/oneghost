@@ -326,5 +326,38 @@ else
     ok 'soft_die 不触发退出'
 fi
 
+echo '== fail2ban 不可用时在阶段 2 就标出来 =='
+FB3=$(cat "$ROOT/lib/fail2ban.sh")
+WZ=$(cat "$ROOT/lib/wizard.sh")
+if [[ $FB3 == *'fail2ban_distro_unavailable'* ]]; then ok '有前置判定函数'; else bad '缺 fail2ban_distro_unavailable'; fi
+if [[ $WZ == *'fail2ban_distro_unavailable'* ]]; then
+    ok '阶段 2 清单调用前置判定'
+else
+    bad '阶段 2 未调用（仍会装到最后一步才失败）'
+fi
+if [[ $WZ == *'_f2b_state=locked'* ]]; then ok '不提供时标为不可选'; else bad '未标 locked'; fi
+# 判定必须遵循「只报确知」：包已装或仓库有时不能锁
+if [[ $FB3 == *'pkg_installed "$pkg"'* ]] && [[ $FB3 == *'pkg_available "$pkg"'* ]]; then
+    ok '判定考虑已装与仓库可用'
+else
+    bad '判定可能误锁（未检查已装/仓库）'
+fi
+
+# 行为验证
+_f2b() {  # $1=OS_ID $2=仓库有(0/1)
+    # 用环境变量传参：bash -c 的 $3 在本脚本里拿不到值（位置参数已用满）
+    local osid=$1 havail=$2
+    OSID_T=$osid HAVAIL_T=$havail bash -c '
+        . "$1/lib/common.sh" 2>/dev/null; . "$1/lib/fail2ban.sh" 2>/dev/null
+        fail2ban_pkg(){ echo fail2ban; }
+        pkg_installed(){ return 1; }
+        pkg_available(){ [[ $HAVAIL_T == 1 ]]; }
+        OS_ID=$OSID_T
+        fail2ban_distro_unavailable && echo locked || echo ok' _ "$ROOT" 2>/dev/null
+}
+[[ $(_f2b openeuler 0) == locked ]] && ok 'openEuler 无包 → 标不可用' || bad 'openEuler 未标记'
+[[ $(_f2b openeuler 1) == ok ]] && ok 'openEuler 有包 → 可用' || bad 'openEuler 误锁'
+[[ $(_f2b rocky 0) == ok ]] && ok '其他发行版不预判' || bad '其他发行版被误锁'
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

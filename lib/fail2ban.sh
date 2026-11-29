@@ -58,6 +58,31 @@ _fail2ban_die() {
     return 1
 }
 
+# 本机发行版是否根本不提供 fail2ban（用于阶段 2 的清单前置提示）。
+# 判定遵循「只报确知」原则：
+#   - 已知不提供的发行版（openEuler / Anolis / Kylin / UOS）→ 返回 0
+#   - 包已装 / 仓库里有 → 返回 1（可用）
+#   - 无法判断（dnf 不可用、缓存没建）→ 返回 1（不锁，交给安装时判定）
+fail2ban_distro_unavailable() {
+    local pkg
+    pkg=$(fail2ban_pkg 2>/dev/null || printf 'fail2ban')
+    # 已经装了就不算「不提供」
+    if declare -F pkg_installed >/dev/null 2>&1 && pkg_installed "$pkg"; then
+        return 1
+    fi
+    local id=${OS_ID:-}
+    id=${id,,}
+    case $id in
+        openeuler|euleros|anolis|kylin|uos) ;;
+        *) return 1 ;;   # 其它发行版不预判，交给安装时的 pkg_available
+    esac
+    # 已知不提供的发行版上，若仓库里其实有（用户自己加了源），就不要锁
+    if declare -F pkg_available >/dev/null 2>&1 && pkg_available "$pkg" 2>/dev/null; then
+        return 1
+    fi
+    return 0
+}
+
 # 可恢复错误：只报错并返回非 0，不 exit。
 # fail2ban 是可降级组件（见 component_register 的第 9 个参数），
 # 它装不上不该让已装好的 Nginx/PHP/数据库全部作废。
