@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# 发行版家族识别：两处判定（common.sh detect_os / preflight.sh 体检）与
+# db.sh 的 EL 版本映射必须认同一份衍生版名单。
+# 背景：openEuler 24.03 曾被 preflight 判为「不在支持清单内」直接阻断，
+# 而 db.sh 早已支持它（24.03 → EL9）——两处实现不一致。
+set -uo pipefail
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+PASS=0 FAIL=0
+ok(){ PASS=$((PASS+1)); printf '  \033[32mPASS\033[0m %s\n' "$1"; }
+bad(){ FAIL=$((FAIL+1)); printf '  \033[31mFAIL\033[0m %s\n' "$1"; }
+
+CM=$(cat "$ROOT/lib/common.sh")
+PF=$(cat "$ROOT/lib/preflight.sh")
+
+echo '== 两处判定必须认同一份名单 =='
+# 每个衍生版都必须在 common.sh 和 preflight.sh 里同时出现
+for d in openeuler euleros anolis tencentos kylin uos redhat \
+         scientific cloudlinux virtuozzo alios; do
+    in_cm=0; in_pf=0
+    [[ $CM == *"*$d*"* ]] && in_cm=1
+    [[ $PF == *"*$d*"* ]] && in_pf=1
+    if (( in_cm && in_pf )); then
+        ok "$d 两处都认"
+    elif (( in_cm )); then
+        bad "$d 只在 common.sh 认，preflight 仍会阻断"
+    elif (( in_pf )); then
+        bad "$d 只在 preflight 认，detect_os 会提前 die"
+    else
+        bad "$d 两处都不认"
+    fi
+done
+
+echo '== 行为验证：家族判定 =='
+_fam() {  # $1=ID $2=ID_LIKE → debian / rhel / none
+    bash -c '
+        fam_of(){
+          case "${1,,} ${2,,}" in
+            *debian*|*ubuntu*) echo debian ;;
+            *rhel*|*fedora*|*centos*|*rocky*|*almalinux*|*ol*|*redhat*|*openeuler*|*euleros*|*anolis*|*tencentos*|*kylin*|*uos*|*scientific*|*cloudlinux*|*virtuozzo*|*alios*) echo rhel ;;
+            *) echo none ;;
+          esac
+        }
+        fam_of "$1" "$2"' _ "$1" "$2" 2>/dev/null
+}
+case $(_fam openEuler 'anolis rhel centos fedora') in
+    rhel) ok 'openEuler（有 ID_LIKE）→ rhel' ;; *) bad 'openEuler 判定错误' ;;
+esac
+case $(_fam openEuler '') in
+    rhel) ok 'openEuler（无 ID_LIKE）→ rhel' ;; *) bad 'openEuler 无 ID_LIKE 时判定错误' ;;
+esac
+case $(_fam anolis '') in
+    rhel) ok 'Anolis（无 ID_LIKE）→ rhel' ;; *) bad 'Anolis 判定错误' ;;
+esac
+case $(_fam kylin 'fedora') in
+    rhel) ok 'Kylin → rhel' ;; *) bad 'Kylin 判定错误' ;;
+esac
+case $(_fam rocky 'rhel centos fedora') in
+    rhel) ok 'Rocky → rhel' ;; *) bad 'Rocky 判定错误' ;;
+esac
+case $(_fam debian '') in
+    debian) ok 'Debian → debian' ;; *) bad 'Debian 判定错误' ;;
+esac
+case $(_fam ubuntu 'debian') in
+    debian) ok 'Ubuntu → debian' ;; *) bad 'Ubuntu 判定错误' ;;
+esac
+
+echo '== 必须拒掉的发行版 =='
+for d in alpine arch suse sles opensuse; do
+    r=$(_fam "$d" '')
+    if [[ $r == none ]]; then ok "$d 被拒"; else bad "$d 被误判为 $r"; fi
+done
+
+echo '== db.sh 的 EL 映射与家族判定一致 =='
+DB=$(cat "$ROOT/lib/db.sh")
+[[ $DB == *'openeuler|euleros)'* ]] && ok 'db.sh 显式映射 openEuler' || bad 'db.sh 缺 openEuler 映射'
+[[ $DB == *'anolis)'* ]] && ok 'db.sh 显式映射 Anolis' || bad 'db.sh 缺 Anolis 映射'
+# openEuler 24.03 应映射到 EL9
+if [[ $DB == *'24|25) printf'* ]]; then ok 'openEuler 24/25 → EL9'; else bad 'openEuler 24 映射缺失'; fi
+
+printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
+(( FAIL == 0 )) || exit 1

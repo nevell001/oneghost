@@ -522,9 +522,20 @@ ws_probe_env() {
         done < "$osfile"
     fi
 
+    # RHEL 系衍生版要认全：国内的 openEuler / Anolis / TencentOS / Kylin / UOS
+    # 与国外的 Oracle Linux / CentOS Stream / Scientific / CloudLinux 都是
+    # EL 兼容栈（dnf + rpm + systemd + EL 仓库），脚本里 db.sh 早就在按 EL
+    # 版本号映射这些发行版了（openEuler 24.03 → EL9），但这里没认，
+    # 于是 openEuler 被当成「不在支持清单内」直接阻断，两处实现不一致。
+    #
+    # 匹配来源：ID 与 ID_LIKE 都要看。openEuler 的 ID_LIKE 是
+    # "anolis rhel centos fedora"（24.03 起），Anolis 是 "rhel centos fedora"，
+    # 只匹配 rhel 也能过；但部分版本 ID_LIKE 可能为空，所以 ID 也要列全。
     case "${OG_ENV_OS_ID,,} ${OG_ENV_OS_LIKE,,}" in
         *debian*|*ubuntu*) fam=debian ;;
-        *rhel*|*fedora*|*centos*|*rocky*|*almalinux*|*ol*) fam=rhel ;;
+        *rhel*|*fedora*|*centos*|*rocky*|*almalinux*|*ol*|*redhat*| \
+        *openeuler*|*euleros*|*anolis*|*tencentos*|*kylin*|*uos*| \
+        *scientific*|*cloudlinux*|*virtuozzo*|*alios*|*anolis*) fam=rhel ;;
         *) fam='' ;;
     esac
     OG_ENV_OS_FAMILY=$fam

@@ -330,14 +330,21 @@ detect_os() {
     OS_MAJOR=${OS_VERSION_ID%%.*}
     OS_LIKE=${ID_LIKE:-}
 
+    # 匹配 ID 与 ID_LIKE 两段。RHEL 系要认全衍生版：只靠 ID_LIKE 里的 rhel
+    # 是不够的——openEuler 22.03 的 ID_LIKE 是空/只有 centos，Anolis 早期版本
+    # 也一样，一旦 ID_LIKE 缺失就会在这里被判为「暂不支持」而直接 die，
+    # 走不到后面的 preflight（那里还有更友好的提示）。
+    # 与 lib/preflight.sh 的家族判定、lib/db.sh 的 EL 版本映射保持同一份名单。
     case "$OS_ID $OS_LIKE" in
         *debian*|*ubuntu*)
             PKG_MGR=apt; OS_FAMILY=debian ;;
-        *rhel*|*fedora*|*centos*|*rocky*|*almalinux*|*ol*)
+        *rhel*|*fedora*|*centos*|*rocky*|*almalinux*|*ol*|*redhat*| \
+        *openeuler*|*euleros*|*anolis*|*tencentos*|*kylin*|*uos*| \
+        *scientific*|*cloudlinux*|*virtuozzo*|*alios*)
             OS_FAMILY=rhel
             if command -v dnf >/dev/null 2>&1; then PKG_MGR=dnf; else PKG_MGR=yum; fi ;;
         *)
-            die "暂不支持的发行版：$OS_ID（支持 Debian/Ubuntu 与 RHEL/CentOS/Rocky/Alma/Fedora 系）" ;;
+            die "暂不支持的发行版：$OS_ID（支持 Debian/Ubuntu 与 RHEL/CentOS/Rocky/Alma/Fedora/openEuler/Anolis 等 EL 兼容系）" ;;
     esac
     [[ -n $OS_CODENAME ]] || OS_CODENAME=$(lsb_release -cs 2>/dev/null || printf '')
     log_debug "系统识别：$OS_ID $OS_VERSION_ID (codename=$OS_CODENAME, pkg=${PKG_MGR:-})"
