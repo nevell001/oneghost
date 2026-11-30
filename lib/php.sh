@@ -102,13 +102,24 @@ php_fpm_validate() {
     return 0
 }
 php_fpm_list() {
-    local d found=0
+    local d found=0 label=''
     for d in /etc/php/*/fpm; do
         [[ -d $d ]] || continue
         printf '  %s\n' "$(basename "$(dirname "$d")")"
         found=1
     done
-    [[ $found -eq 1 ]] || { [[ -f /etc/php-fpm.conf ]] && printf '  php-fpm (remi)\n' || return 1; }
+    (( found )) && return 0
+    [[ -f /etc/php-fpm.conf ]] || return 1
+    # 来源标注要按实情写：/etc/php-fpm.conf 这个布局在 RHEL 系是 remi 的写法，
+    # 但 openEuler / Anolis 等发行版自带的 php-fpm 也用同一个路径。
+    # 原来一律标 (remi)，实测 openEuler 上显示成「php-fpm (remi)」，误导排查方向。
+    label='发行版'
+    if [[ -f /etc/yum.repos.d/remi.repo || -f /etc/yum.repos.d/remi-modular.repo ]]; then
+        label='remi'
+    elif [[ -d /opt/remi ]]; then
+        label='remi'
+    fi
+    printf '  php-fpm (%s)\n' "$label"
 }
 
 # 判断某个 PHP 分支是否确实已安装：导入站点时 SITE-META 的 PHP_VERSION

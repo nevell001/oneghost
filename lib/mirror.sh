@@ -647,6 +647,24 @@ mirror_setup_os_repos() {
 # ---------------------------------------------------------------------------
 # 状态 / 探测（只读）
 # ---------------------------------------------------------------------------
+# 某个镜像键对当前发行版是否有意义（用于 status 展示过滤）。
+# apt 系（Debian/Ubuntu）才有 sury / mariadb_apt / mysql_apt / pgdg_apt；
+# yum 系才有 *_yum / *_rpm。展示不属于本机的项只会误导排查。
+mirror_status_key_applicable() {
+    local key=${1:-}
+    case ${OS_FAMILY:-} in
+        debian)
+            case $key in
+                *_yum|*_rpm|remi_rpm|pgdg_rpm_key) return 1 ;;
+            esac ;;
+        rhel)
+            case $key in
+                sury_key|sury_base|mariadb_apt|mysql_apt|pgdg_apt) return 1 ;;
+            esac ;;
+    esac
+    return 0
+}
+
 mirror_status() {
     printf '\n===== 镜像加速状态 =====\n'
     printf '  档位        : %s（持久化：%s）\n' "$MIRROR_PROFILE" \
@@ -654,13 +672,19 @@ mirror_status() {
     printf '  供应商      : %s  系统源替换: %s\n' "${MIRROR_PROVIDER}" "${MIRROR_OS_REPOS}"
     printf '  实际选用    :\n'
     local k f found=0
+    # 状态目录里可能残留「与本发行版无关」的条目：例如在 RHEL 系上
+    # 显示 sury_base（那是 Debian/Ubuntu 才用的 PHP 源），只会让排查的人
+    # 困惑「我什么时候配了 sury」。按当前发行版过滤掉不适用的键。
     for f in "${STATE_DIR:-/var/lib/oneghost}"/mirror-chosen/*; do
         [[ -f $f ]] || continue
-        printf '    %-14s → %s\n' "$(basename "$f")" "$(cat "$f")"
+        k=$(basename "$f")
+        mirror_status_key_applicable "$k" || continue
+        printf '    %-14s → %s\n' "$k" "$(cat "$f")"
         found=$((found + 1))
     done
     if (( found == 0 )); then
         for k in "${!MIRROR_CHOSEN[@]}"; do
+            mirror_status_key_applicable "$k" || continue
             printf '    %-14s → %s\n' "$k" "${MIRROR_CHOSEN[$k]}"
             found=$((found + 1))
         done

@@ -233,5 +233,24 @@ _wu=$(bash -c 'set -uo pipefail; . "$1/lib/common.sh" 2>/dev/null
     ws_unit_exists y && echo yes || echo no' _ "$ROOT" 2>/dev/null)
 [[ $_wu == no ]] && ok '无输出判不存在' || bad '无输出误判存在'
 
+echo '== status 展示不能误导（来源标注 / 镜像过滤） =='
+# 来源标注必须有「发行版」这个默认值，而不是一律写 remi
+if grep -qF 'label=发行版' "$ROOT/lib/php.sh" || grep -qF "label='发行版'" "$ROOT/lib/php.sh"; then
+    ok 'PHP-FPM 来源按实际情况标注'
+else
+    bad 'PHP-FPM 来源仍硬编码 remi'
+fi
+if grep -qF 'mirror_status_key_applicable' "$ROOT/lib/mirror.sh"; then
+    ok '镜像展示按发行版过滤'
+else
+    bad '缺过滤逻辑'
+fi
+_rhel_sury=$(bash -c '. "$1/lib/common.sh" 2>/dev/null; . "$1/lib/mirror.sh" 2>/dev/null
+    OS_FAMILY=rhel; mirror_status_key_applicable sury_base && echo show || echo hide' _ "$ROOT" 2>/dev/null)
+if [[ $_rhel_sury == hide ]]; then ok 'RHEL 系隐藏 sury_base'; else bad 'RHEL 系仍显示 sury_base'; fi
+_deb_yum=$(bash -c '. "$1/lib/common.sh" 2>/dev/null; . "$1/lib/mirror.sh" 2>/dev/null
+    OS_FAMILY=debian; mirror_status_key_applicable mysql_yum && echo show || echo hide' _ "$ROOT" 2>/dev/null)
+if [[ $_deb_yum == hide ]]; then ok 'Debian 系隐藏 yum 源'; else bad 'Debian 系仍显示 yum 源'; fi
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
