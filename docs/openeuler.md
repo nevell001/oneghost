@@ -5,7 +5,7 @@
 > **状态：可用，但不在已验证清单内。** `preflight` 会显示
 > 「该版本未列入已验证清单」的提醒——这是事实陈述，不是错误。
 >
-> 本文档记录在 openEuler 上跑通全部 13 个安装阶段过程中遇到并修复的问题。
+> 本文档记录在 openEuler 上跑通全部 13 个安装阶段过程中遇到并修复的 13 个问题。
 > 大部分问题的共同根因是：**openEuler 的版本号（24）和 RHEL 的版本号
 > （8 / 9 / 10）编号体系完全不同**，任何把 `$OS_MAJOR` 直接拼进路径的地方
 > 都会出错。
@@ -451,6 +451,107 @@ bash -c '. lib/common.sh; printf "%b%s%b\n" "$OG_CLR_OK" "X" "$OG_CLR_RST"' | ca
 ```
 
 **这个问题出现了两次**（`og_colorize` 和 `menu_item`），所以改成了自动检查。
+
+---
+
+### 12. `status` 误报「PHP 8.4/8.5 服务单元未注册」
+
+**现象**
+
+```
+php-fpm   active / enabled                                  ← 明明在跑
+PHP 8.3：状态记录存在，但服务单元 php-fpm 未注册            ← 误报
+PHP 8.4：状态记录存在，但服务单元 php-fpm 未注册
+PHP 8.5：状态记录存在，但服务单元 php-fpm 未注册
+```
+
+**根因**
+
+两个问题叠加：
+
+**(a) `cmd | grep -q .` 踩 SIGPIPE**
+
+```bash
+if ! ws_systemctl_probe list-unit-files --no-legend "$unit" | grep -q .
+```
+
+`grep -q` 命中即退出 → `systemctl` 收到 SIGPIPE(141) → `set -o pipefail`
+下整条管道判失败 → 「单元存在」被误报成「未注册」。
+
+**这是同一个坑的第四次复发**。前三次影响的是测试（假失败），第四次
+影响到了实际功能输出。
+
+**(b) RHEL 系的 `php_fpm_unit` 忽略版本**
+
+```bash
+php_fpm_unit() {
+    debian) printf 'php%s-fpm' "$1" ;;   # 8.3 → php8.3-fpm
+    *)      printf 'php-fpm' ;;          # 所有版本 → php-fpm
+}
+```
+
+历史遗留的 `php-8.4-pkgs`、`php-8.5-pkgs` 状态文件让同一个单元被判定
+三次，于是输出三条一模一样的错误。
+
+**修法**
+
+- 新增 `ws_unit_exists`：先取输出再判断，**不走管道**
+- 非 Debian 系直接看 `php-fpm` 是否存在，存在就跳过所有版本的重复判定
+- 加全项目断言：不得再有 `cmd | grep -q .` 的探测写法
+
+**验证**
+
+```bash
+sudo bash oneghost status | grep -i php
+# 应只有 PHP CLI 与 php-fpm active/enabled，没有「未注册」
+```
+
+**为什么复发四次**：前三次都是就地改成 `[[ ]]` 或变量，**没有建统一函数**，
+所以每换一处新代码又会踩一次。第四次之后才建 `ws_unit_exists`。
+
+---
+
+### 13. `status` 把发行版自带的 php-fpm 标成 remi，并显示无关的 sury 源
+
+**现象**
+
+```
+-- 已安装 PHP-FPM --
+  php-fpm (remi)                                   ← openEuler 上不是 remi
+    sury_base → https://packages.sury.org/php/     ← Debian/Ubuntu 才用的源
+```
+
+**根因**
+
+**(a) 来源标注硬编码**
+
+```bash
+[[ -f /etc/php-fpm.conf ]] && printf '  php-fpm (remi)\n'
+```
+
+`/etc/php-fpm.conf` 确实是 remi 的布局，但 openEuler / Anolis 等发行版
+自带的 php-fpm **也用同一个路径**，于是被误标成 remi。
+
+**(b) 镜像状态不分发行版全量打印**
+
+状态目录 `mirror-chosen/` 里残留的 `sury_base`（Debian 才用的 PHP 源）
+在 RHEL 系上照样显示，排查时会让人困惑「我什么时候配了 sury」。
+
+**修法**
+
+- 来源按实情判断：有 `remi.repo` / `remi-modular.repo` / `/opt/remi`
+  才标 remi，否则标「发行版」
+- 新增 `mirror_status_key_applicable`：apt 系隐藏 `*_yum` / `*_rpm`，
+  yum 系隐藏 `sury_*` / `*_apt`。**只影响展示，不影响内部逻辑**
+
+**验证**
+
+```bash
+sudo bash oneghost status | sed -n '/已安装 PHP-FPM/,/^$/p'
+# RHEL 系应显示 php-fpm (发行版)，且没有 sury_base 这一行
+ls /etc/yum.repos.d/remi*.repo 2>/dev/null
+# 没有输出 = 确实不是 remi 装的
+```
 
 ---
 
