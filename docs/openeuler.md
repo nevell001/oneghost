@@ -5,7 +5,7 @@
 > **状态：可用，但不在已验证清单内。** `preflight` 会显示
 > 「该版本未列入已验证清单」的提醒——这是事实陈述，不是错误。
 >
-> 本文档记录在 openEuler 上跑通全部 13 个安装阶段过程中遇到并修复的 13 个问题。
+> 本文档记录在 openEuler 上跑通全部 13 个安装阶段过程中遇到并修复的 16 个问题。
 > 大部分问题的共同根因是：**openEuler 的版本号（24）和 RHEL 的版本号
 > （8 / 9 / 10）编号体系完全不同**，任何把 `$OS_MAJOR` 直接拼进路径的地方
 > 都会出错。
@@ -552,6 +552,149 @@ sudo bash oneghost status | sed -n '/已安装 PHP-FPM/,/^$/p'
 ls /etc/yum.repos.d/remi*.repo 2>/dev/null
 # 没有输出 = 确实不是 remi 装的
 ```
+
+---
+
+### 14. 测试在真实终端里卡死（`test-syssec` 超时 900s）
+
+**现象**
+
+在真机跑 `tools/selfcheck.sh`：
+
+```
+离线测试    : 通过 51 / 失败 13
+总耗时      : 962s
+[FAIL] tests/test-syssec-offline.sh   超时（>900s）
+```
+
+在容器里跑同一个脚本：**64 套件全过，46s**。
+
+**根因**
+
+不在代码，在**执行环境**：
+
+```
+容器：stdin 不是终端 → [[ -t 0 ]] 为假 → 跳过 confirm
+真机：stdin 是终端   → [[ -t 0 ]] 为真 → confirm 等输入，没人输入 → 卡死
+```
+
+`lib/syssec.sh` 的 `_syssec_warn_exposure` 里有二次确认：
+
+```bash
+if [[ -t 0 && ${ASSUME_YES:-0} -ne 1 ]] && declare -F confirm; then
+    confirm '仍要继续自动放行 80/443？' || return 1
+fi
+```
+
+**这个判断本身是对的**（交互安装该问）。问题是测试脚本以真实终端执行时
+也会走到这里，而测试没有任何输入。
+
+这 13 个失败里，`test-health`、`test-postgresql`、`test-preflight-db`、
+`test-help`、`test-redis` 等多个套件都受同一个影响。
+
+**修法**
+
+新增 `OG_NONINTERACTIVE` 开关（语义是「别问」，与 `ASSUME_YES` 同效但
+不动业务语义）。**全部 64 个测试脚本**在 `set -uo pipefail` 之后统一
+`export OG_NONINTERACTIVE=1`。
+
+**验证**
+
+```bash
+bash tools/selfcheck.sh 2>&1 | tail -5
+# 修复前 962s（含 900s 超时），修复后 ~50s
+```
+
+**教训**：容器里跑测试必须加 `-t` 才能覆盖到 `[[ -t 0 ]]` 为真的分支。
+不加 `-t` 时，所有依赖终端判断的代码路径**根本没被测到**。
+
+---
+
+### 15. `doctor` 把连接正常的 MySQL 报成「SELECT 1 失败：1」
+
+**现象**
+
+```
+[FAIL] mysql 连接    SELECT 1 失败：1
+```
+
+「失败：1」里的 `1` 正是 `SELECT 1` 的正确返回值 —— 连接完全正常。
+
+**根因**
+
+```bash
+if out=$("$cli" ... -e 'SELECT 1' 2>&1) && [[ $out == 1 ]]; then
+```
+
+用「输出内容等于 1」判断成功。但客户端可能：
+
+- 把提示 / 警告混进 stdout
+- 输出带 `\r`（CRLF 换行）
+
+两者都会让 `== 1` 不成立。
+
+**修法**
+
+以**退出码**为准，输出只做宽容确认：
+
+```bash
+out=$(...); rc=$?
+if (( rc == 0 )) && [[ $out == *1* ]]; then ok
+elif (( rc == 0 )); then warn   # 能连上但输出异常
+else fail                       # 真连不上
+```
+
+**验证**
+
+```bash
+sudo bash oneghost doctor | grep -i mysql
+# 应显示 [OK] mysql 连接  TCP + 密码认证，SELECT 1 成功
+```
+
+**通用教训**：判断「命令是否成功」看退出码，不要看输出内容。
+输出只用来区分「成功但有异常」和「彻底失败」。
+
+---
+
+### 16. `doctor` 在缺少 curl 时报站点全部不可用
+
+**现象**
+
+容器里跑 `doctor`（容器通常不装 curl），所有站点都报：
+
+```
+[FAIL] 站点 xxx    无法连接（连接被拒绝 / 超时）
+```
+
+但站点其实没问题 —— 是验证工具缺失。
+
+**根因**
+
+`curl` 不存在时命令返回 127，`$(...)` 得到空，代码把空值当成了 HTTP
+状态码 `000`，于是一律走失败分支。
+
+**修法**
+
+进 `doctor_check_sites` 先检查 curl：
+
+```bash
+if ! command -v curl >/dev/null 2>&1; then
+    _doctor_skip sites '站点' '缺少 curl，无法做 HTTP 端到端验证'
+    return 0
+fi
+```
+
+**验证**
+
+```bash
+command -v curl || echo '没有 curl'
+sudo bash oneghost doctor | grep 站点
+# 无 curl 时应显示 SKIP 且说明原因，而不是 FAIL
+```
+
+**通用教训**：**工具的缺失不是服务的故障**。任何「因为环境里没有某个
+工具而无法检查」的情况，都应该报 SKIP 并说明原因，不能报 FAIL ——
+否则会把「没装 curl」误导成「站点全挂了」。
 
 ---
 

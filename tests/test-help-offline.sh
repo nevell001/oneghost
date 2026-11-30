@@ -205,6 +205,9 @@ if [[ -f $OE ]]; then
     _doc_check 'COMP_OPTIONAL' lib/components.sh '可降级组件'
     _doc_check 'ws_unit_exists' lib/common.sh '单元探测（SIGPIPE 修复）'
     _doc_check 'mirror_status_key_applicable' lib/mirror.sh '镜像展示过滤'
+    _doc_check 'OG_NONINTERACTIVE' lib/syssec.sh '非交互开关（tty 卡死）'
+    _doc_check 'rc=$?' lib/doctor.sh '数据库判定用退出码'
+    _doc_check '缺少 curl' lib/doctor.sh '缺 curl 时跳过而非报错'
     # fail2ban 必须被标为可降级
     if grep -qF 'fail2ban_install 1 1' "$ROOT/lib/fail2ban.sh"; then
         ok '文档称 fail2ban 可降级，代码一致'
@@ -213,7 +216,7 @@ if [[ -f $OE ]]; then
     fi
     # 文档提到的 11 个问题编号必须连续
     _n=$(grep -cE '^### [0-9]+\.' "$OE")
-    if [[ $_n == 13 ]]; then ok '记录了 13 个问题'; else bad "问题数为 $_n（预期 13）"; fi
+    if [[ $_n == 16 ]]; then ok '记录了 16 个问题'; else bad "问题数为 $_n（预期 16）"; fi
 else
     bad 'docs/openeuler.md 缺失'
 fi
