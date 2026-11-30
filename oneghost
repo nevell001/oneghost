@@ -1422,8 +1422,18 @@ show_plan() {
         fi
     fi
     if list_contains "$comps" php || flag all; then
-        if state_has "php-${plan_php_branch}"; then
-            php_label="$php_label  →  已就绪（重跑只补缓存 / 扩展）"
+        # 状态标记可能记的是「接管时的实际版本」而不是清单请求的版本
+        # （openEuler 请求 8.5、实际装 8.3，状态里存 php-8.3）。
+        # 只看 plan_php_branch 会把「已就绪」错报成「新装」，或反过来。
+        local _php_state_branch=''
+        _php_state_branch=$(state_get php-installed-branch 2>/dev/null || printf '')
+        [[ -n $_php_state_branch ]] || _php_state_branch=$plan_php_branch
+        if state_has "php-${plan_php_branch}" || state_has "php-${_php_state_branch}"; then
+            if [[ $_php_state_branch != "$plan_php_branch" ]]; then
+                php_label="$php_label  →  已就绪（实际 PHP ${_php_state_branch}）"
+            else
+                php_label="$php_label  →  已就绪（重跑只补缓存 / 扩展）"
+            fi
         elif [[ ${OG_ENV_PHP_FPM:-} == *"$plan_php_branch"* ]]; then
             php_label="$php_label  →  本机已有 $plan_php_branch FPM（补齐缓存 / 扩展并接管配置）"
         else

@@ -831,9 +831,18 @@ vhost_add() {
     # 留着会让旧 FPM 继续监听已无站点使用的 socket，并占用进程 / 内存。
     if [[ -n $prev_phpver && $use_pool == yes ]] \
        && { [[ $no_php -eq 1 ]] || [[ $prev_phpver != "$phpver" ]]; }; then
-        local oldpool oldunit
+        local oldpool oldunit newpool
         oldpool="$(php_pool_dir "$prev_phpver")/${fd}.conf"
-        if [[ -f $oldpool ]] && grep -qF 'Managed by oneghost' "$oldpool" 2>/dev/null; then
+        newpool="$(php_pool_dir "$phpver")/${fd}.conf"
+        # RHEL 系（含 openEuler）的 pool 目录不按版本分，/etc/php-fpm.d 一个目录
+        # 放所有版本。此时「旧 pool 路径」和「刚写的新 pool 路径」完全相同，
+        # 继续删就会把刚生成的文件删掉 —— 实测日志里出现
+        #   [ OK ] 已生成：/etc/php-fpm.d/localhost.conf
+        #   [ OK ] 已移除旧 PHP 8.4 的站点 pool：/etc/php-fpm.d/localhost.conf
+        # 同一路径先生成后删除，站点必然 502。
+        # 路径相同时不能碰（见上面的说明）。
+        if [[ $oldpool != "$newpool" ]] && [[ -f $oldpool ]] \
+           && grep -qF 'Managed by oneghost' "$oldpool" 2>/dev/null; then
             if rm -f -- "$oldpool"; then
                 log_info "已移除旧 PHP ${prev_phpver} 的站点 pool：$oldpool"
                 oldunit=$(php_fpm_unit "$prev_phpver" 2>/dev/null || printf '')

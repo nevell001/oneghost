@@ -477,5 +477,27 @@ else
     ok '注释行处理已合并到通用分支'
 fi
 
+echo '== RHEL 系新旧 PHP 版本的 pool 路径相同，不能互相删 =='
+VH=$(cat "$ROOT/lib/vhost.sh")
+if [[ $VH == *'oldpool != "$newpool"'* ]]; then
+    ok '删旧 pool 前比较路径'
+else
+    bad '未比较路径（会把刚生成的新 pool 删掉 → 502）'
+fi
+if [[ $VH == *'php_pool_dir "$phpver"'* ]]; then ok '同时算了新 pool 路径'; else bad '没算新路径，无法比较'; fi
+
+echo '== PHP 报告要显示实际版本 =='
+OH=$(cat "$ROOT/oneghost")
+if [[ $OH == *'php-installed-branch'* ]]; then
+    ok '清单读取实际版本'
+else
+    bad '清单只认请求版本（openEuler 上会显示 8.5 而实际是 8.3）'
+fi
+if [[ $(cat "$ROOT/lib/php.sh") == *'state_set php-installed-branch'* ]]; then
+    ok '接管时落盘实际版本'
+else
+    bad '实际版本没有落盘'
+fi
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

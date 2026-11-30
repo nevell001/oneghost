@@ -589,6 +589,7 @@ php_install() {
         if [[ -n $_have_ver ]]; then
             PHP_INSTALLED_BRANCH=${_have_ver%.*}
             export PHP_INSTALLED_BRANCH
+            state_set php-installed-branch "${_have_ver%.*}"
             if [[ ${_have_ver%.*} != "$ver" ]]; then
                 log_warn "接管本机已有的 PHP-FPM：PHP ${_have_ver}（本次请求 ${ver}，不安装新版本）"
                 log_warn "  站点会按 ${_have_ver%.*} 配置；需要 ${ver} 请换用受支持的发行版"
@@ -833,6 +834,9 @@ php_install() {
             # fastcgi_pass 指向不存在的 php8.4-fpm socket，访问直接 502。
             PHP_INSTALLED_BRANCH=$ver
             export PHP_INSTALLED_BRANCH
+            # 同时落盘：重跑时清单/报告要用它显示实际版本，
+            # 否则会按请求版本（如 8.5）显示，和真实跑的 8.3 对不上。
+            state_set php-installed-branch "$ver"
             PHP_DISTRO_MODE=1
             _skip_core_install=1
         fi
