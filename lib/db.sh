@@ -1965,6 +1965,12 @@ db_configure() {
                     '[mysqld]') in_mysqld=1; printf '%s\n' "$line" >>"$filtered"; continue ;;
                     '['*)       in_mysqld=0; printf '%s\n' "$line" >>"$filtered"; continue ;;
                 esac
+                # 注释行直接放过：里面有 '=' 时会被当成 key=value 解析，
+                # 键名变成整条注释（实测 "-- 不认这些参数： #否则即使bind-address"）。
+                # ; 开头的也是注释（my.cnf 两种注释风格都合法）。
+                case $line in
+                    '#'*|';'*|'') printf '%s\n' "$line" >>"$filtered"; continue ;;
+                esac
                 if (( in_mysqld )) && [[ $line == *'='* ]]; then
                     k=${line%%=*}; k=${k//[[:space:]]/}
                     if [[ -n $k ]] && ! db_key_supported "$help_file" "$k"; then
@@ -3525,6 +3531,55 @@ db_install_type_switch_guard() {
     die "已安装 ${label_other}，请按上面的步骤先卸载再切换到 ${label_want}"
 }
 
+# 清理残留的 systemd drop-in：openEuler 自带的 mysql-server 会放
+# /etc/systemd/system/mysqld.service.d/custom.conf，把 ExecStart 改写成
+#   /bin/sh -c exec /usr/libexec/mysqld ... >>/tmp/mysqld_debug.log 2>&1
+# 卸载包时这个 drop-in 不会被删（它在 /etc，不属于包）。之后装 MySQL 官方
+# 版本时，官方包的 mysqld 在 /usr/sbin/，那个旧路径就不存在了 →
+# systemd 报 status=127（命令找不到），安装卡在「服务启动失败」。
+#
+# 只在「目标类型与 drop-in 指向的二进制不匹配」时动手，并先备份原文。
+db_clean_stale_dropin() {
+    local type=${1:-} unit d f exe bad=''
+    has_systemd 2>/dev/null || command -v systemctl >/dev/null 2>&1 || return 0
+    for unit in mysqld mysql mariadb mariadbd; do
+        for d in "/etc/systemd/system/${unit}.service.d" "/run/systemd/system/${unit}.service.d"; do
+            [[ -d $d ]] || continue
+            for f in "$d"/*.conf; do
+                [[ -f $f ]] || continue
+                # 只关心覆盖了 ExecStart 的 drop-in
+                grep -qE '^[[:space:]]*ExecStart[[:space:]]*=' "$f" 2>/dev/null || continue
+                # 取出它指向的可执行文件；不存在就是过期的。
+                # 注意不能只取第一行：systemd 惯例是先写 `ExecStart=`（空值，
+                # 用来清除包自带的默认值），真正的命令在下一行。
+                exe=$(grep -E '^[[:space:]]*ExecStart[[:space:]]*=' "$f" 2>/dev/null \
+                      | sed -E 's/^[[:space:]]*ExecStart[[:space:]]*=[[:space:]]*//' \
+                      | grep -oE '(/[A-Za-z0-9_./-]+(mysqld|mariadbd)[A-Za-z0-9_.-]*)' | head -n1)
+                [[ -n $exe ]] || continue
+                [[ -x $exe ]] && continue
+                bad="$bad $f"
+                log_warn "检测到过期的 systemd drop-in：$f"
+                log_warn "  它把 ExecStart 指向 $exe，而这个文件不存在（多半是上一版 MySQL 残留）"
+                # 改名而不是删除：drop-in 里的内容用户可能想留着看，
+                # 改名后立即失效，且可随时改回来。
+                # 不用 backup_path —— 它在备份失败时 die，对一个「清理残留」
+                # 的辅助步骤来说太激进。
+                if mv -f -- "$f" "${f}.disabled-by-oneghost" 2>/dev/null; then
+                    log_info "  已改名为 ${f}.disabled-by-oneghost（不再生效；需要时改回原名即可）"
+                else
+                    log_warn "  无法改名，请手工删除或修正：$f"
+                fi
+            done
+            # 目录空了就删掉，避免留下空 drop-in 目录让 systemd 报错
+            rmdir "$d" 2>/dev/null || true
+        done
+    done
+    if [[ -n $bad ]]; then
+        systemctl daemon-reload >>"${OG_LOG:-/dev/null}" 2>&1 || true
+    fi
+    return 0
+}
+
 db_install() {
     local type=$1 ver=$2 pkg residual=''
     progress_step "组件：${type} ${ver}（仓库安装 + 初始化）"
@@ -3621,6 +3676,12 @@ db_install() {
 
     log_info "安装服务端包：$pkg"
     db_stop_running_before_install
+    # 上一版数据库（例如 openEuler 自带的 mysql-server）卸载后，它在
+    # /etc/systemd/system/mysqld.service.d/custom.conf 留下的 ExecStart 覆盖
+    # 不会随包消失。新装的官方版 mysqld 在 /usr/sbin/，旧 drop-in 指向的
+    # /usr/libexec/mysqld 已不存在 → systemd 报 status=127，装完起不来。
+    # 实测 openEuler 24.03 + mysql-community-server 8.4 就是卡在这里。
+    db_clean_stale_dropin "$type"
     # RHEL 10 的 appstream 另有一套版本化 MySQL（mysql8.4-*），dnf 会把它当作
     # 弱依赖自动拉入，与 mysql-community-* 抢同一批文件、整批冲突。
     # 实测：加 install_weak_deps=False 后事务测试一次通过，无需再排除具体包名。

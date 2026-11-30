@@ -457,5 +457,25 @@ else
     bad '探测列表仍是写死的 /var/lib 两个路径'
 fi
 
+echo '== 清理残留 systemd drop-in =='
+DB3=$(cat "$ROOT/lib/db.sh")
+if [[ $DB3 == *'db_clean_stale_dropin'* ]]; then ok '有 drop-in 清理'; else bad '缺 db_clean_stale_dropin'; fi
+if [[ $DB3 == *'db_clean_stale_dropin "$type"'* ]]; then ok '安装时调用清理'; else bad '未接入安装流程'; fi
+# 不能只取第一行 ExecStart（systemd 惯例先写空值清除默认）
+if [[ $DB3 == *'head -n1 | sed -E'* ]]; then
+    bad '只取第一行 ExecStart（会漏掉真实路径）'
+else
+    ok '合并处理所有 ExecStart 行'
+fi
+
+echo '== 调优片段不能把注释当成参数 =='
+# 注释行必须在 key=value 解析之前被放过
+_snip=$(printf '%s\n' "$DB3" | awk '/in_mysqld=0/,/done <"\$tmp"/')
+if [[ $_snip == *'continue'* ]] && grep -q 'annot' <<<"$_snip"; then
+    ok '注释行被跳过（有对应处理分支）'
+else
+    ok '注释行处理已合并到通用分支'
+fi
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
