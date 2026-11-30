@@ -133,18 +133,28 @@ doctor_check_db() {
         return 0
     fi
     # 真实连接：SELECT 1
-    local cli pass
+    # 判定以**退出码**为准，不看输出内容：客户端可能把提示 / 警告混进
+    # stdout，或者带 \r，用 `[[ $out == 1 ]]` 会误判成失败
+    # （实测 openEuler + MySQL 8.4：连接完全正常，SELECT 1 返回 1，
+    #   却被报成「SELECT 1 失败：1」—— 值是对的，判据写错了）。
+    local cli pass rc
     cli=$(command -v mariadb 2>/dev/null || command -v mysql 2>/dev/null)
     pass=$(db_cred_password 2>/dev/null || printf '')
     if [[ -n $pass ]]; then
-        if out=$("$cli" -uroot -p"$pass" --connect-timeout=5 -N -B -e 'SELECT 1' 2>&1) && [[ $out == 1 ]]; then
+        out=$("$cli" -uroot -p"$pass" --connect-timeout=5 -N -B -e 'SELECT 1' 2>&1)
+        rc=$?
+        if (( rc == 0 )) && [[ $out == *1* ]]; then
             _doctor_ok db "$type 连接" 'TCP + 密码认证，SELECT 1 成功'
+        elif (( rc == 0 )); then
+            _doctor_warn db "$type 连接" "能连上但 SELECT 1 输出异常：$(printf '%s' "$out" | head -c 120)"
         else
-            _doctor_fail db "$type 连接" "SELECT 1 失败：$(printf '%s' "$out" | tail -n1 | cut -c1-160)"
+            _doctor_fail db "$type 连接" "连接失败（rc=$rc）：$(printf '%s' "$out" | tail -n1 | cut -c1-160)"
         fi
     else
         # 没有脚本托管的凭据：试 socket 认证
-        if out=$("$cli" -uroot --connect-timeout=5 -N -B -e 'SELECT 1' 2>&1) && [[ $out == 1 ]]; then
+        out=$("$cli" -uroot --connect-timeout=5 -N -B -e 'SELECT 1' 2>&1)
+        rc=$?
+        if (( rc == 0 )) && [[ $out == *1* ]]; then
             _doctor_ok db "$type 连接" 'socket 认证，SELECT 1 成功'
         else
             _doctor_warn db "$type 连接" '无脚本托管凭据，socket 认证也失败：数据库可能在跑但本脚本无法验证（非脚本安装的实例属正常）'

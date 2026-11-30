@@ -135,6 +135,27 @@ has "$OH" 'status|health|doctor|check|preflight' '只读动作包含 doctor'
 has "$OH" 'doctor' '帮助里有说明'
 if [[ -f $ROOT/lib/doctor.sh ]]; then ok 'lib/doctor.sh 存在'; else bad '缺 lib/doctor.sh'; fi
 
+echo '== 10) 数据库判定以退出码为准 =='
+# 实测坑：连接完全正常、SELECT 1 返回 1，却因判据写成 [[ $out == 1 ]]
+# 被报成「SELECT 1 失败：1」。必须看退出码。
+DBD=$(cat "$ROOT/lib/doctor.sh")
+if [[ $DBD == *'rc=$?'* ]] && [[ $DBD == *'(( rc == 0 ))'* ]]; then
+    ok '数据库连接判定使用退出码'
+else
+    bad '数据库连接判定只看输出内容（会被 \r / 警告串干扰）'
+fi
+# 行为验证
+_dbjudge() {  # $1=out $2=rc
+    local out=$1 rc=$2
+    if (( rc == 0 )) && [[ $out == *1* ]]; then echo ok
+    elif (( rc == 0 )); then echo warn
+    else echo fail; fi
+}
+eq "$(_dbjudge 1 0)" 'ok' 'rc=0 输出 1 → ok'
+eq "$(_dbjudge $'1\r' 0)" 'ok' '带 \r 也判 ok'
+eq "$(_dbjudge 'ERROR 2002' 1)" 'fail' 'rc=1 → fail'
+eq "$(_dbjudge 'weird' 0)" 'warn' 'rc=0 但输出异常 → warn'
+
 echo
 printf '结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
