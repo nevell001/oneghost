@@ -427,5 +427,35 @@ _db_el_full() {
 eq "$(_db_el_full 24)" '9' 'openEuler 24 映射到 el9（走 os_el_major）'
 eq "$(_db_el_full 22)" '8' 'openEuler 22 映射到 el8'
 
+echo '== 残留数据目录探测要覆盖自定义路径 =='
+# 实测场景：用户在 /data/mysql/data 跑过 MySQL，卸载包时 /etc/my.cnf 一起没了，
+# 数据还在。只查 /var/lib/{mysql,mariadb} 会完全漏掉。
+# 用 ROOT 下的临时目录镜像这段判定逻辑，不碰真实 /data。
+_rs=$(mktemp -d)
+_resid_scan() {  # $1=子路径 $2=特征文件（空=只建目录）
+    local root=$_rs/$RANDOM sub=$1 feat=${2:-}
+    mkdir -p "$root/$sub"
+    [[ -n $feat ]] && touch "$root/$sub/$feat"
+    local _c hit=''
+    for _c in "$root/data/mysql" "$root/data/mysql/data"; do
+        [[ -d $_c ]] || continue
+        if [[ -e $_c/ibdata1 || -e $_c/mysql.ibd || -d $_c/mysql ]]; then hit=$_c; break; fi
+    done
+    printf '%s' "${hit:+命中}"
+}
+r=$(_resid_scan data/mysql)
+[[ -z $r ]] && ok '空目录不算残留' || bad '空目录被误判为残留'
+r=$(_resid_scan data/mysql ibdata1)
+[[ $r == 命中 ]] && ok '含 ibdata1 算残留' || bad '含 ibdata1 未识别'
+r=$(_resid_scan data/mysql/data/mysql)
+[[ $r == 命中 ]] && ok '含 mysql 子目录算残留' || bad '含 mysql 子目录未识别'
+rm -rf "$_rs"
+# 静态确认：探测列表里必须有自定义路径
+if [[ $(cat "$ROOT/lib/db.sh") == *'/data/mysql'* ]]; then
+    ok '探测列表包含 /data/mysql'
+else
+    bad '探测列表仍是写死的 /var/lib 两个路径'
+fi
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

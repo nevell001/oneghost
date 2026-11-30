@@ -208,9 +208,19 @@ db_residual_datadir() {
     d=$(db_datadir_path 2>/dev/null || printf '')
     if [[ -z $d || ! -d $d ]]; then
         d=''
-        for d in /var/lib/mysql /var/lib/mariadb; do
-            [[ -d $d ]] && break
-            d=''
+        # 除了发行版默认路径，还要看常见的自定义位置。实测：用户在
+        # /data/mysql/data 跑过 MySQL，卸载包时 /etc/my.cnf 一并删了，
+        # 数据目录还在——只查 /var/lib/{mysql,mariadb} 会完全漏掉，
+        # 而这个函数的存在意义恰恰是防「旧数据字典被新版本覆盖」。
+        # 用「含 mysql/InnoDB 特征文件」来确认它确实是数据库目录，
+        # 而不是随便一个同名文件夹。
+        local _c
+        for _c in /var/lib/mysql /var/lib/mariadb /data/mysql /data/mysql/data \
+                  /data/mariadb /opt/mysql/data /opt/mariadb/data /home/mysql/data; do
+            [[ -d $_c ]] || continue
+            if [[ -e $_c/ibdata1 || -e $_c/mysql.ibd || -d $_c/mysql ]]; then
+                d=$_c; break
+            fi
         done
     fi
     [[ -n $d ]] || return 1
