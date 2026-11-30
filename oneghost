@@ -143,6 +143,8 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + 数据库 + Node.js /
   install         安装或修改组件（默认动作）
   status          查看版本、服务状态、站点与证书到期日
   health          健康检查（退出码 0 正常 / 1 告警 / 2 严重）
+  doctor          端到端连通性：真的发请求 / 连数据库 / 执行 PHP
+                  （--deep 额外验证站点 PHP 端到端，需 root）
   vhost           创建站点            site       站点管理（list/show/set/remove）
   https           启用 HTTPS          renew      续期证书
   backup          备份                restore    恢复（带菜单）
@@ -176,7 +178,7 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + 数据库 + Node.js /
   sudo bash oneghost https --domain example.com --email you@example.com
   sudo bash oneghost backup                   # 备份（带菜单）
 
-  只读动作（status / health / check / preflight / logs / slow 等）无需 root。
+  只读动作（status / health / doctor / check / preflight / logs / slow 等）无需 root。
   更多：sudo bash oneghost --help all
 EOF
 }
@@ -198,7 +200,7 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
 用法: sudo bash oneghost [全局选项] <动作> [动作选项]
 注意: 必须用 bash 执行，不要用 sh；误用 sh 时脚本会自动切换到 bash。
 注意: 安装/修改类动作必须 root；普通用户运行时脚本立即中止并给出可直接复制的 sudo 命令
-      （status / health / check / preflight / config / app list / mirror --mirror-check /
+      （status / health / doctor / check / preflight / config / app list / mirror --mirror-check /
       self-update 只读检查 / --list-versions 等只读动作无需 root）。
 注意: 交互向导先在主菜单选动作（安装 / 卸载全部组件 / 升级 / 更新方案）；安装路径按
       「阶段 0 环境体检 → 阶段 1 配置确认 → 阶段 2 组件清单 → 阶段 3 清单复核」执行；
@@ -234,6 +236,10 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   health          只读健康检查：服务 / 80·443 / 磁盘 / 内存 / 证书 / 最近备份 / 待重启；
                   含托管 JDK 的安全基线告警；
                   --json 输出机器可读结果；退出码 0 正常 / 1 告警 / 2 严重
+  doctor          端到端连通性体检（与 health 分工：health 看配置，doctor 看能不能用）：
+                  真的 curl 站点 / 真的 SELECT 1 / 真的执行 php -r / PING Redis；
+                  --deep 额外往站点根写一个 php 探针验证 Nginx→FPM→PHP 全链路
+                  （需 root，用完即删）；退出码 0 全过 / 1 有失败
   version-check   只读版本体检：配置基线 / 本机已装 / 上游最新 / EOL（无需 root）
   upgrade         同分支补丁升级：Nginx/PHP/DB/Node/JDK/Maven/Redis（先打印计划）
                   --rollback 退回上一次升级前的版本（按升级前快照降级软件包）
@@ -713,6 +719,7 @@ while (($#)); do
         --trace)          OG_TRACE=1; shift ;;
         --no-progress)    OG_NO_PROGRESS=1; shift ;;
         --json)           OPT[json]=1; shift ;;
+        --deep)           OPT[deep]=1; shift ;;
         --set)            OG_SET_KVS+=("${2:-}"); shift 2 ;;
         --preset)         OPT[preset]=${2:-}; shift 2 ;;
         --mirror)         OPT[mirror]=${2:-}; shift 2 ;;
@@ -728,7 +735,7 @@ while (($#)); do
         --mirror-restore)   OPT[mirror_restore]=1; shift ;;
         # tasks 有独立参数空间，在下面单独分支处理，不能放进这条通用白名单
         # （放进来会被更早匹配，TASKS_ARGS 永远是空的——实测踩过）
-        install|vhost|https|renew|status|health|slow|logs|top-sites|backup|restore|check|mirror|menu|preflight|uninstall|db-passwd|db-upgrade|db-downgrade|version-check|upgrade|refresh|self-update)
+        install|vhost|https|renew|status|health|doctor|slow|logs|top-sites|backup|restore|check|mirror|menu|preflight|uninstall|db-passwd|db-upgrade|db-downgrade|version-check|upgrade|refresh|self-update)
                           ACTION=$1; shift ;;
         --from)           OPT[restore_from]=${2:-}; shift 2 ;;
         --only)           OPT[restore_only]=${2:-}; shift 2 ;;
@@ -1049,7 +1056,7 @@ ws_probe_env
 
 # 只读动作是否允许普通用户：决定阶段 0 报告里「用户与权限」是 OK 还是 WARN
 case $ACTION in
-    status|health|check|preflight|version-check) OG_PREFLIGHT_NEED_ROOT=0 ;;
+    status|health|doctor|check|preflight|version-check) OG_PREFLIGHT_NEED_ROOT=0 ;;
     app)
         if _ws_app_readonly; then
             OG_PREFLIGHT_NEED_ROOT=0
@@ -1083,7 +1090,7 @@ esac
 require_root_or_exit() {
     (( EUID == 0 )) && return 0
     case $ACTION in
-        status|health|check|preflight|config|version-check) return 0 ;;
+        status|health|doctor|check|preflight|config|version-check) return 0 ;;
         app)
             _ws_app_readonly && return 0 ;;
         site)
@@ -1160,7 +1167,7 @@ fi
 OG_DB_PASSWORD_CONF=${DB_ROOT_PASSWORD:-}
 
 # 加载功能模块（顶层仅定义函数，无副作用）
-for m in components runtime version_pin jdk_security php_security composer redis memcached postgresql fail2ban notify nginx php db backup health sysbaseline app vhost https uninstall upgrade version_check migrations selfupdate slow tasks logs topsites; do
+for m in components runtime version_pin jdk_security php_security composer redis memcached postgresql fail2ban notify nginx php db backup health doctor sysbaseline app vhost https uninstall upgrade version_check migrations selfupdate slow tasks logs topsites; do
     [[ -f "$OG_LIB_DIR/$m.sh" ]] || die "缺少模块：$OG_LIB_DIR/$m.sh"
     _ws_source_guard "$OG_LIB_DIR/$m.sh" '模块'
     # shellcheck disable=SC1091
@@ -2503,6 +2510,17 @@ case $ACTION in
         [[ -n $(opt slow_site '') ]] && _slow_args+=(--site "$(opt slow_site)")
         do_slow "${_slow_args[@]}" || _slow_rc=$?
         exit "$_slow_rc" ;;
+    doctor)
+        # 端到端连通性：真的发请求 / 真的连一次 / 真的执行一段代码。
+        # 与 health 的分工：health 看配置有没有漂移，doctor 看实际能不能用。
+        # --deep 会往站点根目录写一个探针 php 文件验证 PHP 端到端（用完即删）。
+        _doctor_deep=0
+        flag deep && _doctor_deep=1
+        _doctor_rc=0
+        doctor_run "$_doctor_deep" || _doctor_rc=1
+        if (( _doctor_rc != 0 && ${OG_MENU_LOOP:-0} != 1 )); then
+            exit 1
+        fi ;;
     health)
         # 只读：0 正常 / 1 告警 / 2 严重；交互主菜单里不因非 0 退出整个会话
         _health_rc=0

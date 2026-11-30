@@ -357,11 +357,11 @@ SU=$(cat "$ROOT/lib/selfupdate.sh" 2>/dev/null || true)
 UN=$(cat "$ROOT/lib/uninstall.sh" 2>/dev/null || true)
 CP=$(cat "$ROOT/tools/oneghost-completion.bash" 2>/dev/null || true)
 VC=$(cat "$ROOT/config/versions.conf" 2>/dev/null || true)
-has 'CLI 注册 health 动作' "$SW" '|status|health|slow|logs|top-sites|backup|'
+has 'CLI 注册 health 动作' "$SW" 'status|health|doctor|slow|logs|top-sites|backup|'
 has 'CLI 只读标记包含 health' "$SW" 'status|health|check|version-check|slow|logs|top-sites) OG_READONLY_RUN=1'
-has 'CLI 允许普通用户运行 health' "$SW" 'status|health|check|preflight|config|version-check) return 0'
+has 'CLI 允许普通用户运行 health' "$SW" 'status|health|doctor|check|preflight|config|version-check) return 0'
 has 'CLI 分发 health 并传 JSON' "$SW" 'do_health json'
-has '模块循环加载 health.sh' "$SW" 'backup health sysbaseline app vhost'
+has '模块循环加载 health.sh' "$SW" 'backup health doctor sysbaseline app vhost'
 has 'install 维护 health timer' "$SW" 'health_install_schedule'
 has 'refresh 维护 health timer' "$SU" 'health_install_schedule'
 has '卸载清理 health timer' "$UN" 'oneghost-health'
