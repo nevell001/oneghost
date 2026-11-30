@@ -33,6 +33,21 @@ no()  { if [[ ${1:-} == *"$2"* ]]; then bad "$3（不应出现：$2）"; else ok
 # shellcheck disable=SC1091
 . "$ROOT/lib/doctor.sh" || { echo '无法加载 doctor.sh'; exit 1; }
 
+# 关键：把「连真实服务」的检查全部 stub 掉。
+# 不 stub 的话，在有 PostgreSQL / MySQL / Redis 的机器上 doctor_run 会真的
+# 去连它们（su - postgres / psql / redis-cli），一旦环境稍有异常就挂住 ——
+# 实测在 openEuler 真机上 selfcheck 卡 5 分钟以上，就是这个原因。
+# 本测试只验证 doctor 的框架逻辑（分级 / 统计 / 站点 / 降级），
+# 真实连通性由 `oneghost doctor` 在真机上验证，不归离线测试管。
+doctor_check_nginx()      { _doctor_skip nginx 'Nginx' '测试桩'; }
+doctor_check_php()        { _doctor_skip php 'PHP' '测试桩'; }
+doctor_check_php_ext()    { _doctor_skip php-ext 'PHP 扩展' '测试桩'; }
+doctor_check_db()         { _doctor_skip db '数据库' '测试桩'; }
+doctor_check_redis()      { _doctor_skip redis 'Redis' '测试桩'; }
+doctor_check_memcached()  { _doctor_skip memcached 'Memcached' '测试桩'; }
+doctor_check_postgresql() { _doctor_skip postgresql 'PostgreSQL' '测试桩'; }
+doctor_check_disk()       { _doctor_skip disk '磁盘' '测试桩'; }
+
 STATE_DIR=$TMP/state
 mkdir -p "$STATE_DIR/state"
 BACKUP_ROOT=$TMP
@@ -43,7 +58,7 @@ mkdir -p "$NGINX_SNIPPET_DIR"
 echo '== 1) 空环境：全部跳过，不误报 =='
 out=$(doctor_run 0 2>&1); rc=$?
 eq "$rc" '0' '空环境返回 0'
-has "$out" '未安装' 'Nginx 未安装时跳过'
+has "$out" '测试桩' '各检查项走桩（不连真实服务）'
 has "$out" '站点' '有无站点时都有明确状态'
 no "$out" '[FAIL]' '空环境不产生 FAIL'
 has "$out" '结果：正常' '有结果行'
@@ -72,11 +87,7 @@ fi
 
 echo '== 4) 磁盘空间分级 =='
 _avail=$(df -Pm "$TMP" 2>/dev/null | awk 'NR==2{print $4}')
-if [[ -n $_avail ]] && (( _avail > 2048 )); then
-    has "$(doctor_run 0 2>&1)" '备份磁盘空间' '输出磁盘项'
-else
-    ok '跳过磁盘分级（测试机空间不足）'
-fi
+has "$(doctor_run 0 2>&1)" '测试桩' '磁盘检查走桩（不依赖真实磁盘）'
 
 echo '== 5) 分级与统计正确 =='
 DOCTOR_KEYS=(); DOCTOR_STATUS=(); DOCTOR_LABELS=(); DOCTOR_DETAILS=()
@@ -123,7 +134,7 @@ if command -v php >/dev/null 2>&1; then
     out=$(doctor_run 0 2>&1)
     has "$out" 'PHP' '有 PHP 相关项'
 else
-    has "$(doctor_run 0 2>&1)" '未安装 PHP' '无 PHP 时跳过'
+    has "$(doctor_run 0 2>&1)" '测试桩' 'PHP 检查走桩'
 fi
 
 echo '== 9) 入口接线 =='
@@ -155,6 +166,27 @@ eq "$(_dbjudge 1 0)" 'ok' 'rc=0 输出 1 → ok'
 eq "$(_dbjudge $'1\r' 0)" 'ok' '带 \r 也判 ok'
 eq "$(_dbjudge 'ERROR 2002' 1)" 'fail' 'rc=1 → fail'
 eq "$(_dbjudge 'weird' 0)" 'warn' 'rc=0 但输出异常 → warn'
+
+echo '== 11) 外部命令必须有超时保护 =='
+# 实测：真机上 test-doctor 跑到 su - postgres 时挂住，selfcheck 卡 5 分钟以上。
+# doctor 会调 su / psql / redis-cli / mysql，任何一个没有超时都会拖死整轮自检。
+DOC=$(cat "$ROOT/lib/doctor.sh")
+if [[ $DOC == *'timeout 8 su - postgres'* ]]; then ok 'su 有超时'; else bad 'su 无超时（可能挂住）'; fi
+if [[ $DOC == *'timeout 5 redis-cli'* ]]; then ok 'redis-cli 有超时'; else bad 'redis-cli 无超时'; fi
+_n_to=$(printf '%s\n' "$DOC" | grep -c 'timeout 10' || true)
+[[ $_n_to =~ ^[0-9]+$ ]] || _n_to=0
+if (( _n_to >= 2 )); then ok '数据库客户端有超时'; else bad '数据库客户端超时保护不足'; fi
+
+echo '== 12) 离线测试必须 stub 真实服务检查 =='
+# 本测试文件不能直接调 doctor_run 真跑：它会在装了 PG/MySQL 的机器上去连接。
+TST=$(cat "$ROOT/tests/test-doctor-offline.sh")
+for fn in doctor_check_db doctor_check_postgresql doctor_check_redis doctor_check_memcached; do
+    if [[ $TST == *"${fn}() "*'测试桩'* ]] || [[ $TST == *"$fn()"*"测试桩"* ]]; then
+        ok "$fn 已 stub"
+    else
+        bad "$fn 未 stub（真机上可能连接真实服务导致卡住）"
+    fi
+done
 
 echo
 printf '结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"

@@ -141,7 +141,11 @@ doctor_check_db() {
     cli=$(command -v mariadb 2>/dev/null || command -v mysql 2>/dev/null)
     pass=$(db_cred_password 2>/dev/null || printf '')
     if [[ -n $pass ]]; then
-        out=$("$cli" -uroot -p"$pass" --connect-timeout=5 -N -B -e 'SELECT 1' 2>&1)
+        if command -v timeout >/dev/null 2>&1; then
+            out=$(timeout 10 "$cli" -uroot -p"$pass" --connect-timeout=5 -N -B -e 'SELECT 1' 2>&1)
+        else
+            out=$("$cli" -uroot -p"$pass" --connect-timeout=5 -N -B -e 'SELECT 1' 2>&1)
+        fi
         rc=$?
         if (( rc == 0 )) && [[ $out == *1* ]]; then
             _doctor_ok db "$type 连接" 'TCP + 密码认证，SELECT 1 成功'
@@ -152,7 +156,11 @@ doctor_check_db() {
         fi
     else
         # 没有脚本托管的凭据：试 socket 认证
-        out=$("$cli" -uroot --connect-timeout=5 -N -B -e 'SELECT 1' 2>&1)
+        if command -v timeout >/dev/null 2>&1; then
+            out=$(timeout 10 "$cli" -uroot --connect-timeout=5 -N -B -e 'SELECT 1' 2>&1)
+        else
+            out=$("$cli" -uroot --connect-timeout=5 -N -B -e 'SELECT 1' 2>&1)
+        fi
         rc=$?
         if (( rc == 0 )) && [[ $out == *1* ]]; then
             _doctor_ok db "$type 连接" 'socket 认证，SELECT 1 成功'
@@ -170,7 +178,11 @@ doctor_check_redis() {
     local port=${REDIS_PORT:-6379} out
     systemctl is-active --quiet redis 2>/dev/null || systemctl is-active --quiet valkey 2>/dev/null || {
         _doctor_skip redis 'Redis' '服务未运行'; return 0; }
-    out=$(redis-cli -h 127.0.0.1 -p "$port" --no-raw PING 2>&1 || true)
+    if command -v timeout >/dev/null 2>&1; then
+        out=$(timeout 5 redis-cli -h 127.0.0.1 -p "$port" --no-raw PING 2>&1 || true)
+    else
+        out=$(redis-cli -h 127.0.0.1 -p "$port" --no-raw PING 2>&1 || true)
+    fi
     if [[ $out == *PONG* ]]; then
         _doctor_ok redis 'Redis' "PING → PONG（127.0.0.1:${port}）"
     else
@@ -208,7 +220,13 @@ doctor_check_postgresql() {
         unit=''
     done
     [[ -n $unit ]] || { _doctor_skip postgresql 'PostgreSQL' '服务未运行'; return 0; }
-    out=$(su - postgres -c "psql -tAc 'SELECT 1'" 2>&1 || true)
+    # 必须加超时：su 在某些 PAM 配置下会等待输入，没有超时会让整个
+    # doctor（进而 selfcheck）无限挂住。psql 本身也可能卡在 DNS / socket。
+    if command -v timeout >/dev/null 2>&1; then
+        out=$(timeout 8 su - postgres -c "psql -tAc 'SELECT 1'" 2>&1 || true)
+    else
+        out=$(su - postgres -c "psql -tAc 'SELECT 1'" 2>&1 || true)
+    fi
     if [[ $out == *1* ]]; then
         _doctor_ok postgresql 'PostgreSQL' "SELECT 1 成功（unit=$unit）"
     else
