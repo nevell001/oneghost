@@ -499,5 +499,18 @@ else
     bad '实际版本没有落盘'
 fi
 
+echo '== 过期 drop-in 直接删除而不是改名 =='
+if [[ $DB3 == *'rm -f -- "$f"'* ]] && [[ $DB3 != *'disabled-by-oneghost'* ]]; then
+    ok '过期 drop-in 直接删除'
+else
+    bad '仍在保留 .disabled 副本'
+fi
+# 但必须只在「二进制不存在」时才删
+if [[ $DB3 == *'[[ -x $exe ]] && continue'* ]]; then
+    ok '二进制存在时不删'
+else
+    bad '可能误删用户自己的 drop-in'
+fi
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

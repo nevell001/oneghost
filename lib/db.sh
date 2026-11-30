@@ -3560,14 +3560,14 @@ db_clean_stale_dropin() {
                 bad="$bad $f"
                 log_warn "检测到过期的 systemd drop-in：$f"
                 log_warn "  它把 ExecStart 指向 $exe，而这个文件不存在（多半是上一版 MySQL 残留）"
-                # 改名而不是删除：drop-in 里的内容用户可能想留着看，
-                # 改名后立即失效，且可随时改回来。
-                # 不用 backup_path —— 它在备份失败时 die，对一个「清理残留」
-                # 的辅助步骤来说太激进。
-                if mv -f -- "$f" "${f}.disabled-by-oneghost" 2>/dev/null; then
-                    log_info "  已改名为 ${f}.disabled-by-oneghost（不再生效；需要时改回原名即可）"
+                # 直接删除：这类 drop-in 是上一版数据库包自动生成的，内容就是
+                # 一条指向已不存在二进制的 ExecStart，没有任何保留价值。
+                # 保留 .disabled 副本只会在 /etc/systemd 下越积越多。
+                # 不用 backup_path —— 它在失败时 die，对清理步骤太激进。
+                if rm -f -- "$f"; then
+                    log_info "  已删除（内容为旧版数据库的 ExecStart 覆盖，非用户配置）"
                 else
-                    log_warn "  无法改名，请手工删除或修正：$f"
+                    log_warn "  删除失败，请手工处理：$f"
                 fi
             done
             # 目录空了就删掉，避免留下空 drop-in 目录让 systemd 报错
