@@ -10,6 +10,10 @@
 # 用法：bash tests/test-syssec-offline.sh
 # ===========================================================================
 set -uo pipefail
+# 离线测试可能在真实终端里被跑（selfcheck 直接执行脚本）：
+# 被测函数里有 `[[ -t 0 ]]` 二次确认，没有这个开关会一直等输入。
+# 实测在 openEuler 真机终端里 test-syssec 卡到 900s 超时。
+export OG_NONINTERACTIVE=1
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck disable=SC1091

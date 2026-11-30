@@ -110,7 +110,12 @@ _syssec_warn_exposure() {
     log_warn '放行 80/443 不会关闭这些端口；请先收紧 bind（DB_BIND_ADDRESS / REDIS_BIND_ADDRESS）或限制来源。'
     log_warn '##########################################'
     # 交互环境二次确认；非交互安装保持警告后继续，避免无人值守任务被卡死。
-    if [[ -t 0 && ${ASSUME_YES:-0} -ne 1 ]] && declare -F confirm >/dev/null 2>&1; then
+    # OG_NONINTERACTIVE=1 用于测试脚本与自动化：
+    # 离线测试以真实终端运行时会因为这里等输入而挂死（实测 test-syssec
+    # 在 openEuler 真机终端里跑了 900s 超时，在容器里因为没有 tty 反而正常）。
+    # 这个变量的语义就是「别问」，与 ASSUME_YES 同效，但不动业务语义。
+    if [[ -t 0 && ${ASSUME_YES:-0} -ne 1 && ${OG_NONINTERACTIVE:-0} -ne 1 ]] \
+       && declare -F confirm >/dev/null 2>&1; then
         confirm '仍要继续自动放行 80/443？' || return 1
     fi
     return 0

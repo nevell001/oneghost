@@ -3,6 +3,9 @@
 # tests/test-db-upgrade-offline.sh —— 数据库跨大版本升级计划 / 门禁 / 执行
 # ===========================================================================
 set -uo pipefail
+# 测试可能在真实终端里被 selfcheck 直接执行：被测函数里有 `[[ -t 0 ]]`
+# 二次确认，不关掉会一直等输入（实测 openEuler 真机上 test-syssec 卡 900s）。
+export OG_NONINTERACTIVE=1
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-dbup.XXXXXX")
 trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT

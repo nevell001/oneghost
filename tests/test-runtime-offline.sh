@@ -11,6 +11,9 @@
 # 用法：bash tests/test-runtime-offline.sh   （最后打印 PASS/FAIL 汇总）
 # ===========================================================================
 set -uo pipefail
+# 测试可能在真实终端里被 selfcheck 直接执行：被测函数里有 `[[ -t 0 ]]`
+# 二次确认，不关掉会一直等输入（实测 openEuler 真机上 test-syssec 卡 900s）。
+export OG_NONINTERACTIVE=1
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-runtime.XXXXXX")

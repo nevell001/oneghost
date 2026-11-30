@@ -2,6 +2,9 @@
 # 帮助输出测试：精简版一屏可读，完整版保留全部细节。
 # 目的：防止「为了加功能，把 --help 又撑回 400 行」。
 set -uo pipefail
+# 测试可能在真实终端里被 selfcheck 直接执行：被测函数里有 `[[ -t 0 ]]`
+# 二次确认，不关掉会一直等输入（实测 openEuler 真机上 test-syssec 卡 900s）。
+export OG_NONINTERACTIVE=1
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 PASS=0 FAIL=0
 ok(){ PASS=$((PASS+1)); printf '  \033[32mPASS\033[0m %s\n' "$1"; }
