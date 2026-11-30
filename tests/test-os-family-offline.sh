@@ -17,8 +17,10 @@ echo '== 两处判定必须认同一份名单 =='
 for d in openeuler euleros anolis tencentos kylin uos redhat \
          scientific cloudlinux virtuozzo alios; do
     in_cm=0; in_pf=0
-    [[ $CM == *"*$d*"* ]] && in_cm=1
-    [[ $PF == *"*$d*"* ]] && in_pf=1
+    # 名单现在按「整词」匹配（*" openeuler "*），避免 *ol* 这类子串把
+    # solaris / coolinux 也放进来。所以断言也按整词找。
+    [[ $CM == *"\" $d \"*"* ]] && in_cm=1
+    [[ $PF == *"\" $d \"*"* ]] && in_pf=1
     if (( in_cm && in_pf )); then
         ok "$d 两处都认"
     elif (( in_cm )); then
@@ -137,7 +139,7 @@ echo '== 大小写：OS_ID 来自 os-release，可能是驼峰 =='
 # grep -q 命中即退出会让 printf 收到 SIGPIPE(141)，pipefail 下整条管道判失败
 # —— 明明包含却报「未包含」。（这正是 docs/false-positives.md 第 1 条的变体：
 # 小输出不会触发，大输出会。）
-if [[ $CM == *'case "${OS_ID,,} ${OS_LIKE,,}" in'* ]]; then
+if [[ $CM == *'case " ${OS_ID,,} ${OS_LIKE,,} " in'* ]]; then
     ok 'detect_os 匹配前转小写'
 else
     bad 'detect_os 未转小写（驼峰 ID 会匹配失败）'
@@ -358,6 +360,40 @@ _f2b() {  # $1=OS_ID $2=仓库有(0/1)
 [[ $(_f2b openeuler 0) == locked ]] && ok 'openEuler 无包 → 标不可用' || bad 'openEuler 未标记'
 [[ $(_f2b openeuler 1) == ok ]] && ok 'openEuler 有包 → 可用' || bad 'openEuler 误锁'
 [[ $(_f2b rocky 0) == ok ]] && ok '其他发行版不预判' || bad '其他发行版被误锁'
+
+echo '== 整词匹配不会误收相近名的发行版 =='
+_fam_of() {  # $1=很长的 ID、$2=ID_LIKE 的样例 → 输出 debian/rhel/不支持
+    local id=$1 like=${2:-}
+    local s=" ${id,,} ${like,,} "
+    case "$s" in
+        *" debian "*|*" ubuntu "*) printf debian ;;
+        *" rhel "*|*" fedora "*|*" centos "*|*" rocky "*|*" almalinux "*|*" ol "*|*" redhat "*|\
+        *" openeuler "*|*" euleros "*|*" anolis "*|*" tencentos "*|*" kylin "*|*" uos "*|\
+        *" scientific "*|*" cloudlinux "*|*" virtuozzo "*|*" alios "*) printf rhel ;;
+        *) printf 不支持 ;;
+    esac
+}
+eq "$(_fam_of solaris)" '不支持' 'solaris 不被 *ol* 误收'
+eq "$(_fam_of coolinux)" '不支持' 'coolinux 不被 *ol* 误收'
+eq "$(_fam_of ol)" 'rhel' 'ol（Oracle Linux）仍被认'
+eq "$(_fam_of openEuler)" 'rhel' '驼峰 openEuler 仍被认'
+eq "$(_fam_of kylin 'fedora')" 'rhel' 'ID_LIKE 复合值按词匹配'
+eq "$(_fam_of unknown 'rhel fedora')" 'rhel' 'ID_LIKE="rhel fedora" 可识别'
+
+echo '== 发行版兜底的扩展包名必须走 php_ext_pkg =='
+PH6=$(cat "$ROOT/lib/php.sh")
+if printf '%s\n' "$PH6" | awk '/PHP_DISTRO_FALLBACK/,/^        fi$/' | grep -q 'php_ext_pkg'; then
+    ok '扩展包名走统一映射'
+else
+    bad '扩展包名仍直接拼 php-<ext>（内置扩展与 zip/redis 别名会错）'
+fi
+
+echo '== 实际 PHP 版本要传给站点生成 =='
+if [[ $(cat "$ROOT/lib/php.sh") == *'PHP_INSTALLED_BRANCH'* ]] && [[ $(cat "$ROOT/oneghost") == *'PHP_INSTALLED_BRANCH'* ]]; then
+    ok '实际版本有传递通道'
+else
+    bad '实际版本没传出去（站点会按请求版本写 fastcgi_pass → 502）'
+fi
 
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

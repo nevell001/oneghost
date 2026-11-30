@@ -148,10 +148,12 @@ vhost_rewrite_setup() {
     target=$(vhost_rewrite_snippet_path "$fd" "$preset")
     # 换预设时要清掉旧预设的片段：否则 localhost-rewrite-wordpress.conf 会
     # 和 localhost-rewrite-laravel.conf 同时存在，两套规则谁也说不清哪个生效。
-    local _old _o
-    for _o in wordpress thinkphp laravel other none; do
-        _old=$(vhost_rewrite_snippet_path "$fd" "$_o" 2>/dev/null || printf '')
-        [[ -n $_old && $_old != "$target" && -f $_old ]] || continue
+    # 用通配符而不是遍历预设名：预设列表来自 REWRITE_CHOICES，可被配置扩展，
+    # 写死白名单会漏掉用户自定义的预设。
+    local _old
+    for _old in "$NGINX_SNIPPET_DIR/$fd"-rewrite-*.conf; do
+        [[ -f $_old ]] || continue
+        [[ $_old == "$target" ]] && continue
         rm -f -- "$_old" && log_info "已移除旧预设的伪静态片段：$_old"
     done
     # 旧命名 rewrite-<fd>.conf 也一并清掉（迁移）

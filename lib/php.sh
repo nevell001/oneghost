@@ -582,7 +582,22 @@ php_install() {
     # 本机没有但发行版仓库有 → 先从发行版仓库装（PHP_DISTRO_FALLBACK）。
     if [[ ${PHP_REMI_ABORT:-0} == 1 ]] && php_fpm_present_any; then
         core_ok=1
-        log_info "接管本机已有的 PHP-FPM（不安装任何 PHP 包）"
+        # 接管的是「本机已有的 FPM」，它的版本不一定等于本次请求的版本。
+        # 必须说清楚，否则用户以为装了 8.4，实际跑的是 8.3。
+        local _have_ver
+        _have_ver=$(php_distro_version 2>/dev/null || printf '')
+        if [[ -n $_have_ver ]]; then
+            PHP_INSTALLED_BRANCH=${_have_ver%.*}
+            export PHP_INSTALLED_BRANCH
+            if [[ ${_have_ver%.*} != "$ver" ]]; then
+                log_warn "接管本机已有的 PHP-FPM：PHP ${_have_ver}（本次请求 ${ver}，不安装新版本）"
+                log_warn "  站点会按 ${_have_ver%.*} 配置；需要 ${ver} 请换用受支持的发行版"
+            else
+                log_info "接管本机已有的 PHP-FPM（PHP ${_have_ver}，版本匹配）"
+            fi
+        else
+            log_info "接管本机已有的 PHP-FPM（不安装任何 PHP 包）"
+        fi
     fi
     if (( core_ok == 0 )) && php_fpm_present "$ver" && state_has "$key"; then
         core_ok=1
@@ -784,7 +799,16 @@ php_install() {
             IFS=',' read -r -a _ext_items <<<"$ext_list"
             for _e in "${_ext_items[@]}"; do
                 _e=$(printf '%s' "$_e" | tr -d '[:space:]'); [[ -n $_e ]] || continue
-                _ep="php-${_e}"
+                # 走统一的映射，不要直接拼 php-<ext>：
+                #   - 内置扩展（json/fileinfo/openssl/ctype/session/... ）没有独立包，
+                #     拼出来必然「仓库无」，是纯误报
+                #   - mysql → php-mysqlnd、zip → php-pecl-zip、redis → php-pecl-redis 等别名
+                #     （openEuler 的 php-zip 叫 php-pecl-zip，拼 php-zip 会漏装）
+                _ep=$(php_ext_pkg "$ver" "$_e" 2>/dev/null) || _ep=''
+                if [[ -z $_ep ]]; then
+                    log_debug "扩展 $_e 已内置或无需独立包，跳过"
+                    continue
+                fi
                 pkg_available "$_ep" && _distro_pkgs+=("$_ep") || log_warn "发行版仓库无 $_ep，跳过扩展 $_e"
             done
             pkg_install "${_distro_pkgs[@]}" || die "发行版 php-fpm 安装失败（$OS_ID）"
@@ -804,6 +828,11 @@ php_install() {
                 key="php-${ver}"
             fi
             state_set "$key" "${_dv:-$ver}"
+            # 把实际版本写到全局：php_install 的 ver 是 local，函数返回后调用方
+            # 看不到，会继续用清单里的请求版本（8.4）去生成站点配置 ——
+            # fastcgi_pass 指向不存在的 php8.4-fpm socket，访问直接 502。
+            PHP_INSTALLED_BRANCH=$ver
+            export PHP_INSTALLED_BRANCH
             PHP_DISTRO_MODE=1
             _skip_core_install=1
         fi

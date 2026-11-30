@@ -1966,9 +1966,18 @@ do_install() {
         domain=$(opt domain)
         root=$(opt web_root "${WEB_ROOT_BASE}/${domain}")
         flag no_php && no_php=1
-        if ! list_contains "$OG_PLAN_COMPS" php && ! php_fpm_present "$(version_branch "$OG_PLAN_PHPVER")"; then no_php=1; fi
+        # 站点实际使用哪个 PHP 分支：优先用「本次真正装上/接管」的版本。
+        # 发行版兜底时（openEuler 请求 8.4、实际装 8.3）清单里的版本和真实
+        # 版本不一致，按清单写会让 fastcgi_pass 指向不存在的 socket → 502。
+        local _php_branch
+        _php_branch=$(version_branch "${PHP_INSTALLED_BRANCH:-$OG_PLAN_PHPVER}")
+        [[ -n $_php_branch ]] || _php_branch=$(version_branch "$OG_PLAN_PHPVER")
+        if [[ -n ${PHP_INSTALLED_BRANCH:-} && $_php_branch != "$(version_branch "$OG_PLAN_PHPVER")" ]]; then
+            log_warn "站点 PHP 分支按实际安装版本 ${_php_branch}（清单请求的是 $(version_branch "$OG_PLAN_PHPVER")）"
+        fi
+        if ! list_contains "$OG_PLAN_COMPS" php && ! php_fpm_present "$_php_branch"; then no_php=1; fi
         # 进度格由 vhost_add 自己打（该函数也用于单独的 vhost 动作），此处不再重复
-        vhost_add "$domain" "$root" "$(version_branch "$OG_PLAN_PHPVER")" "$no_php" "$(opt php_pool yes)" "$(opt rewrite)"
+        vhost_add "$domain" "$root" "$_php_branch" "$no_php" "$(opt php_pool yes)" "$(opt rewrite)"
     fi
 
     if flag https; then
