@@ -1214,12 +1214,35 @@ db_repo_owner() {
     grep -qF "$MANAGED_MARKER" "$f" 2>/dev/null && printf 'ours' || printf 'foreign'
 }
 
+# EL 目录版本号（MySQL / MariaDB 官方源的路径段）。
+# 优先用 common.sh 的 os_el_major（含 openEuler / Anolis 等衍生版的完整映射）；
+# common.sh 未加载时退回「本机版本号恰好是 8/9/10 就用它，否则 9」，
+# 保证 db.sh 单独 source（测试场景）也不会拼出 el// 这种坏 URL。
+_db_el_major() {
+    local el=''
+    if declare -F os_el_major >/dev/null 2>&1; then
+        el=$(os_el_major "${OS_MAJOR:-9}" 2>/dev/null) || el=''
+    fi
+    [[ $el =~ ^[0-9]+$ ]] || el=''
+    if [[ -z $el ]]; then
+        case ${OS_MAJOR:-} in
+            8|9|10) el=$OS_MAJOR ;;
+            *)      el=9 ;;
+        esac
+    fi
+    printf '%s' "$el"
+}
+
 # 该 baseurl 上是否真的有 mysql-<ver> 的 repodata：只探目录首页会被骗，
 # 因为镜像常常镜像了 /mysql/yum 却不含新版本子目录。
 db_mysql_repodata_ok() {
     local base=$1 ver=$2 url
     [[ ${DRY_RUN:-0} -eq 1 ]] && return 0
-    url="${base%/}/mysql-${ver}-community/el/${OS_MAJOR}/$(uname -m)/repodata/repomd.xml"
+    # 用 os_el_major 而不是裸 $OS_MAJOR：MySQL 官方源的目录只有 el7/8/9，
+    # openEuler 24.03 的版本号是 24，直接拼会得到 el/24 → 404（实测）。
+    local _el
+    _el=$(_db_el_major)
+    url="${base%/}/mysql-${ver}-community/el/${_el}/$(uname -m)/repodata/repomd.xml"
     log_debug "探测 repodata：$url"
     if command -v curl >/dev/null 2>&1; then
         curl -fsSL --max-time 15 --range 0-0 -o /dev/null "$url" 2>/dev/null && return 0
@@ -1439,12 +1462,17 @@ db_mysql_rpm_key_install() {
 db_mysql_repo_write() {
     local ver=$1 base=$2 file=$3 tmp
     local gpgkey=${4:-${MIRROR_MYSQL_KEY_OFFICIAL:-https://repo.mysql.com/RPM-GPG-KEY-mysql-2025}}
+    # 先算好 EL 版本再进 heredoc：不在 heredoc 里调函数，避免
+    # （a）函数不可用时展开成空字符串 -> baseurl 里出现 el// 双斜杠
+    # （b）命令替换每次都要重新求值
+    local _el
+    _el=$(_db_el_major)
     tmp=$(mktemp)
     cat > "$tmp" <<EOF
 # Managed by oneghost — DO NOT EDIT
 [mysql-${ver}-lts-community]
 name=MySQL ${ver} LTS Community Server
-baseurl=${base%/}/mysql-${ver}-community/el/${OS_MAJOR}/\$basearch/
+baseurl=${base%/}/mysql-${ver}-community/el/${_el}/\$basearch/
 enabled=1
 gpgcheck=1
 gpgkey=${gpgkey}
@@ -1536,14 +1564,18 @@ db_mysql_repo_yum() {
     fi
 
     # 版本化探针：镜像必须真的带该版本的 repodata，否则写进去也是空仓库
-    base=$(mirror_pick mysql_yum "VER=$ver" "OS_MAJOR=$OS_MAJOR" "ARCH=$(uname -m)")
+    local _el
+    _el=$(_db_el_major)
+    base=$(mirror_pick mysql_yum "VER=$ver" "OS_MAJOR=$_el" "ARCH=$(uname -m)")
     if ! db_mysql_repodata_ok "$base" "$ver"; then
-        log_warn "镜像上没有 mysql ${ver}（el/${OS_MAJOR}/$(uname -m)）的 repodata：$base"
+        log_warn "镜像上没有 mysql ${ver}（el/${_el}/$(uname -m)）的 repodata：$base"
         [[ $base == "$official" ]] || log_warn "改为回落官方源：$official"
         base=$official
     fi
     if ! db_mysql_repodata_ok "$base" "$ver"; then
-        log_warn "官方源也探测不到 mysql ${ver}（el/${OS_MAJOR}）的 repodata；该版本可能尚未提供，建议改用 8.4"
+        log_warn "官方源也探测不到 mysql ${ver}（el/${_el}）的 repodata；该版本可能尚未发布，或本发行版不被官方源支持"
+        log_warn "  可用版本：$(db_mysql_available_versions 2>/dev/null || printf '8.4 9.7')"
+        log_warn "  若本机已有发行版自带的 MySQL，可取消勾选 5) MySQL 后重跑，脚本会接管现有实例"
     fi
 
     if [[ $owner == ours ]]; then

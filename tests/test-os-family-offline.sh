@@ -395,5 +395,37 @@ else
     bad '实际版本没传出去（站点会按请求版本写 fastcgi_pass → 502）'
 fi
 
+echo '== MySQL / MariaDB 官方源的 el 目录必须用映射后的版本 =='
+DB2=$(cat "$ROOT/lib/db.sh")
+# openEuler 24 直接拼会得到 el/24 → 404（实测）
+if [[ $DB2 != *'el/${OS_MAJOR}/'* ]]; then
+    ok '没有裸用 $OS_MAJOR 拼 el 路径'
+else
+    bad '仍有 el/${OS_MAJOR}/ 的写法（openEuler 上必然 404）'
+fi
+if [[ $DB2 == *'_db_el_major'* ]]; then ok '有 EL 版本封装'; else bad '缺 _db_el_major'; fi
+
+# 行为：common.sh 未加载时（db.sh 单独 source）也不能拼出 el//
+_db_el() {  # $1=OS_MAJOR → 输出 el 目录版本
+    bash -c '. "$1/lib/db.sh" 2>/dev/null
+        OS_MAJOR=$2
+        _db_el_major' _ "$ROOT" "$1" 2>/dev/null
+}
+for m in 8 9 10; do
+    eq "$(_db_el "$m")" "$m" "OS_MAJOR=$m 时 el 目录正确"
+done
+eq "$(_db_el 24)" '9' 'OS_MAJOR=24（openEuler）回落到 el9'
+eq "$(_db_el '')" '9' 'OS_MAJOR 为空时回落到 el9（不会拼出 el//）'
+
+# 加载 common.sh 后应使用完整映射
+_db_el_full() {
+    bash -c 'set -uo pipefail
+        . "$1/lib/common.sh" 2>/dev/null; . "$1/lib/db.sh" 2>/dev/null
+        OS_FAMILY=rhel OS_ID=openeuler OS_MAJOR=$2
+        _db_el_major' _ "$ROOT" "$1" 2>/dev/null
+}
+eq "$(_db_el_full 24)" '9' 'openEuler 24 映射到 el9（走 os_el_major）'
+eq "$(_db_el_full 22)" '8' 'openEuler 22 映射到 el8'
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
