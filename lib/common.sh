@@ -549,6 +549,27 @@ ws_systemctl_probe() {
     _ws_systemctl_with_timeout "${OG_SYSTEMCTL_PROBE_TIMEOUT:-5}" "$@"
 }
 
+# systemd 单元是否存在（含已 masked / disabled 的，它们也占一个单元文件）。
+# 存在的理由：写成 `systemctl list-unit-files --no-legend X | grep -q .` 时，
+# grep 命中即退出会让 systemctl 收到 SIGPIPE(141)，pipefail 下整条管道判失败，
+# 于是「单元存在」被误报成「未注册」。项目里这个坑已经复发过四次，
+# 统一用这个函数替代「命令 | grep -q」的写法。
+ws_unit_exists() {
+    local unit=${1:-} out=''
+    [[ -n $unit ]] || return 1
+    # 补全 .service 后缀：list-unit-files 接受裸名，但显式写更稳
+    case $unit in
+        *.*) ;;
+        *) unit="${unit}.service" ;;
+    esac
+    if declare -F ws_systemctl_probe >/dev/null 2>&1; then
+        out=$(ws_systemctl_probe list-unit-files --no-legend "$unit" 2>/dev/null || printf '')
+    else
+        out=$(systemctl list-unit-files --no-legend "$unit" 2>/dev/null || printf '')
+    fi
+    [[ -n $out ]]
+}
+
 ws_systemctl_mutate() {
     # 有副作用的动作：enable / disable / start / stop / restart
     _ws_systemctl_with_timeout "${OG_SYSTEMCTL_MUTATE_TIMEOUT:-15}" "$@"

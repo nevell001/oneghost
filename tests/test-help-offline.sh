@@ -213,5 +213,25 @@ else
     bad 'docs/openeuler.md 缺失'
 fi
 
+echo '== 单元探测不能走 cmd | grep -q（SIGPIPE） =='
+if grep -qF 'ws_unit_exists()' "$ROOT/lib/common.sh"; then ok 'ws_unit_exists 存在'; else bad '缺 ws_unit_exists'; fi
+# 全项目不该再有 `... | grep -q .` 这种探测写法
+_bad_pipe=$(grep -rn '| grep -q \.' "$ROOT"/lib/*.sh "$ROOT"/oneghost 2>/dev/null | grep -v '^\S*:[0-9]*: *#' | grep -v '不要写成' | grep -v '存在的理由' | wc -l)
+[[ $_bad_pipe =~ ^[0-9]+$ ]] || _bad_pipe=0
+if (( _bad_pipe == 0 )); then
+    ok '没有残留的 cmd|grep -q 探测'
+else
+    bad "仍有 $_bad_pipe 处 cmd|grep -q 探测（SIGPIPE 会误报）"
+fi
+# 行为：有输出判存在，无输出判不存在
+_wu=$(bash -c 'set -uo pipefail; . "$1/lib/common.sh" 2>/dev/null
+    ws_systemctl_probe(){ printf "x.service enabled\n"; }
+    ws_unit_exists x && echo yes || echo no' _ "$ROOT" 2>/dev/null)
+[[ $_wu == yes ]] && ok '有输出判存在' || bad '有输出误判不存在'
+_wu=$(bash -c 'set -uo pipefail; . "$1/lib/common.sh" 2>/dev/null
+    ws_systemctl_probe(){ printf ""; }
+    ws_unit_exists y && echo yes || echo no' _ "$ROOT" 2>/dev/null)
+[[ $_wu == no ]] && ok '无输出判不存在' || bad '无输出误判存在'
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

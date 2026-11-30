@@ -935,8 +935,16 @@ health_check_state_drift_scan() {
         pv=${BASH_REMATCH[1]}
         if declare -F php_fpm_unit >/dev/null 2>&1; then
             unit=$(php_fpm_unit "$pv" 2>/dev/null || printf '')
-            if [[ -n $unit ]] && ! ws_systemctl_probe list-unit-files --no-legend "$unit" 2>/dev/null \
-                    | grep -q .; then
+            [[ -n $unit ]] || continue
+            # RHEL 系下所有版本映射到同一个单元名 php-fpm：
+            # 只要它存在就都算正常，不必逐版本重复判定（否则会连报三条一样的错）。
+            if [[ ${OS_FAMILY:-} != debian ]] && ws_unit_exists "$unit"; then
+                continue
+            fi
+            # 不要写成 `cmd | grep -q .`：grep 命中即退出会让 cmd 收到 SIGPIPE(141)，
+            # set -o pipefail 下整条管道判失败，于是「单元存在」被误报成「未注册」。
+            # 这是同一个坑的第四次复发，统一用 ws_unit_exists（先取输出再判断）。
+            if ! ws_unit_exists "$unit"; then
                 out+="  PHP ${pv}：状态记录存在，但服务单元 ${unit} 未注册"$'\n'
                 ((n++))
             fi
