@@ -120,10 +120,15 @@ run_test() {
     local t=$1 out=$2
     local -a unset_env=(-u COLUMNS -u OG_PROGRESS_WIDTH -u OG_ASCII_BAR
                         -u OG_TRACE -u OG_NO_PROGRESS -u NO_COLOR)
+    # stdin 接 /dev/null：测试脚本绝不能继承终端的 stdin。
+    # 不重定向时，任何 read / confirm / [[ -t 0 ]] 判断都会命中真实终端，
+    # 表现为「卡住等输入」（实测 openEuler 真机上自检跑 963s）。
+    # OG_NONINTERACTIVE 只能挡住显式检查该变量的地方，
+    # 根治办法是让测试根本没有可读的 stdin。
     if (( HAS_TIMEOUT )) && (( TEST_TIMEOUT > 0 )); then
-        timeout "$TEST_TIMEOUT" env "${unset_env[@]}" bash "$t" >"$out" 2>&1
+        timeout "$TEST_TIMEOUT" env "${unset_env[@]}" bash "$t" </dev/null >"$out" 2>&1
     else
-        env "${unset_env[@]}" bash "$t" >"$out" 2>&1
+        env "${unset_env[@]}" bash "$t" </dev/null >"$out" 2>&1
     fi
 }
 

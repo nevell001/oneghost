@@ -188,6 +188,26 @@ for fn in doctor_check_db doctor_check_postgresql doctor_check_redis doctor_chec
     fi
 done
 
+echo '== 13) selfcheck 必须让测试的 stdin 断开 =='
+# 实测：真机上自检跑 963s。原因是 run_test 没重定向 stdin，
+# 测试继承了终端，任何 read / [[ -t 0 ]] 都会等输入。
+# OG_NONINTERACTIVE 只能挡住显式检查它的地方，根治办法是 </dev/null。
+SC=$(cat "$ROOT/tools/selfcheck.sh")
+if [[ $SC == *'</dev/null >"$out"'* ]] || [[ $SC == *'</dev/null'* ]]; then
+    ok 'run_test 重定向 stdin 到 /dev/null'
+else
+    bad 'run_test 未重定向 stdin（真机上会等输入）'
+fi
+_n=$(printf '%s\n' "$SC" | grep -c 'bash "$t"' || true)
+[[ $_n =~ ^[0-9]+$ ]] || _n=0
+_m=$(printf '%s\n' "$SC" | grep -c 'bash "$t" </dev/null' || true)
+[[ $_m =~ ^[0-9]+$ ]] || _m=0
+if (( _n == _m && _n > 0 )); then
+    ok "所有 $_n 处测试调用都断开了 stdin"
+else
+    bad "有 $((_n - _m)) 处测试调用未断开 stdin"
+fi
+
 echo
 printf '结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
