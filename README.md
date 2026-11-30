@@ -465,7 +465,7 @@ config/
   versions.conf runtimes.conf mirrors.conf notify.conf security.conf
 docs/
   roadmap.md startup-flow.md audit-2026-11-11.md
-  backup-design.md color-style.md false-positives.md
+  backup-design.md color-style.md false-positives.md openeuler.md
 lib/
   common.sh progress.sh components.sh runtime.sh version_pin.sh composer.sh app.sh
   redis.sh memcached.sh postgresql.sh fail2ban.sh version_check.sh upgrade.sh
@@ -513,6 +513,7 @@ tests/
 - [备份设计取舍](docs/backup-design.md)
 - [配色规范](docs/color-style.md) —— 新增终端输出前先读，改动配色时同步更新
 - [已知误报清单](docs/false-positives.md) —— 审计时先对照，避免重复排查同一批「看起来像 bug」
+- [openEuler 支持说明](docs/openeuler.md) —— 11 个实测踩坑与排查顺序；在 openEuler 上报错先读这份
 - 帮助：`bash oneghost --help` 精简版（约 40 行）／`--help all` 完整版
 - 完整选项：`bash oneghost --help all`、`bash oneghost --list-versions`
 - 自检项：`bash tools/selfcheck.sh --list`

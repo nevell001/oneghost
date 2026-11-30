@@ -178,5 +178,40 @@ _vs=$(bash -c '. "$1/lib/common.sh" 2>/dev/null; printf "%sX%s" "$OG_CLR_OK" "$O
 if [[ $_vb == *$'\033'* ]] || [[ $_vb == *'^['* ]]; then ok '%b 输出真转义序列'; else bad '%b 未产生转义序列'; fi
 if [[ $_vs == *'\033'* ]]; then ok '%s 确实输出字面量（反证）'; else bad '%s 行为异常'; fi
 
+echo '== openEuler 文档与实际代码一致 =='
+OE="$ROOT/docs/openeuler.md"
+if [[ -f $OE ]]; then
+    ok 'docs/openeuler.md 存在'
+    OE_TXT=$(cat "$OE")
+    # 文档描述的每个修复，代码里必须真的存在
+    _doc_check() {  # $1=文档里的关键标识 $2=文件 $3=描述
+        if [[ $OE_TXT == *"$1"* ]]; then
+            if grep -qF -- "$1" "$ROOT/$2" 2>/dev/null; then
+                ok "文档与代码一致：$3"
+            else
+                bad "文档提到 $3，但代码里没有：$1"
+            fi
+        fi
+    }
+    _doc_check 'os_el_major' lib/common.sh 'EL 版本映射'
+    _doc_check '_db_el_major' lib/db.sh 'MySQL el 路径兜底'
+    _doc_check 'db_clean_stale_dropin' lib/db.sh 'drop-in 清理'
+    _doc_check 'PHP_INSTALLED_BRANCH' lib/php.sh 'PHP 实际版本传递'
+    _doc_check 'php-installed-branch' lib/php.sh 'PHP 实际版本落盘'
+    _doc_check 'oldpool != "$newpool"' lib/vhost.sh 'pool 路径比较'
+    _doc_check 'COMP_OPTIONAL' lib/components.sh '可降级组件'
+    # fail2ban 必须被标为可降级
+    if grep -qF 'fail2ban_install 1 1' "$ROOT/lib/fail2ban.sh"; then
+        ok '文档称 fail2ban 可降级，代码一致'
+    else
+        bad '文档说 fail2ban 可降级，代码里没有'
+    fi
+    # 文档提到的 11 个问题编号必须连续
+    _n=$(grep -cE '^### [0-9]+\.' "$OE")
+    if [[ $_n == 11 ]]; then ok '记录了 11 个问题'; else bad "问题数为 $_n（预期 11）"; fi
+else
+    bad 'docs/openeuler.md 缺失'
+fi
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

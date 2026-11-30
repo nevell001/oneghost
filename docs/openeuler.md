@@ -1,0 +1,513 @@
+# openEuler 支持说明
+
+> openEuler 24.03 LTS (aarch64) 的实测记录与踩坑清单。
+>
+> **状态：可用，但不在已验证清单内。** `preflight` 会显示
+> 「该版本未列入已验证清单」的提醒——这是事实陈述，不是错误。
+>
+> 本文档记录在 openEuler 上跑通全部 13 个安装阶段过程中遇到并修复的问题。
+> 大部分问题的共同根因是：**openEuler 的版本号（24）和 RHEL 的版本号
+> （8 / 9 / 10）编号体系完全不同**，任何把 `$OS_MAJOR` 直接拼进路径的地方
+> 都会出错。
+
+## 实测结论
+
+| 项 | 结果 |
+| --- | --- |
+| 发行版 | openEuler 24.03 LTS SP4 / aarch64 / kernel 6.6 |
+| 包管理器 | dnf |
+| Nginx | ✅ 源码编译 1.30.8 |
+| PHP | ⚠️ **8.3.37**（发行版仓库）；请求 8.4/8.5 会降级到 8.3 |
+| MySQL | ✅ 8.4 官方源（映射到 el9） |
+| MariaDB | 未实测 |
+| PostgreSQL | ✅ 15.20（发行版仓库） |
+| Redis | ✅ 7.2.16（真 Redis，不是 Valkey） |
+| Memcached | ✅ 1.6.42 |
+| Node.js / JDK / Maven | ✅ 官方预编译包 |
+| Composer | ✅ 2.11.3 |
+| **fail2ban** | ❌ **发行版不提供**（基础仓库与 EPOL 均无） |
+
+## 第三方仓库支持情况
+
+| 仓库 | 是否可用 | 说明 |
+| --- | --- | --- |
+| Remi（PHP） | ❌ | RPM 硬依赖 `redhat-release >= 9.8` / `epel-release = 9`，openEuler 给不出 |
+| MySQL 官方源 | ✅ | 需要把版本号映射成 el9 再用 |
+| MariaDB 官方源 | 未测 | 同类问题，已做同样的映射 |
+| PGDG（PostgreSQL） | 未测 | 发行版自带的 15.20 够用 |
+| EPEL | ❌ | openEuler 不用 EPEL，对应物是 EPOL |
+
+## 问题清单
+
+按「遇到顺序」排列，每条包含现象、根因、修法和验证方法。
+
+---
+
+### 1. `dnf repolist` 两列输出被全部滤掉
+
+**现象**
+
+```
+[WARN] 软件仓库  未检测到启用的软件仓库（或元数据为空）
+```
+
+但 `dnf repolist` 明明列出三个仓库。
+
+**根因**
+
+`dnf repolist` 输出格式随版本不同。RHEL 系是三列
+（`repo id / repo name / status`），openEuler 是**两列**
+（`repo id / repo name`，没有包数列）。
+
+代码用 `awk 'NF>2'` 过滤表头，两列输出被整行滤掉，计数为 0。
+
+**修法**
+
+改为 `NF>=2`，并用大小写不敏感的前缀排除表头：
+
+```bash
+awk 'NF>=2 && tolower($1) != "repo" && $1 !~ /^[Rr]epo/ { print }'
+```
+
+再补一层兜底：两种 repolist 都拿不到内容时，直接读
+`/etc/yum.repos.d/*.repo`，文件里有至少一个 `[section]` 就算配了仓库。
+
+**验证**
+
+```bash
+dnf -q repolist --enabled | awk 'NF>=2 && tolower($1) != "repo"' | wc -l
+# 应等于实际仓库数
+```
+
+---
+
+### 2. 发行版家族名单缺少 openEuler
+
+**现象**
+
+```
+[FAIL] 暂不支持的发行版：openEuler
+```
+
+在 install 一开始就中止。
+
+**根因**
+
+`common.sh` 的 `detect_os` 用硬编码名单判断 RHEL 家族，名单里没有
+openEuler / Anolis / TencentOS / Kylin / UOS 等国产衍生版。
+
+**修法**
+
+名单扩充，并保持与 `preflight.sh` 的家族判定、`db.sh` 的 EL 版本映射
+三处使用同一份名单。
+
+**验证**
+
+```bash
+bash -c '. lib/common.sh; OS_ID=openeuler OS_LIKE=""; detect_os; echo "$OS_FAMILY"'
+# 应输出 rhel
+```
+
+---
+
+### 3. 驼峰 ID 导致 `case` 匹配失败
+
+**现象**
+
+修完第 2 条后**仍然**报「暂不支持的发行版：openEuler」，而且报错文案已经是
+新的（含 openEuler/Anolis），说明代码是新的却仍走了 `die` 分支。
+
+**根因**
+
+`/etc/os-release` 里 openEuler 的 `ID` 是 **`openEuler`（驼峰）**，
+而 `case` 模式是全小写的 `*openeuler*`：
+
+```bash
+[[ openEuler == *openeuler* ]]    # 不匹配
+```
+
+**更隐蔽的地方**：`preflight.sh` 那边做了小写转换
+（`${OG_ENV_OS_ID,,}`），所以出现「**体检能过、安装被拦**」的错位——
+同一个名单，两处匹配方式不同。
+
+**修法**
+
+`detect_os` 匹配前同样转小写。
+
+**验证**
+
+```bash
+bash -c 'case "${ID:-openEuler}" in *) : ;; esac'
+# 用真实 /etc/os-release 的 ID 跑一遍 detect_os，确认 OS_FAMILY=rhel
+grep '^ID=' /etc/os-release
+```
+
+**教训**：改名单不等于改匹配。**名单对了，实际值对不上照样失败。**
+
+---
+
+### 4. PHP 第三方源拼出 `el24`（404）
+
+**现象**
+
+```
+remi-release-24.rpm → 404
+```
+
+**根因**
+
+`lib/php.sh` 用发行版自己的版本号拼第三方仓库路径：
+
+```bash
+repo_rpm="enterprise/remi-release-${OS_MAJOR}.rpm"    # openEuler 24.03 → -24
+el=${OS_MAJOR:-9}                                      # 速度探测也用 -24
+```
+
+Remi 只有 el7/el8/el9/el10。
+
+**修法**
+
+`common.sh` 新增 `os_el_major` / `os_el_candidates`，把发行版版本号
+映射成「它兼容哪个 RHEL 大版本」：
+
+| 发行版 | 映射到 |
+| --- | --- |
+| openEuler 24.03 | el9 |
+| openEuler 22.03 | el8 |
+| Anolis 23 | el9 |
+| TencentOS 4 | el9 |
+| Rocky / RHEL / Alma 8-10 | 同名 |
+
+**验证**
+
+```bash
+bash -c '. lib/common.sh; OS_FAMILY=rhel OS_ID=openeuler OS_MAJOR=24; os_el_major 9'
+# 应输出 9
+```
+
+---
+
+### 5. MySQL 第三方源拼出 `el/24`（404）
+
+**现象**
+
+```
+[FAIL] Status code: 404 for .../mysql-8.4-community/el/24/aarch64/repodata.xml
+```
+
+**根因**
+
+和第 4 条**完全相同的问题**，但修 PHP 时漏了 MySQL。
+`lib/db.sh` 有三处直接用了 `$OS_MAJOR`：探测 URL、repo 文件 baseurl、
+镜像探针。
+
+**修法**
+
+三处全部改用映射。另外新增 `_db_el_major`，在 `common.sh` 未加载时
+（如单独 source `db.sh` 的测试场景）也能工作，避免拼出 `el//` 双斜杠。
+
+**验证**
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' \
+  https://repo.mysql.com/yum/mysql-8.4-community/el/9/aarch64/repodata/repomd.xml
+# 应返回 200
+```
+
+**教训**：第 4 条和第 5 条是同一个 bug 的两个副本。修一处时必须
+`grep -rn 'OS_MAJOR'` 扫全项目。
+
+---
+
+### 6. Remi 不支持 openEuler
+
+**现象**
+
+```
+Problem: 冲突的请求
+ - nothing provides (redhat-release >= 9.8 or centos-stream-release >= 9)
+ - nothing provides epel-release = 9
+ - nothing provides system-release(releasever) = 9
+```
+
+**根因**
+
+`remi-release` 的 RPM 写死了这几条依赖。RHEL/Rocky/Alma/CentOS Stream
+通过 `redhat-release` / `centos-stream-release` / `epel-release` 提供这些
+虚拟能力；openEuler 提供的是 `openEuler-release`，一个都给不出。
+
+**这是上游的边界，无法绕过。**
+
+**修法**
+
+装 remi-release 之前先判定 `*-release` 包名，不满足就分三档处理：
+
+1. 本机已有 php-fpm → 接管
+2. 发行版仓库有 php-fpm → 装它
+3. 都没有 → 才中止
+
+**验证**
+
+```bash
+rpm -qa --qf '%{NAME}\n' | grep -iE 'release$'
+# RHEL 系应有 redhat-release / rocky-release 等；openEuler 只有 openEuler-release
+```
+
+---
+
+### 7. 发行版 PHP 版本与请求不符
+
+**现象**
+
+清单请求 8.5，实际装的是 8.3.37，报告却显示「PHP 8.5（已就绪）」。
+
+**根因**
+
+两层问题：
+
+1. **版本没对齐**：接管后 `ver` 仍是请求版本，后续配置按 8.4/8.5 的路径
+   写，实际跑的是 8.3 → `fastcgi_pass` 指向不存在的 socket
+2. **没有传递通道**：`PHP_DISTRO_MODE=1` 写完之后全仓无人读取
+
+**修法**
+
+- 装完读实际版本（`php -r 'echo PHP_VERSION;'`），不一致时改 `ver` 并告警
+- 新增 `PHP_INSTALLED_BRANCH`（export）+ `state_set php-installed-branch`，
+  站点生成和清单显示都用它
+
+**验证**
+
+```bash
+php -v | head -1
+grep fastcgi_pass /etc/nginx/snippets/php-*.conf
+ls /run/php-fpm/
+# fastcgi_pass 指向的 socket 必须真实存在
+```
+
+---
+
+### 8. fail2ban 在 openEuler 上不存在
+
+**现象**
+
+```
+[FAIL] 软件源中找不到 fail2ban
+[FAIL] 操作已中止
+```
+
+**根因**
+
+openEuler 24.03 的基础仓库、`openEuler-everything`、`openEuler-update`、
+`openEuler-EPOL`（main / update / multi_version）**全都没有 fail2ban**。
+源码在 `src-openeuler/fail2ban`（已迁移到 AtomGit），但从未发布 RPM。
+
+**连锁问题**：原实现任何组件失败都 `die`，一个安全加固组件缺失
+让已经装好的 9 个组件全部作废。
+
+**修法**
+
+1. 组件注册表新增 optional 标记，fail2ban 标为可降级
+2. 软失败路径：`_fail2ban_soft_die`（log + return 1），不 exit
+3. 阶段 2 清单里前置标为 `[不可选]`
+
+**注意**：光加 optional 标记不够——`_fail2ban_die` 内部调用 `die`，
+而 `die` 会 `exit 1`，主循环的降级判断根本没机会执行。
+这是**修了三次才对**的地方。
+
+**验证**
+
+```bash
+dnf list fail2ban
+dnf --enablerepo=openEuler-EPOL list fail2ban
+# 都为空 = 确实不提供
+```
+
+**替代方案**
+
+openEuler 上做 SSH 防护，用 sshd 自带的限制比 fail2ban 更根本：
+
+```bash
+sudo sed -i 's/^#*PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
+sudo sed -i 's/^#*MaxAuthTries.*/MaxAuthTries 3/' /etc/ssh/sshd_config
+sudo systemctl reload sshd
+```
+
+（禁用密码登录前先确认密钥能登录。）
+
+---
+
+### 9. 旧 systemd drop-in 导致 `status=127`
+
+**现象**
+
+```
+Drop-In: /etc/systemd/system/mysqld.service.d
+         └─custom.conf
+ExecStart=/bin/sh -c exec /usr/libexec/mysqld ... >>/tmp/mysqld_debug.log 2>&1
+Main PID: 206991 (code=exited, status=127)
+```
+
+MySQL 8.4 装好了但起不来。
+
+**根因**
+
+openEuler 自带的 `mysql-server` 会放一个 `custom.conf`，把 `ExecStart`
+改写成 `/usr/libexec/mysqld`。这个文件在 `/etc` 下，**卸载包时不会删**。
+
+装 MySQL 官方版后 mysqld 在 `/usr/sbin/`，旧路径不存在 → systemd 报
+127（命令找不到）。
+
+**修法**
+
+安装数据库包之前调用 `db_clean_stale_dropin`：
+
+- 遍历 `*.service.d`，找覆盖了 `ExecStart` 的 drop-in
+- 提取它指向的可执行文件，**不存在**才处理（二进制在就完全不动）
+- 直接删除，并 `rmdir` 空目录
+
+**注意**：提取时要合并**所有** `ExecStart` 行。systemd 惯例是先写一行
+空的 `ExecStart=` 清除包自带默认值，真正的命令在下一行——只取 `head -1`
+会永远提取不到。
+
+**验证**
+
+```bash
+cat /etc/systemd/system/mysqld.service.d/custom.conf   # 文件应该已不存在
+ls -l /usr/libexec/mysqld /usr/sbin/mysqld
+systemctl status mysqld --no-pager | head -5
+```
+
+---
+
+### 10. 新建的 PHP pool 被「清理旧 pool」删掉
+
+**现象**
+
+```
+[ OK ] 已生成：/etc/php-fpm.d/localhost.conf
+[ OK ] 已移除旧 PHP 8.4 的站点 pool：/etc/php-fpm.d/localhost.conf
+                                    ↑ 同一个文件
+```
+
+站点访问返回 502（静态文件仍 200，所以容易忽略）。
+
+**根因**
+
+`php_pool_dir` 在 RHEL 系（含 openEuler）**忽略版本参数**，永远返回
+`/etc/php-fpm.d`。切换 PHP 版本 8.4 → 8.3 时，「旧 pool 路径」和「刚写的
+新 pool 路径」完全相同，清理逻辑就把新文件删了。
+
+**修法**
+
+删除前比较 `oldpool` 与 `newpool`，相同就完全不碰。
+
+**注意**：不能用 `return 0` 跳过——那会跳过函数后面所有配置写入（Nginx
+conf、reload 等），问题比原来更大。要把判断并入 `if` 条件。
+
+**验证**
+
+```bash
+ls -l /etc/php-fpm.d/localhost.conf
+ls /run/php-fpm/localhost.sock
+curl -sS -o /dev/null -w '%{http_code}\n' http://localhost/index.php
+```
+
+**通用教训**：日志里出现「同一路径先生成后删除」是最强的 bug 信号。
+看到这种自相矛盾的行，先停下来问「这是对的吗」，而不是继续往下读。
+
+---
+
+### 11. 菜单颜色打出 `\033[32m` 字面量
+
+**现象**
+
+```
+ > \033[32m1) Nginx（Web 服务）—— ...\033[0m
+```
+
+**根因**
+
+`OG_CLR_*` 存的是**字面量** `\033[32m`（反斜杠 + 0 3 3），而 `printf`
+只在两处解释它：
+
+| 写法 | 结果 |
+| --- | --- |
+| `printf '\033[32m%s\033[0m' "$t"` | ✅ 格式串里的会解释 |
+| `printf '%b%s%b' "$c" "$t" "$r"` | ✅ `%b` 参数会解释 |
+| `printf '%s%s%s' "$c" "$t" "$r"` | ❌ 原样输出 |
+
+`menu_item` 用的是第三种。
+
+**修法**
+
+改用 `%b`。并加了自动检查：扫描全部 `lib/*.sh`，`printf` 里同时出现
+`%s` 和 `OG_CLR_` 却没用 `%b` 的直接报出文件名和行号。
+
+**验证**
+
+```bash
+bash -c '. lib/common.sh; printf "%b%s%b\n" "$OG_CLR_OK" "X" "$OG_CLR_RST"' | cat -v
+# 应看到 ^[[32m 而不是 \033[32m
+```
+
+**这个问题出现了两次**（`og_colorize` 和 `menu_item`），所以改成了自动检查。
+
+---
+
+## 排查顺序建议
+
+在 openEuler 上遇到安装失败，按这个顺序查：
+
+1. **看版本号有没有被拼进路径** —— `grep -n 'OS_MAJOR' lib/*.sh`，
+   凡是拼 URL 的都要确认走了 `os_el_major` / `_db_el_major`
+2. **看是不是第三方仓库不支持** —— Remi / EPEL 一律不支持，
+   MySQL / MariaDB / PGDG 靠 el9 映射可以
+3. **看 systemd 状态码** —— 127 = 命令找不到（通常是旧 drop-in 残留），
+   其他码看 `journalctl -xeu <unit>`
+4. **看日志里有没有自相矛盾的行** —— 同一个文件先生成后删除、
+   同一个值先说 A 后说 B，都是强信号
+5. **确认实际版本** —— PHP / MySQL 的「请求版本」和「实际版本」
+   在 openEuler 上经常不一致
+
+## 常用检查命令
+
+```bash
+# 发行版家族与 EL 映射
+grep -E '^(ID|VERSION_ID|ID_LIKE)=' /etc/os-release
+
+# PHP 实际版本与 socket
+php -v | head -1
+grep fastcgi_pass /etc/nginx/snippets/php-*.conf
+ls /run/php-fpm/
+
+# MySQL 实际状态
+systemctl status mysqld --no-pager | head -5
+mysql -uroot -p"$(sed -n 's/^DB_ROOT_PASSWORD=//p' /root/.oneghost_db_credentials)" \
+  -e "SELECT VERSION();"
+
+# 所有托管服务
+systemctl is-active nginx php-fpm mysqld redis memcached postgresql
+
+# 日志
+sudo tail -50 /var/log/oneghost/oneghost-$(date +%Y%m%d).log
+```
+
+## 与已验证发行版的差异
+
+| 能力 | Rocky / AlmaLinux / Debian | openEuler |
+| --- | --- | --- |
+| PHP 版本 | 请求什么装什么 | 只有发行版仓库的 8.3 |
+| PHP 扩展 | Remi 全覆盖 | 发行版仓库，部分缺失（apcu / redis） |
+| fail2ban | 可用 | **不可用** |
+| 第三方仓库 | 原生支持 | 需 el9 映射 |
+| systemd 单元 | 干净 | 可能有旧包残留的 drop-in |
+
+## 反馈
+
+如果你在 openEuler 上遇到本文档没覆盖的问题，请附上：
+
+1. `grep -E '^(ID|VERSION_ID)=' /etc/os-release` 的输出
+2. `/var/log/oneghost/oneghost-YYYYMMDD.log` 中失败段落
+3. `bash oneghost preflight` 的完整输出
+
+失败日志里**真实报错的最后几行**最关键，比结论行有用得多。
