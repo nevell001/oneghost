@@ -446,7 +446,12 @@ eq '状态记录优先于包名' "$out" 'mariadb'
 out=$( ( db_installed_version ) )
 eq '从状态记录读版本' "$out" '11.8'
 rm -f "$STATE_DIR/state/db-mariadb-11.8"
+# db_server_bin 会先扫 /usr/sbin/mysqld 这类绝对路径，再退到 command -v。
+# 宿主机装了数据库服务端时（真机很常见），改 PATH 也挡不住绝对路径，
+# 这条断言就必然失败。这里直接把服务端二进制探测打桩为「没有」，
+# 才真正对应「只有客户端」的场景。
 ( DB_UNIT_DIRS=$TMP/units; pkg_installed() { return 1; }; has_systemd() { return 1; }
+  db_server_bin() { return 1; }
   db_server_present ) && bad '只有客户端时不应判为服务端已安装' || ok '没有服务端时判为未安装'
 : >"$TMP/units/mariadb.service"
 ( DB_UNIT_DIRS=$TMP/units; pkg_installed() { return 1; }; has_systemd() { return 1; }

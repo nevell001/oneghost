@@ -75,8 +75,30 @@ case " $* " in *' ping '*) echo PONG ;; esac
 exit 0
 BIN
 chmod +x "$FAKE_BIN/redis-cli"
+# 屏蔽宿主真实的 redis / valkey 二进制（RHEL/Fedora 系常预装，本工具也可能装过）。
+# redis_present / redis_installed_pkg / redis_version_installed 会通过
+# `command -v` 以及写死的 /usr/bin/{redis,valkey}-server 探测，
+# 宿主机装了它们时「未安装」全被误判成已存在、版本读到宿主版本，
+# 卸载计划也随之判成「非托管」而空掉。只清 PATH 挡不住固定目录，
+# 所以在测试进程内统一把这几条探测视为「仅认桩目录」。
+# 需要模拟宿主机真实安装时设 OG_REDIS_HOST_PRESENT=1。
+_og_shadow_redis_bins() {
+    [[ ${OG_REDIS_HOST_PRESENT:-0} == 1 ]] && return 0
+    command() {
+        if [[ $1 == -v ]]; then
+            case ${2:-} in
+                redis-server|redis-cli|valkey-server|valkey-cli)
+                    [[ -n ${FAKE_BIN:-} && -x $FAKE_BIN/${2} ]] || return 1
+                    printf '%s/%s\n' "$FAKE_BIN" "$2"
+                    return 0 ;;
+            esac
+        fi
+        builtin command "$@"
+    }
+}
 SAVED_PATH=$PATH
 PATH=$FAKE_BIN:$PATH
+_og_shadow_redis_bins
 eq 'redis-server 版本解析' '8.0.2' "$(redis_version_installed)"
 eq '配置 port 读取' '6380' "$(redis_config_value port 6379)"
 eq '配置 bind 读取' '127.0.0.1' "$(redis_config_value bind 127.0.0.1)"

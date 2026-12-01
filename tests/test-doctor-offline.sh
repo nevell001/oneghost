@@ -76,8 +76,14 @@ if command -v curl >/dev/null 2>&1; then
     has "$out" 'gone.test' '报告里带上站点名'
 
     echo '== 3) 站点存在但连不上 → 失败（不是 404 告警） =='
+    # 必须另建一个「目录存在」的站点：第 2 节的 gone.test 目录已被删，
+    # doctor 的站点检查看到 !-d 就直接 continue（报「根目录不存在」），
+    # 根本走不到 HTTP 探测，复用同一状态测不到「连接失败」这条分支。
+    mkdir -p "$TMP/www/down"
+    echo "$TMP/www/down" >"$STATE_DIR/state/vhost-down.test-root"
     out=$(doctor_run 0 2>&1)
     has "$out" '无法连接' '无监听时报告无法连接'
+    no "$out" 'down.test）根目录不存在' '目录存在时不应误报根目录缺失'
 else
     out=$(doctor_run 0 2>&1)
     has "$out" '缺少 curl' '无 curl 时明确说明跳过站点检查'

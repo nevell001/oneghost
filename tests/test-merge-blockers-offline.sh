@@ -245,15 +245,37 @@ echo '== 配置守卫与代码守卫同一口径 =='
 # 之前 _ws_config_guard 只认「属主必须是 root」，把
 # 「git clone 到家目录 → sudo bash oneghost」整条路径挡死：
 # 那样 config/*.conf 的属主就是普通用户。代码守卫早已修过，配置这边漏改。
+# 只测「属主判定」这一段：把 _ws_config_uid / _ws_config_mode 换成桩，
+# 其余逻辑（顺序、放行开关、错误信息）都走真实代码。
+# 不能真的 chown：普通用户改不了属主，chown 会静默失败，于是所有用例的
+# 属主都变成自己，连「他人属主」也放行——断言看起来通过，实际什么都没测到。
+# 属主判定整段被 (( EUID == 0 )) 门控，普通用户跑测试时根本进不去——
+# 早先的写法因此是「假通过」：怎么改都放行。这里只把这一行门控换成可注入的
+# 开关，其余判定逻辑一律用真实代码，等价于「以 root 身份运行」。
+CFG_GUARD_SRC=$TMP/cfgguard.sh
+sed -n '/^_ws_config_guard()/,/^}/p' "$ROOT/lib/common.sh" >"$CFG_GUARD_SRC"
+sed -i 's/(( EUID == 0 ))/(( _FAKE_EUID == 0 ))/' "$CFG_GUARD_SRC"
+grep -q '_FAKE_EUID' "$CFG_GUARD_SRC" \
+    && ok '配置守卫已注入假 EUID（其余逻辑未改动）' \
+    || bad '未能注入假 EUID'
 cfg_eval() { # <属主UID> <权限> <SUDO_UID> <文件>
-    _TE_UID=$1 _TE_MODE=$2 SUDO_UID=$3 bash -c '
-        . "$4/lib/common.sh" 2>/dev/null
-        EUID_REAL=0
-        chown "${_TE_UID}:${_TE_UID}" "$5" 2>/dev/null || chown "$_TE_UID" "$5" 2>/dev/null
-        chmod "$_TE_MODE" "$5"
+    _CFG_SRC=$CFG_GUARD_SRC _TE_UID=$1 _TE_MODE=$2 SUDO_UID=$3 bash -c '
+        . "$_CFG_SRC"
+        _FAKE_EUID=0
+        _ws_config_uid() { printf "%s" "$_TE_UID"; }
+        _ws_config_mode() { printf "%s" "$_TE_MODE"; }
+        _ws_config_try_fix_mode() { return 1; }
         log_debug() { :; }
-        _ws_config_guard "$5" "测试配置" >/dev/null 2>&1
-    ' _ "$1" "$2" "$3" "$ROOT" "$4"
+        log_info()  { :; }
+        log_warn()  { :; }
+        log_error() { :; }
+        # 片段里没有 die 本体（它在 common.sh 别处）：必须自己定义，
+        # 否则 `die: command not found` 之后函数继续往下走到 return 0。
+        die() { exit 1; }
+        die_finish() { exit 1; }
+        [[ -e $1 ]] || exit 2
+        _ws_config_guard "$1" "测试配置" >/dev/null 2>&1
+    ' _ "$4"
 }
 is_ok() { local n=$1; shift; if "$@" 2>/dev/null; then ok "$n"; else bad "$n（应放行却拒绝了）"; fi; }
 is_no() { local n=$1; shift; if "$@" 2>/dev/null; then bad "$n（应拒绝却放行了）"; else ok "$n"; fi; }

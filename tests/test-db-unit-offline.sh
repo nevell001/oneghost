@@ -685,7 +685,13 @@ db_cred_brief
 has '沿用实例时说明密码未改动' '沿用本机已有实例，本次未改动密码'
 
 : >"$LOG"
+# 本用例要求「本机已装 MySQL、但服务端不可用」。
+# db_installed_type 判定会依次看 pkg_installed / db_server_bin（含 /usr/sbin/mysqld
+# 这类绝对路径）；只桩 db_server_present 挡不住宿主机真实安装的 MySQL，
+# 真机上就检不到类型切换守卫。这里把整条判定链都桩住。
 ( DB_DATADIR=$RESID; db_server_present() { return 1; }
+  pkg_installed() { [[ $1 == mysql* ]]; }
+  db_server_bin() { return 1; }
   db_install mariadb 10.11 ) >/dev/null 2>&1; rc=$?
 (( rc != 0 )) && ok '残留数据目录时中止安装' || bad '残留数据目录仍继续安装'
 # 新增的类型切换守卫会在残留检查之前触发（db_installed_type 仍报已有实例）

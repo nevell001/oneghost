@@ -43,6 +43,26 @@ mkstub() {
 }
 
 clear_stubs() { rm -f "$BIN"/*; : >"$CALLS"; }
+
+# 屏蔽宿主真实的防火墙工具（RHEL 系自带且常运行 firewalld）。
+# clear_stubs 只清自己的桩目录，系统路径里的 firewall-cmd / ufw 仍然可见：
+# syssec_firewall_backend 会先 `command -v firewall-cmd` 再问 systemctl，
+# 真机 firewalld 处于 active 时永远返回 firewalld，测试却期望 ufw。
+# 这里把「本测试进程内能否看到它们」限定为只看桩目录。
+# 需要模拟宿主真实防火墙时设 OG_SYSSEC_HOST_FIREWALL=1。
+if [[ ${OG_SYSSEC_HOST_FIREWALL:-0} != 1 ]]; then
+    command() {
+        if [[ $1 == -v ]]; then
+            case ${2:-} in
+                firewall-cmd|ufw|nft|iptables)
+                    [[ -x $BIN/${2} ]] || return 1
+                    printf '%s/%s\n' "$BIN" "$2"
+                    return 0 ;;
+            esac
+        fi
+        builtin command "$@"
+    }
+fi
 DRY_RUN=0
 FIREWALL_AUTO_OPEN=yes
 SELINUX_AUTO_ADAPT=yes

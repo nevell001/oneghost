@@ -46,6 +46,12 @@ FAKE_BIN=$TMP/bin
 mkdir -p "$OG_DB_STATE_DIR" "$OG_DB_UNIT_DIRS" "$OG_PHP_ETC" "$FAKE_BIN"
 PATH=$FAKE_BIN:$PATH
 export PATH
+# 客户端探测有两步：先扫固定目录（/usr/local/mysql/bin、/usr/bin…），
+# 再退到 PATH。只改 PATH 挡不住固定目录——宿主机装了 mysql/mariadb 客户端时
+# （真机很常见）会选中宿主的那个，版本号便与测试桩不符。
+# 这里把固定目录也指向桩目录，等价于「这台机器上只有我们的桩」。
+OG_DB_CLIENT_DIRS=$FAKE_BIN
+export OG_DB_CLIENT_DIRS
 
 # --- 桩：包探测、包版本、systemctl 客户端输出 -------------------------------
 FAKE_PKG=''

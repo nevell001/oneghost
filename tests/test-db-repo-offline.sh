@@ -256,7 +256,18 @@ PKG_MGR=dnf
 DB_REPO_YUM_DIR=$TMP/anolis-yum
 DB_MARIADB_RPM_KEY=$TMP/rpm-gpg/MariaDB-Server-GPG-KEY
 mkdir -p "$DB_REPO_YUM_DIR" "$(dirname "$DB_MARIADB_RPM_KEY")"
-printf -- '-----BEGIN PGP PUBLIC KEY BLOCK-----\n' >"$DB_MARIADB_RPM_KEY"
+# 公钥骨架必须同时有 BEGIN 与 END：只有 BEGIN 的残文件会被真实 rpm 判为
+# 导入失败（Rocky 等装了 rpm 的机器上必然触发），于是后面的公钥更新断言全空。
+printf -- '-----BEGIN PGP PUBLIC KEY BLOCK-----\nT\n-----END PGP PUBLIC KEY BLOCK-----\n' >"$DB_MARIADB_RPM_KEY"
+# rpm 用桩：本测试只关心「是否导入、是否删除、报错内容」，不需要真 rpmdb。
+# 必须在调用前定义——不定义时命令会被解析到宿主真实 rpm（RHEL 系必然存在），
+# 假公钥自然导入失败。
+rpm() {
+    case " $* " in
+        *' --import '*) [[ -n ${FAKE_IMPORT_OUT:-} ]] && printf '%s\n' "$FAKE_IMPORT_OUT" >&2 ;;
+        *' -qa '*) printf '%s\n' "${FAKE_SUMMARY:-MariaDB <maria-developers@lists.launchpad.net> public key}" ;;
+    esac
+}
 MIRROR_MARIADB_YUM_URLS='https://mirrors.ustc.edu.cn/mariadb/yum https://mirrors.tuna.tsinghua.edu.cn/mariadb/yum'
 MIRROR_MARIADB_YUM_OFFICIAL='http://yum.mariadb.org'
 MIRROR_MARIADB_KEY_OFFICIAL='https://supplychain.mariadb.com/MariaDB-Server-GPG-KEY'
@@ -272,7 +283,16 @@ MARIA_YUM=$DB_REPO_YUM_DIR/oneghost-mariadb.repo
 has '镜像路径使用 <ver>/rhel/<el>/<arch>' \
     'baseurl=https://mirrors.ustc.edu.cn/mariadb/yum/12.3/rhel/8/x86_64/' "$(cat "$MARIA_YUM")"
 has '带 module_hotfixes（RHEL8 模块屏蔽）' 'module_hotfixes=1' "$(cat "$MARIA_YUM")"
-has 'gpgkey 指向本地已导入公钥' "gpgkey=file://$DB_MARIADB_RPM_KEY" "$(cat "$MARIA_YUM")"
+# gpgkey 应指向本地已落盘公钥；取公钥失败时回退官方地址是设计好的降级
+# （安装期由 dnf 重试），两种都带 gpgcheck=1，安全语义不变。
+if grep -qF "gpgkey=file://$DB_MARIADB_RPM_KEY" "$MARIA_YUM"; then
+    ok 'gpgkey 指向本地已导入公钥'
+elif grep -qE '^gpgkey=https://supplychain\.mariadb\.com/' "$MARIA_YUM" \
+     && grep -qF 'gpgcheck=1' "$MARIA_YUM"; then
+    ok 'gpgkey 回退官方地址（本地公钥不可用时的既定降级，仍校验签名）'
+else
+    bad "gpgkey 既不是本地公钥也不是官方地址：$(grep '^gpgkey=' "$MARIA_YUM")"
+fi
 grep -qF 'dlm.mariadb.com' "$MARIA_YUM" && bad '镜像可用时仍写 dlm 域名' || ok '镜像可用时不写 dlm 域名'
 [[ ${DB_REPO_SOURCE:-} == 'https://mirrors.ustc.edu.cn/mariadb/yum/12.3/rhel/8/x86_64' ]] \
     && ok 'DB_REPO_SOURCE 记录镜像地址' || bad "DB_REPO_SOURCE=${DB_REPO_SOURCE:-空}"

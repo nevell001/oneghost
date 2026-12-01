@@ -245,7 +245,10 @@ eq "$(grep -c '^640 ' <<<"$out")" '0' '不再创建 640 日志'
 echo '== 8) install 互斥锁 =='
 # 直接测 flock 语义：同一进程内两次打开不会被自己拦住，用子进程模拟真正的并发
 ws_acquire_lock hardening_lock FD1 && ok '首次获取锁成功' || bad '首次获取锁失败'
+# 锁路径跟着实现走：/run/lock 不可写（非 root）时会退到 TMPDIR。
+# 写死 /run/lock 的测试在普通用户下必然失败，且掩盖「锁到底建没建」这件事。
 lock_file=/run/lock/oneghost-hardening_lock.lock
+[[ -w /run/lock ]] || lock_file=${TMPDIR:-/tmp}/oneghost-hardening_lock.lock
 [[ -f $lock_file ]] && ok '锁文件已创建' || bad '锁文件未创建'
 eq "$(cat "$lock_file" 2>/dev/null | wc -l | tr -d ' ')" '1' '锁文件只保留一行 PID'
 sub_rc=0

@@ -254,9 +254,13 @@ doctor_check_sites() {
         [[ -d $root ]] || { _doctor_fail "site-${fd}" "站点 $fd" "根目录不存在：$root"; found=1; continue; }
 
         url="http://127.0.0.1"
-        # 多个站点共用 80 端口时，用 Host 头区分
+        # 多个站点共用 80 端口时，用 Host 头区分。
+        # 注意不要写成 `curl ... || printf '000'`：curl 连不上时**自己**已经按
+        # -w '%{http_code}' 输出了 000，`||` 再追加一个就成了 000000，
+        # 下面的 `case 000)` 永远匹配不到，站点挂了反而只降级成 WARN（漏诊）。
+        # 这里把 curl 的退出码与输出分开看。
         out=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 8 \
-              -H "Host: ${fd}" "$url/" 2>/dev/null || printf '000')
+              -H "Host: ${fd}" "$url/" 2>/dev/null) || out='000'
         case $out in
             200|301|302|403)
                 _doctor_ok "site-${fd}" "站点 $fd" "HTTP $out（Host: ${fd}）" ;;

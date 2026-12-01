@@ -392,6 +392,19 @@ STATE_DIR=$_sd
 db_server_present() { return 1; }
 mkdir -p "$_sd/empty"
 NGINX_PREFIX=$_sd/empty
+# 「找不到 nginx 二进制」这条必须真的看不到 nginx：
+# _health_nginx_present 先认 $NGINX_BIN（本测试上面把它指向了一个可执行桩），
+# 再退到 `command -v nginx`。宿主机装了 nginx（真机几乎必然）就判为存在，
+# 于是这条漂移永远检不出来。这里两处一起屏蔽。
+NGINX_BIN=''
+if [[ ${OG_HEALTH_HOST_NGINX:-0} != 1 ]]; then
+    command() {
+        if [[ $1 == -v && ${2:-} == nginx ]]; then
+            return 1
+        fi
+        builtin command "$@"
+    }
+fi
 health_check_state_drift_scan
 if (( HEALTH_STATE_DRIFT >= 3 )); then
     ok "检出 ${HEALTH_STATE_DRIFT} 项漂移（数据库/nginx/站点）"

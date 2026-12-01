@@ -112,6 +112,26 @@ ws_tar_validate "$TMP/abs.tar.gz"; eq '拒绝绝对路径成员' "$?" '1'
 printf 'not a tar\n' > "$TMP/broken.tar.gz"
 ws_tar_validate "$TMP/broken.tar.gz"; eq '损坏归档返回 2' "$?" '2'
 
+# 不依赖宿主 umask / 属主的成员：导入包在目标机重新打包时常见
+# `--owner=0 --group=0 --numeric-owner`，属主列变成 0/0。
+# 校验只看权限位首字符，不应受属主列影响。
+tar czf "$TMP/zeros.tar.gz" --owner=0 --group=0 --numeric-owner -C "$TMP" safe.txt
+ws_tar_validate "$TMP/zeros.tar.gz"; eq '数字属主归档通过' "$?" '0'
+tar czf "$TMP/ustar.tar.gz" --format=ustar --owner=0 --group=0 -C "$TMP" safe.txt
+ws_tar_validate "$TMP/ustar.tar.gz"; eq 'ustar 格式归档通过' "$?" '0'
+# 名字含空格：按空格切分会把名字截断，校验形同虚设（历史坑）
+mkdir -p "$TMP/spaced"
+printf 'ok\n' > "$TMP/spaced/file with spaces.txt"
+tar czf "$TMP/spaced.tar.gz" -C "$TMP/spaced" 'file with spaces.txt'
+ws_tar_validate "$TMP/spaced.tar.gz"; eq '名字含空格的归档通过' "$?" '0'
+
+# _tar_member_type 必须是函数局部变量：漏了 local 会把上一轮的值留在全局，
+# 影响后续调用（实测修复前调用结束后全局可见 '-'）。
+_tar_member_type='SENTINEL'
+ws_tar_validate "$TMP/safe.tar.gz"
+eq '_tar_member_type 未泄漏到全局' "${_tar_member_type:-}" 'SENTINEL'
+unset _tar_member_type
+
 # 成员类型策略：普通文件 / 目录 / 包内相对链接 / 硬链接允许；
 # 绝对路径链接、设备、FIFO 拒绝。
 # 允许相对链接是必须的：Node.js 官方包就用 bin/npm -> ../lib/node_modules/...

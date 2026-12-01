@@ -53,6 +53,34 @@ no_path()  { if [[ -e $2 ]]; then bad "$1（不应存在：$2）"; else ok "$1";
 # shellcheck source=/dev/null
 . "$ROOT/config/versions.conf"
 
+# 屏蔽宿主真实安装的 PostgreSQL（真机很常见）。
+# postgresql_present / postgresql_data_dir / postgresql_unit 都会通过
+# `command -v postgres` 或写死的 /var/lib/pgsql 判定「发行版自带包」，
+# 一旦宿主机装了 PG，RHEL 版本化场景测试就全部被判成「非版本化包」，
+# 于是 unit 期望 postgresql-16 却得到 postgresql、数据目录也不对。
+# 需要模拟宿主真实安装时设 OG_PG_HOST_PRESENT=1。
+if [[ ${OG_PG_HOST_PRESENT:-0} != 1 ]]; then
+    command() {
+        if [[ $1 == -v ]]; then
+            # 只屏蔽「宿主真实程序」。测试若已把 PATH 换成自己的桩目录
+            # （如 $TMP/bin-cluster 下确实放了 pg_lsclusters 桩），
+            # 那是在模拟「这台机器上装了什么」，必须让它生效。
+            case ${2:-} in
+                postgres|pg_ctl|psql|pg_lsclusters|initdb)
+                    # 桩目录里放的同名程序照常可见（测试在模拟「装了」）；
+                    # 只有落在系统目录里的真实程序才屏蔽。
+                    local _p
+                    _p=$(builtin type -P "${2}" 2>/dev/null || printf '')
+                    case $_p in
+                        "$TMP"/*) ;;
+                        *) return 1 ;;
+                    esac ;;
+            esac
+        fi
+        builtin command "$@"
+    }
+fi
+
 echo '== 0) config/versions.conf =='
 eq 'Debian 默认软件包' "$POSTGRESQL_PKG_DEBIAN" 'postgresql'
 eq 'RHEL 默认软件包' "$POSTGRESQL_PKG_RHEL" 'postgresql-server'

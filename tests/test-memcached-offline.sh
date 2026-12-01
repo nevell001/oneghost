@@ -98,6 +98,20 @@ START_RC=0
 PORT_OWNER=''
 SAVED_PATH=$PATH
 PATH="$TMP/bin:$PATH"
+# 屏蔽宿主真实安装的 memcached。
+# memcached_present 的第一步是 `command -v memcached`，宿主机装了 memcached
+# （RHEL/Fedora 系很常见，本工具也可能装过）时它先命中，于是走「沿用既有安装」
+# 分支：不装包、不写 state，后面所有卸载计划断言都拿到空输出。
+# 光改 PATH 不够——/usr/bin 里就有真的 memcached，桩目录挡不住系统路径；
+# 因此把 command -v 对 memcached 的可见性直接按需屏蔽，实现与 PATH 无关。
+if [[ ${MEMCACHED_HOST_PRESENT:-0} != 1 ]]; then
+    command() {
+        if [[ $1 == -v && ${2:-} == memcached ]]; then
+            [[ -x $TMP/bin/memcached ]] || return 1
+        fi
+        builtin command "$@"
+    }
+fi
 
 # Debian 的软件包账号是 memcache，RHEL 系是 memcached；用桩模拟两种发行版。
 DEBIAN_ACCOUNT=0

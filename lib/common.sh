@@ -1713,7 +1713,8 @@ ws_tar_validate() {
         [[ -z $line ]] && continue
         # tar -tv 的输出形如：权限 属主/属组 大小 日期 时间 名称[ -> 目标]
         # 名称与目标之间是 " -> "；名称在日期时间之后。
-        _tar_member_type=${line:0:1}
+        # _tar_member_type 必须 local：漏了会把这轮的值留在全局，干扰后续调用
+        local _tar_member_type=${line:0:1} _tar_target=''
         case $_tar_member_type in
             -|d|h) ;;                       # 普通文件 / 目录 / 硬链接
             l)
@@ -1880,7 +1881,16 @@ ws_acquire_lock() {
         return 0
     fi
     file="/run/lock/oneghost-${name}.lock"
-    mkdir -p "$(dirname "$file")" 2>/dev/null || file="${TMPDIR:-/tmp}/oneghost-${name}.lock"
+    # 不能用 `mkdir -p || 回退` 判可写：目录已存在时 mkdir 直接返回 0，
+    # 即使当前用户没写权限。普通用户跑就会一路走到 exec 失败，于是并发锁
+    # 被静默关掉（`ws_acquire_lock xxx && ok` 仍返回 0，看起来一切正常）。
+    # 这里直接实测能否在其中建文件。
+    if [[ -d /run/lock ]] && { : >"/run/lock/.oneghost-lock-probe.$$"; } 2>/dev/null; then
+        rm -f "/run/lock/.oneghost-lock-probe.$$" 2>/dev/null
+    else
+        rm -f "/run/lock/.oneghost-lock-probe.$$" 2>/dev/null
+        file="${TMPDIR:-/tmp}/oneghost-${name}.lock"
+    fi
     [[ -n $fd_var ]] || { log_warn "内部错误：未指定锁 fd 变量名（${name}）"; return 0; }
     # 用动态 fd：调用方拿到的变量在调用前后不变，不会跟 self-update 的 fd 9 撞车
     local fd

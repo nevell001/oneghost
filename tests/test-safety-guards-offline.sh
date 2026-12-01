@@ -29,9 +29,24 @@ bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1"; }
 eq()  { if [[ $2 == "$3" ]]; then ok "$1"; else bad "$1（期望 '$3'，实际 '$2'）"; fi; }
 
 echo '== 1) 选项漏写参数：快速失败，不能死循环 =='
+# 屏蔽宿主真实安装的数据库服务端。
+# 下面的 status 断言要求「本机没有数据库」，而 db_server_present 会通过
+# `command -v mysqld/mariadbd` 探测；宿主机装了它们就会走「已有实例」分支，
+# 那句「未检测到 MySQL / MariaDB 服务端」自然打不出来。
+# 做法：造一个只含常用基础工具的 PATH，把数据库程序整体排除在外。
+# 不能用「放一个 exit 127 的同名桩」——command -v 仍会命中它，
+# db_server_present 依然判为存在（实测该写法反而让这条断言必挂）。
+CLEAN=$TMP/cleanbin; mkdir -p "$CLEAN"
+for _n in bash sh env timeout mktemp awk sed grep find head tail wc tr cut sort uniq \
+          date dirname basename readlink realpath stat id uname cat ls rm mkdir cp mv \
+          chmod printf getent nproc df ss systemctl tar gzip sha256sum md5sum \
+          xz findmnt lsblk free sync touch ln du; do
+    _p=$(command -v "$_n" 2>/dev/null) || continue
+    [[ -e $CLEAN/$_n ]] || ln -s "$_p" "$CLEAN/$_n" 2>/dev/null || true
+done
 run_cli() {
     # 10s 超时：死循环会被 timeout 杀掉（rc=124），护栏生效应返回 2
-    timeout 10 bash "$ROOT/oneghost" "$@" >"$TMP/out" 2>&1
+    PATH="$CLEAN" timeout 10 bash "$ROOT/oneghost" "$@" >"$TMP/out" 2>&1
     printf '%s' "$?"
 }
 for opt in --domain --config --with --components --nginx-version --php-version \
