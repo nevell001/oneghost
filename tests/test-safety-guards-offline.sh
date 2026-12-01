@@ -326,10 +326,18 @@ grep -qF '数据库' "$TMP/out" && ok 'status 输出数据库状态段' || bad '
 # 这是**正确行为**，不该判失败。
 # 改为按实际情况二选一：有实例就要求如实说明，没有就要求那句提示。二者
 # 都不能出现「误导话术」。
+# 三种情况都算合理，只要如实反映本机状态：
+#   a) 本机没有服务端 → 输出「未检测到 MySQL / MariaDB 服务端」
+#   b) 本机有服务端且能识别类型 → 输出类型名（MySQL / MariaDB）
+#   c) 本机有服务端但类型识别不出（干净 PATH 下没有 rpm/dpkg，
+#      db_installed_type 拿不到包信息）→ 输出「既有实例」之类的说明。
+# c 是**正确行为**：有二进制但查不到包时，不该硬猜类型。
 if grep -qF '未检测到 MySQL / MariaDB 服务端' "$TMP/out"; then
     ok '无数据库时如实说明未检测到服务端'
 elif grep -qE 'MySQL|MariaDB' "$TMP/out"; then
     ok '宿主机已有数据库，status 如实报告（非误导）'
+elif grep -qE '既有实例|本机既有' "$TMP/out"; then
+    ok '有服务端但类型未知时说明为既有实例（不硬猜）'
 else
     bad '无数据库时数据库段输出不符'
 fi

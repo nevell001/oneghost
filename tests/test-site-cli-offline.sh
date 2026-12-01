@@ -408,7 +408,12 @@ rm -f "$STATE_DIR/state/"vhost-import.test-*
 DRY_RUN=0
 
 # 正式导入（原域名）
-( vhost_site_import "$imp_archive" '' 0 '' ) >/dev/null 2>&1; rc=$?
+# 保留输出：失败时要把真实报错打出来，否则只看到「导入返回 1」，
+# 排查时无从下手（实测 Rocky 上就是这样，白白多跑一轮）。
+_imp_out=$(( vhost_site_import "$imp_archive" '' 0 '' ) 2>&1); rc=$?
+if (( rc != 0 )); then
+    printf '      导入输出：%s\n' "$(printf '%s' "$_imp_out" | tr '\n' ' ' | cut -c1-300)"
+fi
 eq "$rc" '0' '导入返回 0'
 if [[ -f $WEB_ROOT_BASE/import.test/index.php ]]; then
     ok '站点文件已复原'

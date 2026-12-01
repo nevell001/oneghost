@@ -160,7 +160,11 @@ eq '有 unit + 数据目录 → 服务端存在' "$OG_ENV_DB_SERVER" 'yes'
 OG_DB_DATADIRS=/var/lib/mysql
 rm -rf "$DATADIR_FAKE"
 rm -f "$OG_DB_UNIT_DIRS/mariadb.service"
-unset OG_DB_SERVER_BINS
+# 不能 unset：unset 后 _ws_db_server_bins 会回落到写死的绝对路径列表
+# （/usr/sbin/mysqld 等），宿主机装了 MySQL 时就会读到真实版本
+# （实测 Rocky：真实 8.4 抢在客户端桩 11.8 前面，报成「期望 11.8，实际 8.4」）。
+# 指向不存在的路径，等价于「这台机器没有服务端二进制」。
+OG_DB_SERVER_BINS=$TMP/no-such-mysqld
 
 reset_db
 FAKE_PKG=mariadb-server
