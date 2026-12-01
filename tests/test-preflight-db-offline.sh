@@ -52,6 +52,17 @@ export PATH
 # 这里把固定目录也指向桩目录，等价于「这台机器上只有我们的桩」。
 OG_DB_CLIENT_DIRS=$FAKE_BIN
 export OG_DB_CLIENT_DIRS
+# 但只改 OG_DB_CLIENT_DIRS 还不够：_ws_db_client_paths 在扫完固定目录后，
+# 还会用 `command -v` 在整个 PATH 里再找一遍。宿主机装了真实
+# /usr/bin/mariadb 时，这一步会选中它（实测 Rocky 上真实版本 8.4，
+# 与桩里的 11.8 冲突，报成「期望 11.8，实际 8.4」）。
+# 覆盖该函数，只认桩目录——等价于「这台机器上只有我们的桩」。
+_ws_db_client_paths() {
+    local n
+    for n in $(_ws_db_clients); do
+        [[ -x "$FAKE_BIN/$n" ]] && printf '%s\n' "$FAKE_BIN/$n"
+    done
+}
 
 # --- 桩：包探测、包版本、systemctl 客户端输出 -------------------------------
 FAKE_PKG=''

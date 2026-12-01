@@ -444,6 +444,11 @@ MIRROR_MYSQL_YUM_OFFICIAL='https://repo.mysql.com/yum'
 MIRROR_MYSQL_KEY_OFFICIAL='https://repo.mysql.com/RPM-GPG-KEY-mysql-2025'
 MYSQL_MIRROR='https://mirrors.ustc.edu.cn/mysql-repo/yum'
 KEYCUR=$DB_MYSQL_RPM_KEY_DIR/RPM-GPG-KEY-mysql-current
+# 显式清空公钥目录：前面若已有测试写入过 current 文件，
+# 「缓存有效 → 复用」分支会被提前命中，后面的「重新发现」断言全部落空。
+# 实测 Rocky 上就是这种情况（4 项失败的实际输出为空或旧内容）。
+rm -rf "$DB_MYSQL_RPM_KEY_DIR"
+mkdir -p "$DB_MYSQL_RPM_KEY_DIR"
 mirror_enabled() { return 0; }
 mirror_pick() { printf '%s' "$MYSQL_MIRROR"; }
 uname() { printf 'aarch64\n'; }

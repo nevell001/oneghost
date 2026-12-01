@@ -77,6 +77,11 @@ progress_step() { :; }
 
 php_pool_dir() { printf '%s/pools/%s' "$TMP" "$1"; }
 php_fpm_present() { return 0; }
+# 导入站点时会用 php_branch_installed 校验目标 PHP 分支本机是否装了。
+# 测试用 mk_site 模拟 8.4/8.5 等任意版本，但机器上装的可能是别的版本
+# （实测 Rocky 上只有发行版 PHP），真实校验会拒绝 → 导入全线失败，
+# 表现为「导入返回 0（期望 0，实际 1）」+ 后续一堆连带失败。
+php_branch_installed() { return 0; }
 php_socket_path() { printf '%s/sock/%s.sock' "$TMP" "${2:-x}"; }
 php_fpm_unit() { printf 'php-fpm'; }
 service_ctl() { return 0; }

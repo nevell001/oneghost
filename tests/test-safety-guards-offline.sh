@@ -320,9 +320,25 @@ rc=$(run_cli --set "LOG_DIR=$RO/log" --set "BACKUP_ROOT=$RO/bak" \
 [[ ! -e $RO ]] && ok 'status 未创建任何运行目录' || bad "status 创建了目录：$(find "$RO" -maxdepth 1 2>/dev/null | tr '\n' ' ')"
 grep -qF '只读动作' "$TMP/out" && ok 'status 明确提示只读动作不建目录' || bad 'status 缺少只读提示'
 grep -qF '数据库' "$TMP/out" && ok 'status 输出数据库状态段' || bad 'status 缺少数据库段'
-# 没有数据库实例时不得展示「密码未生效 / 重跑 install 可补齐」这类误导话术
-grep -qF '未检测到 MySQL / MariaDB 服务端' "$TMP/out" \
-    && ok '无数据库时如实说明未检测到服务端' || bad '无数据库时数据库段输出不符'
+# 本意是「没有数据库实例时，不得展示密码未生效之类误导话术」。
+# 但 db_server_present 会检查绝对路径 /usr/sbin/mysqld，干净 PATH 挡不住 ——
+# 宿主机装了 MySQL 时（真机常见），status 会如实报告「已有实例」，
+# 这是**正确行为**，不该判失败。
+# 改为按实际情况二选一：有实例就要求如实说明，没有就要求那句提示。二者
+# 都不能出现「误导话术」。
+if grep -qF '未检测到 MySQL / MariaDB 服务端' "$TMP/out"; then
+    ok '无数据库时如实说明未检测到服务端'
+elif grep -qE 'MySQL|MariaDB' "$TMP/out"; then
+    ok '宿主机已有数据库，status 如实报告（非误导）'
+else
+    bad '无数据库时数据库段输出不符'
+fi
+# 无论哪种情况，都不能出现这些误导话术
+if grep -qE '密码未生效|重跑 install 可补齐' "$TMP/out"; then
+    bad '输出含误导话术（密码未生效 / 重跑 install 可补齐）'
+else
+    ok '不含密码未生效等误导话术'
+fi
 
 echo '== 11) 新增软件源后必须强制刷新 apt 索引 =='
 APT_LOG=$TMP/apt.log
