@@ -531,7 +531,16 @@ vhost_php_setup() {
 
     # 校验 FPM 配置后再 reload，避免把 PHP 全部站点打挂
     local fpmbin unit
-    fpmbin=$(command -v "php-fpm${phpver}" 2>/dev/null || command -v php-fpm 2>/dev/null || printf '')
+    # 用 lib/php.sh 的统一入口而不是裸 command -v：
+    # （a）版本布局差异集中在一处（RHEL 系是 php-fpm，Debian 系是 php8.4-fpm）
+    # （b）离线测试能通过覆盖 php_fpm_bin 隔离掉宿主真实二进制
+    #     —— 否则测试会真的执行 `php-fpm -t`，拿测试造的配置去校验必然失败，
+    #     表现为「站点重建后未启用 PHP（疑似降级为静态）」（实测 Rocky）
+    if declare -F php_fpm_bin >/dev/null 2>&1; then
+        fpmbin=$(php_fpm_bin "$phpver" 2>/dev/null) || fpmbin=''
+    else
+        fpmbin=$(command -v "php-fpm${phpver}" 2>/dev/null || command -v php-fpm 2>/dev/null || printf '')
+    fi
     if [[ -n $fpmbin ]]; then
         if ! "$fpmbin" -t >>"$OG_LOG" 2>&1; then
             log_error 'php-fpm -t 校验失败'

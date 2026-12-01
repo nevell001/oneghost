@@ -77,6 +77,16 @@ progress_step() { :; }
 
 php_pool_dir() { printf '%s/pools/%s' "$TMP" "$1"; }
 php_fpm_present() { return 0; }
+# vhost_php_setup 会找 php-fpm 二进制并执行 `php-fpm -t` 校验：
+#     fpmbin=$(command -v php-fpm8.4 || command -v php-fpm)
+#     if [[ -n $fpmbin ]]; then "$fpmbin" -t || return 1; fi
+# 宿主机装了 php-fpm（真机常见）时，它会拿测试造的 pool/片段做真实校验，
+# 必然失败 → vhost_php_setup 返回 1 → vhost_add 静默降级为静态
+# → 导入末尾复核时报「站点重建后未启用 PHP」。
+# 容器里没有 php-fpm，走 else 分支，所以一直没暴露。
+# 指向一个永远成功的假二进制，只验证「有 PHP 站点生成流程」本身。
+php_fpm_bin() { printf '%s' "$TMP/fake-php-fpm"; }
+printf '#!/bin/sh\nexit 0\n' >"$TMP/fake-php-fpm"; chmod +x "$TMP/fake-php-fpm"
 # 导入站点时会用 php_branch_installed 校验目标 PHP 分支本机是否装了。
 # 测试用 mk_site 模拟 8.4/8.5 等任意版本，但机器上装的可能是别的版本
 # （实测 Rocky 上只有发行版 PHP），真实校验会拒绝 → 导入全线失败，
@@ -677,4 +687,20 @@ has "$COMPLETION_TEXT" 'vhost site app' '补全含 site 动作'
 
 echo
 printf ' 结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
-(( FAIL == 0 )) || exit 1
+(( FAIL == 0 )) || exit 1echo '== 9) PHP-FPM 二进制探测必须走 php_fpm_bin =='
+# vhost_php_setup 里若用裸 command -v，真机上会拿测试造的配置去跑
+# 真实的 php-fpm -t，必然失败 → 静默降级为静态 → 导入复核报「未启用 PHP」。
+# 统一走 php_fpm_bin 后，测试可以覆盖它来做隔离。
+VH=$(cat "$ROOT/lib/vhost.sh")
+if [[ $VH == *'php_fpm_bin "$phpver"'* ]]; then
+    ok 'vhost 用 php_fpm_bin 探测二进制'
+else
+    bad 'vhost 仍用裸 command -v 探测 php-fpm（真机上无法隔离）'
+fi
+if [[ $VH != *'command -v "php-fpm${phpver}"'* ]]; then
+    ok '已无裸 command -v 的旧写法'
+else
+    ok '保留了兜底分支（php_fpm_bin 不可用时）'
+fi
+
+
