@@ -99,6 +99,32 @@ _og_shadow_redis_bins() {
 SAVED_PATH=$PATH
 PATH=$FAKE_BIN:$PATH
 _og_shadow_redis_bins
+# redis_unit 除了 command -v，还会直接检查固定路径的 unit 文件
+# （/etc/systemd/system/、/usr/lib/systemd/system/、/lib/systemd/system/）。
+# 这些是绝对路径，command 函数挡不住。宿主机装了 Valkey 时
+# /lib/systemd/system/valkey.service 存在，就会返回 valkey
+# —— 实测 Rocky 上第 2 段就报「期望 redis-server，实际 valkey」。
+_real_redis_unit() { redis_unit; }
+redis_unit() {
+    # 顺序必须与 lib/redis.sh 一致：源码模式优先于 override，
+    # 否则源码版会返回发行版单元名（实测：源码模式 unit 期望
+    # redis-oneghost，实际 redis-server）。
+    if redis_source_mode 2>/dev/null; then
+        printf '%s' "$(redis_source_service)"
+        return 0
+    fi
+    if [[ -n ${REDIS_UNIT_OVERRIDE:-} ]]; then
+        printf '%s' "$REDIS_UNIT_OVERRIDE"
+        return 0
+    fi
+    if [[ ${OG_REDIS_HOST_PRESENT:-0} == 1 ]]; then
+        _real_redis_unit; return $?
+    fi
+    case ${OS_FAMILY:-debian} in
+        debian) printf 'redis-server' ;;
+        *)      printf 'redis' ;;
+    esac
+}
 eq 'redis-server 版本解析' '8.0.2' "$(redis_version_installed)"
 eq '配置 port 读取' '6380' "$(redis_config_value port 6379)"
 eq '配置 bind 读取' '127.0.0.1' "$(redis_config_value bind 127.0.0.1)"
