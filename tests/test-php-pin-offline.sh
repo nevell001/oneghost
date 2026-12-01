@@ -24,6 +24,12 @@ LOG=$TMP/actions; : >"$LOG"
 php_repo_setup(){ :; }
 php_fix_php_common(){ :; }
 php_fpm_present(){ return 0; }
+# php_fpm_validate 会先找 php-fpm<ver>/php-fpm 二进制再执行 -t。
+# 不桩掉的话：宿主机装了 php-fpm（真机很常见）→ 真的执行 php-fpm -t →
+# 因为配置是测试造的假配置而失败 → 报「找不到二进制」或「配置校验失败」。
+# 容器里没有 php-fpm 反而走另一条路径，所以两边结果不一致。
+php_fpm_bin(){ printf '%s' "$TMP/fake-php-fpm"; }
+printf '#!/bin/sh\nexit 0\n' >"$TMP/fake-php-fpm"; chmod +x "$TMP/fake-php-fpm"
 pkg_available(){ return 0; }
 pkg_install(){ printf 'plain:%s\n' "$*" >>"$LOG"; }
 pin_resolve_pkg(){ printf '8.4.14-1~deb13'; }
