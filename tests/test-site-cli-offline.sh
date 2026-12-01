@@ -413,6 +413,11 @@ DRY_RUN=0
 _imp_out=$(( vhost_site_import "$imp_archive" '' 0 '' ) 2>&1); rc=$?
 if (( rc != 0 )); then
     printf '      导入输出：%s\n' "$(printf '%s' "$_imp_out" | tr '\n' ' ' | cut -c1-300)"
+    # die 走的是 exit，子 shell 里会直接结束；能走到这里说明是别处 return 1。
+    # 把相关状态打出来，便于定位（真机上排查过一次，输出为空很难查）。
+    printf '      归档：%s（%s 字节）\n' "$imp_archive" "$(stat -c %s "$imp_archive" 2>/dev/null || echo '?')"
+    printf '      归档成员：%s\n' "$(tar tzf "$imp_archive" 2>/dev/null | head -5 | tr '\n' ' ')"
+    printf '      WEB_ROOT_BASE=%s  NGINX_VHOST_DIR=%s\n' "${WEB_ROOT_BASE:-}" "${NGINX_VHOST_DIR:-}"
 fi
 eq "$rc" '0' '导入返回 0'
 if [[ -f $WEB_ROOT_BASE/import.test/index.php ]]; then

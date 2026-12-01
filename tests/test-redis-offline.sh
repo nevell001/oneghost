@@ -230,7 +230,16 @@ un_plan_redis >/dev/null 2>&1
 [[ $(printf '%s' "${UN_KEEP[*]-}") == *'数据'* ]] && ok '源码版数据登记保留' || bad '源码版缺少数据保留说明'
 
 echo '== 8) RHEL 10：发行版 Redis 由 Valkey 提供 =='
+# 显式清掉上一段（源码模式）留下的状态：
+#   - redis-mode=source 会让 redis_unit 走 redis_source_service，
+#     从而**跳过** REDIS_UNIT_OVERRIDE —— 实测 Rocky 上就是这样，
+#     报「unit 名称（期望 redis-server，实际 valkey）」
+#   - 用 rm -f 通配符不够稳：文件名不匹配时静默无操作
+for _k in redis-mode redis-pkg redis-version redis-unit; do
+    rm -f "$STATE_DIR/state/$_k"
+done
 rm -f "$STATE_DIR/state"/redis-*
+REDIS_UNIT_OVERRIDE=valkey
 PKG_MGR=dnf OS_FAMILY=rhel
 REDIS_UNIT_OVERRIDE=valkey
 REDIS_CONFIG_FILE=$TMP/valkey.conf
