@@ -686,8 +686,7 @@ has "$COMPLETION_TEXT" '_ONEGHOST_SITE_EXPORT_OPTS="--domain --out --with-db --d
 has "$COMPLETION_TEXT" 'vhost site app' '补全含 site 动作'
 
 echo
-printf ' 结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
-(( FAIL == 0 )) || exit 1echo '== 9) PHP-FPM 二进制探测必须走 php_fpm_bin =='
+echo '== 9) PHP-FPM 二进制探测必须走 php_fpm_bin ==\'
 # vhost_php_setup 里若用裸 command -v，真机上会拿测试造的配置去跑
 # 真实的 php-fpm -t，必然失败 → 静默降级为静态 → 导入复核报「未启用 PHP」。
 # 统一走 php_fpm_bin 后，测试可以覆盖它来做隔离。
@@ -703,4 +702,6 @@ else
     ok '保留了兜底分支（php_fpm_bin 不可用时）'
 fi
 
-
+echo
+printf ' 结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
+(( FAIL == 0 )) || exit 1
