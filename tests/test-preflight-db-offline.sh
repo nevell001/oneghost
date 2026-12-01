@@ -57,10 +57,19 @@ export OG_DB_CLIENT_DIRS
 # /usr/bin/mariadb 时，这一步会选中它（实测 Rocky 上真实版本 8.4，
 # 与桩里的 11.8 冲突，报成「期望 11.8，实际 8.4」）。
 # 覆盖该函数，只认桩目录——等价于「这台机器上只有我们的桩」。
+# 只替换「PATH 兜底」那一段，保留固定目录扫描——后者是测试要验证的行为之一
+# （「客户端不在 PATH 也能发现」依赖扫 OG_DB_CLIENT_DIRS 指定的目录）。
 _ws_db_client_paths() {
-    local n
+    local d n p
+    for d in $(_ws_db_client_dirs); do
+        for n in $(_ws_db_clients); do
+            [[ -x "$d/$n" ]] && printf '%s\n' "$d/$n"
+        done
+    done
+    # PATH 兜底改为只认桩目录（原来是 command -v，会命中宿主的真实客户端）
     for n in $(_ws_db_clients); do
-        [[ -x "$FAKE_BIN/$n" ]] && printf '%s\n' "$FAKE_BIN/$n"
+        p="$FAKE_BIN/$n"
+        [[ -x $p ]] && printf '%s\n' "$p"
     done
 }
 
