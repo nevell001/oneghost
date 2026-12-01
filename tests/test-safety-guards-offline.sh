@@ -37,13 +37,21 @@ echo '== 1) 选项漏写参数：快速失败，不能死循环 =='
 # 不能用「放一个 exit 127 的同名桩」——command -v 仍会命中它，
 # db_server_present 依然判为存在（实测该写法反而让这条断言必挂）。
 CLEAN=$TMP/cleanbin; mkdir -p "$CLEAN"
+# 必须覆盖 preflight 的「核心命令」清单（awk sed grep df id uname date cat
+# tr sort head install cp mkdir chmod）—— 少了 install / sed 会让 oneghost
+# 在核心命令检查处直接退出，根本走不到被测的 --root 校验，
+# 表现为「危险 --root 未中止（rc=3）」这种完全跑偏的失败。
 for _n in bash sh env timeout mktemp awk sed grep find head tail wc tr cut sort uniq \
           date dirname basename readlink realpath stat id uname cat ls rm mkdir cp mv \
           chmod printf getent nproc df ss systemctl tar gzip sha256sum md5sum \
-          xz findmnt lsblk free sync touch ln du; do
+          xz findmnt lsblk free sync touch ln du install; do
     _p=$(command -v "$_n" 2>/dev/null) || continue
     [[ -e $CLEAN/$_n ]] || ln -s "$_p" "$CLEAN/$_n" 2>/dev/null || true
 done
+# 包管理器是 preflight 的硬性阻断项，干净 PATH 里没有会让 oneghost 在
+# 前置条件检查处退出（rc=3），走不到被测的 --root 校验。
+# 用桩补齐：只要 command -v 能找到即可，测试不实际装包。
+printf '#!/bin/sh\nexit 0\n' >"$CLEAN/dnf" && chmod +x "$CLEAN/dnf"
 run_cli() {
     # 10s 超时：死循环会被 timeout 杀掉（rc=124），护栏生效应返回 2
     PATH="$CLEAN" timeout 10 bash "$ROOT/oneghost" "$@" >"$TMP/out" 2>&1
@@ -331,6 +339,24 @@ unset -f run
 # 不再把并不存在的 apt 包 xz 当依赖（Debian 包名是 xz-utils，且当前无组件需要）
 _ws_dep_spec | grep -qw xz && bad '依赖表仍包含无用的 xz' || ok '依赖表不再包含 xz'
 PKG_MGR=''
+
+# 干净 PATH 必须覆盖 preflight 的硬性检查项，否则测的就不是 --root 校验，
+# 而是「缺包管理器 / 缺核心命令」——失败信息会完全跑偏（实测 rc=3）。
+_preflight_core="awk sed grep df id uname date cat tr sort head install cp mkdir chmod"
+_missing_in_clean=""
+for _c in $_preflight_core; do
+    [[ -e $CLEAN/$_c ]] || _missing_in_clean="$_missing_in_clean $_c"
+done
+if [[ -z $_missing_in_clean ]]; then
+    ok '干净 PATH 覆盖了 preflight 核心命令清单'
+else
+    bad "干净 PATH 缺核心命令：$_missing_in_clean（oneghost 会提前退出，测不到 --root 校验）"
+fi
+if [[ -x $CLEAN/dnf || -x $CLEAN/apt-get ]]; then
+    ok '干净 PATH 提供了包管理器桩'
+else
+    bad '干净 PATH 无包管理器，preflight 会硬性阻断'
+fi
 
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
