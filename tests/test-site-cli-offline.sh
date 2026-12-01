@@ -424,6 +424,12 @@ if (( rc != 0 )); then
     printf '      归档：%s（%s 字节）\n' "$imp_archive" "$(stat -c %s "$imp_archive" 2>/dev/null || echo '?')"
     printf '      归档成员：%s\n' "$(tar tzf "$imp_archive" 2>/dev/null | head -5 | tr '\n' ' ')"
     printf '      WEB_ROOT_BASE=%s  NGINX_VHOST_DIR=%s\n' "${WEB_ROOT_BASE:-}" "${NGINX_VHOST_DIR:-}"
+    # die 的原因常常只写进 $OG_LOG（log_raw 同时写日志和终端，但
+    # 某些路径只有日志）。把最后几行日志也带出来。
+    if [[ -n ${OG_LOG:-} && -f $OG_LOG ]]; then
+        printf '      日志末尾：\n'
+        tail -5 "$OG_LOG" 2>/dev/null | sed 's/^/        /'
+    fi
 fi
 eq "$rc" '0' '导入返回 0'
 if [[ -f $WEB_ROOT_BASE/import.test/index.php ]]; then

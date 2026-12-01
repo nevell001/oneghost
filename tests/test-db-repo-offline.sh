@@ -443,21 +443,6 @@ MIRROR_MYSQL_YUM_URLS='https://mirrors.ustc.edu.cn/mysql-repo/yum'
 MIRROR_MYSQL_YUM_OFFICIAL='https://repo.mysql.com/yum'
 MIRROR_MYSQL_KEY_OFFICIAL='https://repo.mysql.com/RPM-GPG-KEY-mysql-2025'
 MYSQL_MIRROR='https://mirrors.ustc.edu.cn/mysql-repo/yum'
-# 恢复 rpm 桩：第 490 行的 unset -f rpm 只服务那一段测试，
-# 后面的公钥发现 / 缓存测试仍会经过 db_mysql_rpm_key_import →
-# `command -v rpm` → 真实 rpm。真机上有 rpm 时，用它导入测试造的假公钥
-# 必然失败 → 回落到官方地址 → 「gpgkey 指向本地公钥」「公钥落到不带年份
-# 的文件」等断言全部落空（实测 Rocky 上就是 5 项失败）。
-# 容器里没有 rpm 反而一路跳过，所以这一直没暴露。
-rpm() {
-    case " $* " in
-        *' --import '*) return 0 ;;
-        *' -qa '*)   printf 'gpg-pubkey-a8d3785c-6536acda\n' ;;
-        *' -q '*)    printf 'MySQL Release Engineering <mysql-build@oss.oracle.com> public key\n' ;;
-        *' -e '*)    return 0 ;;
-        *)           return 0 ;;
-    esac
-}
 KEYCUR=$DB_MYSQL_RPM_KEY_DIR/RPM-GPG-KEY-mysql-current
 # 显式清空公钥目录：前面若已有测试写入过 current 文件，
 # 「缓存有效 → 复用」分支会被提前命中，后面的「重新发现」断言全部落空。
@@ -503,6 +488,20 @@ grep -qx 'rm gpg-pubkey-a8d3785c-6536acda' "$RPM_CALLS" \
 grep -qx 'import /tmp/fake-key' "$RPM_CALLS" \
     && ok '随后导入续期后的公钥' || bad '未导入续期后的公钥'
 unset -f rpm
+# 重新装回 rpm 桩：下面的公钥发现 / 缓存测试都会经过
+# db_mysql_rpm_key_import → `command -v rpm` → rpm --import。
+# 真机装了 rpm 时，用它导入测试造的假公钥必然失败 → 回落到官方地址
+# → 「公钥落到不带年份的文件」「gpgkey 指向本地公钥」等断言全部落空
+# （实测 Rocky：5 项失败，且「公钥取不到时回落到官方地址」反而 PASS，
+# 正是走错分支的铁证）。容器里没有 rpm，一路跳过，所以一直没暴露。
+rpm() {
+    case " $* " in
+        *' --import '*) return 0 ;;
+        *' -qa '*)   printf 'gpg-pubkey-a8d3785c-6536acda\n' ;;
+        *' -q '*)    printf 'MySQL Release Engineering <mysql-build@oss.oracle.com> public key\n' ;;
+        *)           return 0 ;;
+    esac
+}
 
 # 镜像目录索引给出 2023 / 2025；公钥只提供这两个年份，repodata 正常
 # 校验用轻量替身：只把损坏标记判为失效，避免依赖容器里是否装了 rpm
