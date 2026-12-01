@@ -325,7 +325,8 @@ else
     bad "包缺失仍有 $_price_missing_die 处硬 die"
 fi
 # soft_die 自己不能调用 die
-if printf '%s\n' "$FB2" | awk '/_fail2ban_soft_die\(\)/,/^}/' | grep -q 'die "'; then
+_fb_seg=$(printf '%s\n' "$FB2" | awk '/_fail2ban_soft_die\(\)/,/^}/')
+if [[ $_fb_seg == *'die "'* ]]; then
     bad 'soft_die 内部仍调用 die'
 else
     ok 'soft_die 不触发退出'
@@ -385,7 +386,11 @@ eq "$(_fam_of unknown 'rhel fedora')" 'rhel' 'ID_LIKE="rhel fedora" 可识别'
 
 echo '== 发行版兜底的扩展包名必须走 php_ext_pkg =='
 PH6=$(cat "$ROOT/lib/php.sh")
-if printf '%s\n' "$PH6" | awk '/PHP_DISTRO_FALLBACK/,/^        fi$/' | grep -q 'php_ext_pkg'; then
+# 不走 printf|awk|grep：lib/php.sh 有 55KB，grep -q 命中即退出会让上游
+# 收到 SIGPIPE，pipefail 下整条管道判失败 —— 表现是「明明有却报没有」，
+# 且**间歇性**（取决于管道时序，真机上更容易触发）。
+_php_seg=$(printf '%s\n' "$PH6" | awk '/PHP_DISTRO_FALLBACK/,/^        fi$/')
+if [[ $_php_seg == *'php_ext_pkg'* ]]; then
     ok '扩展包名走统一映射'
 else
     bad '扩展包名仍直接拼 php-<ext>（内置扩展与 zip/redis 别名会错）'

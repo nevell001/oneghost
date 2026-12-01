@@ -445,7 +445,7 @@ has '提供交互菜单' 'backup_interactive_menu' "$BK"
 # 菜单项 3 必须走 OPT[restore_list]，不能传参给 do_restore（它不接参数，
 # 传了会被忽略然后走恢复流程，缺 --from 直接失败退出）
 # 只看非注释行（注释里提到旧写法是正常的）
-if printf '%s\n' "$BK" | grep -v '^[[:space:]]*#' | grep -q 'do_restore list'; then
+if [[ $(printf '%s\n' "$BK" | grep -v '^[[:space:]]*#') == *'do_restore list'* ]]; then
     bad '菜单仍用 do_restore list（会走恢复流程并失败）'
 else
     ok '菜单用 OPT[restore_list] 触发列表'

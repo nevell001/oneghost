@@ -58,7 +58,8 @@ if [[ $MK == *'离线安装'* ]]; then ok '给出离线安装路径'; else bad '
 # 覆盖全部组件源
 for c in Nginx Composer Node.js Maven JDK acme.sh; do
     # 用 grep -F 避免 |=() 这些字符被 [[ ]] 当成模式
-    if printf '%s\n' "$MK" | grep -qF "items+=(\"${c}|"; then
+    # 先取变量再匹配，避免 printf|grep -q 的 SIGPIPE（lib/mirror.sh 45KB）
+    if [[ $MK == *"items+=(\"${c}|"* ]]; then
         ok "自检覆盖 $c"
     else
         bad "自检缺 $c"
@@ -121,7 +122,7 @@ _nc=$(bash -c '. "$1/lib/common.sh" 2>/dev/null; og_colorize ok "[ OK ]"' _ "$RO
 if [[ $_nc == '[ OK ]' ]]; then ok '非终端自动降级无色'; else bad "降级失败（$_nc）"; fi
 
 echo '== 源自检着色 =='
-if printf '%s\n' "$(cat "$ROOT/lib/mirror.sh")" | grep -qF "og_colorize err '[FAIL]'"; then
+if [[ $MK == *"og_colorize err '[FAIL]'"* ]]; then
     ok '自检失败项标红'
 else
     bad '自检失败项未标红'
@@ -259,6 +260,26 @@ if [[ $_rhel_sury == hide ]]; then ok 'RHEL 系隐藏 sury_base'; else bad 'RHEL
 _deb_yum=$(bash -c '. "$1/lib/common.sh" 2>/dev/null; . "$1/lib/mirror.sh" 2>/dev/null
     OS_FAMILY=debian; mirror_status_key_applicable mysql_yum && echo show || echo hide' _ "$ROOT" 2>/dev/null)
 if [[ $_deb_yum == hide ]]; then ok 'Debian 系隐藏 yum 源'; else bad 'Debian 系仍显示 yum 源'; fi
+
+echo '== 测试里不得用 printf|grep -q 匹配大内容 =='
+# 背景：lib/*.sh 动辄 40-100KB，printf '%s' "$整份文件" | grep -q 时，
+# grep 一命中就退出，上游收到 SIGPIPE，set -o pipefail 下整条管道判失败。
+# 症状是「明明包含却报未包含」，且**间歇性**——容器里大概率过、真机稳定挂。
+# 实测 Rocky 上 test-help / test-os-family 就这样误报了多个版本。
+# 只查已知承载「整份文件内容」的变量名（小变量不会触发 SIGPIPE）。
+_bigvars='BK MK PH2 PH3 PH4 PH5 PH6 PH7 CMP DBB FB2 FB3 SC SC2 VH OH OH3 CS DB2 DB3 RD2 TST DOC DBD'
+_badpipe=0
+for _v in $_bigvars; do
+    # 用 -F 匹配字面量 "$VAR"，避免 $ 被当成正则锚点
+    _n=$(grep -rnF "\"\$$_v\"" "$ROOT"/tests/*.sh 2>/dev/null | grep 'printf' | grep -c '| .*grep -q' || true)
+    [[ $_n =~ ^[0-9]+$ ]] || _n=0
+    _badpipe=$((_badpipe + _n))
+done
+if (( _badpipe == 0 )); then
+    ok '没有 printf|grep -q 匹配整份文件的写法'
+else
+    bad "仍有 $_badpipe 处 printf|grep -q 匹配整份文件（SIGPIPE 会间歇性误报）"
+fi
 
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

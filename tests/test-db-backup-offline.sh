@@ -147,7 +147,8 @@ DBB=$(cat "$ROOT/lib/db.sh")
 if [[ $DBB == *'无法登录本机数据库'* ]]; then ok '有连接预检'; else bad '缺连接预检'; fi
 if [[ $DBB == *'跳过数据库备份'* ]]; then ok '连不上时跳过'; else bad '连不上时仍会失败'; fi
 # 跳过时必须返回 0，否则备 Overall 仍判失败
-if printf '%s\n' "$DBB" | awk '/无法登录本机数据库/,/^    fi$/' | grep -q 'return 0'; then
+_dbb_seg=$(printf '%s\n' "$DBB" | awk '/无法登录本机数据库/,/^    fi$/')
+if [[ $_dbb_seg == *'return 0'* ]]; then
     ok '跳过时返回成功'
 else
     bad '跳过时仍返回非 0（备份整体会判失败）'

@@ -352,7 +352,7 @@ echo '== 下载超时与镜像回退 =='
 CMP=$(cat "$ROOT/lib/composer.sh")
 if [[ $CMP == *'COMPOSER_FETCH_MAX_TIME'* ]]; then ok '超时可配置'; else bad '超时硬编码'; fi
 # 只看非注释行（注释里说明历史原因时提到 600 是正常的）
-if printf '%s\n' "$CMP" | grep -v '^[[:space:]]*#' | grep -q -- '--max-time 600'; then
+if [[ $(printf '%s\n' "$CMP" | grep -v '^[[:space:]]*#') == *'--max-time 600'* ]]; then
     bad '仍用 600 秒超时（实测导致 34 分钟静默等待）'
 else
     ok '不再用 600 秒超时'
