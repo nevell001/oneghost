@@ -443,6 +443,21 @@ MIRROR_MYSQL_YUM_URLS='https://mirrors.ustc.edu.cn/mysql-repo/yum'
 MIRROR_MYSQL_YUM_OFFICIAL='https://repo.mysql.com/yum'
 MIRROR_MYSQL_KEY_OFFICIAL='https://repo.mysql.com/RPM-GPG-KEY-mysql-2025'
 MYSQL_MIRROR='https://mirrors.ustc.edu.cn/mysql-repo/yum'
+# 恢复 rpm 桩：第 490 行的 unset -f rpm 只服务那一段测试，
+# 后面的公钥发现 / 缓存测试仍会经过 db_mysql_rpm_key_import →
+# `command -v rpm` → 真实 rpm。真机上有 rpm 时，用它导入测试造的假公钥
+# 必然失败 → 回落到官方地址 → 「gpgkey 指向本地公钥」「公钥落到不带年份
+# 的文件」等断言全部落空（实测 Rocky 上就是 5 项失败）。
+# 容器里没有 rpm 反而一路跳过，所以这一直没暴露。
+rpm() {
+    case " $* " in
+        *' --import '*) return 0 ;;
+        *' -qa '*)   printf 'gpg-pubkey-a8d3785c-6536acda\n' ;;
+        *' -q '*)    printf 'MySQL Release Engineering <mysql-build@oss.oracle.com> public key\n' ;;
+        *' -e '*)    return 0 ;;
+        *)           return 0 ;;
+    esac
+}
 KEYCUR=$DB_MYSQL_RPM_KEY_DIR/RPM-GPG-KEY-mysql-current
 # 显式清空公钥目录：前面若已有测试写入过 current 文件，
 # 「缓存有效 → 复用」分支会被提前命中，后面的「重新发现」断言全部落空。

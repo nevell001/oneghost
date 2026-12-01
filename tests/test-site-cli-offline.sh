@@ -410,7 +410,13 @@ DRY_RUN=0
 # 正式导入（原域名）
 # 保留输出：失败时要把真实报错打出来，否则只看到「导入返回 1」，
 # 排查时无从下手（实测 Rocky 上就是这样，白白多跑一轮）。
-_imp_out=$(( vhost_site_import "$imp_archive" '' 0 '' ) 2>&1); rc=$?
+# 不用 $( ) 捕获：die 内部会 exit，子 shell 的 exit 不产生输出，
+# 只能拿到 rc=1 却看不到任何原因（真机排查时就这样卡住过一轮）。
+# 改成重定向到文件，父子 shell 都能写进去。
+_imp_log=$TMP/import-out.log
+: >"$_imp_log"
+( vhost_site_import "$imp_archive" '' 0 '' ) >"$_imp_log" 2>&1; rc=$?
+_imp_out=$(cat "$_imp_log")
 if (( rc != 0 )); then
     printf '      导入输出：%s\n' "$(printf '%s' "$_imp_out" | tr '\n' ' ' | cut -c1-300)"
     # die 走的是 exit，子 shell 里会直接结束；能走到这里说明是别处 return 1。
