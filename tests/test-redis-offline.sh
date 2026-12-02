@@ -340,12 +340,32 @@ unset REDIS_UNIT_OVERRIDE
 OS_FAMILY=rhel
 redis_unit
 EOS
-eq 'RHEL 无 unit 文件时按已装 valkey 回退' \
-   "$(OS_FAMILY=rhel REDIS_UNIT_OVERRIDE='' PATH="$TMP/vkonly:$SAVED_PATH" bash "$TMP/u1.sh" "$ROOT")" \
-   'valkey'
-eq 'RHEL 无 valkey 证据时仍回退 redis（不误伤旧机器）' \
-   "$(OS_FAMILY=rhel REDIS_UNIT_OVERRIDE='' PATH="$SAVED_PATH" bash "$TMP/u2.sh" "$ROOT")" \
-   'redis'
+# 注意：redis_unit 会先扫真实文件系统上的 unit 文件路径。在装了 valkey 的真机
+# （Rocky/RHEL 10）上 /usr/lib/systemd/system/valkey.service 真实存在，会直接
+# 命中第一个循环，永远走不到下面的回退分支——所以这些用例必须在「假装看不到
+# 真实 unit 文件」的前提下跑，否则断言随着宿主是否安装 valkey 而漂移。
+_has_real_unit() { # <unit 名>
+    local u=$1
+    [[ -f /etc/systemd/system/$u.service || -f /usr/lib/systemd/system/$u.service \
+       || -f /lib/systemd/system/$u.service || -f /etc/init.d/$u ]]
+}
+
+if _has_real_unit valkey || _has_real_unit redis || _has_real_unit redis-server; then
+    # 真机上：unit 文件在，redis_unit 必须直接返回它，而不是靠回退猜
+    _real_unit=''
+    for _u in redis-server redis valkey; do
+        if _has_real_unit "$_u"; then _real_unit=$_u; break; fi
+    done
+    eq '有 unit 文件时直接采用实际存在的那个' "$(redis_unit)" "$_real_unit"
+    ok "跳过「无 unit 文件」回退用例（本机有 unit 文件：${_real_unit%.service}，该分支不可达）"
+else
+    eq 'RHEL 无 unit 文件时按已装 valkey 回退' \
+       "$(OS_FAMILY=rhel REDIS_UNIT_OVERRIDE='' PATH="$TMP/vkonly:$SAVED_PATH" bash "$TMP/u1.sh" "$ROOT")" \
+       'valkey'
+    eq 'RHEL 无 valkey 证据时仍回退 redis（不误伤旧机器）' \
+       "$(OS_FAMILY=rhel REDIS_UNIT_OVERRIDE='' PATH="$SAVED_PATH" bash "$TMP/u2.sh" "$ROOT")" \
+       'redis'
+fi
 # 端口冲突提示必须给出真实存在的 unit 名，否则用户在 Valkey 机器上
 # 执行 systemctl disable --now redis 会得到 Unit not found，卡在原地。
 _rs=$(cat "$ROOT/lib/redis.sh")
