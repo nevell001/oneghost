@@ -178,7 +178,15 @@ echo '== 11) 外部命令必须有超时保护 =='
 # doctor 会调 su / psql / redis-cli / mysql，任何一个没有超时都会拖死整轮自检。
 DOC=$(cat "$ROOT/lib/doctor.sh")
 if [[ $DOC == *'timeout 8 su - postgres'* ]]; then ok 'su 有超时'; else bad 'su 无超时（可能挂住）'; fi
-if [[ $DOC == *'timeout 5 redis-cli'* ]]; then ok 'redis-cli 有超时'; else bad 'redis-cli 无超时'; fi
+# 客户端现在按 redis-cli → valkey-cli 探测后存进变量（RHEL 10 / Rocky 10 只有 valkey-cli），
+# 所以断言要认 `timeout 5 "$cli"` 这种形式，不能只看字面量 redis-cli。
+if [[ $DOC == *'timeout 5 "$cli"'* ]]; then ok 'redis 客户端调用有超时'; else bad 'redis 客户端调用无超时（可能挂住）'; fi
+# 同时锁定：两个客户端名字都要探测，缺一个就会在对应发行版上整项跳过
+if [[ $DOC == *'command -v redis-cli'* && $DOC == *'command -v valkey-cli'* ]]; then
+    ok '同时探测 redis-cli 与 valkey-cli'
+else
+    bad '只探测了其中一个客户端（RHEL 10 只有 valkey-cli）'
+fi
 _n_to=$(printf '%s\n' "$DOC" | grep -c 'timeout 10' || true)
 [[ $_n_to =~ ^[0-9]+$ ]] || _n_to=0
 if (( _n_to >= 2 )); then ok '数据库客户端有超时'; else bad '数据库客户端超时保护不足'; fi

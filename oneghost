@@ -2111,7 +2111,9 @@ _ws_service_states() {
     command -v systemctl >/dev/null 2>&1 && \
         units=$(systemctl list-unit-files --type=service --no-legend --no-pager 2>/dev/null)
     local -a show_units=()
-    for u in nginx mariadb mysql mysqld php-fpm redis-server redis memcached postgresql fail2ban; do
+    # valkey 也要列：RHEL 10 / Rocky 10 用 Valkey 取代 Redis，单元名是 valkey.service，
+    # 只列 redis-server / redis 会让 status 在那些机器上完全看不到缓存服务。
+    for u in nginx mariadb mysql mysqld php-fpm redis-server redis valkey memcached postgresql fail2ban; do
         text_has "^${u}\.service" "$units" && show_units+=("$u")
     done
     if [[ -n $units ]]; then

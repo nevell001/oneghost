@@ -165,7 +165,21 @@ version_check_report() {
     if declare -F db_server_present >/dev/null 2>&1 && db_server_present 2>/dev/null; then
         db_desc="$(db_installed_type 2>/dev/null || printf '数据库') $(db_installed_version 2>/dev/null || printf '未知版本')"
     fi
-    redis_installed=$(command -v redis-server >/dev/null 2>&1 && redis-server --version 2>/dev/null | grep -oE 'v=[0-9]+\.[0-9]+\.[0-9]+' | head -n1 | cut -d= -f2 || printf '')
+    # 优先复用 redis 模块的探测：它同时认 redis-server 与 valkey-server。
+    # 只认 redis-server 时，RHEL 10 / Rocky 10（发行版用 Valkey 取代 Redis）
+    # 会被报成「未安装」，而实际服务是好的。
+    if declare -F redis_version_installed >/dev/null 2>&1; then
+        redis_installed=$(redis_version_installed 2>/dev/null || printf '')
+    fi
+    if [[ -z $redis_installed ]]; then
+        # 模块未加载时退回直接探测，两个二进制都要试
+        local _rb
+        for _rb in redis-server valkey-server; do
+            command -v "$_rb" >/dev/null 2>&1 || continue
+            redis_installed=$("$_rb" --version 2>/dev/null | grep -oE 'v=[0-9]+\.[0-9]+\.[0-9]+' | head -n1 | cut -d= -f2 || printf '')
+            [[ -n $redis_installed ]] && break
+        done
+    fi
 
     stable=$(version_check_latest nginx 1.30 2>/dev/null || printf '')
     mainline=$(version_check_latest nginx 1.31 2>/dev/null || printf '')

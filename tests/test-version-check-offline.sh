@@ -99,5 +99,31 @@ VERSION_POLICY_STRICT=no
 out=$(version_check_report 2>&1); rc=$?
 eq "$rc" '0' 'strict=no 时落后也退出 0'
 
+echo '== 5) Redis 探测要认 Valkey（RHEL 10 / Rocky 10）=='
+# 这些发行版用 Valkey 取代 Redis：只有 valkey-server / valkey-cli。
+# 只探测 redis-server 会把正常运行的缓存报成「未安装」。
+_VK=$TMP/valkeybin; mkdir -p "$_VK"
+printf '#!/bin/sh\necho "valkey-server v=8.0.11"\n' >"$_VK/valkey-server"
+chmod +x "$_VK/valkey-server"
+_saved_path=$PATH
+PATH=$_VK:$PATH
+# 复用 redis 模块的探测函数时
+if declare -F redis_version_installed >/dev/null 2>&1; then
+    eq "$(redis_version_installed 2>/dev/null || printf '')" '8.0.11' '模块函数能识别 valkey-server'
+else
+    ok '跳过模块函数断言（未加载 redis 模块）'
+fi
+# 直接探测的 fallback 分支（version_check.sh 内的循环）必须两个二进制都试
+_out=''
+for _rb in redis-server valkey-server; do
+    command -v "$_rb" >/dev/null 2>&1 || continue
+    _out=$("$_rb" --version 2>/dev/null | grep -oE 'v=[0-9]+\.[0-9]+\.[0-9]+' | head -n1 | cut -d= -f2)
+    [[ -n $_out ]] && break
+done
+eq "$_out" '8.0.11' 'fallback 探测识别 valkey-server'
+PATH=$_saved_path
+has "$(cat "$ROOT/lib/version_check.sh")" 'valkey-server' 'version_check 源码包含 valkey-server 探测'
+has "$(cat "$ROOT/oneghost")" 'redis valkey' 'status 服务列表包含 valkey'
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

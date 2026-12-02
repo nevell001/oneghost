@@ -174,19 +174,29 @@ doctor_check_db() {
 # 5) Redis：PING
 # ---------------------------------------------------------------------------
 doctor_check_redis() {
-    command -v redis-cli >/dev/null 2>&1 || { _doctor_skip redis 'Redis' '未安装 redis-cli'; return 0; }
+    # RHEL 10 / Rocky 10 的 AppStream 用 Valkey 取代了 Redis，只有 valkey-cli，
+    # 没有 redis-cli。这里只认 redis-cli 会让整项体检被跳过并谎报「未安装 redis-cli」。
+    # 与 lib/redis.sh 的 redis_ping_check 保持同一套探测顺序。
+    local cli label='Redis'
+    cli=$(command -v redis-cli 2>/dev/null || printf '')
+    if [[ -z $cli ]]; then
+        cli=$(command -v valkey-cli 2>/dev/null || printf '')
+        # 只有走 Valkey 时才改标签：报告里要能看出实际装的是哪个实现
+        [[ -n $cli ]] && label='Redis（Valkey，协议兼容）'
+    fi
+    [[ -n $cli ]] || { _doctor_skip redis 'Redis' '未安装 redis-cli / valkey-cli'; return 0; }
     local port=${REDIS_PORT:-6379} out
     systemctl is-active --quiet redis 2>/dev/null || systemctl is-active --quiet valkey 2>/dev/null || {
-        _doctor_skip redis 'Redis' '服务未运行'; return 0; }
+        _doctor_skip redis "$label" '服务未运行'; return 0; }
     if command -v timeout >/dev/null 2>&1; then
-        out=$(timeout 5 redis-cli -h 127.0.0.1 -p "$port" --no-raw PING 2>&1 || true)
+        out=$(timeout 5 "$cli" -h 127.0.0.1 -p "$port" --no-raw PING 2>&1 || true)
     else
-        out=$(redis-cli -h 127.0.0.1 -p "$port" --no-raw PING 2>&1 || true)
+        out=$("$cli" -h 127.0.0.1 -p "$port" --no-raw PING 2>&1 || true)
     fi
     if [[ $out == *PONG* ]]; then
-        _doctor_ok redis 'Redis' "PING → PONG（127.0.0.1:${port}）"
+        _doctor_ok redis "$label" "PING → PONG（127.0.0.1:${port}，$(basename "$cli")）"
     else
-        _doctor_fail redis 'Redis' "PING 失败：$(printf '%s' "$out" | head -n1 | cut -c1-120)"
+        _doctor_fail redis "$label" "PING 失败：$(printf '%s' "$out" | head -n1 | cut -c1-120)"
     fi
 }
 

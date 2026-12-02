@@ -309,6 +309,54 @@ un_plan_redis >/dev/null 2>&1
 [[ $(printf '%s\n' "${UN_ITEMS[@]-}") == *'pkg|redis|valkey|'* ]] \
     && ok '托管 Valkey 卸载软件包' || bad "托管 Valkey 未登记卸包：${UN_ITEMS[*]-}"
 
+# 找不到 unit 文件时的回退（package 刚装 / unit 不在常见路径 / 容器里）。
+# 按发行版硬猜会猜成 redis，而 RHEL 10 的发行版包是 valkey，
+# 于是健康检查报「unit=redis 未运行」、升级后重启失败。证据优先于惯例。
+mkdir -p "$TMP/vkonly"
+printf '#!/bin/sh\necho "valkey-server v=8.0.11"\n' >"$TMP/vkonly/valkey-server"
+chmod +x "$TMP/vkonly/valkey-server"
+# 用独立脚本跑：命令替换里不能直接内联函数定义
+cat >"$TMP/u1.sh" <<'EOS'
+. "$1/lib/common.sh" 2>/dev/null; . "$1/lib/redis.sh" 2>/dev/null
+# common.sh 加载时会重置 OS_FAMILY，必须在它之后再设；
+# REDIS_UNIT_OVERRIDE 在上文被 export 过，这里要 unset 才能测到回退分支
+unset REDIS_UNIT_OVERRIDE
+OS_FAMILY=rhel
+# common.sh 加载时会重置 OS_FAMILY，必须在它之后再设；
+# REDIS_UNIT_OVERRIDE 在上文被 export 过，这里要 unset 才能测到回退分支
+unset REDIS_UNIT_OVERRIDE
+OS_FAMILY=rhel
+pkg_installed() { [[ $1 == valkey ]]; }
+unset REDIS_UNIT_OVERRIDE
+OS_FAMILY=rhel
+redis_unit
+EOS
+cat >"$TMP/u2.sh" <<'EOS'
+. "$1/lib/common.sh" 2>/dev/null; . "$1/lib/redis.sh" 2>/dev/null
+pkg_installed() { return 1; }
+command() { [[ $1 == -v && $2 == valkey-server ]] && return 1; builtin command "$@"; }
+# 上文 export 过 REDIS_UNIT_OVERRIDE，必须 unset 才能测到「无 unit 文件」的回退分支
+unset REDIS_UNIT_OVERRIDE
+OS_FAMILY=rhel
+redis_unit
+EOS
+eq 'RHEL 无 unit 文件时按已装 valkey 回退' \
+   "$(OS_FAMILY=rhel REDIS_UNIT_OVERRIDE='' PATH="$TMP/vkonly:$SAVED_PATH" bash "$TMP/u1.sh" "$ROOT")" \
+   'valkey'
+eq 'RHEL 无 valkey 证据时仍回退 redis（不误伤旧机器）' \
+   "$(OS_FAMILY=rhel REDIS_UNIT_OVERRIDE='' PATH="$SAVED_PATH" bash "$TMP/u2.sh" "$ROOT")" \
+   'redis'
+# 端口冲突提示必须给出真实存在的 unit 名，否则用户在 Valkey 机器上
+# 执行 systemctl disable --now redis 会得到 Unit not found，卡在原地。
+_rs=$(cat "$ROOT/lib/redis.sh")
+case $_rs in
+    *'systemctl disable --now redis-server   # Debian/Ubuntu'*)
+        bad '端口冲突提示仍写死发行版 unit 名' ;;
+    *'systemctl disable --now ${_u}'*)
+        ok '端口冲突提示使用实际 unit 名' ;;
+    *)  bad '端口冲突提示未使用实际 unit 名' ;;
+esac
+
 echo '== 9) 源码版监听地址：只允许回环，dry-run 也必须拦下公网绑定 =='
 onnet() { REDIS_BIND_ADDRESS=$1 REDIS_PORT=${2:-6379} redis_validate_source_net >/dev/null 2>&1; }
 onnet_port() { local h=$1; shift; REDIS_BIND_ADDRESS=$h REDIS_PORT=$1 redis_validate_source_net >/dev/null 2>&1; }

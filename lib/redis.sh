@@ -185,6 +185,18 @@ redis_unit() {
         printf '%s' "$REDIS_UNIT_OVERRIDE"
         return 0
     fi
+    # 走到这里说明没找到 unit 文件（package 刚装、unit 目录不在上述路径，或在容器里）。
+    # 不能按发行版硬猜名字：RHEL 10 / Rocky 10 的发行版包是 valkey，
+    # 猜成 redis 会让健康检查报「unit=redis 未运行」、升级后重启失败。
+    # 改为按「实际装了什么」判断，证据优先于惯例。
+    if declare -F pkg_installed >/dev/null 2>&1 && pkg_installed valkey 2>/dev/null; then
+        printf 'valkey'
+        return 0
+    fi
+    if command -v valkey-server >/dev/null 2>&1 && ! command -v redis-server >/dev/null 2>&1; then
+        printf 'valkey'
+        return 0
+    fi
     case ${OS_FAMILY:-debian} in
         debian) printf 'redis-server' ;;
         *)      printf 'redis' ;;
@@ -444,9 +456,14 @@ _redis_source_install() {
         owner=$(ws_port_owner "$port" 2>/dev/null || printf '')
         if [[ -n $owner ]]; then
             log_error "源码版 Redis 需要独占 ${host}:${port}，当前端口被占用：${owner}"
-            log_error "  如要继续，请先停止发行版 Redis（数据在 /var/lib/redis，不会被删）："
-            log_error "    systemctl disable --now redis-server   # Debian/Ubuntu"
-            log_error "    systemctl disable --now redis          # RHEL"
+            # 提示里必须给出「这台机器上真实存在的 unit 与数据目录」：
+            # RHEL 10 / Rocky 10 装的是 valkey，写死 redis 会让人执行一条
+            # 必然报 Unit not found 的命令，卡在原地没法继续。
+            local _u _d
+            _u=$(redis_unit 2>/dev/null || printf 'redis-server')
+            _d=$(redis_datadir 2>/dev/null || printf '/var/lib/redis')
+            log_error "  如要继续，请先停止发行版 Redis/Valkey（数据在 ${_d}，不会被删）："
+            log_error "    systemctl disable --now ${_u}"
             log_error "  或继续用 --redis-version auto（发行版仓库）"
             return 1
         fi

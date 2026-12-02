@@ -61,6 +61,9 @@ UN_FORBIDDEN=(
 UN_PROTECTED_ROOTS=(/etc /usr /boot /bin /sbin /lib /lib64 /root)
 UN_MANAGED_PATHS=(
     /etc/nginx /etc/php /etc/php-fpm.d /etc/mysql /etc/my.cnf.d /etc/redis
+    # /etc/valkey：RHEL 10 / Rocky 10 用 Valkey 取代 Redis，托管配置在这条路径下。
+    # 漏了它会让卸载护栏把 /etc/valkey/valkey.conf 判成「非托管路径」而拒绝删除。
+    /etc/valkey
     /etc/oneghost /etc/apt /etc/yum.repos.d /etc/systemd /etc/cron.d
     /etc/logrotate.d /etc/fail2ban /etc/sysctl.d /etc/profile.d /etc/dnf
     /usr/local /usr/share /usr/lib /usr/lib64
