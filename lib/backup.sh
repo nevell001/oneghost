@@ -844,6 +844,19 @@ backup_choose_location() {
         case ${ans,,} in y|yes) ;; *) return 1 ;; esac
     fi
     BACKUP_ROOT=$dir
+    # 必须同时重建 OG_BACKUP_DIR：它在 ws_prepare_runtime_dirs（进程启动时）
+    # 就已经用**旧的** BACKUP_ROOT 建好了 run-* 目录。只改 BACKUP_ROOT
+    # 不改 OG_BACKUP_DIR，会导致「提示说写到 /data/backups，实际全写进
+    # /var/backups/oneghost」——实测就是这样，用户完全看不出来。
+    # 旧的 run 目录若已存在（可能已写入内容），保持原位不动，另建新的。
+    local _new_run
+    if _new_run=$(mktemp -d "$dir/run-$OG_TIMESTAMP-XXXXXX" 2>/dev/null); then
+        OG_BACKUP_DIR=$_new_run
+    else
+        OG_BACKUP_DIR="$dir/run-$OG_TIMESTAMP-$$"
+        mkdir -p -- "$OG_BACKUP_DIR" 2>/dev/null || true
+    fi
+    chmod 700 -- "$OG_BACKUP_DIR" 2>/dev/null || true
     printf '  ✓ 本次备份写到：%s\n' "$dir" >&2
     return 0
 }

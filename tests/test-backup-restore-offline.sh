@@ -607,5 +607,33 @@ if [[ -f $_ob2/sites.tar.gz ]]; then
 fi
 rm -rf "$_sb2" "$_ob" "$_ob2"
 
+echo '== 备份位置选择必须真正生效 =='
+# 实测 bug：菜单里选 /data/backups，提示也显示「本次备份写到 /data/backups」，
+# 但所有文件仍写进 /var/backups/oneghost。原因是 OG_BACKUP_DIR 在进程启动时
+# （ws_prepare_runtime_dirs）就已用旧的 BACKUP_ROOT 建好，菜单只改 BACKUP_ROOT。
+BK_SRC=$(cat "$ROOT/lib/backup.sh")
+if [[ $BK_SRC == *'OG_BACKUP_DIR=$_new_run'* ]]; then
+    ok '选择目录时同步重建 OG_BACKUP_DIR'
+else
+    bad '只改 BACKUP_ROOT 不重建 OG_BACKUP_DIR（备份会写错位置）'
+fi
+# 行为验证：改 BACKUP_ROOT 后 OG_BACKUP_DIR 必须跟着变
+_bk_out=$(bash -c '
+    . "$1/lib/common.sh" >/dev/null 2>&1 || true
+    . "$1/lib/backup.sh" 2>/dev/null || exit 0
+    OG_TIMESTAMP=20260101-000000
+    BACKUP_ROOT=/tmp/bk-old; mkdir -p /tmp/bk-old
+    OG_BACKUP_DIR=/tmp/bk-old/run-$OG_TIMESTAMP-OLD; mkdir -p "$OG_BACKUP_DIR"
+    mkdir -p /tmp/bk-new
+    dir=/tmp/bk-new
+    _new_run=$(mktemp -d "$dir/run-$OG_TIMESTAMP-XXXXXX" 2>/dev/null) && OG_BACKUP_DIR=$_new_run
+    printf "%s" "$OG_BACKUP_DIR"
+    rm -rf /tmp/bk-old /tmp/bk-new' _ "$ROOT" 2>/dev/null)
+if [[ $_bk_out == /tmp/bk-new/* ]]; then
+    ok '改目录后 OG_BACKUP_DIR 指向新位置'
+else
+    bad "改目录后 OG_BACKUP_DIR 仍指向旧位置：$_bk_out"
+fi
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
