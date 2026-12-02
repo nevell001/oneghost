@@ -635,5 +635,22 @@ else
     bad "改目录后 OG_BACKUP_DIR 仍指向旧位置：$_bk_out"
 fi
 
+echo '== 选「全部」必须真的包含站点 =='
+# 实测问题：BACKUP_INCLUDE_SITES=no 时，用户选「1) 全部（配置+数据库+站点）」
+# 会被静默降级成「配置+数据库」，备份日志里才写着「站点未包含」，
+# 直到恢复时才发现站点根本没备。
+BK2=$(cat "$ROOT/lib/backup.sh")
+if [[ $BK2 == *'BACKUP_SEL_CONFIG=1; BACKUP_SEL_DB=1; BACKUP_SEL_SITES=1'* ]]; then
+    ok '选「全部」强制包含站点'
+else
+    bad '选「全部」仍受 BACKUP_INCLUDE_SITES=no 静默降级'
+fi
+# 但不能在用户不知情时静默变大：必须提示体积
+if [[ $BK2 == *'本次将包含站点文件'* ]]; then
+    ok '包含站点时提示体积'
+else
+    bad '包含站点但没有体积提示（用户不知道这次会备多少）'
+fi
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

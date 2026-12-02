@@ -885,10 +885,20 @@ backup_choose_content() {
     case ${ans:-1} in
         0|q) return 1 ;;
         1)
-            BACKUP_SEL_CONFIG=1; BACKUP_SEL_DB=1
-            is_true "$sites_on" && BACKUP_SEL_SITES=1 || BACKUP_SEL_SITES=0
+            # 用户选「全部」就是「全部」：不能因为 BACKUP_INCLUDE_SITES=no
+            # 就静默降级成「配置 + 数据库」。实测有人选了这个选项，
+            # 备份日志里写着「站点未包含」，恢复时才发现站点根本没备。
+            # 选项名承诺了什么就必须做什么；真要排除站点，用户会选 2 或 4。
+            BACKUP_SEL_CONFIG=1; BACKUP_SEL_DB=1; BACKUP_SEL_SITES=1
             if ! is_true "$sites_on"; then
-                printf '  提示：站点备份未启用（BACKUP_INCLUDE_SITES=no），本次只备配置与数据库\n' >&2
+                local _sz
+                _sz=$(du -sm "${WEB_ROOT_BASE:-/data/wwwroot}" 2>/dev/null | awk '{print $1}')
+                [[ $_sz =~ ^[0-9]+$ ]] || _sz=0
+                if (( _sz > 0 )); then
+                    printf '  注意：本次将包含站点文件（%s，约 %sMB）。\n' \
+                        "${WEB_ROOT_BASE:-/data/wwwroot}" "$_sz" >&2
+                    printf '        BACKUP_INCLUDE_SITES=no 已按本次选择临时覆盖（仅本次）。\n' >&2
+                fi
             fi
             return 0 ;;
         2)
