@@ -1526,7 +1526,7 @@ configure_https() {
     case $hsts in yes|y|1) OPT[hsts]=1 ;; *) unset 'OPT[hsts]' ;; esac
     MENU_LAST_KEY=https
     menu_item 2 "HTTPS  $(opt domain)" active \
-        "验证=$mode  ${OPT[dns_plugin]:+DNS插件=$OPT[dns_plugin]  }邮箱=$(opt email '未填')"
+        "验证=$mode  ${OPT[dns_plugin]:+DNS插件=${OPT[dns_plugin]}  }邮箱=$(opt email '未填')"
     return 0
 }
 
