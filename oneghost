@@ -142,7 +142,7 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + 数据库 + Node.js /
 常用动作:
   install         安装或修改组件（默认动作）
   status          查看版本、服务状态、站点与证书到期日
-  health          健康检查（退出码 0 正常 / 1 告警 / 2 严重）
+  health          健康检查（退出码 0 正常或告警 / 2 严重）
   doctor          端到端连通性：真的发请求 / 连数据库 / 执行 PHP
                   （--deep 额外验证站点 PHP 端到端，需 root）
   vhost           创建站点            site       站点管理（list/show/set/remove）
@@ -235,7 +235,7 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
                   --json 机器可读；输出首行显示当前慢阈值
   health          只读健康检查：服务 / 80·443 / 磁盘 / 内存 / 证书 / 最近备份 / 待重启；
                   含托管 JDK 的安全基线告警；
-                  --json 输出机器可读结果；退出码 0 正常 / 1 告警 / 2 严重
+                  --json 输出机器可读结果；退出码 0 正常或告警 / 2 严重
   doctor          端到端连通性体检（与 health 分工：health 看配置，doctor 看能不能用）：
                   真的 curl 站点 / 真的 SELECT 1 / 真的执行 php -r / PING Redis；
                   --deep 额外往站点根写一个 php 探针验证 Nginx→FPM→PHP 全链路
@@ -2524,7 +2524,7 @@ case $ACTION in
             exit 1
         fi ;;
     health)
-        # 只读：0 正常 / 1 告警 / 2 严重；交互主菜单里不因非 0 退出整个会话
+        # 只读：0 正常或告警 / 2 严重；交互主菜单里不因非 0 退出整个会话
         _health_rc=0
         if flag json; then
             do_health json || _health_rc=$?

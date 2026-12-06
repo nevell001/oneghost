@@ -260,7 +260,7 @@ sudo usermod -aG www youruser                    # 之后必须重新登录
 |---|---|
 | `backup` | 交互式入口（现状 + 菜单）；**可选备份内容**（全部 / 只数据库 / 只站点 / 自定义逐项挑选）、**可选备份位置**（`--backup-dir`）；配置 + 全库或指定库 + PostgreSQL + 指定站点；生成 `.backup-meta`、`MANIFEST`、`SHA256SUMS`；备份前检查磁盘，失败自动清理残缺目录，完成后给出体积与耗时 |
 | `restore` | 支持 `--list`、`--from`、`--latest-backup`；`--only` 可选 `all`、`db`、`config`、`sites`。恢复前先做安全备份；配置恢复跑 `nginx -t`，失败自动回滚 |
-| `health` | 检查服务、80/443、根分区、内存、证书剩余天数、最近完整备份、待重启标记、托管 PHP / JDK 安全基线；文本或 `--json`；退出码 0 正常 / 1 告警 / 2 严重；同一问题 12 小时告警节流 |
+| `health` | 检查服务、80/443、根分区、内存、证书剩余天数、最近完整备份、待重启标记、托管 PHP / JDK 安全基线；文本或 `--json`；退出码 0 正常或告警 / 2 严重；同一问题 12 小时告警节流 |
 | 定时任务 | `BACKUP_SCHEDULE=yes` 维护每日备份 timer；`HEALTH_SCHEDULE=yes` 维护每日健康检查 timer |
 | 基线备份 | `install` 成功后自动做一次（已有备份则跳过）；失败只告警，不影响安装结果 |
 | 保留策略 | `BACKUP_KEEP_DAYS` 选保留天数（3/7/14/30/90/自定义）；`BACKUP_KEEP_COUNT=auto` 即天数×2，也可写显式份数。清理语义为「先按天数筛，再按份数截断」 |
@@ -457,7 +457,7 @@ bash tools/check-versions.sh --json       # 机器可读
 
 ```text
 oneghost                    主入口：参数解析、动作分发、交互向导、config 子命令入口
-oneghost.sh                 兼容入口：转发到 oneghost（旧脚本无需改动）
+webstack.sh                 兼容入口：转发到 oneghost（旧脚本无需改动）
 VERSION                     方案版本号
 README.md                   项目说明
 LICENSE                     MIT 许可证
@@ -470,11 +470,11 @@ lib/
   common.sh progress.sh components.sh runtime.sh version_pin.sh composer.sh app.sh
   redis.sh memcached.sh postgresql.sh fail2ban.sh version_check.sh upgrade.sh
   selfupdate.sh migrations.sh config_cmd.sh preflight.sh wizard.sh mirror.sh
-  nginx.sh php.sh db.sh backup.sh health.sh jdk_security.sh php_security.sh
+  nginx.sh php.sh db.sh backup.sh health.sh doctor.sh jdk_security.sh php_security.sh
   sysbaseline.sh vhost.sh https.sh syssec.sh uninstall.sh notify.sh slow.sh
   tasks.sh logs.sh topsites.sh
 templates/
-  22 个配置模板：Nginx 主配置、vhost、SSL、ACME、FPM pool、PHP ini、伪静态、
+  24 个配置模板：Nginx 主配置、vhost、SSL、ACME、FPM pool、PHP ini、伪静态、
   systemd unit、日志轮转、数据库调优、登录环境脚本
 tools/
   renew-all.sh reset-db-password.sh selfcheck.sh sync-acme.sh oneghost-completion.bash

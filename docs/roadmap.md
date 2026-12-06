@@ -1,6 +1,6 @@
 # OneGhost 迭代路线图
 
-> 更新：2026-11-22　当前版本基线：1.2.0（全量自检 95 个文件 / 54 个测试套件 / 3718 项断言）
+> 更新：2026-12-06　当前版本基线：1.3.0（全量自检 109 个文件 / 66 个测试套件 / 4758 项断言）
 >
 > 原则：先补齐运维闭环，再扩应用交付，最后评估生态组件。每个迭代独立发布、独立回滚，并同步 README / startup-flow / 测试。
 
@@ -52,7 +52,7 @@ BACKUP_SITE_EXCLUDES="_acme */cache/* */logs/* */node_modules/* */vendor/bundle/
 
 **交付**
 - `lib/health.sh`：Nginx / PHP-FPM / DB / Redis 服务、80/443、根分区、内存、证书剩余天数、最近完整备份、待重启标记。未安装组件记 SKIP；已安装未运行记严重；unit 缺失记告警。
-- 输出：文本 `[ OK ] / [WARN] / [FAIL] / [SKIP]` 与 `--json`（`status` / `exit_code` / `generated_at` / `checks[]`）；退出码 `0` 正常、`1` 告警、`2` 严重。
+- 输出：文本 `[ OK ] / [WARN] / [FAIL] / [SKIP]` 与 `--json`（`status` / `exit_code` / `generated_at` / `checks[]`）；退出码 `0` 正常、`1` 告警、`2` 严重（1.3.0 起告警改为返回 `0`，只保留 `0` 正常或告警 / `2` 严重，见 README 升级说明）。
 - 只读：`health` 走 `OG_READONLY_RUN=1`，不创建日志 / 备份 / 状态目录，无需 root。
 - 告警：告警 / 严重项复用 `notify_send`，按 `health-<检查项>` 节流，同一问题 12 小时（`NOTIFY_THROTTLE_SECONDS`）不重复推送。
 - 定时：`install` / `refresh` 维护 `oneghost-health.service` + `oneghost-health.timer`（`Persistent=true`、随机延迟），无 systemd 时告警跳过；卸载 `oneghost` 范围清除单元。
@@ -76,7 +76,7 @@ HEALTH_BACKUP_CRIT_HOURS="72"
 
 **验证**
 - 离线：新增 `tests/test-health-offline.sh`（97 项：阈值与退出码 / JSON / 服务缺失与停止 / 证书与备份过期 / 告警节流键 / 只读不建目录 / timer 安装与无 systemd 降级）；`test-config-cmd-offline.sh` 的 JSON 项数更新为 54。全量 **61 个文件 / 33 个脚本 / 1928 项断言全部通过**。
-- 实测（开发机）：`bash oneghost health` 输出文本报告、退出码 1（存在未生成备份的告警项）；`--json` 输出合法 JSON，`status=warning` / `exit_code=1`。
+- 实测（开发机）：`bash oneghost health` 输出文本报告、退出码 1（存在未生成备份的告警项）；`--json` 输出合法 JSON，`status=warning` / `exit_code=1`。（1.3.0 起改为告警返回 0，`exit_code` 同步为 0。）
 - 未验证：真实 systemd 容器内停服后退出码 2 与 webhook 实投（本机 Docker Hub 拉取超时；离线测试已用桩覆盖停止服务 → 严重 → `notify_send` 的同一路径），`systemctl start oneghost-health.service` 的实机触发。
 
 ## 迭代 3：系统基线（已完成）
