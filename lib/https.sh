@@ -661,6 +661,12 @@ https_record_cert() {
     mkdir -p "$STATE_DIR/certs"
     local meta="$STATE_DIR/certs/$fd"
     if [[ -f $meta ]]; then backup_path "$meta" >/dev/null; fi
+    # reloadcmd 必须在 heredoc 之外算好：heredoc 体只做展开、不执行命令，
+    # 缩进的 `reloadcmd=$(...)` 会被当成文本；而 `${reloadcmd% }` 在 set -u 下
+    # 直接报未定义变量，展开中断会把整份元数据写成 0 字节（且函数仍返回 0）。
+    local reloadcmd
+    reloadcmd=$(printf '%q ' "$NGINX_BIN" -c "$NGINX_CONF" -s reload)
+    reloadcmd=${reloadcmd% }
     cat > "$meta" <<EOF
 # OneGhost 证书元数据（renew-all.sh 读取）
 domain=$domain
@@ -672,8 +678,7 @@ ca=${ACME_CA:-letsencrypt}
 issue_mode=$mode
 dns_plugin=${ACME_DNS_PLUGIN:-}
 webroot=$ACME_WEBROOT
-    reloadcmd=$(printf '%q ' "$NGINX_BIN" -c "$NGINX_CONF" -s reload)
-    reloadcmd=${reloadcmd% }
+reloadcmd=$reloadcmd
 updated=$(date -Iseconds)
 EOF
     chmod 600 "$meta"
