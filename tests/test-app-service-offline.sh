@@ -210,9 +210,11 @@ eq '显式用户不存在时返回 1' "$?" 1
 [[ ! -e $UNIT && ! -e $ENVFILE ]] && ok '用户不存在不写文件' || bad '用户不存在仍写文件'
 has '提示用户不存在' "$(cat "$OUT")" '运行用户不存在'
 
-# 应用目录在 /home 或 /root 下时必须关闭 ProtectHome，否则服务看不到自己的目录
+# 应用目录在 /home 或 /root 下时必须关闭 ProtectHome，否则服务看不到自己的目录。
+# 只认这两个路径：systemd 的 ProtectHome=true 隐藏的是 /home、/root、/run/user，
+# 自定义 HOME（如容器里的 /tmp）并不受影响，app.sh 也只对前两者关掉它。
 HOMEBASE=''
-for d in "${HOME:-}" /home /root; do [[ -n $d && -d $d && -w $d ]] && { HOMEBASE=$d; break; }; done
+for d in /home /root; do [[ -d $d && -w $d ]] && { HOMEBASE=$d; break; }; done
 if [[ -n $HOMEBASE ]]; then
     HDIR=$HOMEBASE/ws-app-home-test-$$
     mkdir -p "$HDIR"
