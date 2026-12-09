@@ -211,6 +211,20 @@ else
     ok '打印 git 输出的全部非空行'
 fi
 # SSH 建议必须从 remote URL 推导，而不是写死某个项目地址
+# fetch 不能带 --tags：本地标签与远端同名不同指向时，git 会拒绝更新并让
+# fetch 返回 1（"! [rejected] v1.3.0 -> v1.3.0 (would clobber existing tag)"），
+# 脚本会把它误报成网络/凭证失败。维护者移动过版本标签后必然触发。
+if grep -q 'ws_su_git fetch --prune --tags origin' "$ROOT/lib/selfupdate.sh"; then
+    bad 'fetch 仍带 --tags（标签冲突会让自更新误判为网络失败）'
+else
+    ok 'fetch 不带 --tags（避开标签冲突）'
+fi
+# 但 --to <tag> 时仍要能取到那个标签
+if grep -q 'refs/tags/\${_to_ref}:refs/tags/\${_to_ref}' "$ROOT/lib/selfupdate.sh"; then
+    ok '--to 指定标签时会单独拉取该标签'
+else
+    bad '--to 指定标签时没有单独拉取'
+fi
 if grep -qE 'remote set-url origin \$\{_ssh_url\}' "$ROOT/lib/selfupdate.sh"; then
     ok 'SSH 建议从 remote URL 推导（不写死地址）'
 else

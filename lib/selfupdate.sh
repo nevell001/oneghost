@@ -132,13 +132,18 @@ ws_su_fetch() {
     # 用户看到的是「检查更新」长时间无输出。
     local _WS_SU_GIT_TMO=${OG_SELF_UPDATE_FETCH_TIMEOUT:-60}
     [[ $_WS_SU_GIT_TMO =~ ^[0-9]+$ ]] && (( _WS_SU_GIT_TMO > 0 )) || _WS_SU_GIT_TMO=60
-    out=$(GIT_TERMINAL_PROMPT=0 ws_su_git fetch --prune --tags origin 2>&1) || rc=$?
+    # 不拉标签：本地标签与远端同名不同指向时，git 会拒绝更新并让 fetch 返回 1
+    # （"! [rejected] v1.3.0 -> v1.3.0 (would clobber existing tag)"），
+    # 脚本则会把它误报成网络/凭证失败。维护者移动过版本标签后必然触发。
+    # 自更新走的是分支（origin/main），并不需要标签；
+    # 只有显式 --to <tag> 时才按需单独取那一个标签。
+    out=$(GIT_TERMINAL_PROMPT=0 ws_su_git fetch --prune origin 2>&1) || rc=$?
     if (( rc != 0 )); then
         if (( rc == 124 )); then
             log_warn "git fetch 超时（${_WS_SU_GIT_TMO}s）：网络不可达或远端无响应"
             _ws_su_fetch_diagnose
         else
-            log_warn "git fetch 失败：请检查网络 / 远端地址 / Git 凭据（手工排查：git -C $OG_ROOT fetch origin）"
+            log_warn "git fetch 失败（退出码 $rc）：请检查网络 / 远端地址 / Git 凭据（手工排查：git -C $OG_ROOT fetch origin）"
         fi
         owner=$(ws_su_repo_owner)
         if (( EUID == 0 )) && [[ -n $owner && $owner != root ]]; then
@@ -229,6 +234,14 @@ ws_su_inspect() {
             fi
         fi
         OG_SU_FETCH_NEEDED=0
+    fi
+    # 上一步只取了分支，没取标签。--to 指定的是标签时单独取一次：
+    # 只针对这一个 ref 用 --force，不会波及分支，也不会因同名标签指向不同
+    # 提交而让整次 fetch 失败。
+    local _to_ref
+    _to_ref=$(opt self_update_to)
+    if [[ -n $_to_ref ]] && ! ws_su_git rev-parse --verify --quiet "$OG_SU_TARGET^{commit}" >/dev/null; then
+        ws_su_git fetch --force --no-tags origin "refs/tags/${_to_ref}:refs/tags/${_to_ref}" >>"${OG_LOG:-/dev/null}" 2>&1 || true
     fi
     if ! ws_su_git rev-parse --verify --quiet "$OG_SU_TARGET^{commit}" >/dev/null; then
         log_warn "目标 ref 不存在：$OG_SU_TARGET（可先 git fetch，或改用 --to <分支/标签/提交>）"
