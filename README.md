@@ -95,10 +95,30 @@
 
 ## 快速开始
 
-```bash
-# 0) 上传后进入目录（保持 *.sh 为 LF 行尾）
-cd /opt/oneghost
+**第 0 步：获取代码**（二选一）
 
+```bash
+# 方式 A（推荐）：git clone —— 只有这种方式能用 self-update 自动更新与回滚
+sudo git clone https://gitee.com/nevell/oneghost.git /opt/oneghost
+# 或 SSH：git@gitee.com:nevell/oneghost.git
+cd /opt/oneghost
+sudo chmod -R go-w .
+
+# 方式 B：下载 ZIP —— 无法自动更新，升级时要手动覆盖 + refresh
+# 在仓库页点「克隆/下载 → 下载 ZIP」，解压后重命名为 oneghost 并放到 /opt
+unzip oneghost-*.zip -d /opt/
+mv /opt/oneghost-* /opt/oneghost   # 解压目录名带分支后缀，按实际情况调整
+cd /opt/oneghost && chmod -R go-w .
+```
+
+> `chmod -R go-w` 不是可选项：Debian/Ubuntu 默认 `umask 002`，clone 出来的文件带组写位，
+> root 运行时会因「代码可被其他账户改写」被拒绝（见下方「配置与自定义」）。
+>
+> **ZIP 与 git clone 的区别**：`self-update` 需要 `.git` 目录。用 ZIP 安装时
+> `self-update` 只能提示「非 git 目录」，`--rollback` 直接不可用；升级请下载新 ZIP
+> 覆盖后执行 `refresh`。长期使用建议用 git clone。
+
+```bash
 # 1) 一键自检：bash -n + 全部离线测试（不需要 root、不联网）
 bash tools/selfcheck.sh            # --list / --fast / --stop-on-fail
 
