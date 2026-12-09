@@ -566,4 +566,17 @@ tests/
 
 `vendor/` 下是上游 acme.sh 的原样副本（GPL-3.0-only），单独保留其 `LICENSE.acme.sh` 与版权声明；它以独立进程被调用，属于 GPL 聚合，不影响本项目自身的 MIT 授权。
 
-> 本仓库建议设为私有。请勿提交真实的 webhook 地址、API 令牌、数据库密码或生产环境配置；`.gitignore` 已排除 `*.local.conf` 与常见凭据文件名，但不能替代人工检查。
+## 参与贡献时请注意
+
+本仓库是**公开仓库**，提交上去的内容会永久留在 Git 历史里（即使事后删除文件，历史中仍可检索到）。请勿提交真实的 webhook 地址、API 令牌、数据库密码、私有镜像地址或生产环境配置。
+
+`.gitignore` 已排除 `*.local.conf`、`*.cred`、`*.secret`、`*_token.txt` 等常见凭据文件名，但**不能替代人工检查**——提交前请自己看一眼 `git status` 与 `git diff`：
+
+```bash
+# 提交前自查：确认暂存区里没有疑似凭据
+git diff --cached | grep -inE 'webhook|token|secret|password|api[_-]?key|BEGIN .*PRIVATE KEY'
+```
+
+只想改本机配置、不打算提交的，写进 `config/local.conf`（已被忽略）或使用 `--config` 指向仓库外的文件。
+
+**把本脚本装到生产机后**，同样注意：`/root/.oneghost_db_credentials` 为 `600`、SSL 私钥 `600`、备份归档 `600`，不要把它们拷进任何会公开的位置。
