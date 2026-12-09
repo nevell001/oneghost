@@ -58,6 +58,15 @@ ws_su_git() {
     envcmd=(env HOME="$home" USER="$owner" LOGNAME="$owner")
     [[ -n ${GIT_TERMINAL_PROMPT:-} ]] && envcmd+=(GIT_TERMINAL_PROMPT="$GIT_TERMINAL_PROMPT")
     [[ -n ${SSH_AUTH_SOCK:-} ]] && envcmd+=(SSH_AUTH_SOCK="$SSH_AUTH_SOCK")
+    # 代理必须显式透传：runuser / sudo 会重置环境，把调用方 shell 里的
+    # http_proxy / https_proxy 丢掉。真机现象是「手动 git clone 能成功，
+    # 但 self-update 的 fetch 超时」——因为 fetch 是以仓库属主身份在
+    # 被清空的环境里跑的。git 自己配置的 http.proxy 在两边的 HOME 里都能读到，
+    # 但环境变量形式的代理只能在登录环境里读到。
+    local _px
+    for _px in http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY no_proxy NO_PROXY; do
+        [[ -n ${!_px:-} ]] && envcmd+=("$_px=${!_px}")
+    done
     if command -v runuser >/dev/null 2>&1; then
         "${tmo[@]}" runuser -u "$owner" -- "${envcmd[@]}" git -C "$OG_ROOT" "$@"
         return
@@ -92,6 +101,29 @@ ws_su_target() {
     if [[ -n $to ]]; then printf '%s' "$to"; else ws_su_upstream; fi
 }
 
+# fetch 超时时给出针对性建议，而不是笼统一句「网络问题」。
+# 真机上最常见的两种情况：remote 是 HTTPS 但 root 切换身份后没有凭证；
+# 或者外网走代理、而 runuser 把代理环境变量清掉了。
+_ws_su_fetch_diagnose() {
+    local url='' owner=''
+    url=$(ws_su_git config --get remote.origin.url 2>/dev/null || printf '')
+    owner=$(ws_su_repo_owner)
+    case $url in
+        https://*)
+            log_warn "  remote 是 HTTPS（$url）：以 $owner 身份拉取时若远端要凭证，会一直等到超时"
+            # 不写死具体地址：把 https://host/path 换成 host:path 即可得到 SSH 形式
+            _ssh_url=$(printf '%s' "$url" | sed -E 's#^https://([^/]+)/#git@\1:#' | sed -E 's#\.git$##')
+            log_warn "    改用 SSH 更稳：git -C $OG_ROOT remote set-url origin ${_ssh_url}.git" ;;
+        git@*|ssh://*)
+            log_warn "  remote 是 SSH（$url）：确认 $owner 的 ~/.ssh 下有被远端接受的私钥"
+            log_warn "    自测：sudo -u $owner ssh -T ${url%%:*} 2>/dev/null || sudo -u $owner ssh -T git@github.com" ;;
+    esac
+    if [[ -n ${http_proxy:-}${https_proxy:-}${HTTP_PROXY:-}${HTTPS_PROXY:-} ]]; then
+        log_warn "  检测到代理环境变量，已随 git 透传；若代理仅对当前 shell 生效，请确认它允许 root/仓库属主访问"
+    fi
+    log_warn "  直接自测：sudo -u $owner git -C $OG_ROOT fetch origin"
+}
+
 ws_su_fetch() {
     local out='' owner='' rc=0
     # _WS_SU_GIT_TMO 由 ws_su_git 读取：给底层 git 调用套一层 timeout。
@@ -104,7 +136,7 @@ ws_su_fetch() {
     if (( rc != 0 )); then
         if (( rc == 124 )); then
             log_warn "git fetch 超时（${_WS_SU_GIT_TMO}s）：网络不可达或远端无响应"
-            log_warn "  排查：git -C $OG_ROOT fetch origin；国内访问 GitHub 不稳时改用 Gitee 或配置镜像"
+            _ws_su_fetch_diagnose
         else
             log_warn "git fetch 失败：请检查网络 / 远端地址 / Git 凭据（手工排查：git -C $OG_ROOT fetch origin）"
         fi

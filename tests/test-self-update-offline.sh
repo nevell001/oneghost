@@ -194,6 +194,20 @@ _TIMEOUT_CALLED=0; ws_su_git --version >/dev/null 2>&1
 eq "$_TIMEOUT_CALLED" '0' '未设置超时变量时直接调用 git（不加 timeout 前缀）'
 eq "$(OG_SELF_UPDATE_FETCH_TIMEOUT=15 bash -c '. "$1/lib/selfupdate.sh" 2>/dev/null; t=${OG_SELF_UPDATE_FETCH_TIMEOUT:-60}; printf %s "$t"' _ "$ROOT")" \
    '15' '超时秒数可由 OG_SELF_UPDATE_FETCH_TIMEOUT 覆盖'
+# 代理必须透传：runuser / sudo 会重置环境，把调用方的 http_proxy 丢掉。
+# 真机现象是「手动 git clone 能成功，self-update 的 fetch 却超时」。
+# 这几个断言只看源码里有没有对应代码，不依赖运行环境。
+_shas() { if grep -qF -- "$1" "$ROOT/lib/selfupdate.sh"; then ok "$2"; else bad "$2（源码里没有：$1）"; fi; }
+_shas 'https_proxy' 'ws_su_git 显式透传 https_proxy'
+_shas 'no_proxy' 'ws_su_git 显式透传 no_proxy'
+_shas '_ws_su_fetch_diagnose' '超时走诊断函数'
+_shas 'remote 是 HTTPS' '诊断区分 HTTPS/SSH 两种 remote'
+# SSH 建议必须从 remote URL 推导，而不是写死某个项目地址
+if grep -qE 'remote set-url origin \$\{_ssh_url\}' "$ROOT/lib/selfupdate.sh"; then
+    ok 'SSH 建议从 remote URL 推导（不写死地址）'
+else
+    bad 'SSH 建议可能写死了地址'
+fi
 unset -f timeout 2>/dev/null || true
 
 out=$(ws_self_update_check 2>&1)
