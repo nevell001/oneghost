@@ -95,21 +95,33 @@
 
 ## 快速开始
 
-**第 0 步：获取代码**（三选一，都用自己的账号执行，不要加 sudo）
+**第 0 步：获取代码**（都用自己的账号执行，不要加 sudo）
 
 ```bash
 # 方式 A（推荐）：git clone 到家目录 —— 只有这种能用 self-update 自动更新与回滚
-git clone https://gitee.com/nevell/oneghost.git ~/oneghost
-# 国内访问 HTTPS 反复要凭证时改用 SSH（需先在 Gitee 配置公钥）：
-#   git clone git@gitee.com:nevell/oneghost.git ~/oneghost
+git clone https://github.com/nevell001/oneghost.git ~/oneghost
+# 国内访问 GitHub 慢时可换 CNB 镜像（匿名可用，速度更快）：
+#   git clone https://cnb.cool/nevell.ai/oneghost ~/oneghost
 cd ~/oneghost && chmod -R go-w .
 
 # 方式 B：想固定在某个版本
-git clone --branch v1.3.0 https://gitee.com/nevell/oneghost.git ~/oneghost
-
-# 方式 C：下载 ZIP —— 无法自动更新，升级要手动覆盖 + refresh
-# 在仓库页点「克隆/下载 → 下载 ZIP」，解压到 ~/oneghost 即可
+git clone --branch v1.3.0 https://github.com/nevell001/oneghost.git ~/oneghost
 ```
+
+**关于仓库地址**：代码同时托管在三处，任意一个都能用。
+
+| 地址 | 匿名 clone | 说明 |
+|---|---|---|
+| `https://github.com/nevell001/oneghost.git` | ✅ | 主仓，推荐 |
+| `https://cnb.cool/nevell.ai/oneghost` | ✅ | 腾讯 CNB，国内速度快 |
+| `https://gitee.com/nevell/oneghost.git` | ⚠️ | Gitee 现要求登录后才能 clone / 下载，需自行配置凭据 |
+
+> Gitee 自 2026 年起对匿名拉取加了登录门槛（公开仓库同样如此），
+> 所以上面的示例不再以 Gitee 为主。已在 Gitee 配好 SSH 或令牌的可以照常用。
+
+**方式 C：下载 ZIP**（无法自动更新，升级要手动覆盖 + `refresh`）
+
+在任一仓库页面点「克隆/下载 → 下载 ZIP」，解压到 `~/oneghost` 即可。
 
 安装到 `/opt` 或直接在家目录运行都可以。要放到 `/opt`，**先 clone 再移动**
 （`/opt` 属 root，普通用户不能直接在其中 clone；而 `sudo git clone` 拿不到
