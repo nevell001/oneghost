@@ -202,6 +202,14 @@ _shas 'https_proxy' 'ws_su_git 显式透传 https_proxy'
 _shas 'no_proxy' 'ws_su_git 显式透传 no_proxy'
 _shas '_ws_su_fetch_diagnose' '超时走诊断函数'
 _shas 'remote 是 HTTPS' '诊断区分 HTTPS/SSH 两种 remote'
+# git 的失败信息是多行的：首行往往是「来自 <url>」这类进度信息，
+# 真正原因（could not read Username / SSL_ERROR_SYSCALL）在后面。
+# 只打印首行等于把诊断信息丢掉——真机上就是这样只看到「Git 返回：来自 https://...」。
+if grep -q "out%%\$'\\n'\*" "$ROOT/lib/selfupdate.sh"; then
+    bad '仍只打印 git 输出的第一行（真正的错误在后续行）'
+else
+    ok '打印 git 输出的全部非空行'
+fi
 # SSH 建议必须从 remote URL 推导，而不是写死某个项目地址
 if grep -qE 'remote set-url origin \$\{_ssh_url\}' "$ROOT/lib/selfupdate.sh"; then
     ok 'SSH 建议从 remote URL 推导（不写死地址）'

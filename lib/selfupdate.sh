@@ -144,8 +144,20 @@ ws_su_fetch() {
         if (( EUID == 0 )) && [[ -n $owner && $owner != root ]]; then
             log_warn "  已尝试以仓库属主 $owner 身份 fetch；请确认该用户能访问远端"
         fi
-        [[ -n $out ]] && log_warn "  Git 返回：${out%%$'\n'*}"
-        [[ -n $out ]] && log_debug "git fetch 输出：${out:0:300}"
+        # 不能只打第一行：git 失败时首行往往是「来自 <url>」这类进度信息，
+        # 真正的原因（could not read Username / SSL_ERROR_SYSCALL /
+        # Could not resolve host）在后面几行，只取首行等于把诊断信息丢弃。
+        # 这里打印全部非空行，但限制行数，避免刷屏。
+        if [[ -n $out ]]; then
+            local _ln _n=0
+            while IFS= read -r _ln; do
+                [[ -n ${_ln//[[:space:]]/} ]] || continue
+                log_warn "  Git：${_ln#"${_ln%%[![:space:]]*}"}"
+                _n=$((_n + 1))
+                (( _n >= 5 )) && break
+            done <<< "$out"
+        fi
+        [[ -n $out ]] && log_debug "git fetch 完整输出：${out:0:800}"
         return 1
     fi
     return 0
