@@ -95,20 +95,30 @@
 
 ## 快速开始
 
-**第 0 步：获取代码**（二选一）
+**第 0 步：获取代码**（三选一，都用自己的账号执行，不要加 sudo）
 
 ```bash
-# 方式 A（推荐）：git clone —— 只有这种方式能用 self-update 自动更新与回滚
-sudo git clone https://gitee.com/nevell/oneghost.git /opt/oneghost
-# 或 SSH：git@gitee.com:nevell/oneghost.git
-cd /opt/oneghost
-sudo chmod -R go-w .
+# 方式 A（推荐）：git clone 到家目录 —— 只有这种能用 self-update 自动更新与回滚
+git clone https://gitee.com/nevell/oneghost.git ~/oneghost
+# 国内访问 HTTPS 反复要凭证时改用 SSH（需先在 Gitee 配置公钥）：
+#   git clone git@gitee.com:nevell/oneghost.git ~/oneghost
+cd ~/oneghost && chmod -R go-w .
 
-# 方式 B：下载 ZIP —— 无法自动更新，升级时要手动覆盖 + refresh
-# 在仓库页点「克隆/下载 → 下载 ZIP」，解压后重命名为 oneghost 并放到 /opt
-unzip oneghost-*.zip -d /opt/
-mv /opt/oneghost-* /opt/oneghost   # 解压目录名带分支后缀，按实际情况调整
-cd /opt/oneghost && chmod -R go-w .
+# 方式 B：想固定在某个版本
+git clone --branch v1.3.0 https://gitee.com/nevell/oneghost.git ~/oneghost
+
+# 方式 C：下载 ZIP —— 无法自动更新，升级要手动覆盖 + refresh
+# 在仓库页点「克隆/下载 → 下载 ZIP」，解压到 ~/oneghost 即可
+```
+
+安装到 `/opt` 或直接在家目录运行都可以。要放到 `/opt`，**先 clone 再移动**
+（`/opt` 属 root，普通用户不能直接在其中 clone；而 `sudo git clone` 拿不到
+你的 git 凭证，会卡在输入用户名）：
+
+```bash
+sudo mv ~/oneghost /opt/oneghost
+sudo chown -R root:root /opt/oneghost
+sudo chmod -R go-w /opt/oneghost
 ```
 
 > `chmod -R go-w` 不是可选项：Debian/Ubuntu 默认 `umask 002`，clone 出来的文件带组写位，
