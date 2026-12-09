@@ -449,7 +449,7 @@ mirror_rewrite_repo_file() {
     sed -e "s|${lit}|${mir}|g" "$f" > "$tmp"
     if ! grep -qF "$MANAGED_MARKER" "$tmp"; then
         { printf '# %s — mirror source; original saved at %s\n' "$MANAGED_MARKER" "$orig"; cat "$tmp"; } > "${tmp}.2"
-        mv -f "${tmp}.2" "$tmp"
+        mv -f "${tmp}.2" "$tmp" || { rm -f "${tmp}.2" "$tmp"; log_warn "写入镜像源失败：$f（临时文件替换失败，未改动原文件）"; return 1; }
     fi
     mirror_replace_file "$tmp" "$f" || { rm -f "$tmp"; log_warn "写入镜像源失败：$f"; return 1; }
     rm -f "$tmp"

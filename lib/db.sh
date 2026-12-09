@@ -517,7 +517,7 @@ db_rewrite_mariadb_repo_file() {
         "$f" >"$tmp"
     if ! grep -qF "$MANAGED_MARKER" "$tmp"; then
         { printf '# %s — mirror source; original saved at %s\n' "$MANAGED_MARKER" "$orig"; cat "$tmp"; } >"${tmp}.2"
-        mv -f "${tmp}.2" "$tmp"
+        mv -f "${tmp}.2" "$tmp" || { rm -f "${tmp}.2" "$tmp"; log_warn "写入镜像源失败：$f（临时文件替换失败，未改动原文件）"; return 1; }
     fi
     cat "$tmp" >"$f" || { rm -f "$tmp"; log_warn "写入镜像源失败：$f"; return 1; }
     rm -f "$tmp"
@@ -543,7 +543,7 @@ db_rewrite_mariadb_yum_repo() {
         "$f" >"$tmp"
     if ! grep -qF "$MANAGED_MARKER" "$tmp"; then
         { printf '# %s — mirror source; original saved at %s\n' "$MANAGED_MARKER" "$orig"; cat "$tmp"; } >"${tmp}.2"
-        mv -f "${tmp}.2" "$tmp"
+        mv -f "${tmp}.2" "$tmp" || { rm -f "${tmp}.2" "$tmp"; log_warn "写入 MariaDB 镜像源失败：$f（临时文件替换失败，未改动原文件）"; return 1; }
     fi
     cat "$tmp" > "$f" || { rm -f "$tmp"; log_warn "写入 MariaDB 镜像源失败：$f"; return 1; }
     rm -f "$tmp"
@@ -2257,16 +2257,21 @@ db_backup_dump() {
         fi
     fi
     # shellcheck disable=SC2046
+    # 用 umask 077 建文件：dump 含全库数据（含 mysql 系统库的用户表），
+    # 默认 umask 022 会先以 0644 写入、几分钟后才 chmod 600，
+    # 这段时间同机任何用户都能读走整个数据库。与凭据文件的写入口径保持一致。
     if [[ -n $pass ]]; then
-        MYSQL_PWD=$pass "$dump" --protocol=tcp -h127.0.0.1 -P "${DB_PORT:-3306}" -uroot \
-            --single-transaction --quick --routines --events --triggers \
-            --default-character-set=utf8mb4 "${scope[@]}" 2>>"${OG_LOG:-/dev/null}" \
-            | gzip -c >"$file" || rc=$?
+        ( umask 077
+          MYSQL_PWD=$pass "$dump" --protocol=tcp -h127.0.0.1 -P "${DB_PORT:-3306}" -uroot \
+              --single-transaction --quick --routines --events --triggers \
+              --default-character-set=utf8mb4 "${scope[@]}" 2>>"${OG_LOG:-/dev/null}" \
+              | gzip -c >"$file" ) || rc=$?
     else
-        "$dump" $(db_socket_opt) --protocol=socket -uroot \
-            --single-transaction --quick --routines --events --triggers \
-            --default-character-set=utf8mb4 "${scope[@]}" 2>>"${OG_LOG:-/dev/null}" \
-            | gzip -c >"$file" || rc=$?
+        ( umask 077
+          "$dump" $(db_socket_opt) --protocol=socket -uroot \
+              --single-transaction --quick --routines --events --triggers \
+              --default-character-set=utf8mb4 "${scope[@]}" 2>>"${OG_LOG:-/dev/null}" \
+              | gzip -c >"$file" ) || rc=$?
     fi
     if (( rc != 0 )) || [[ ! -s $file ]]; then
         rm -f "$file"
@@ -4036,7 +4041,13 @@ _dbu_start_and_verify() {
         return 1
     fi
 
-    db_upgrade_system_tables "$DBU_TYPE" "$pass"
+    # 系统表升级失败必须上抛：跨大版本之后 mysql_upgrade 没跑通，
+    # 实例虽然能起，但系统表仍是旧结构，后续报错会很难归因到这一步。
+    if ! db_upgrade_system_tables "$DBU_TYPE" "$pass"; then
+        log_error '系统表升级失败：实例已启动，但系统表可能仍是旧版本'
+        log_error '  排查：查看日志中的 mysql_upgrade 输出，或在确认数据已备份后重跑该工具'
+        return 1
+    fi
     return 0
 }
 

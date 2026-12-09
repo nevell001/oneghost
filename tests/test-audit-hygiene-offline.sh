@@ -523,6 +523,42 @@ fi
 
 # 汇总
 # ===========================================================================
+section '敏感落盘：数据库 dump 必须用 umask 077 创建'
+# dump 含全库数据（含 mysql 系统库的用户表）。默认 umask 022 下会先以 0644
+# 写入、写完才 chmod 600，这段时间同机任何用户都能读走整个库。
+# 检查 db_backup_dump 里的写文件调用是否被 ( umask 077 ... ) 包住。
+if grep -qE '^\s*\(\s*umask 077' lib/db.sh; then
+    ok 'db.sh 用 umask 077 包裹敏感写入'
+else
+    warn 'db.sh 未见 ( umask 077 ... ) 包裹：dump 可能存在 644 窗口'
+fi
+# 逐处核对：每个 `gzip -c >"$file"` 所在的 if 分支里，前面 8 行内必须有 umask 077
+_dump_n=0 _dump_uncovered=0
+while IFS=: read -r _ln _rest; do
+    _dump_n=$((_dump_n + 1))
+    # 只看非注释行：注释里提到 umask 077 不算数（否则去掉真实代码也能蒙混过关）
+    if ! sed -n "$((_ln > 8 ? _ln - 8 : 1)),${_ln}p" lib/db.sh \
+            | grep -v '^[[:space:]]*#' | grep -q 'umask 077'; then
+        _dump_uncovered=$((_dump_uncovered + 1))
+    fi
+done < <(grep -nE 'gzip -c >"\$file"' lib/db.sh)
+if (( _dump_n == 0 )); then
+    warn '未找到 db.sh 的 dump 写入点（函数可能改名，请更新本检查）'
+elif (( _dump_uncovered > 0 )); then
+    warn "${_dump_n} 处 dump 写入中有 ${_dump_uncovered} 处未用 umask 077 包裹"
+else
+    ok "全部 ${_dump_n} 处 dump 写入都在 umask 077 子 shell 内"
+fi
+
+section '敏感文件：不接受「先宽后收」的创建方式'
+# 反例：>file 之后 chmod 600。本项目对凭据已用 mktemp+install 原子写，
+# 新增的敏感文件也应沿用（见 lib/db.sh 的 db_atomic_write_600）。
+if grep -nE 'db_atomic_write_600' lib/db.sh >/dev/null 2>&1; then
+    ok '凭据写入使用原子写函数（mktemp + install -m 600）'
+else
+    warn '未见 db_atomic_write_600：确认凭据写入没有 644 窗口'
+fi
+
 printf '\n===== 卫生回归汇总：PASS=%d  WARN=%d  FAIL=%d =====\n' "$PASS" "$WARN" "$FAIL"
 printf '说明：[WARN] 是「以后别再犯」的提醒清单，不阻断（本测试仍 exit 0）；\n'
 printf '      只有 set -e / curl|sh / bash 4.3+ 特性 / 入口缺守卫 / 测试缺判定才 [FAIL]。\n'

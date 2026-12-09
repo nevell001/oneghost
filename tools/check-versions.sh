@@ -445,13 +445,31 @@ for r in "${RESULTS[@]}"; do
 done
 
 say ''
+# 统计「真正给出结果」的组件数：查询失败的不算「已是最新」。
+# 曾经只要没有 updates 就打「所有组件均已是最新」，断网时 12 个组件全部查询失败
+# 也照样这么说，并 exit 0——当成定时巡检工具用时就是一份虚假的「一切正常」。
+checked=0
+for r in "${RESULTS[@]}"; do
+    IFS='|' read -r st _ <<<"$r"
+    [[ $st == unknown ]] || checked=$((checked + 1))
+done
 if (( updates )); then
     say "有 ${updates} 个组件上游有更新。是否升级由人判断——"
     say '  注意 MariaDB 13.x 是 rolling（非 LTS），PostgreSQL 新大版本需评估扩展兼容性。'
     say '  改版本：编辑 config/versions.conf 或 config/runtimes.conf 后重跑 tools/selfcheck.sh。'
+elif (( checked == 0 )); then
+    say '所有组件查询失败，无法判断是否有更新（这不等于「已是最新」）。'
+    say '  多半是网络不可达或上游限流：检查能否访问 nginx.org / php.net / github.com，或稍后重试。'
+elif (( unknown )); then
+    say "有结果的 ${checked} 个组件均是最新；其余 ${unknown} 个查询失败，结论不完整。"
 else
     say '所有可核查的组件均已是最新。'
 fi
-(( unknown )) && say "另有 ${unknown} 个组件查询失败（网络或上游限流），可稍后重试。"
+if (( unknown )); then
+    say "另外 ${unknown} 个组件查询失败（网络或上游限流），可稍后重试。"
+fi
 say '提示：本工具只查补丁号；产品生命周期（EOL 日期）请用 sudo bash oneghost version-check。'
+# 退出码：全部查询失败时返回 1，便于脚本/巡检区分「真的没事」和「根本没查成」。
+# 部分失败仍返回 0（网络抖动很常见，不该让整次巡检判红），但输出里会明说不完整。
+(( checked == 0 )) && exit 1
 exit 0
