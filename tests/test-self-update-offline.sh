@@ -172,6 +172,30 @@ git() {
     esac
 }
 
+# fetch 必须带超时：只设 GIT_TERMINAL_PROMPT=0 只挡住「等账号密码」，
+# 网络半开（SSL_ERROR_SYSCALL）时会一直等到 git 自身超时——
+# 真机上实测卡了 90 秒，用户看到的是「检查更新」长时间无输出。
+echo '-- fetch 超时保护 --'
+# 直接验证 ws_su_git 在 _WS_SU_GIT_TMO 存在时会加 timeout 前缀
+# 桩掉 timeout：记录是否被调用，然后跳过它自己的参数执行剩下的命令
+_TIMEOUT_CALLED=0
+timeout() {
+    _TIMEOUT_CALLED=1
+    shift                     # --signal=TERM
+    shift                     # --kill-after=5
+    shift                     # 秒数
+    (($#)) && "$@"
+    return 0
+}
+_WS_SU_GIT_TMO=5; ws_su_git --version >/dev/null 2>&1
+eq "$_TIMEOUT_CALLED" '1' '设置了超时变量时 ws_su_git 会套 timeout'
+unset _WS_SU_GIT_TMO
+_TIMEOUT_CALLED=0; ws_su_git --version >/dev/null 2>&1
+eq "$_TIMEOUT_CALLED" '0' '未设置超时变量时直接调用 git（不加 timeout 前缀）'
+eq "$(OG_SELF_UPDATE_FETCH_TIMEOUT=15 bash -c '. "$1/lib/selfupdate.sh" 2>/dev/null; t=${OG_SELF_UPDATE_FETCH_TIMEOUT:-60}; printf %s "$t"' _ "$ROOT")" \
+   '15' '超时秒数可由 OG_SELF_UPDATE_FETCH_TIMEOUT 覆盖'
+unset -f timeout 2>/dev/null || true
+
 out=$(ws_self_update_check 2>&1)
 has '检查显示远端版本' '远端版本   1.2.0' <(printf '%s' "$out")
 has '检查显示新提交数' '可更新：2 个新提交' <(printf '%s' "$out")

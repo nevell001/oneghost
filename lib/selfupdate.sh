@@ -35,33 +35,38 @@ ws_su_repo_owner() {
 
 ws_su_git() {
     local owner='' home=''
-    local -a envcmd
+    local -a envcmd tmo=()
+    # 可选超时：调用方通过 _WS_SU_GIT_TMO 传入秒数（ws_su_fetch 用它防网络挂起）。
+    # 只在外层显式要求时加，其余只读查询保持原行为，避免误杀慢但正常的操作。
+    if [[ -n ${_WS_SU_GIT_TMO:-} ]] && command -v timeout >/dev/null 2>&1; then
+        tmo=(timeout --signal=TERM --kill-after=5 "$_WS_SU_GIT_TMO")
+    fi
     if (( EUID != 0 )) || declare -F git >/dev/null 2>&1; then
-        git -C "$OG_ROOT" "$@"
+        "${tmo[@]}" git -C "$OG_ROOT" "$@"
         return
     fi
     owner=$(ws_su_repo_owner)
     if [[ -z $owner || $owner == root ]]; then
-        git -C "$OG_ROOT" "$@"
+        "${tmo[@]}" git -C "$OG_ROOT" "$@"
         return
     fi
     home=$(getent passwd "$owner" 2>/dev/null | cut -d: -f6)
     if [[ -z $home || ! -d $home ]]; then
-        git -C "$OG_ROOT" "$@"
+        "${tmo[@]}" git -C "$OG_ROOT" "$@"
         return
     fi
     envcmd=(env HOME="$home" USER="$owner" LOGNAME="$owner")
     [[ -n ${GIT_TERMINAL_PROMPT:-} ]] && envcmd+=(GIT_TERMINAL_PROMPT="$GIT_TERMINAL_PROMPT")
     [[ -n ${SSH_AUTH_SOCK:-} ]] && envcmd+=(SSH_AUTH_SOCK="$SSH_AUTH_SOCK")
     if command -v runuser >/dev/null 2>&1; then
-        runuser -u "$owner" -- "${envcmd[@]}" git -C "$OG_ROOT" "$@"
+        "${tmo[@]}" runuser -u "$owner" -- "${envcmd[@]}" git -C "$OG_ROOT" "$@"
         return
     fi
     if command -v sudo >/dev/null 2>&1; then
-        sudo -u "$owner" -H "${envcmd[@]}" git -C "$OG_ROOT" "$@"
+        "${tmo[@]}" sudo -u "$owner" -H "${envcmd[@]}" git -C "$OG_ROOT" "$@"
         return
     fi
-    git -C "$OG_ROOT" "$@"
+    "${tmo[@]}" git -C "$OG_ROOT" "$@"
 }
 
 # 只读快照写入 root 的备份目录，不能换用户（属主无法写 700 的备份目录）。
@@ -88,10 +93,21 @@ ws_su_target() {
 }
 
 ws_su_fetch() {
-    local out='' owner=''
-    # 禁止 git 在无 TTY 时等待账号密码，否则 self-update 会静默挂住。
-    if ! out=$(GIT_TERMINAL_PROMPT=0 ws_su_git fetch --prune --tags origin 2>&1); then
-        log_warn "git fetch 失败：请检查网络 / 远端地址 / Git 凭据（手工排查：git -C $OG_ROOT fetch origin）"
+    local out='' owner='' rc=0
+    # _WS_SU_GIT_TMO 由 ws_su_git 读取：给底层 git 调用套一层 timeout。
+    # 只设 GIT_TERMINAL_PROMPT=0 只挡住了「等账号密码」，挡不住网络半开——
+    # 真机上实测 SSL_ERROR_SYSCALL 会一直等到 git 自身超时，卡了 90 秒才报错，
+    # 用户看到的是「检查更新」长时间无输出。
+    local _WS_SU_GIT_TMO=${OG_SELF_UPDATE_FETCH_TIMEOUT:-60}
+    [[ $_WS_SU_GIT_TMO =~ ^[0-9]+$ ]] && (( _WS_SU_GIT_TMO > 0 )) || _WS_SU_GIT_TMO=60
+    out=$(GIT_TERMINAL_PROMPT=0 ws_su_git fetch --prune --tags origin 2>&1) || rc=$?
+    if (( rc != 0 )); then
+        if (( rc == 124 )); then
+            log_warn "git fetch 超时（${_WS_SU_GIT_TMO}s）：网络不可达或远端无响应"
+            log_warn "  排查：git -C $OG_ROOT fetch origin；国内访问 GitHub 不稳时改用 Gitee 或配置镜像"
+        else
+            log_warn "git fetch 失败：请检查网络 / 远端地址 / Git 凭据（手工排查：git -C $OG_ROOT fetch origin）"
+        fi
         owner=$(ws_su_repo_owner)
         if (( EUID == 0 )) && [[ -n $owner && $owner != root ]]; then
             log_warn "  已尝试以仓库属主 $owner 身份 fetch；请确认该用户能访问远端"
