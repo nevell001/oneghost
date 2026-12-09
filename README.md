@@ -418,6 +418,15 @@ sudo bash oneghost refresh            # 只重建托管系统配置
 - 工作区有受跟踪改动或与远端分叉时拒绝执行；`config/local.conf` 作为本机覆盖层不随代码更新丢失。
 - `refresh` 只重建 Nginx / PHP / systemd / 证书续期 / 定时任务等托管配置，不重写站点 vhost、不碰用户手写文件、不改软件源。
 
+**自更新检查失败？** 九成是这两个原因：
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| `could not read Username for 'https://...'` | remote 是 HTTPS，匿名拉取要凭证 | 改用 SSH：`git remote set-url origin git@gitee.com:nevell/oneghost.git` |
+| `SSL_ERROR_SYSCALL` / `fetch 超时` | 到 GitHub 的网络不稳 | 先 `git remote -v` 确认地址；国内建议 origin 指向 Gitee，GitHub 留作备用 |
+
+超时默认 60 秒（`OG_SELF_UPDATE_FETCH_TIMEOUT=数字` 可调）。检查失败不会改动任何系统文件。
+
 ## 卸载与安全边界
 
 ```bash
