@@ -42,6 +42,31 @@ php_fpm_present() {
     esac
 }
 
+# 包已经装上、但主配置被误删 / 上次操作半途失败时，`dnf install php-fpm`
+# 会直接以「已安装」返回，不会恢复丢失的 %config 文件；随后脚本报
+# 「安装核心包后仍未找到 FPM 配置」。这里只重装一次 FPM 包把配置补回来，
+# 不手写主配置（包升级时由 rpm 维护）。返回 0 表示配置文件已恢复。
+php_fpm_repair() {
+    local ver=${1:-} pkg='' rc=0
+    case ${OS_FAMILY:-debian} in
+        debian) pkg="php${ver}-fpm" ;;
+        *)      pkg='php-fpm' ;;
+    esac
+    pkg_installed "$pkg" 2>/dev/null || return 1
+    log_warn "PHP ${ver} 的软件包已安装但缺少 FPM 主配置，尝试重装 ${pkg} 恢复"
+    case ${PKG_MGR:-} in
+        apt)
+            run_nofail apt-get install --reinstall -y \
+                -o Dpkg::Options::=--force-confdef \
+                -o Dpkg::Options::=--force-confold "$pkg" || rc=$? ;;
+        dnf|yum)
+            run_nofail "$PKG_MGR" reinstall -y "$pkg" || rc=$? ;;
+        *) return 1 ;;
+    esac
+    (( rc == 0 )) || log_warn "重装 ${pkg} 返回 ${rc}，继续检查配置是否恢复"
+    php_fpm_present "$ver"
+}
+
 # 读取已安装的发行版 PHP 版本（如 8.0.30）。取不到返回空。
 php_distro_version() {
     local v=''
@@ -172,6 +197,7 @@ php_ext_pkg() {
                 redis|apcu|memcached|imagick)
                     local c
                     for c in "php-pecl-${ext}6" "php-pecl-${ext}5" "php-pecl-${ext}"; do
+                        pkg_installed "$c" 2>/dev/null && { printf '%s' "$c"; return 0; }
                         pkg_available "$c" && { printf '%s' "$c"; return 0; }
                     done ;;
                 *) printf 'php-%s' "$ext" ;;
@@ -187,6 +213,9 @@ php_cache_pkg() {
             *)
                 local cand
                 for cand in "php-pecl-${c}6" "php-pecl-${c}5" "php-pecl-${c}"; do
+                    # 已装的版本不需要再查仓库：dnf list --available 不列已装包，
+                    # 只查 available 会把「已装 apcu/redis」误报成「仓库暂无」。
+                    pkg_installed "$cand" 2>/dev/null && { printf '%s' "$cand"; return 0; }
                     pkg_available "$cand" && { printf '%s' "$cand"; return 0; }
                 done ;;
             esac ;;
@@ -778,15 +807,25 @@ php_install() {
                 esac
                 continue
             fi
-            pkg_available "$pkg" && extra_pkgs+=("$pkg") \
-                || log_warn "仓库无 $pkg，跳过缓存组件 $c（可稍后用 pecl 安装）"
+            if pkg_installed "$pkg" 2>/dev/null; then
+                log_debug "缓存组件 $c 已安装：$pkg"
+            elif pkg_available "$pkg"; then
+                extra_pkgs+=("$pkg")
+            else
+                log_warn "仓库无 $pkg，跳过缓存组件 $c（可稍后用 pecl 安装）"
+            fi
         done
         for e in $ext_list; do
             e=$(printf '%s' "$e" | tr -d '[:space:]'); [[ -z $e ]] && continue
             pkg=$(php_ext_pkg "$ver" "$e")
             [[ -z $pkg ]] && continue
-            pkg_available "$pkg" && extra_pkgs+=("$pkg") \
-                || log_warn "仓库无 $pkg，跳过扩展 $e"
+            if pkg_installed "$pkg" 2>/dev/null; then
+                log_debug "扩展 $e 已安装：$pkg"
+            elif pkg_available "$pkg"; then
+                extra_pkgs+=("$pkg")
+            else
+                log_warn "仓库无 $pkg，跳过扩展 $e"
+            fi
         done
         # 必须恢复 IFS：local IFS=',' 会一路传给被调用函数，
         # 1) log_info "执行: $*" 会把 systemctl 参数用逗号拼起来；
@@ -821,7 +860,13 @@ php_install() {
                     log_debug "扩展 $_e 已内置或无需独立包，跳过"
                     continue
                 fi
-                pkg_available "$_ep" && _distro_pkgs+=("$_ep") || log_warn "发行版仓库无 $_ep，跳过扩展 $_e"
+                if pkg_installed "$_ep" 2>/dev/null; then
+                    log_debug "扩展 $_e 已安装：$_ep"
+                elif pkg_available "$_ep"; then
+                    _distro_pkgs+=("$_ep")
+                else
+                    log_warn "发行版仓库无 $_ep，跳过扩展 $_e"
+                fi
             done
             pkg_install "${_distro_pkgs[@]}" || die "发行版 php-fpm 安装失败（$OS_ID）"
             php_fpm_present_any || die "安装后仍未找到 PHP-FPM 配置（php-fpm.conf）"
@@ -869,7 +914,12 @@ php_install() {
         else
             pkg_install "${core_pkgs[@]}"
         fi
-        php_fpm_present "$ver" || die "安装核心包后仍未找到 PHP ${ver} FPM 配置目录，请检查 $OG_LOG"
+        if ! php_fpm_present "$ver"; then
+            # 包可能已经装上，但 /etc/php-fpm.conf 被误删：dnf install 不会修复，
+            # 重装一次 php-fpm 把 %config 文件补回来。
+            php_fpm_repair "$ver" || true
+        fi
+        php_fpm_present "$ver" || die "安装核心包后仍未找到 PHP ${ver} FPM 配置目录（已尝试重装 php-fpm，请检查 $OG_LOG）"
         state_set "$key" "$ver"
         fi   # _skip_core_install
 

@@ -182,5 +182,27 @@ else
     ok '行为断言跳过（未加载 php 模块）'
 fi
 
+echo '== 包已安装但 FPM 主配置丢失：重装恢复 =='
+REPAIRED=0
+pkg_installed() { [[ ${1:-} == php-fpm ]]; }
+php_fpm_present() { [[ $REPAIRED == 1 ]]; }
+run_nofail() {
+    if [[ ${1:-} == dnf && ${2:-} == reinstall ]]; then REPAIRED=1; fi
+    return 0
+}
+php_fpm_repair 8.5 && ok '重装 php-fpm 后恢复配置' || bad '重装后仍未恢复配置'
+[[ $REPAIRED == 1 ]] && ok '确实执行了 dnf reinstall php-fpm' || bad '没有执行重装'
+REPAIRED=0
+pkg_installed() { return 1; }
+php_fpm_repair 8.5 && bad '包未安装时不应重装' || ok '包未安装时不误重装'
+
+echo '== 已安装的 PECL 包不再误报仓库无 =='
+pkg_installed() { [[ ${1:-} == php-pecl-apcu6 || ${1:-} == php-pecl-redis6 ]]; }
+pkg_available() { return 1; }
+[[ $(php_cache_pkg 8.5 apcu) == php-pecl-apcu6 ]] \
+    && ok 'apcu 已装时直接复用，不查仓库' || bad 'apcu 已装却判为不可用'
+[[ $(php_ext_pkg 8.5 redis) == php-pecl-redis6 ]] \
+    && ok 'redis 扩展已装时直接复用' || bad 'redis 已装却判为不可用'
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
