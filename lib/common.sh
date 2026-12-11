@@ -1691,10 +1691,19 @@ nginx_test_report() {
     return 0
 }
 nginx_reload() {
+    local pidf=${NGINX_PID_FILE:-/run/nginx.pid} pid=''
     if has_systemd && ws_systemctl_probe is-active --quiet nginx 2>/dev/null; then
         systemctl reload nginx >>"$OG_LOG" 2>&1
-    elif [[ -f /run/nginx.pid ]]; then
-        kill -HUP "$(cat /run/nginx.pid)" >>"$OG_LOG" 2>&1
+    elif [[ -e $pidf ]]; then
+        pid=$(cat "$pidf" 2>/dev/null || true)
+        # systemd 停服后可能留下空 PID 文件；空值直接 kill 会报
+        # "kill: '': not a pid"，把一次正常的配置写入误判成 reload 失败。
+        if [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+            kill -HUP "$pid" >>"$OG_LOG" 2>&1
+        else
+            log_warn "nginx 未在运行（PID 文件为空或进程不存在），跳过 reload"
+            return 0
+        fi
     else
         log_warn "nginx 未在运行，跳过 reload"
         return 0
@@ -1705,6 +1714,16 @@ nginx_test_and_reload() {
     if ! nginx_test; then
         log_error "nginx -t 校验未通过，拒绝 reload（避免把线上站点打挂）"
         nginx_test_report
+        return 1
+    fi
+    # 服务已停止时 systemctl reload 必然失败；配置已经校验通过，直接按新配置启动，
+    # 否则站点已经写入却因为「没在运行」被回滚（2026-12-11 线上实测）。
+    if has_systemd && ! ws_systemctl_probe is-active --quiet nginx 2>/dev/null; then
+        if service_start_soft nginx; then
+            log_info "nginx 未在运行，已按新配置启动"
+            return 0
+        fi
+        log_error "nginx 未在运行，按新配置启动失败"
         return 1
     fi
     nginx_reload || { log_error "nginx reload 失败"; return 1; }

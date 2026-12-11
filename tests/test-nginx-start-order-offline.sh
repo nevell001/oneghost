@@ -125,5 +125,52 @@ has   '调用了 reload' 'svcctl:enable-reload'
 hasnt '没有重新启动' 'start'
 hasnt '没有回滚' 'rollback'
 
+echo '== 6) 空 PID 文件：跳过 reload，不误报失败 =='
+LOG=$TMP/empty-pid.log; : >"$LOG"
+: >"$TMP/nginx.pid"
+(
+    NGINX_PID_FILE=$TMP/nginx.pid
+    has_systemd() { return 0; }
+    ws_systemctl_probe() { return 1; }
+    log_warn() { echo "warn:$*" >>"$LOG"; }
+    kill() { echo "kill:$*" >>"$LOG"; }
+    nginx_reload; echo "rc=$?" >>"$LOG"
+) >/dev/null 2>&1
+RC=$?
+(( RC == 0 )) && ok '空 PID 文件不导致失败' || bad "空 PID 应跳过，实际退出码 $RC"
+hasnt '没有执行 kill' 'kill:'
+has   '说明 PID 文件为空' 'PID 文件为空'
+has   '返回成功' 'rc=0'
+
+echo '== 7) 服务已停止：按新配置启动而不是 reload =='
+LOG=$TMP/start-instead.log; : >"$LOG"
+(
+    has_systemd() { return 0; }
+    ws_systemctl_probe() { return 1; }
+    nginx_test() { return 0; }
+    service_start_soft() { echo start >>"$LOG"; return 0; }
+    log_info() { echo "info:$*" >>"$LOG"; }
+    nginx_test_and_reload; rc=$?; echo "rc=$rc" >>"$LOG"; exit "$rc"
+) >/dev/null 2>&1
+RC=$?
+(( RC == 0 )) && ok '停止状态按新配置启动成功' || bad "启动分支应成功，实际退出码 $RC"
+has '调用了启动' 'start'
+has '说明已按新配置启动' '已按新配置启动'
+has '返回成功' 'rc=0'
+
+echo '== 8) 停止状态且启动失败：返回 1 =='
+LOG=$TMP/start-fail.log; : >"$LOG"
+(
+    has_systemd() { return 0; }
+    ws_systemctl_probe() { return 1; }
+    nginx_test() { return 0; }
+    service_start_soft() { return 1; }
+    log_error() { echo "error:$*" >>"$LOG"; }
+    nginx_test_and_reload; rc=$?; echo "rc=$rc" >>"$LOG"; exit "$rc"
+) >/dev/null 2>&1
+RC=$?
+(( RC != 0 )) && ok '启动失败返回非 0' || bad "启动失败应返回非 0，实际 $RC"
+has '打印启动失败原因' '按新配置启动失败'
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
