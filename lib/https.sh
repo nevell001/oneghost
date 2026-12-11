@@ -392,11 +392,19 @@ https_issue() {
     fi
     OG_CMD_LABEL="acme.sh 签发 $primary"
     OG_LIVE_KIND=tail
-    if ! _ws_run_capture acme "${args[@]}"; then
-        ws_show_cmd_tail
-        log_error "证书签发失败。常见原因：DNS 未指向本机、80 端口被占（HTTP-01 必须能访问）、www 子域未解析、CA 限流"
-        log_error "站点本身不受影响：HTTP 访问仍然正常，证书这一步可以单独重试"
-        die "acme.sh --issue 失败，详见 $OG_LOG 末尾（可加 --no-www，或改 --issue-mode dns）"
+    local rc=0
+    _ws_run_capture acme "${args[@]}" || rc=$?
+    if (( rc != 0 )); then
+        # acme.sh 在「证书仍在有效期内」时返回 2，并打印 Domains not changed /
+        # Skipping；这不是失败，部署现有证书即可（2026-12-11 线上实测）。
+        if https_issue_skip_ok "$rc" "$primary"; then
+            log_info "证书仍在有效期内：acme.sh 跳过重新签发（exit 2），继续部署现有证书"
+        else
+            ws_show_cmd_tail
+            log_error "证书签发失败。常见原因：DNS 未指向本机、80 端口被占（HTTP-01 必须能访问）、www 子域未解析、CA 限流"
+            log_error "站点本身不受影响：HTTP 访问仍然正常，证书这一步可以单独重试"
+            die "acme.sh --issue 失败，详见 $OG_LOG 末尾（可加 --no-www，或改 --issue-mode dns）"
+        fi
     fi
     HTTPS_PRIMARY=$primary
 }
@@ -418,6 +426,14 @@ https_acme_cert_path() {
         [[ -s $c ]] && { printf '%s' "$c"; return 0; }
     done
     return 1
+}
+
+# acme.sh 的退出码 2 表示「证书仍在有效期内，跳过签发」；只要本地副本还在，
+# 就不该当成失败——否则已经有有效证书的站点永远开不了 HTTPS。
+https_issue_skip_ok() {
+    local rc=${1:-} primary=${2:-}
+    (( rc == 2 )) || return 1
+    https_acme_cert_path "$primary" >/dev/null 2>&1
 }
 
 https_deploy_cert() {

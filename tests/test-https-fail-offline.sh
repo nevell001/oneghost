@@ -97,6 +97,21 @@ if grep -qF -- '-d example.com' "$ACME_ARGS"; then ok '主域名仍然签发'; e
 has '给出可操作的提示' 'www.example.com 当前无法解析'
 RESOLVE_RC=0
 
+echo '== 3b) acme exit 2 且本地证书仍有效：视为成功，继续部署 =='
+: >"$ACME_ARGS"; : >"$LOG"
+mkdir -p "$ACME_HOME/example.com"
+printf 'cert\n' >"$ACME_HOME/example.com/fullchain.cer"
+ACME_RC=2
+https_issue example.com '' webroot '' >/dev/null 2>&1; rc=$?
+eq 'exit 2 + 证书存在 → 成功' "$rc" '0'
+eq '主域名仍然返回' "$HTTPS_PRIMARY" 'example.com'
+has '说明跳过原因' '证书仍在有效期内'
+rm -rf "$ACME_HOME/example.com"
+ACME_RC=2
+( https_issue example.com '' webroot '' >/dev/null 2>&1 ) ; rc=$?
+eq 'exit 2 但证书不存在 → 仍失败' "$rc" '1'
+ACME_RC=0
+
 echo '== 3) 签发失败：die 真的终止（退出码 1），不再被命令替换吞掉 =='
 : >"$ACME_ARGS"; : >"$LOG"
 ACME_RC=1
