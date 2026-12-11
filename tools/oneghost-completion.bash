@@ -370,9 +370,9 @@ _oneghost_complete() {
 complete -F _oneghost_complete -o bashdefault -o default oneghost 2>/dev/null
 complete -F _oneghost_complete -o bashdefault -o default ./oneghost 2>/dev/null
 complete -F _oneghost_complete -o bashdefault -o default 'bash oneghost' 2>/dev/null
-# 兼容入口：旧命令 oneghost.sh 仍可补全，方便尚未改脚本的用户
-complete -F _oneghost_complete -o bashdefault -o default oneghost.sh 2>/dev/null
-complete -F _oneghost_complete -o bashdefault -o default ./oneghost.sh 2>/dev/null
-complete -F _oneghost_complete -o bashdefault -o default 'bash oneghost.sh' 2>/dev/null
+# 兼容入口：旧命令 webstack.sh 仍可补全，方便尚未改脚本的用户
+complete -F _oneghost_complete -o bashdefault -o default webstack.sh 2>/dev/null
+complete -F _oneghost_complete -o bashdefault -o default ./webstack.sh 2>/dev/null
+complete -F _oneghost_complete -o bashdefault -o default 'bash webstack.sh' 2>/dev/null
 
 # 本文件被 source 时只定义函数 / 变量并注册补全，不输出任何内容（避免污染终端）。
