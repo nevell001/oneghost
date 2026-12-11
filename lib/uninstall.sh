@@ -1540,10 +1540,84 @@ un_scope_state() {
     list_contains "${UN_SCOPES[*]-}" "$s" && printf active || printf normal
 }
 
+# 运行时在菜单里允许单独选 Node / JDK / Maven；runtime 是「整组」的快捷写法。
+# 两种写法混在一起会让清单出现重复语义，切换时统一归一化：
+#   * 从整组切到单项：先展开成三项，再切换目标项；
+#   * 三项都选齐：自动折叠回 runtime，清单更短。
+un_runtime_scope_on() {
+    list_contains "${UN_SCOPES[*]-}" runtime && return 0
+    list_contains "${UN_SCOPES[*]-}" "${1:-}"
+}
+
+un_drop_scope() {
+    local s=$1 x out=()
+    for x in "${UN_SCOPES[@]-}"; do
+        [[ -n $x && $x != "$s" ]] && out+=("$x")
+    done
+    if ((${#out[@]})); then UN_SCOPES=("${out[@]}"); else UN_SCOPES=(); fi
+}
+
+un_toggle_runtime_id() {
+    local rid=$1
+    if list_contains "${UN_SCOPES[*]-}" runtime; then
+        un_drop_scope runtime
+        UN_SCOPES+=(node jdk maven)
+    fi
+    un_toggle_scope "$rid"
+    if un_runtime_scope_on node && un_runtime_scope_on jdk && un_runtime_scope_on maven; then
+        un_drop_scope node
+        un_drop_scope jdk
+        un_drop_scope maven
+        UN_SCOPES+=(runtime)
+    fi
+}
+
+un_toggle_runtime_all() {
+    if list_contains "${UN_SCOPES[*]-}" runtime; then
+        un_drop_scope runtime
+    else
+        un_drop_scope node
+        un_drop_scope jdk
+        un_drop_scope maven
+        UN_SCOPES+=(runtime)
+    fi
+}
+
+un_runtime_menu_state() {
+    local rid
+    list_contains "${UN_SCOPES[*]-}" runtime && { printf active; return 0; }
+    for rid in node jdk maven; do
+        list_contains "${UN_SCOPES[*]-}" "$rid" && { printf active; return 0; }
+    done
+    printf normal
+}
+
+# 运行时子菜单：把「整组 runtime」拆成可单独勾选的 Node / JDK / Maven。
+un_wizard_runtime() {
+    local ans
+    while :; do
+        menu_sub '卸载运行时（可单选，也可整组）'
+        menu_item 1 'Node.js（单独卸载）' "$(un_runtime_scope_on node && printf active || printf normal)"
+        menu_item 2 'JDK（单独卸载）' "$(un_runtime_scope_on jdk && printf active || printf normal)"
+        menu_item 3 'Maven（单独卸载）' "$(un_runtime_scope_on maven && printf active || printf normal)"
+        menu_item 4 '整组运行时（Node + JDK + Maven）' "$(un_scope_state runtime)"
+        menu_note '卸载 JDK 不会自动连带 Maven；需要一起卸请同时选择'
+        menu_note 'b) 返回上一层'
+        ans=$(menu_pick '选择要切换的项 / b 返回' b '1 2 3 4 b')
+        case $ans in
+            1) un_toggle_runtime_id node ;;
+            2) un_toggle_runtime_id jdk ;;
+            3) un_toggle_runtime_id maven ;;
+            4) un_toggle_runtime_all ;;
+            b) return 0 ;;
+        esac
+    done
+}
+
 un_wizard_scopes() {
     local ans key
     un_phase 2 '选择要卸载的内容'
-    un_note '再按一次同样的数字可以取消该项。数据（站点目录 / 数据库）默认不动，见 p。'
+    un_note '只卸一个组件：只按对应序号即可（再按一次取消）；数据默认不动，见 p。'
     while :; do
         printf '\n' >&2
         menu_item 1 'Nginx（服务 + 托管配置 + 编译产物）' "$(un_scope_state nginx)"
@@ -1551,7 +1625,7 @@ un_wizard_scopes() {
         menu_item 3 '数据库（服务 + 仓库文件 + 软件包；数据默认保留）' "$(un_scope_state db)"
         menu_item 4 '全部站点（vhost + pool + 对应证书）' "$(un_scope_state site)"
         menu_item 5 '仅证书与自动续期' "$(un_scope_state https)"
-        menu_item 6 '运行时（Node.js / JDK / Maven）' "$(un_scope_state runtime)"
+        menu_item 6 '运行时（Node.js / JDK / Maven；进入可选单个）' "$(un_runtime_menu_state)"
         menu_item 7 'Redis（缓存 / 消息队列）' "$(un_scope_state redis)"
         menu_item 8 'Composer（PHP 依赖管理器）' "$(un_scope_state composer)"
         menu_item 9 'fail2ban（SSH / Nginx 防护）' "$(un_scope_state fail2ban)"
@@ -1567,7 +1641,7 @@ un_wizard_scopes() {
             3) un_toggle_scope db ;;
             4) un_toggle_scope site ;;
             5) un_toggle_scope https ;;
-            6) un_toggle_scope runtime ;;
+            6) un_wizard_runtime ;;
             7) un_toggle_scope redis ;;
             8) un_toggle_scope composer ;;
             9) un_toggle_scope fail2ban ;;

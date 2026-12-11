@@ -338,6 +338,42 @@ un_plan_db
 rm -f "$STATE_DIR/state/db-mysql-8.4" "$STATE_DIR/state/db-mysql-8.4-pkg"
 pkg_installed()  { return 1; }
 
+echo '== 14) 运行时菜单：Node / JDK / Maven 可单独选择 =='
+UN_SCOPES=()
+un_toggle_runtime_id jdk
+[[ "${UN_SCOPES[*]-}" == 'jdk' ]] && ok '单选 JDK' || bad "单选 JDK 失败：${UN_SCOPES[*]-}"
+un_toggle_runtime_id maven
+[[ "${UN_SCOPES[*]-}" == 'jdk maven' ]] && ok '再选 Maven 保留两项' || bad "多选运行时失败：${UN_SCOPES[*]-}"
+un_toggle_runtime_id node
+[[ "${UN_SCOPES[*]-}" == 'runtime' ]] && ok '三项选齐自动折叠为整组 runtime' || bad "未折叠：${UN_SCOPES[*]-}"
+un_toggle_runtime_id jdk
+[[ "${UN_SCOPES[*]-}" == 'node maven' ]] && ok '从整组切单项：展开后移除 JDK' || bad "展开切换失败：${UN_SCOPES[*]-}"
+un_toggle_runtime_all
+[[ "${UN_SCOPES[*]-}" == 'runtime' ]] && ok '整组开关归一化为 runtime' || bad "整组开关失败：${UN_SCOPES[*]-}"
+UN_SCOPES=(runtime)
+un_runtime_scope_on maven && ok '整组选中时单项状态为已选' || bad '整组选中时单项未显示已选'
+un_toggle_runtime_all
+[[ -z "${UN_SCOPES[*]-}" ]] && ok '再按整组取消后为空' || bad "整组取消失败：${UN_SCOPES[*]-}"
+
+# 子菜单接线：第一次选 1（Node），第二次 b 返回。
+# menu_pick 在 $(...) 子 shell 里执行，不能用变量计数（改了不落回父 shell，
+# 会永远返回 1 导致菜单死循环）；改成从文件里逐行取。
+menu_sub()  { :; }
+menu_item() { :; }
+menu_note() { :; }
+_PICK_FILE=$TMP/picks
+printf '1\nb\n' >"$_PICK_FILE"
+menu_pick() {
+    local a
+    a=$(sed -n '1p' "$_PICK_FILE" 2>/dev/null)
+    sed -i '1d' "$_PICK_FILE" 2>/dev/null
+    printf '%s' "${a:-b}"
+}
+UN_SCOPES=()
+un_wizard_runtime
+[[ "${UN_SCOPES[*]-}" == 'node' ]] && ok '运行时子菜单选择 Node 只加入 node' || bad "子菜单选择异常：${UN_SCOPES[*]-}"
+unset -f menu_sub menu_item menu_note menu_pick
+
 echo
 printf '结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

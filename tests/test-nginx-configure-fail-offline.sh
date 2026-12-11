@@ -189,6 +189,12 @@ cmp -s "$NGINX_CONF" "$NGINX_CONF.default" \
 [[ -d $NGINX_TMP_DIR/fastcgi ]] && ok '临时目录已预创建' || bad '临时目录未预创建'
 [[ $(stat -c %a "$NGINX_TMP_DIR/fastcgi" 2>/dev/null || printf '') == 700 ]] \
     && ok '临时目录权限 0700' || bad '临时目录权限不是 0700'
+# 兼容旧 drop-in：ReadWritePaths 可能还指向安装前缀下的 *_temp，路径不存在会
+# 让 systemd 启动时报 226/NAMESPACE；安装时必须把这些旧目录一起建出来。
+[[ -d $NGINX_PREFIX/client_body_temp ]] && ok '兼容旧布局的前缀临时目录已创建' \
+    || bad '未创建前缀下的兼容临时目录'
+grep -qF 'Failed to set up mount namespacing' "$ROOT/lib/nginx.sh" \
+    && ok '启动诊断覆盖 mount namespacing' || bad '启动诊断未覆盖 mount namespacing'
 unset -f nginx_stage_support_files backup_path ws_guard_acme_webroot 2>/dev/null || true
 
 echo '== 6) 临时目录建不出来：中止，不写出一份起不来的配置 =='

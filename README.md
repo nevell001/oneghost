@@ -260,7 +260,7 @@ bash oneghost config show --sources
 | 备份默认内容 | `BACKUP_INCLUDE_CREDS` 默认不含数据库 root 凭据 | 需要连凭据一起备份时设为 `yes`（注意备份包安全性） |
 | `fail2ban` 限流 jail | 限流未开启时不再生成 `nginx-limit-req` jail | 开启限流后自动恢复 |
 | Nginx systemd 单元 | 强化为 `PrivateDevices` / `ProtectSystem` / `NoNewPrivileges` / `RestrictAddressFamilies` 等 | 若目标机 nginx 启动失败（`/dev` 非常规挂载、或需要额外地址族），用 `systemctl edit nginx` 覆盖该指令 |
-| Nginx 临时目录 | 固定为 `/var/lib/nginx/{client_body,proxy,fastcgi,uwsgi,scgi}` 并预创建（父 0755 / 子 0700 / 属主 `RUN_USER`，默认 www；放在 `/usr`、`/boot` 下会被直接拒绝），不再跟随安装前缀：`ProtectSystem=full` 下 `/usr` 只读，旧默认值会让大上传与大 PHP 响应在运行期 500（EROFS） | 需要换盘时在配置里追加 `NGINX_TMP_DIR=/data/nginx-tmp` 后重跑；`oneghost health` 会核对目录可写性 |
+| Nginx 临时目录 | 固定为 `/var/lib/nginx/{client_body,proxy,fastcgi,uwsgi,scgi}` 并预创建（父 0755 / 子 0700 / 属主 `RUN_USER`，默认 www；放在 `/usr`、`/boot` 下会被直接拒绝），不再跟随安装前缀：`ProtectSystem=full` 下 `/usr` 只读，旧默认值会让大上传与大 PHP 响应在运行期 500（EROFS）。同时保留创建 `$NGINX_PREFIX/*_temp` 兼容目录，避免旧 unit drop-in 的 `ReadWritePaths` 指向缺失路径导致启动报 226/NAMESPACE | 需要换盘时在配置里追加 `NGINX_TMP_DIR=/data/nginx-tmp` 后重跑；`oneghost health` 会核对目录可写性 |
 
 ### 站点目录属主与上传方式
 

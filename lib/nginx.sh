@@ -74,6 +74,32 @@ nginx_prepare_tmp_dirs() {
     return 0
 }
 
+# 兼容旧版临时目录布局：历史版本的 nginx 编译默认值把 *_temp 放在 $NGINX_PREFIX
+# 下，用户可能因此给 unit 加过 ReadWritePaths=/usr/local/nginx/client_body_temp。
+# systemd 的 ReadWritePaths 要求路径存在（没有 - 前缀不会忽略缺失）；新配置把
+# 临时目录挪到 /var/lib/nginx 后，nginx 不再创建这些旧目录，而 systemd 在启动
+# 阶段会以「Failed to set up mount namespacing ... No such file or directory」
+# 失败（2026-12-11 线上实测）。这里保留创建它们：nginx 已不使用，但能兼容旧
+# drop-in。失败只记 debug，不阻断安装。
+nginx_prepare_legacy_tmp_dirs() {
+    local d parent=$NGINX_PREFIX rc=0
+    [[ ${DRY_RUN:-0} -eq 1 ]] && return 0
+    [[ -n $parent && $parent != / && -d $parent ]] || return 0
+    for d in "${NGINX_TMP_SUBDIRS[@]}"; do
+        install -d -m 0700 "$parent/${d}_temp" 2>/dev/null || rc=1
+    done
+    if (( rc != 0 )); then
+        log_debug "旧布局临时目录创建失败（不影响 /var 下的新配置）：$parent"
+        return 0
+    fi
+    if (( EUID == 0 )) && getent passwd "$RUN_USER" >/dev/null 2>&1; then
+        for d in "${NGINX_TMP_SUBDIRS[@]}"; do
+            chown "$RUN_USER:$RUN_GROUP" "$parent/${d}_temp" 2>/dev/null || true
+        done
+    fi
+    return 0
+}
+
 # 标准文件（mime.types / fastcgi_params ...）必须先落到「主配置所在目录」：
 # 主配置模板里写的是 include {{NGINX_ETC}}/mime.types，缺这个文件 nginx -t 必失败。
 # 最容易漏的场景：Nginx 是上一轮已经编好的（本轮跳过编译），用户又把 NGINX_CONF
@@ -347,6 +373,9 @@ nginx_configure() {
     # ProtectSystem=full 让 /usr 只读，只有 /var 下的显式路径才在生产可用。
     nginx_prepare_tmp_dirs \
         || die "Nginx 临时目录准备失败：$NGINX_TMP_DIR（/var 只读或权限不足；确需换盘请设 NGINX_TMP_DIR 后重跑）"
+    # 见函数注释：兼容旧 drop-in 里指向安装前缀的 ReadWritePaths，避免启动时
+    # 因路径不存在报 226/NAMESPACE。非致命。
+    nginx_prepare_legacy_tmp_dirs
     # ACME_WEBROOT 会写进 acme-challenge.conf 的 `root` 指令，同时要交给 Web
     # 用户读取，所以必须在白名单内——否则 ACME_WEBROOT=/etc 会让
     # /.well-known/acme-challenge/ 变成 /etc 的只读镜像。校验失败直接中止，
@@ -476,7 +505,7 @@ nginx_port_blockers() {
 # 启动失败时把能查的东西一次查完打出来：nginx -t 的真实报错、端口占用、
 # systemd 状态与 journal 尾部、error.log 尾部。缺了这些，用户只能看到退出码。
 nginx_diagnose_start_failure() {
-    local line
+    local line jdiag
     log_error "Nginx 启动失败，采集诊断信息（完整日志：${OG_LOG:-未初始化}）"
     if [[ -x $NGINX_BIN ]]; then
         while IFS= read -r line; do
@@ -491,6 +520,17 @@ nginx_diagnose_start_failure() {
         while IFS= read -r line; do
             [[ -n $line ]] && log_error "  status: $line"
         done < <(systemctl status nginx --no-pager -l 2>/dev/null | head -n 8)
+        # systemd 的 ReadWritePaths 要求路径存在：旧 drop-in 若还指向安装前缀下
+        # 的 *_temp，而新版临时目录已挪到 /var/lib/nginx，启动会以 NAMESPACE
+        # 226 失败。这里点名原因和修法，避免只看到一句 mount namespacing。
+        jdiag=$(journalctl -u nginx -n 50 --no-pager 2>/dev/null || true)
+        case $jdiag in
+            *'Failed to set up mount namespacing'*)
+                log_error '  原因：systemd drop-in 的 ReadWritePaths 指向了不存在的目录'
+                log_error '  常见于旧的 /usr/local/nginx/*_temp（新版临时目录已改到 /var/lib/nginx）'
+                log_error '  处理：systemctl cat nginx 找到该 ReadWritePaths 行删除，或 mkdir -p 缺失目录；再 daemon-reload 后重试'
+                ;;
+        esac
     fi
     if [[ -f ${NGINX_LOG_DIR:-}/error.log ]]; then
         while IFS= read -r line; do
