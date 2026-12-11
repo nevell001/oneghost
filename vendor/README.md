@@ -30,8 +30,8 @@ GitHub 不可达时从项目自己的 Gitee 仓库下载。文件内容保持上
 ```bash
 # 维护者在能访问 GitHub 的机器上执行：
 bash tools/sync-acme.sh --latest              # 自动取最新 tag
-bash tools/sync-acme.sh --tag v3.1.6          # 固定到指定 tag
-bash tools/sync-acme.sh --tag v3.1.6 --tarball /path/acme.sh.tar.gz   # 离线/代理场景
+bash tools/sync-acme.sh --tag v3.1.8          # 固定到指定 tag
+bash tools/sync-acme.sh --tag v3.1.8 --tarball /path/acme.sh.tar.gz   # 离线/代理场景
 bash tools/sync-acme.sh --check               # 只校验本地副本与配置是否一致
 bash tools/sync-acme.sh --outdated            # 查上游新 tag（0=最新，1=有新版，2=查询失败）
 ```

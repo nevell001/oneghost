@@ -72,11 +72,12 @@ yes_path() { if [[ -e $2 ]]; then ok "$1"; else bad "$1（不存在：$2）"; fi
 # 0) 配置
 # ===========================================================================
 echo '== 0) config/versions.conf =='
-eq "$COMPOSER_VERSION" '2.11.3' '固定 Composer 版本'
-has "$COMPOSER_SHA256" '04f8b003' '配置含固定 SHA256'
+eq "$COMPOSER_VERSION" '2.11.4' '固定 Composer 版本'
+has "$COMPOSER_SHA256" '564e8ef1' '配置含固定 SHA256'
 eq "$COMPOSER_BIN" '/usr/local/bin/composer' '默认安装路径'
 eq "$COMPOSER_DOWNLOAD_BASE" 'https://getcomposer.org/download' '下载源为 HTTPS 官方地址'
-has "$COMPOSER_VERSION_CHOICES" '2.11.3' '版本选项包含固定版本'
+has "$COMPOSER_VERSION_CHOICES" '2.11.4' '版本选项包含固定版本'
+has "$COMPOSER_SHA256_2_11_3" '04f8b003' '旧版本哈希保留给回退'
 [[ ! -v COMPOSER_VERSION_DEFAULT ]] && ok '不再存在第二个版本默认值（单一来源）' \
     || bad '仍存在 COMPOSER_VERSION_DEFAULT（双来源会互相覆盖）'
 
@@ -256,7 +257,7 @@ eq "${UN_ITEMS[0]-}" "file|composer|$COMPOSER_BIN|Composer（脚本托管，单�
 has "${UN_STATES[*]-}" 'composer-bin' '卸载计划清理状态键'
 
 # 内容被替换后（如 self-update）不再视为托管：只保留、不删除。
-printf '#!/usr/bin/env bash\nprintf "Composer version 2.11.3 2026-01-01 00:00:00\\n"\n' >"$COMPOSER_BIN"
+printf '#!/usr/bin/env bash\nprintf "Composer version 2.11.4 2026-01-01 00:00:00\\n"\n' >"$COMPOSER_BIN"
 chmod +x "$COMPOSER_BIN"
 composer_managed && bad '版本变化后仍判定为托管' || ok '版本变化后不再视为托管'
 UN_ITEMS=(); UN_KEEP=(); UN_STATES=(); UN_SEEN='|'; UN_SCOPES=(composer)
@@ -281,8 +282,8 @@ has "$SW" 'composer_register_components' 'CLI 注册 Composer 组件'
 has "$SW" '--composer-version)' 'CLI 支持 --composer-version'
 has "$SW" 'composer_status_line' '状态输出包含 Composer'
 has "$CM" 'Composer %s（%s）' '安装汇总包含 Composer'
-has "$CFG" 'COMPOSER_VERSION="2.11.3"' '配置固定版本'
-has "$CFG" 'COMPOSER_SHA256="04f8b003' '配置固定哈希'
+has "$CFG" 'COMPOSER_VERSION="2.11.4"' '配置固定版本'
+has "$CFG" 'COMPOSER_SHA256="564e8ef1' '配置固定哈希'
 # 实际是两行（case 分支 `composer)` 与随后的调用），单行子串不存在
 has "$UP" 'composer_install composer "$f3"' '升级分发 composer 安装'
 has "$UN" 'composer redis memcached postgresql fail2ban' '卸载 all 包含 composer'

@@ -258,10 +258,10 @@ n_key=$(grep -o '"key":' <<<"${LAST_OUT:-}" | wc -l)
 n_val=$(grep -o '"value":' <<<"${LAST_OUT:-}" | wc -l)
 n_src=$(grep -o '"source":' <<<"${LAST_OUT:-}" | wc -l)
 n_grp=$(grep -o '"group":' <<<"${LAST_OUT:-}" | wc -l)
-if [[ $n_key -eq $n_val && $n_key -eq $n_src && $n_key -eq $n_grp && $n_key -eq 140 ]]; then
-    ok "JSON 键值成对且共 140 项（key/value/source/group 各 $n_key）"
+if [[ $n_key -eq $n_val && $n_key -eq $n_src && $n_key -eq $n_grp && $n_key -eq 143 ]]; then
+    ok "JSON 键值成对且共 143 项（key/value/source/group 各 $n_key）"
 else
-    bad "JSON 结构数量不一致：key=$n_key value=$n_val source=$n_src group=$n_grp（期望各 140）"
+    bad "JSON 结构数量不一致：key=$n_key value=$n_val source=$n_src group=$n_grp（期望各 143）"
 fi
 # 单行输出：命令替换会去掉末尾换行，因此内部不应再有换行/制表符裸字符。
 if [[ ${LAST_OUT:-} != *$'\n'* && ${LAST_OUT:-} != *$'\t'* && ${LAST_OUT:-} != *$'\r'* ]]; then
@@ -416,6 +416,37 @@ printf '%s\n' 'ALLOW_UNVERIFIED_REPO_KEYS="yes"' >"$TMP/bad/warn-override.conf"
 run config_cmd_main check "$TMP/bad/warn-override.conf"
 expect_rc 'override=yes 只 WARN，不失败' 0
 has 'override=yes 有告警' '[WARN]'
+
+echo '== 6d) config check：日志保留天数 =='
+printf '%s\n' 'LOG_KEEP_DAYS="90"' 'NGINX_LOG_KEEP_DAYS="30"' >"$TMP/bad/ok-logkeep.conf"
+run config_cmd_main check "$TMP/bad/ok-logkeep.conf"
+expect_rc '合法天数通过' 0
+has '校验输出覆盖日志保留项' 'LOG_KEEP_DAYS'
+
+printf '%s\n' 'LOG_KEEP_DAYS="ninety"' >"$TMP/bad/bad-logkeep.conf"
+run config_cmd_main check "$TMP/bad/bad-logkeep.conf"
+expect_rc '非法天数 → 退出码 1' 1
+has '点名 LOG_KEEP_DAYS' 'LOG_KEEP_DAYS'
+has '提示 auto 或整数' 'auto'
+
+printf '%s\n' 'NGINX_LOG_KEEP_DAYS="0"' >"$TMP/bad/bad-nginxkeep.conf"
+run config_cmd_main check "$TMP/bad/bad-nginxkeep.conf"
+expect_rc '0 天判非法' 1
+has '点名 NGINX_LOG_KEEP_DAYS' 'NGINX_LOG_KEEP_DAYS'
+
+printf '%s\n' 'JOURNAL_MAX_USE="500M"' 'LOG_KEEP_DAYS="auto"' >"$TMP/bad/ok-journal.conf"
+run config_cmd_main check "$TMP/bad/ok-journal.conf"
+expect_rc 'journald 合法上限通过' 0
+has '校验输出覆盖 JOURNAL_MAX_USE' 'JOURNAL_MAX_USE'
+
+printf '%s\n' 'JOURNAL_MAX_USE="none"' >"$TMP/bad/ok-journal-none.conf"
+run config_cmd_main check "$TMP/bad/ok-journal-none.conf"
+expect_rc 'none 表示不启用脚本上限，通过' 0
+
+printf '%s\n' 'JOURNAL_MAX_USE="500MB"' >"$TMP/bad/bad-journal.conf"
+run config_cmd_main check "$TMP/bad/bad-journal.conf"
+expect_rc '非法单位 → 退出码 1' 1
+has '点名 JOURNAL_MAX_USE' 'JOURNAL_MAX_USE'
 
 echo '== 7) config check：notify.conf 权限宽松只 WARN，不判失败 =='
 mkdir -p "$TMP/perm"

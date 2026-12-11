@@ -854,12 +854,12 @@ _ws_dep_spec() {
             'curl req' 'ca-certificates req' 'tar req' 'gzip req' \
             'make build' 'gcc build' 'libc6-dev build' \
             'pcre-devel build' 'zlib-devel build' 'ssl-devel build' \
-            'openssl opt' 'socat opt' 'cron opt' 'gnupg opt' 'wget opt' 'pkgconfig opt' ;;
+            'openssl opt' 'socat opt' 'cron opt' 'logrotate opt' 'gnupg opt' 'wget opt' 'pkgconfig opt' ;;
         *)   printf '%s\n' \
             'curl req' 'ca-certificates req' 'tar req' 'gzip req' \
             'make build' 'gcc build' 'glibc-devel build' \
             'pcre-devel build' 'zlib-devel build' 'ssl-devel build' \
-            'openssl opt' 'socat opt' 'cron opt' 'gnupg2 opt' 'wget opt' 'pkgconfig opt' ;;
+            'openssl opt' 'socat opt' 'cron opt' 'logrotate opt' 'gnupg2 opt' 'wget opt' 'pkgconfig opt' ;;
     esac
 }
 
@@ -1359,14 +1359,35 @@ safe_install() {
     esac
 }
 
-# 脚本日志 / PHP-FPM pool 日志 / 数据库慢日志统一轮转；
+# 日志保留天数：auto = 各组默认（脚本/任务 30 天、PHP-FPM 与 DB 慢日志 8 周）。
+# 显式正整数统一覆盖；模板同时写 rotate（份数）与 maxage（按天硬删）——只写
+# rotate 时，若 logrotate 没按天跑，「保留 90 份」并不等于「保留 90 天」。
+_log_keep_days() {  # <默认天数> <配置值> <配置名>
+    local def=$1 v=${2:-auto} name=${3:-LOG_KEEP_DAYS}
+    case $v in
+        ''|auto) printf '%s' "$def"; return 0 ;;
+    esac
+    if [[ $v =~ ^[0-9]+$ ]] && (( 10#$v >= 1 )); then
+        printf '%s' "$((10#$v))"
+        return 0
+    fi
+    log_warn "$name=$v 非法（auto 或正整数天数），按默认 ${def} 天"
+    printf '%s' "$def"
+}
+
+# 脚本日志 / 托管任务日志 / PHP-FPM pool 日志 / 数据库慢日志统一轮转；
 # 只写一个 oneghost-core 文件，避免各组件安装时互相覆盖。
 ws_logrotate_install() {
     local tmp db_user=mysql db_group=mysql
     local slow=${DB_SLOW_LOG_FILE:-/var/log/oneghost/db-slow.log}
     local logdir=${LOG_DIR:-/var/log/oneghost}
+    local keep_script keep_weekly rotate_weekly
     [[ ${DRY_RUN:-0} -eq 1 ]] && { log_info '[dry-run] 将写入日志轮转规则：/etc/logrotate.d/oneghost-core'; return 0; }
     id -u "$db_user" >/dev/null 2>&1 || { db_user=root; db_group=root; }
+    keep_script=$(_log_keep_days 30 "${LOG_KEEP_DAYS:-auto}" LOG_KEEP_DAYS)
+    keep_weekly=$(_log_keep_days 56 "${LOG_KEEP_DAYS:-auto}" LOG_KEEP_DAYS)
+    rotate_weekly=$(( (keep_weekly + 6) / 7 ))
+    if (( rotate_weekly < 1 )); then rotate_weekly=1; fi
     tmp=$(mktemp) || return 1
     render_tpl "$OG_TPL_DIR/oneghost-logrotate.tpl" "$tmp" \
         "LOG_DIR=$logdir" \
@@ -1374,9 +1395,17 @@ ws_logrotate_install() {
         "RUN_GROUP=${RUN_GROUP:-www}" \
         "DB_SLOW_LOG_FILE=$slow" \
         "DB_RUN_USER=$db_user" \
-        "DB_RUN_GROUP=$db_group"
+        "DB_RUN_GROUP=$db_group" \
+        "LOG_ROTATE_SCRIPT=$keep_script" \
+        "LOG_MAXAGE_SCRIPT=$keep_script" \
+        "LOG_ROTATE_WEEKLY=$rotate_weekly" \
+        "LOG_MAXAGE_WEEKLY=$keep_weekly"
     safe_install "$tmp" /etc/logrotate.d/oneghost-core 0644
     rm -f "$tmp"
+    # 规则写进去不等于会执行：精简镜像 / 容器里经常没有 logrotate 包。
+    if ! command -v logrotate >/dev/null 2>&1; then
+        log_warn '未安装 logrotate：轮转规则已写入，但不会执行（日志会无限增长）；请安装 logrotate 后重跑'
+    fi
 }
 
 state_key() { local k=${1//[^A-Za-z0-9_.-]/_}; printf '%s' "$k"; }
@@ -1750,7 +1779,7 @@ normalize_list() {
 }
 # PHP / MariaDB / MySQL 的包名、仓库路径和状态键只认 major.minor（php8.4-fpm、
 # mariadb-12.3、mysql-8.4-community）。多写的补丁号静默截断，DEBUG 下留一行记录。
-# Nginx 例外：源码包必须是完整补丁号（nginx-1.30.8.tar.gz），不要对它调用。
+# Nginx 例外：源码包必须是完整补丁号（nginx-1.30.9.tar.gz），不要对它调用。
 version_branch() {
     local orig v
     v=$(printf '%s' "${1:-}" | tr -d '[:space:]')

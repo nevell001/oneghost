@@ -9,7 +9,7 @@ fi
 # 续期统一由 tools/renew-all.sh 托管（systemd timer 或 cron），
 # 不启用 acme.sh 自带 cron，避免两条定时任务重复续期。
 
-ACME_TARBALL_URL=${ACME_TARBALL_URL:-https://codeload.github.com/acmesh-official/acme.sh/tar.gz/refs/tags/v3.1.6}
+ACME_TARBALL_URL=${ACME_TARBALL_URL:-https://codeload.github.com/acmesh-official/acme.sh/tar.gz/refs/tags/v3.1.8}
 acme() { "$ACME_HOME/acme.sh" "$@"; }
 
 # 固定哈希校验：预期值来自 config/mirrors.conf（tools/sync-acme.sh 同步）。
@@ -197,7 +197,7 @@ https_install_acme() {
             die 'acme.sh 源码包损坏，已删除缓存以便下次重新下载'
         fi
         run tar -xzf "$tarball" -C "$SRC_CACHE_DIR" --no-same-owner --no-same-permissions
-        # 归档顶层目录名随来源变化（acme.sh-3.1.6 / acme.sh-master 等），按「内含 acme.sh 文件」判定
+        # 归档顶层目录名随来源变化（acme.sh-3.1.8 / acme.sh-master 等），按「内含 acme.sh 文件」判定
         for d in "$SRC_CACHE_DIR"/acme.sh*; do
             [[ -d $d && -f "$d/acme.sh" ]] || continue
             src=$d

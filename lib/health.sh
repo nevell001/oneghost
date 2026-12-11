@@ -258,6 +258,142 @@ health_check_services() {
 }
 
 # ---------------------------------------------------------------------------
+# Nginx 临时目录
+# ---------------------------------------------------------------------------
+# 生产事故：托管 unit 带 ProtectSystem=full（/usr 只读），而配置若没显式写
+# *_temp_path，nginx 会用编译默认的 $NGINX_PREFIX/{client_body,proxy,fastcgi,
+# uwsgi,scgi}_temp。安装期 root 跑 nginx -t 已把目录建好、chown 给 www，于是
+# 「安装成功、小页面正常」，直到大上传 / 大 PHP 响应（> fastcgi_buffers）才以
+# EROFS 500 失败，error.log 里才有 Read-only file system。
+# 这里读实际主配置里的 *_temp_path（不做猜测），检查目录存在、不在只读系统目录、
+# 属主与写权限正确——这是唯一能在流量到来前发现该问题的入口。
+_health_nginx_tmp_paths() {
+    awk '
+        /^[[:space:]]*(client_body|proxy|fastcgi|uwsgi|scgi)_temp_path[[:space:]]/ {
+            line = $0
+            sub(/^[[:space:]]*[a-z_]*_temp_path[[:space:]]+/, "", line)
+            sub(/;.*/, "", line)
+            sub(/^"/, "", line)
+            sub(/".*/, "", line)
+            sub(/[[:space:]].*/, "", line)
+            if (line != "") print line
+        }
+    ' "$1" 2>/dev/null
+}
+
+health_check_nginx_tmp() {
+    local conf=${NGINX_CONF:-} d owner mode problems='' n=0 okdirs=0
+    local -a dirs=()
+    if ! _health_nginx_present; then
+        health_add nginx-tmp skip 'Nginx 临时目录' '未安装'
+        return 0
+    fi
+    if (( HEALTH_NGINX_RUNNING == 0 )); then
+        health_add nginx-tmp skip 'Nginx 临时目录' 'Nginx 未运行，跳过'
+        return 0
+    fi
+    if [[ -z $conf || ! -f $conf ]]; then
+        health_add nginx-tmp skip 'Nginx 临时目录' "未找到 Nginx 主配置（${conf:-NGINX_CONF 未设置}）"
+        return 0
+    fi
+    mapfile -t dirs < <(_health_nginx_tmp_paths "$conf")
+    if ((${#dirs[@]} == 0)); then
+        health_add nginx-tmp warn 'Nginx 临时目录' \
+            '主配置未显式设置 *_temp_path：默认落在安装前缀下，unit 启用 ProtectSystem=full 时会被只读挂载拦截（大上传/大响应 500）；重跑 oneghost 生成托管配置'
+        return 0
+    fi
+    for d in "${dirs[@]}"; do
+        if [[ ! -d $d ]]; then
+            problems+=" ${d}（不存在）"
+            ((n++))
+            continue
+        fi
+        case $d in
+            /usr/*|/boot/*)
+                problems+=" ${d}（位于只读系统目录）"
+                ((n++))
+                continue
+                ;;
+        esac
+        owner=$(stat -c %U -- "$d" 2>/dev/null || printf '')
+        mode=$(stat -c %a -- "$d" 2>/dev/null || printf '')
+        if [[ -n ${RUN_USER:-} && -n $owner && $owner != "$RUN_USER" ]]; then
+            problems+=" ${d}（属主 ${owner}，应为 ${RUN_USER}）"
+            ((n++))
+            continue
+        fi
+        if [[ $mode =~ ^[0-7]+$ ]] && (( (8#$mode & 0200) == 0 )); then
+            problems+=" ${d}（缺属主写权限，mode ${mode}）"
+            ((n++))
+            continue
+        fi
+        ((okdirs++))
+    done
+    if (( n > 0 )); then
+        health_add nginx-tmp crit 'Nginx 临时目录' \
+            "不可用：${problems}；nginx 会 500（EROFS/权限），逐项修复后 systemctl restart nginx"
+    else
+        health_add nginx-tmp ok 'Nginx 临时目录' "${okdirs} 个目录可写（${dirs[0]%/*}）"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# 日志轮转
+# ---------------------------------------------------------------------------
+# 规则写进 /etc/logrotate.d 不等于会执行：精简镜像 / 容器里常常没有 logrotate
+# 包，规则永远不跑，日志无限增长直到打满磁盘。这里同时看三件事：托管规则是否
+# 存在、logrotate 是否装了、上次运行是否在 48 小时内（状态文件 mtime）。
+_health_logrotate_bin() { command -v logrotate >/dev/null 2>&1; }
+
+_health_logrotate_rules() {
+    local d=${HEALTH_LOGROTATE_DIR:-/etc/logrotate.d} f
+    for f in "$d"/oneghost-*; do
+        [[ -f $f ]] && printf '%s\n' "$f"
+    done
+}
+
+_health_logrotate_state_file() {
+    local f
+    for f in /var/lib/logrotate/status /var/lib/logrotate/logrotate.status; do
+        [[ -f $f ]] && { printf '%s' "$f"; return 0; }
+    done
+    return 1
+}
+
+_health_logrotate_state_age() {
+    local f m
+    f=$(_health_logrotate_state_file) || return 1
+    m=$(stat -c %Y -- "$f" 2>/dev/null) || return 1
+    printf '%s' "$(( $(date +%s) - m ))"
+}
+
+health_check_logrotate() {
+    local age=''
+    local -a rules=()
+    mapfile -t rules < <(_health_logrotate_rules)
+    if ((${#rules[@]} == 0)); then
+        health_add logrotate skip '日志轮转' '未找到托管轮转规则（尚未安装 Nginx / 未执行 install）'
+        return 0
+    fi
+    if ! _health_logrotate_bin; then
+        health_add logrotate warn '日志轮转' \
+            "已写入 ${#rules[@]} 份托管规则，但未安装 logrotate：规则不会执行，日志会无限增长；安装：apt-get install logrotate / dnf install logrotate"
+        return 0
+    fi
+    age=$(_health_logrotate_state_age 2>/dev/null || printf '')
+    if [[ -z $age ]]; then
+        health_add logrotate ok '日志轮转' "logrotate 已安装，${#rules[@]} 份托管规则待首次执行（每日）"
+        return 0
+    fi
+    if [[ $age =~ ^[0-9]+$ ]] && (( age > 172800 )); then
+        health_add logrotate warn '日志轮转' \
+            "logrotate 已安装，但最近一次运行在 $((age / 3600)) 小时前（>48h）：检查 logrotate.timer / cron 是否启用"
+    else
+        health_add logrotate ok '日志轮转' "logrotate 已安装，${#rules[@]} 份托管规则，最近运行 $((age / 3600)) 小时前"
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # 端口 / 磁盘 / 内存
 # ---------------------------------------------------------------------------
 _health_https_present() {
@@ -747,6 +883,8 @@ do_health() {
     local mode=${1:-text} lvl
     health_reset
     health_check_services
+    health_check_nginx_tmp
+    health_check_logrotate
     if declare -F health_check_jdk_security >/dev/null 2>&1; then
         health_check_jdk_security
     fi

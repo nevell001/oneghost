@@ -9,6 +9,15 @@ fi
 # 关键安全点：configure 把 conf-path 指向 $NGINX_PREFIX/conf，
 # 这样 make install 永远不会碰 /etc/nginx 里可能存在的用户配置。
 
+# 运行时临时目录：绝不能落在 $NGINX_PREFIX 下。源码编译的默认值是
+# prefix/{client_body,proxy,fastcgi,uwsgi,scgi}_temp，而托管 systemd 单元带
+# ProtectSystem=full（/usr 只读），默认值会让大上传 / 大响应在运行期写入失败
+# （500 / EROFS）；安装期 nginx -t 却因为目录已被 root 建好而全绿。
+# 统一固定到 /var/lib/nginx（Debian / RHEL 打包惯例）。环境变量仅作离线测试
+# 与特殊部署的逃生口，不是 versions.conf 的配置项。
+NGINX_TMP_DIR=${NGINX_TMP_DIR:-/var/lib/nginx}
+NGINX_TMP_SUBDIRS=(client_body proxy fastcgi uwsgi scgi)
+
 nginx_version_installed() {
     [[ -x $NGINX_BIN ]] || return 1
     "$NGINX_BIN" -v 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true
@@ -21,6 +30,48 @@ nginx_create_user() {
     if ! getent passwd "$RUN_USER" >/dev/null 2>&1; then
         run useradd --system -g "$RUN_GROUP" -M -s /sbin/nologin "$RUN_USER"
     fi
+}
+
+# 预创建临时目录：worker 以 $RUN_USER 身份写，父目录 0755 保证可穿越、
+# 子目录 0700 且属主给运行身份。显式创建而不是等 nginx 启动时自建，是为了
+# 在启动前就失败（/var 只读这类故障能一次讲清），并固定属主与 SELinux 上下文。
+nginx_prepare_tmp_dirs() {
+    local d parent=$NGINX_TMP_DIR rc=0
+    [[ ${DRY_RUN:-0} -eq 1 ]] && return 0
+    # 显式拒绝 /usr、/boot：托管 unit 的 ProtectSystem=full 把它们挂成只读，
+    # 写进去只会在运行期变成 500，不如在写配置前就说清楚。
+    case $parent in
+        /usr/*|/boot/*)
+            log_error "Nginx 临时目录不能放在只读系统目录下：$parent"
+            log_error '  托管 unit 启用 ProtectSystem=full（/usr、/boot 只读），请改用 /var 或独立数据盘'
+            return 1
+            ;;
+    esac
+    if ! install -d -m 0755 "$parent" 2>>"${OG_LOG:-/dev/null}"; then
+        log_error "无法创建 Nginx 临时目录根：$parent"
+        return 1
+    fi
+    for d in "${NGINX_TMP_SUBDIRS[@]}"; do
+        install -d -m 0700 "$parent/$d" 2>>"${OG_LOG:-/dev/null}" || {
+            log_error "无法创建 Nginx 临时目录：$parent/$d"
+            rc=1
+        }
+    done
+    (( rc == 0 )) || return 1
+    (( EUID == 0 )) || return 0
+    if getent passwd "$RUN_USER" >/dev/null 2>&1; then
+        for d in "${NGINX_TMP_SUBDIRS[@]}"; do
+            chown "$RUN_USER:$RUN_GROUP" "$parent/$d" 2>>"${OG_LOG:-/dev/null}" \
+                || log_warn "临时目录属主设置失败：$parent/$d（应为 ${RUN_USER}:${RUN_GROUP}）"
+        done
+    fi
+    # RHEL 系启用 SELinux 时，新建目录的上下文未必可写；nginx -t 不查 MAC，
+    # 第一条真实请求才会以 AVC 拒绝。有 restorecon 就顺手把上下文归位。
+    if [[ -d /sys/fs/selinux ]] && command -v restorecon >/dev/null 2>&1; then
+        restorecon -R "$parent" >>"${OG_LOG:-/dev/null}" 2>&1 \
+            || log_warn "restorecon 失败：$parent（请手工核对 SELinux 上下文）"
+    fi
+    return 0
 }
 
 # 标准文件（mime.types / fastcgi_params ...）必须先落到「主配置所在目录」：
@@ -292,6 +343,10 @@ nginx_configure() {
     local limit_rate=${NGINX_LIMIT_REQ_RATE:-20r/s} limit_conn=${NGINX_LIMIT_CONN:-20}
     etc=$(dirname "$NGINX_CONF")
     mkdir -p "$etc" "$NGINX_VHOST_DIR" "$NGINX_SNIPPET_DIR" "$NGINX_LOG_DIR"
+    # 临时目录必须写进配置并预先建好：默认值在 $NGINX_PREFIX 下，而 unit 的
+    # ProtectSystem=full 让 /usr 只读，只有 /var 下的显式路径才在生产可用。
+    nginx_prepare_tmp_dirs \
+        || die "Nginx 临时目录准备失败：$NGINX_TMP_DIR（/var 只读或权限不足；确需换盘请设 NGINX_TMP_DIR 后重跑）"
     # ACME_WEBROOT 会写进 acme-challenge.conf 的 `root` 指令，同时要交给 Web
     # 用户读取，所以必须在白名单内——否则 ACME_WEBROOT=/etc 会让
     # /.well-known/acme-challenge/ 变成 /etc 的只读镜像。校验失败直接中止，
@@ -337,6 +392,7 @@ nginx_configure() {
         "NGINX_ETC=$etc" \
         "VHOST_DIR=$NGINX_VHOST_DIR" \
         "NGINX_LOG_DIR=$NGINX_LOG_DIR" \
+        "NGINX_TMP_DIR=$NGINX_TMP_DIR" \
         "CLIENT_MAX_BODY_SIZE=${CLIENT_MAX_BODY_SIZE:-64m}" \
         "WORKER_CONNECTIONS=$worker_conns" \
         "WORKER_RLIMIT_NOFILE=$worker_rlimit" \
@@ -384,12 +440,16 @@ nginx_configure() {
     fi
 
     logrotate=$(mktemp)
-    # 日志目录 / 运行身份是可配置的，轮转规则不能写死 /var/log/nginx 与 www：
-    # 写死会让轮转脚本每天报「no such file」，日志无限增长。
+    # 日志目录 / 运行身份 / 保留天数都可配置，轮转规则不能写死：
+    # 写死目录会让轮转脚本每天报「no such file」，写死天数则无法满足更长保留期。
+    local nginx_keep_days
+    nginx_keep_days=$(_log_keep_days 14 "${NGINX_LOG_KEEP_DAYS:-auto}" NGINX_LOG_KEEP_DAYS)
     render_tpl "$OG_TPL_DIR/nginx-logrotate.tpl" "$logrotate" \
         "NGINX_LOG_DIR=$NGINX_LOG_DIR" \
         "RUN_USER=$RUN_USER" \
-        "RUN_GROUP=$RUN_GROUP"
+        "RUN_GROUP=$RUN_GROUP" \
+        "NGINX_ROTATE=$nginx_keep_days" \
+        "NGINX_MAXAGE=$nginx_keep_days"
     safe_install "$logrotate" /etc/logrotate.d/oneghost-nginx 0644
     rm -f "$logrotate"
 }
@@ -648,7 +708,7 @@ nginx_install_repo() {
     pkg=$(nginx_pkg)
     progress_step "组件：Nginx $ver（官方仓库二进制）"
     if ! pin_is_full_version "$ver"; then
-        die "仓库模式需要完整补丁版本号（如 1.30.8），当前：${ver:-空}"
+        die "仓库模式需要完整补丁版本号（如 1.30.9），当前：${ver:-空}"
     fi
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
         log_info "[dry-run] 将从 nginx.org 仓库安装 $pkg=$ver（${OS_FAMILY:-debian}）"

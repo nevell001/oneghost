@@ -614,6 +614,9 @@ un_plan_baseline() {
             '移除自动安全更新托管配置，并停用脚本启用的定时器'
         UN_STATES+=(sysbase-security sysbase-security-timer)
     fi
+    if declare -F journald_managed >/dev/null 2>&1 && journald_managed; then
+        un_add file "$scope" "$(_sysbase_journald_dropin)" '系统基线 journald 日志上限（脚本托管）'
+    fi
     return 0
 }
 

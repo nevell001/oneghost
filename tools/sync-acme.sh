@@ -16,11 +16,13 @@ _sync_version_refs() {
     [[ -n $old_tag && $old_tag != "$tag" ]] || return 0
     local f changed=0
 
-    # lib/ 里的兜底默认值
+    # lib/ 里的兜底默认值：不能用 old_tag 精确匹配——它可能落后不止一个版本
+    # （实测 v3.1.6 兜底值在升到 v3.1.7 / v3.1.8 时都没被替换）。这里匹配任意
+    # tags/vX.Y.Z，只在这两个文件里改，范围可控。
     for f in "$ROOT/lib/https.sh" "$ROOT/lib/mirror.sh"; do
         [[ -f $f ]] || continue
-        if grep -qF "tags/${old_tag}" "$f" 2>/dev/null; then
-            sed -i.bak "s|tags/${old_tag}|tags/${tag}|g" "$f" && rm -f "$f.bak"
+        if grep -qE "tags/v[0-9]+\.[0-9]+\.[0-9]+" "$f" 2>/dev/null; then
+            sed -i.bak -E "s|tags/v[0-9]+\.[0-9]+\.[0-9]+|tags/${tag}|g" "$f" && rm -f "$f.bak"
             say "  更新兜底默认值：${f#$ROOT/}"
             ((changed += 1))
         fi
@@ -40,8 +42,8 @@ _sync_version_refs() {
     f="$ROOT/docs/startup-flow.md"
     if [[ -f $f ]]; then
         sed -i.bak -E "s|commit \`[0-9a-f]{40}\`|commit \`${commit}\`|g" "$f" && rm -f "$f.bak"
-        sed -i.bak -E "s|归档 SHA256 \`[0-9a-f]{8}…[0-9a-f]{6}\`|归档 SHA256 \`${tarball_sha:0:8}…${tarball_sha: -6}\`|g" "$f" && rm -f "$f.bak"
-        sed -i.bak -E "s|单文件 SHA256 \`[0-9a-f]{8}…[0-9a-f]{6}\`|单文件 SHA256 \`${single_sha:0:8}…${single_sha: -6}\`|g" "$f" && rm -f "$f.bak"
+        sed -i.bak -E "s|归档 SHA256 \`[0-9a-f]{8}…[0-9a-f]+\`|归档 SHA256 \`${tarball_sha:0:8}…${tarball_sha: -6}\`|g" "$f" && rm -f "$f.bak"
+        sed -i.bak -E "s|单文件 SHA256 \`[0-9a-f]{8}…[0-9a-f]+\`|单文件 SHA256 \`${single_sha:0:8}…${single_sha: -6}\`|g" "$f" && rm -f "$f.bak"
     fi
 
     (( changed > 0 )) && say "共更新 ${changed} 个文件的版本引用" || true
@@ -53,8 +55,8 @@ _sync_version_refs() {
 #
 # 用法：
 #   bash tools/sync-acme.sh --latest
-#   bash tools/sync-acme.sh --tag v3.1.6
-#   bash tools/sync-acme.sh --tag v3.1.6 --tarball /path/acme.sh.tar.gz
+#   bash tools/sync-acme.sh --tag v3.1.8
+#   bash tools/sync-acme.sh --tag v3.1.8 --tarball /path/acme.sh.tar.gz
 #   bash tools/sync-acme.sh --check          # 只校验，不联网、不写文件
 #   bash tools/sync-acme.sh --outdated       # 查上游是否有新 tag（0=最新，1=有新版，2=查询失败）
 #

@@ -293,6 +293,7 @@ TPL_OUT=$TMP/nginx-rendered.conf
 render_tpl "$OG_TPL_DIR/nginx.conf.tpl" "$TPL_OUT" \
     'RUN_USER=www' 'RUN_GROUP=www' 'NGINX_ETC=/etc/nginx' \
     'NGINX_LOG_DIR=/var/log/nginx' 'VHOST_DIR=/etc/nginx/conf.d' \
+    'NGINX_TMP_DIR=/var/lib/nginx' \
     'CLIENT_MAX_BODY_SIZE=64m' 'WORKER_CONNECTIONS=16384' \
     'WORKER_RLIMIT_NOFILE=20480' 'NGINX_LIMIT_CONN=20' \
     'LIMIT_REQ_ZONE_LINE=# limit_req_zone $binary_remote_addr zone=oneghost_req:10m rate=20r/s;' \
@@ -304,6 +305,10 @@ has "$TPL_CFG" 'listen 80 default_server;' 'HTTP 兜底站点使用 default_serv
 has "$TPL_CFG" 'return 444;' '兜底站点直接断开未知 Host'
 has "$TPL_CFG" '# limit_req_zone' '限流区默认注释'
 has "$TPL_CFG" '# limit_conn_zone' '连接限制区默认注释'
+has "$TPL_CFG" 'client_body_temp_path /var/lib/nginx/client_body;' '临时目录显式落在 /var（大上传不再写只读的安装前缀）'
+has "$TPL_CFG" 'fastcgi_temp_path     /var/lib/nginx/fastcgi;' 'FastCGI 临时目录显式配置'
+has "$TPL_CFG" 'proxy_temp_path       /var/lib/nginx/proxy;' '反代临时目录显式配置'
+hasnt "$TPL_CFG" '{{NGINX_TMP_DIR}}' '临时目录占位符已全部替换'
 
 UNIT_OUT=$TMP/nginx.service
 render_tpl "$OG_TPL_DIR/nginx.service.tpl" "$UNIT_OUT" \

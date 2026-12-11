@@ -46,12 +46,12 @@ rx()  { if [[ $2 =~ $3 ]]; then ok "$1"; else bad "$1（实际 '$2' 不匹配 $3
 has() { case ${1:-} in *"$2"*) ok "$3" ;; *) bad "$3（未出现：$2）" ;; esac; }
 
 echo '== 1) Nginx 源码包哈希 =='
-rx '1.30.8 哈希是 64 位十六进制' "$NGINX_SHA256_1_30_8" '^[0-9a-f]{64}$'
-rx '1.31.10 哈希是 64 位十六进制' "$NGINX_SHA256_1_31_10" '^[0-9a-f]{64}$'
-eq '1.30.8 按版本解析' "$(nginx_sha256_for 1.30.8)" "$NGINX_SHA256_1_30_8"
-eq '1.31.10 按版本解析' "$(nginx_sha256_for 1.31.10)" "$NGINX_SHA256_1_31_10"
-eq '默认版本有对应哈希' "$(nginx_sha256_for "$NGINX_VERSION_DEFAULT")" "$NGINX_SHA256_1_30_8"
-eq 'mainline 版本有对应哈希' "$(nginx_sha256_for "$NGINX_MAINLINE")" "$NGINX_SHA256_1_31_10"
+rx '1.30.9 哈希是 64 位十六进制' "$NGINX_SHA256_1_30_9" '^[0-9a-f]{64}$'
+rx '1.31.11 哈希是 64 位十六进制' "$NGINX_SHA256_1_31_11" '^[0-9a-f]{64}$'
+eq '1.30.9 按版本解析' "$(nginx_sha256_for 1.30.9)" "$NGINX_SHA256_1_30_9"
+eq '1.31.11 按版本解析' "$(nginx_sha256_for 1.31.11)" "$NGINX_SHA256_1_31_11"
+eq '默认版本有对应哈希' "$(nginx_sha256_for "$NGINX_VERSION_DEFAULT")" "$NGINX_SHA256_1_30_9"
+eq 'mainline 版本有对应哈希' "$(nginx_sha256_for "$NGINX_MAINLINE")" "$NGINX_SHA256_1_31_11"
 eq '版本选项都可解析出哈希' \
    "$(for v in $NGINX_VERSION_CHOICES; do nginx_sha256_for "$v" >/dev/null || printf 'missing:%s ' "$v"; done)" ''
 # 旧版本键保留：已装 1.30.7 / 1.31.9 的机器 upgrade 时仍要能核对

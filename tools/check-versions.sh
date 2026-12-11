@@ -389,7 +389,7 @@ probe_acme() {
     body=$(fetch 'https://api.github.com/repos/acmesh-official/acme.sh/releases/latest' 60000) \
         || { add_result unknown acme "${cur:-?}" '?' '查询失败'; return; }
     latest=$(printf '%s' "$body" | grep -oE '"tag_name": *"[^"]*"' | head -n1 | awk -F'"' '{print $4}')
-    # 本地存的是 v3.1.7，上游 tag 可能是 3.1.7（或反之）：比较前统一去掉 v 前缀，
+    # 本地存的是 v3.1.8，上游 tag 可能是 3.1.8（或反之）：比较前统一去掉 v 前缀，
     # 否则每次都会误报「需更新」。
     local lcur=${cur#v} llat=${latest#v}
     local st=ok

@@ -49,7 +49,7 @@ fi
 : "${RUNTIME_VERIFY_STRICT:=yes}"
 : "${RUNTIME_PATCH_POLICY:=latest}"
 
-: "${MAVEN_VERSION_CHOICES:=3.9.16 3.9.11 3.9.10 3.9.9}"
+: "${MAVEN_VERSION_CHOICES:=3.10.3 3.10.2 3.10.1 3.10.0 3.9.16 3.9.11 3.9.10 3.9.9}"
 : "${MAVEN_VERSION_DEFAULT:=3.9.16}"
 : "${MAVEN_DOWNLOAD_BASES:=https://archive.apache.org/dist}"
 : "${MAVEN_MIRROR_BASES:=https://mirrors.tuna.tsinghua.edu.cn/apache https://repo.huaweicloud.com/apache https://mirrors.aliyun.com/apache}"

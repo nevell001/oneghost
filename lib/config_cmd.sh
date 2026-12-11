@@ -460,6 +460,7 @@ _cc_group_lines() {
         '版本' 'NGINX_VERSION_DEFAULT PHP_VERSION_DEFAULT PHP_VERSION_POLICY DB_DEFAULT MARIADB_VERSION_DEFAULT MYSQL_VERSION_DEFAULT NODE_VERSION_DEFAULT NODE_VERSION_POLICY JDK_VERSION_DEFAULT JDK_VERSION_POLICY MAVEN_VERSION_DEFAULT MAVEN_VERSION_POLICY REDIS_VERSION_DEFAULT' \
         'Nginx' 'NGINX_METHOD NGINX_VERSION_POLICY NGINX_PKG_DEBIAN NGINX_PKG_RHEL NGINX_REPO_STABLE_DEBIAN NGINX_REPO_MAINLINE_DEBIAN NGINX_REPO_STABLE_RHEL NGINX_REPO_MAINLINE_RHEL NGINX_REPO_KEY_URL NGINX_REPO_KEY_FINGERPRINT NGINX_APT_KEYRING NGINX_APT_LIST NGINX_RPM_KEY_FILE NGINX_YUM_REPO NGINX_SOURCE_FALLBACK NGINX_WORKER_CONNECTIONS NGINX_WORKER_RLIMIT_NOFILE NGINX_LIMIT_ENABLE NGINX_LIMIT_REQ_RATE NGINX_LIMIT_CONN NGINX_OCSP_STAPLING NGINX_OCSP_RESOLVER' \
         '目录' 'NGINX_PREFIX NGINX_CONF WEB_ROOT_BASE LOG_DIR BACKUP_ROOT STATE_DIR SRC_CACHE_DIR SSL_DIR ACME_HOME RUNTIME_PREFIX RUNTIME_PROFILE_DIR COMPOSER_BIN' \
+        '日志保留' 'LOG_KEEP_DAYS NGINX_LOG_KEEP_DAYS JOURNAL_MAX_USE' \
         '运行身份与参数' 'RUN_USER RUN_GROUP CLIENT_MAX_BODY_SIZE PHP_MEMORY_LIMIT PHP_UPLOAD_MAX_FILESIZE PHP_FPM_START_SERVERS PHP_FPM_MIN_SPARE_SERVERS PHP_FPM_MAX_SPARE_SERVERS DB_BIND_ADDRESS DB_BIND_FORCE DB_INNODB_BUFFER_POOL DB_MAX_CONNECTIONS DB_BACKUP_BEFORE_UPGRADE RENEW_CHECK_TIME REDIS_BIND_ADDRESS REDIS_PORT FIREWALL_AUTO_OPEN SELINUX_AUTO_ADAPT' \
         'HTTPS' 'ACME_CA ACME_ISSUE_MODE ACME_EMAIL ACME_WILDCARD' \
         '通知' 'NOTIFY_CHANNELS NOTIFY_WEBHOOK_TYPE NOTIFY_MAIL_TO' \
@@ -879,7 +880,7 @@ _cc_check_file() {
         if [[ $ngv =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             _cc_check_item OK "NGINX_METHOD=repo / NGINX_VERSION_DEFAULT=$ngv" '仓库模式使用完整补丁版本'
         else
-            _cc_check_item FAIL "NGINX_METHOD=repo / NGINX_VERSION_DEFAULT=$ngv" '仓库模式需要完整补丁版本（如 1.30.8）'
+            _cc_check_item FAIL "NGINX_METHOD=repo / NGINX_VERSION_DEFAULT=$ngv" '仓库模式需要完整补丁版本（如 1.30.9）'
         fi
         if [[ -n ${vals[NGINX_REPO_KEY_FINGERPRINT]+x} ]]; then
             local ngf=${vals[NGINX_REPO_KEY_FINGERPRINT]}
@@ -926,6 +927,32 @@ _cc_check_file() {
             _cc_check_item OK "NGINX_OCSP_RESOLVER=$nor" 'OCSP resolver 地址（空格分隔）'
         else
             _cc_check_item FAIL "NGINX_OCSP_RESOLVER=$nor" '不能为空，且不能含 ; { }'
+        fi
+    fi
+
+    # 日志保留：auto 或 1-3650 天；数值同时用于 rotate（份数）与 maxage（按天硬删）。
+    local lk lv
+    for lk in LOG_KEEP_DAYS NGINX_LOG_KEEP_DAYS; do
+        [[ -n ${vals[$lk]+x} ]] || continue
+        lv=${vals[$lk]}
+        if [[ $lv == auto ]]; then
+            _cc_check_item OK "$lk=auto" '沿用各组默认保留天数'
+        elif [[ $lv =~ ^[0-9]+$ ]] && (( 10#$lv >= 1 && 10#$lv <= 3650 )); then
+            _cc_check_item OK "$lk=$lv" '1-3650 天（rotate + maxage）'
+        else
+            _cc_check_item FAIL "$lk=$lv" '必须是 auto 或 1-3650 的整数（天）'
+        fi
+    done
+
+    # journald 上限：none / 空 = 不启用脚本上限；否则数字 + K/M/G/T（如 500M）。
+    if [[ -n ${vals[JOURNAL_MAX_USE]+x} ]]; then
+        local jmu=${vals[JOURNAL_MAX_USE]}
+        if [[ -z $jmu || $jmu == none ]]; then
+            _cc_check_item OK "JOURNAL_MAX_USE=${jmu:-空}" '不启用脚本上限（保留发行版默认）'
+        elif [[ $jmu =~ ^[0-9]+[KMGTP]?$ ]]; then
+            _cc_check_item OK "JOURNAL_MAX_USE=$jmu" 'journald SystemMaxUse'
+        else
+            _cc_check_item FAIL "JOURNAL_MAX_USE=$jmu" '必须是 none / 空，或数字 + K/M/G/T（如 500M）'
         fi
     fi
 
@@ -982,7 +1009,7 @@ _cc_check_file() {
         if [[ $cv =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             _cc_check_item OK "COMPOSER_VERSION=$cv" '固定语义化版本'
         else
-            _cc_check_item FAIL "COMPOSER_VERSION=$cv" '格式无效，应为完整版本号（如 2.11.3）'
+            _cc_check_item FAIL "COMPOSER_VERSION=$cv" '格式无效，应为完整版本号（如 2.11.4）'
         fi
     fi
     if [[ -n ${vals[COMPOSER_SHA256]+x} ]]; then

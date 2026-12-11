@@ -35,6 +35,16 @@ http {
     client_max_body_size {{CLIENT_MAX_BODY_SIZE}};
     client_body_buffer_size 128k;
 
+    # 临时文件目录固定到 /var，不跟随安装前缀：托管 systemd 单元启用
+    # ProtectSystem=full（/usr 连同默认前缀 /usr/local/nginx 只读），沿用
+    # 编译默认的 $NGINX_PREFIX/*_temp 会让大上传 / 大响应在运行期以 EROFS
+    # 500 收场，而安装期 nginx -t 因为目录已被 root 建好，一路全绿。
+    client_body_temp_path {{NGINX_TMP_DIR}}/client_body;
+    proxy_temp_path       {{NGINX_TMP_DIR}}/proxy;
+    fastcgi_temp_path     {{NGINX_TMP_DIR}}/fastcgi;
+    uwsgi_temp_path       {{NGINX_TMP_DIR}}/uwsgi;
+    scgi_temp_path        {{NGINX_TMP_DIR}}/scgi;
+
     gzip on;
     gzip_vary on;
     gzip_proxied any;

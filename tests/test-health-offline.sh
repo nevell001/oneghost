@@ -77,6 +77,9 @@ FAKE_REBOOT=1
 FAKE_DB_INSTALLED=0
 FAKE_REDIS_INSTALLED=0
 FAKE_PHP_UNITS='php8.4-fpm'
+FAKE_LOGROTATE_RULES=''
+FAKE_LOGROTATE_BIN=1
+FAKE_LOGROTATE_AGE=''
 NOTIFY_CALLS=()
 
 has_systemd() { return 0; }
@@ -108,6 +111,12 @@ install_stubs() {
     db_detect_unit() { printf 'mariadb'; }
     redis_present() { [[ ${FAKE_REDIS_INSTALLED:-0} == 1 ]]; }
     redis_unit() { printf 'redis-server'; }
+    _health_logrotate_rules() {
+        local f
+        for f in ${FAKE_LOGROTATE_RULES:-}; do printf '%s\n' "$f"; done
+    }
+    _health_logrotate_bin() { [[ ${FAKE_LOGROTATE_BIN:-1} == 1 ]]; }
+    _health_logrotate_state_age() { [[ -n ${FAKE_LOGROTATE_AGE:-} ]] && printf '%s' "$FAKE_LOGROTATE_AGE"; }
 }
 install_stubs
 
@@ -122,6 +131,9 @@ reset_env() {
     FAKE_DB_INSTALLED=1
     FAKE_REDIS_INSTALLED=0
     FAKE_PHP_UNITS='php8.4-fpm'
+    FAKE_LOGROTATE_RULES=''
+    FAKE_LOGROTATE_BIN=1
+    FAKE_LOGROTATE_AGE=''
     BACKUP_SCHEDULE=yes
     NOTIFY_CHANNELS=none
     NOTIFY_CALLS=()
@@ -168,6 +180,64 @@ has 'JSON status=ok' "$OUT" '"status": "ok"'
 has 'JSON exit_code=0' "$OUT" '"exit_code": 0'
 has 'JSON 含 checks 数组' "$OUT" '"checks": ['
 has 'JSON 含检查项 key' "$OUT" '"key": "service-nginx"'
+
+echo '== 1b) Nginx 临时目录：显式配置、可写、不在只读系统目录 =='
+reset_env
+NGINX_CONF=$TMP/nginx-tmp.conf
+RUN_USER=$(id -un 2>/dev/null || printf root)
+mkdir -p "$TMP/ngx-tmp/client_body" "$TMP/ngx-tmp/fastcgi"
+printf 'client_body_temp_path %s;\nfastcgi_temp_path %s;\n' \
+    "$TMP/ngx-tmp/client_body" "$TMP/ngx-tmp/fastcgi" >"$NGINX_CONF"
+run_health text
+eq '临时目录正常时退出码 0' "$RC" '0'
+has '临时目录检查通过' "$OUT" '[ OK ] Nginx 临时目录'
+has '报告目录数量' "$OUT" '2 个目录可写'
+
+# ProtectSystem=full 下 /usr 只读：写成默认的安装前缀路径必须报严重
+rmdir "$TMP/ngx-tmp/fastcgi"
+run_health text
+eq '目录缺失判严重' "$RC" '2'
+has '点名缺失目录' "$OUT" '（不存在）'
+
+printf 'fastcgi_temp_path /usr/share;\n' >"$NGINX_CONF"
+run_health text
+eq '落在 /usr 下判严重' "$RC" '2'
+has '点名只读系统目录' "$OUT" '位于只读系统目录'
+
+# 老版本托管配置（没有 *_temp_path）只能告警：仓库模式默认值本身在 /var 下
+printf 'worker_processes 1;\n' >"$NGINX_CONF"
+run_health text
+eq '未显式配置只告警' "$RC" '0'
+has '未显式配置提示' "$OUT" '[WARN] Nginx 临时目录'
+has '给出重跑建议' "$OUT" '重跑 oneghost'
+unset NGINX_CONF RUN_USER
+
+echo '== 1c) 日志轮转：规则 / logrotate / 最近运行 =='
+reset_env
+FAKE_LOGROTATE_RULES='/etc/logrotate.d/oneghost-core /etc/logrotate.d/oneghost-nginx'
+FAKE_LOGROTATE_AGE=3600
+run_health text
+eq '轮转正常时退出码 0' "$RC" '0'
+has '轮转检查通过' "$OUT" '[ OK ] 日志轮转'
+has '报告规则数量' "$OUT" '2 份'
+has '报告最近运行小时数' "$OUT" '最近运行 1 小时前'
+
+FAKE_LOGROTATE_BIN=0
+run_health text
+eq '缺少 logrotate 只告警' "$RC" '0'
+has '轮转告警' "$OUT" '[WARN] 日志轮转'
+has '点名 logrotate' "$OUT" 'logrotate'
+has '说明日志会无限增长' "$OUT" '无限增长'
+
+FAKE_LOGROTATE_BIN=1
+FAKE_LOGROTATE_AGE=200000
+run_health text
+eq '轮转超 48h 只告警' "$RC" '0'
+has '点名超时阈值' "$OUT" '>48h'
+
+reset_env
+run_health text
+has '无托管规则时跳过' "$OUT" '[SKIP] 日志轮转'
 
 echo '== 2) 告警：磁盘 90，退出码 0，写状态并按检查项通知 =='
 reset_env

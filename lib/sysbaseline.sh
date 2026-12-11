@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ===========================================================================
-# sysbaseline.sh —— 系统基线：sysctl / swap / 自动安全更新
+# sysbaseline.sh —— 系统基线：sysctl / swap / 自动安全更新 / journald 上限
 # ---------------------------------------------------------------------------
 # 约定：
 #   * sysctl 只写一个脚本托管文件（默认 /etc/sysctl.d/99-oneghost.conf），
@@ -10,6 +10,8 @@
 #   * 自动安全更新只写托管 drop-in / 配置文件，且只做安全更新、不自动重启；
 #     RHEL 系用 systemd drop-in 覆盖 dnf-automatic 的配置路径，不改发行版
 #     /etc/dnf/automatic.conf。
+#   * journald 上限只写托管 drop-in（默认 /etc/systemd/journald.conf.d/99-oneghost.conf），
+#     JOURNAL_MAX_USE=none 时删除；卸载只清理带托管标记的文件。
 # ===========================================================================
 
 if [ -z "${BASH_VERSION:-}" ]; then
@@ -26,6 +28,7 @@ _sysbase_swapfile() { printf '%s' "${SYSBASE_SWAPFILE:-/swapfile.oneghost}"; }
 _sysbase_apt_conf() { printf '%s' "${SYSBASE_APT_CONF:-/etc/apt/apt.conf.d/99-oneghost-security}"; }
 _sysbase_dnf_conf() { printf '%s' "${SYSBASE_DNF_CONF:-/etc/dnf/automatic.conf.oneghost}"; }
 _sysbase_dnf_dropin() { printf '%s' "${SYSBASE_DNF_DROPIN:-/etc/systemd/system/dnf-automatic.service.d/99-oneghost.conf}"; }
+_sysbase_journald_dropin() { printf '%s' "${SYSBASE_JOURNALD_DROPIN:-/etc/systemd/journald.conf.d/99-oneghost.conf}"; }
 
 _sysbase_dnf_bin() {
     local b
@@ -466,12 +469,92 @@ sysbase_apply_security_updates() {
 }
 
 # ---------------------------------------------------------------------------
+# journald 持久日志上限
+# ---------------------------------------------------------------------------
+# Node / Java 应用（stdout/stderr）、Redis 等都写 journald；默认上限是 /var 的
+# 10%（最多 4G），大盘机器上相当于没有上限。这里只写托管 drop-in，限制
+# SystemMaxUse，并在改完后 vacuum 一次让新上限对已有归档立即生效。
+journald_managed() {
+    _sysbase_managed_file "$(_sysbase_journald_dropin)"
+}
+
+_sysbase_journald_content() {
+    printf '# %s — DO NOT EDIT\n' "${MANAGED_MARKER:-Managed by oneghost}"
+    printf '# 系统基线：限制 journald 持久日志体积，避免应用 / 系统日志涨满磁盘\n'
+    printf '[Journal]\n'
+    printf 'SystemMaxUse=%s\n' "$1"
+}
+
+sysbase_apply_journald() {
+    local file dir value tmp rc=0
+    file=$(_sysbase_journald_dropin)
+    # 用 ${VAR-默认} 而不是 ${VAR:-默认}：显式设空串表示「不启用脚本上限」，
+    # 与未设置（老配置）走 500M 默认区分开。
+    value=${JOURNAL_MAX_USE-500M}
+    case $value in
+        ''|none|NONE|None|off|OFF|Off)
+            if journald_managed; then
+                _sysbase_remove_managed_file "$file" 'journald 日志上限'
+                if [[ ${DRY_RUN:-0} -eq 0 ]] && has_systemd \
+                   && ws_systemctl_probe is-active --quiet systemd-journald 2>/dev/null; then
+                    run_nofail systemctl restart systemd-journald \
+                        || log_warn '重启 systemd-journald 失败：上限配置已删除，重启后恢复发行版默认'
+                fi
+            fi
+            log_info 'journald 日志上限：未启用（JOURNAL_MAX_USE 为空 / none）'
+            return 0
+            ;;
+    esac
+    if [[ ! $value =~ ^[0-9]+([KMGTP]?)$ ]]; then
+        log_warn "JOURNAL_MAX_USE=$value 非法（正整数 + K/M/G/T/P 单位，或 none），回退 500M"
+        value=500M
+    fi
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        log_info "[dry-run] 将写入 journald 上限：$file（SystemMaxUse=$value）"
+        return 0
+    fi
+    dir=$(dirname -- "$file")
+    mkdir -p "$dir" 2>/dev/null || { log_error "无法创建 journald drop-in 目录：$dir"; return 1; }
+    tmp=$(mktemp) || return 1
+    _sysbase_journald_content "$value" >"$tmp" || { rm -f -- "$tmp"; return 1; }
+    safe_install "$tmp" "$file" 0644
+    rc=$?
+    rm -f -- "$tmp"
+    if (( rc == 3 )); then
+        log_warn "检测到用户自定义 journald drop-in，未应用脚本上限：$file"
+        return 0
+    elif (( rc != 0 )); then
+        log_error "写入 journald 上限失败：$file"
+        return 1
+    fi
+    if ! has_systemd; then
+        log_info "journald 上限已写入：SystemMaxUse=$value（非 systemd 环境，暂不生效）"
+        return 0
+    fi
+    if ws_systemctl_probe is-active --quiet systemd-journald 2>/dev/null; then
+        # journald 的 reload 会重新读 journald.conf.d；老版本没有 ExecReload 时退回 restart
+        run_nofail systemctl reload systemd-journald \
+            || run_nofail systemctl restart systemd-journald \
+            || log_warn '重载 systemd-journald 失败：配置已写入，重启后生效'
+        if [[ $value != 0 ]] && command -v journalctl >/dev/null 2>&1; then
+            run_nofail journalctl --vacuum-size="$value" \
+                || log_warn "journalctl --vacuum-size=$value 失败：旧归档会在下次轮转时清理"
+        fi
+    else
+        log_warn 'systemd-journald 未运行：上限配置已写入，服务启动后生效'
+    fi
+    log_info "journald 持久日志上限已设置：SystemMaxUse=$value"
+    return 0
+}
+
+# ---------------------------------------------------------------------------
 # 入口：install / refresh 共用；每项失败只告警，不阻断其它项
 # ---------------------------------------------------------------------------
 sysbase_apply_all() {
-    log_step '系统基线：sysctl / swap / 自动安全更新'
+    log_step '系统基线：sysctl / swap / 自动安全更新 / journald 上限'
     sysbase_apply_sysctl || log_warn '系统基线 sysctl 配置失败'
     sysbase_apply_swap || log_warn '系统基线 swap 配置失败'
     sysbase_apply_security_updates || log_warn '自动安全更新配置失败'
+    sysbase_apply_journald || log_warn 'journald 日志上限配置失败'
     return 0
 }

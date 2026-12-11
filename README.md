@@ -25,7 +25,7 @@
 
 | 模块 | 能力 |
 |---|---|
-| Web | Nginx 源码编译（1.30.8 stable / 1.31.10 mainline，SHA256 校验）或 `--nginx-method repo` 使用 nginx.org 官方仓库二进制并按补丁版本锁定；PHP-FPM 8.2–8.6（可选核心包精确锁定）；MariaDB / MySQL 分支安装；vhost、独立 PHP-FPM pool、伪静态 |
+| Web | Nginx 源码编译（1.30.9 stable / 1.31.11 mainline，SHA256 校验）或 `--nginx-method repo` 使用 nginx.org 官方仓库二进制并按补丁版本锁定；PHP-FPM 8.2–8.6（可选核心包精确锁定）；MariaDB / MySQL 分支安装；vhost、独立 PHP-FPM pool、伪静态 |
 | 运行时 | Node.js 22/24/26、Adoptium JDK 17/21/25、Maven 3.9.x / 3.10.x；支持完整版本 + pin 策略；预编译包安装到 `/usr/local/<id>/<ver>`，维护 `current` 与 `/usr/local/bin` 命令软链 |
 | 站点 / HTTPS | acme.sh webroot / standalone / DNS-01、泛域名、自动续期、失败告警；HTTP→HTTPS、HSTS、纯静态与 PHP 站点 |
 | 数据与缓存 | Redis（发行版或源码 8/7）、Memcached、PostgreSQL；数据库全库备份与跨大版本 `db-upgrade` |
@@ -48,20 +48,20 @@
 
 | 组件 | 默认 | 可选 |
 |---|---|---|
-| Nginx | **1.30.8** | 1.30.8 / 1.31.10（mainline） |
+| Nginx | **1.30.9** | 1.30.9 / 1.31.11（mainline） |
 | PHP | **8.4** | 8.4 / 8.5 / 8.6 / 8.3 / 8.2 |
 | MariaDB | **12.3** | 12.3 / 11.8 / 11.4 / 10.11 |
 | MySQL | **8.4** | 8.4 / 9.7 |
 | Node.js | **24** | 26 / 24 / 22（LTS） |
 | JDK | **21** | 25 / 21 / 17（Temurin LTS） |
-| Maven | **3.9.16** | 3.10.2 / 3.10.1 / 3.10.0 / 3.9.16 / 3.9.11 / 3.9.10 / 3.9.9 |
-| Composer | **2.11.3** | 固定版本 + 固定 SHA256 |
+| Maven | **3.9.16** | 3.10.3 / 3.10.2 / 3.10.1 / 3.10.0 / 3.9.16 / 3.9.11 / 3.9.10 / 3.9.9 |
+| Composer | **2.11.4** | 固定版本 + 固定 SHA256（2.11.3 保留回退） |
 | Redis | **auto**（发行版稳定版） | auto / 8 / 7（源码编译） |
 | Memcached | 发行版稳定版 | 发行版包 |
 | PostgreSQL | **auto**（发行版默认） | auto / 19 / 18 / 17 / 16（显式大版本；发行版无版本化包时启用 PGDG） |
 | fail2ban | **不启用** | 发行版包（`FAIL2BAN_ENABLE=no`） |
 
-最后核对：2026-11-27。推荐组合：**Nginx 1.30.8 + PHP 8.4 + MariaDB 12.3**。1.30.8 / 1.31.10 为 2026-11-23 安全修复版，修复 `ssl_early_data` 的 CPU 耗尽（CVE-2026-132779）与后端 SSL 连接空转；上一版 1.30.7 / 1.31.9 修复了 try_files+alias 缓冲区溢出、HTTP/2 流控、TLS 1.3 请求体死循环。`version-check` 可联网核对上游最新版与 EOL。
+最后核对：2026-12-11。推荐组合：**Nginx 1.30.9 + PHP 8.4 + MariaDB 12.3**。1.30.9 / 1.31.11 为 2026-12 上游最新补丁版；上一版 1.30.8 / 1.31.10（2026-11-23）修复了 `ssl_early_data` 的 CPU 耗尽（CVE-2026-132779）与后端 SSL 连接空转，1.30.7 / 1.31.9 修复了 try_files+alias 缓冲区溢出、HTTP/2 流控、TLS 1.3 请求体死循环。`version-check` 可联网核对上游最新版与 EOL。
 
 ## 上游源与供应链
 
@@ -78,7 +78,7 @@
 | Maven | [archive.apache.org/dist](https://archive.apache.org/dist/) | `MAVEN_DOWNLOAD_BASES` | 官方二进制 + `.sha512` |
 | Composer | [getcomposer.org/download](https://getcomposer.org/download/) | `COMPOSER_DOWNLOAD_BASE` | 固定版本 phar + 固定 SHA256；不自动 self-update |
 | Redis（源码 8/7） | [download.redis.io/releases](https://download.redis.io/releases/) | `REDIS_SOURCE_BASES` | 固定源码包 SHA256；独立 `redis-oneghost` 服务 |
-| acme.sh | [GitHub v3.1.7](https://github.com/acmesh-official/acme.sh/releases/tag/v3.1.7) | `ACME_TARBALL_URL` / `MIRROR_ACME_*` | `vendor/` 固定副本 + SHA256；Gitee 镜像兜底；不使用下载即执行管道 |
+| acme.sh | [GitHub v3.1.8](https://github.com/acmesh-official/acme.sh/releases/tag/v3.1.8) | `ACME_TARBALL_URL` / `MIRROR_ACME_*` | `vendor/` 固定副本 + SHA256；Gitee 镜像兜底；不使用下载即执行管道 |
 | 版本 / EOL | [endoflife.date](https://endoflife.date/) | `lib/version_check.sh` | 只读查询；无 jq 依赖 |
 | PostgreSQL（显式大版本） | [apt.postgresql.org](https://apt.postgresql.org/)、[yum.postgresql.org](https://download.postgresql.org/pub/repos/yum/) | `POSTGRESQL_VERSION` / `PGDG_*` / `MIRROR_PGDG_*` | 发行版仓库没有版本化包时才启用 PGDG；apt / RPM 公钥导入前按固定指纹校验 |
 | 系统包 | 发行版仓库 | apt / dnf | fail2ban、Memcached 与编译依赖都走发行版仓库；PostgreSQL 默认仍用发行版包 |
@@ -160,7 +160,7 @@ sudo bash oneghost install --preset java --jdk-version 21
 sudo bash oneghost install --with node --node-version 24
 
 # 6) Nginx 改用官方仓库二进制并锁定到完整补丁版本
-sudo bash oneghost install --with nginx --nginx-method repo --nginx-version 1.30.8
+sudo bash oneghost install --with nginx --nginx-method repo --nginx-version 1.30.9
 ```
 
 ## 常用命令
@@ -182,6 +182,8 @@ sudo bash oneghost install --with nginx --nginx-method repo --nginx-version 1.30
 | 升级回滚 | `upgrade --rollback --dry-run`、`upgrade --rollback`（按升级前快照降级软件包） |
 | 慢请求定位 | `slow --by-site`、`slow --by-site --site example.com`、`slow --fpm`、`slow --json` |
 | 日志查看 | `logs`、`logs --site example.com --type nginx`、`logs --site example.com --type php --follow` |
+| 日志保留 | `LOG_KEEP_DAYS`（脚本 / PHP-FPM / DB 慢日志 / 托管任务日志，天）与 `NGINX_LOG_KEEP_DAYS`（Nginx 日志，天）设保留期，如 90；`auto` = 30 天 / 8 周 / 14 天。规则同时写 `rotate` 与 `maxage`，重跑 `install` / `refresh` 生效 |
+| journald 上限 | 默认写托管 drop-in `/etc/systemd/journald.conf.d/99-oneghost.conf`，`SystemMaxUse=500M`（`JOURNAL_MAX_USE` 可改，`none` 恢复发行版默认）；应用 stdout/stderr 与系统日志不再无界增长，改完立即 vacuum |
 | 定时任务 | `tasks list`、`tasks add --name wp-cron --schedule "*/10 * * * *" --command "..."`、`tasks run --name X`、`tasks remove --name X` |
 | 站点资源 | `top-sites`、`top-sites --sort mem`、`top-sites --json`（按站点聚合 FPM 进程数 / CPU / 内存） |
 | 补丁升级 | `sudo bash oneghost upgrade --dry-run`、`upgrade -y --with nginx,php,db,node,jdk,maven,redis,memcached,postgresql` |
@@ -258,6 +260,7 @@ bash oneghost config show --sources
 | 备份默认内容 | `BACKUP_INCLUDE_CREDS` 默认不含数据库 root 凭据 | 需要连凭据一起备份时设为 `yes`（注意备份包安全性） |
 | `fail2ban` 限流 jail | 限流未开启时不再生成 `nginx-limit-req` jail | 开启限流后自动恢复 |
 | Nginx systemd 单元 | 强化为 `PrivateDevices` / `ProtectSystem` / `NoNewPrivileges` / `RestrictAddressFamilies` 等 | 若目标机 nginx 启动失败（`/dev` 非常规挂载、或需要额外地址族），用 `systemctl edit nginx` 覆盖该指令 |
+| Nginx 临时目录 | 固定为 `/var/lib/nginx/{client_body,proxy,fastcgi,uwsgi,scgi}` 并预创建（父 0755 / 子 0700 / 属主 `RUN_USER`，默认 www；放在 `/usr`、`/boot` 下会被直接拒绝），不再跟随安装前缀：`ProtectSystem=full` 下 `/usr` 只读，旧默认值会让大上传与大 PHP 响应在运行期 500（EROFS） | 需要换盘时在配置里追加 `NGINX_TMP_DIR=/data/nginx-tmp` 后重跑；`oneghost health` 会核对目录可写性 |
 
 ### 站点目录属主与上传方式
 
@@ -302,12 +305,12 @@ sudo usermod -aG www youruser                    # 之后必须重新登录
 |---|---|
 | `backup` | 交互式入口（现状 + 菜单）；**可选备份内容**（全部 / 只数据库 / 只站点 / 自定义逐项挑选）、**可选备份位置**（`--backup-dir`）；配置 + 全库或指定库 + PostgreSQL + 指定站点；生成 `.backup-meta`、`MANIFEST`、`SHA256SUMS`；备份前检查磁盘，失败自动清理残缺目录，完成后给出体积与耗时 |
 | `restore` | 支持 `--list`、`--from`、`--latest-backup`；`--only` 可选 `all`、`db`、`config`、`sites`。恢复前先做安全备份；配置恢复跑 `nginx -t`，失败自动回滚 |
-| `health` | 检查服务、80/443、根分区、内存、证书剩余天数、最近完整备份、待重启标记、托管 PHP / JDK 安全基线；文本或 `--json`；退出码 0 正常或告警 / 2 严重；同一问题 12 小时告警节流 |
+| `health` | 检查服务、80/443、根分区、内存、证书剩余天数、最近完整备份、待重启标记、日志轮转（logrotate 是否安装 / 是否在跑）、托管 PHP / JDK 安全基线；文本或 `--json`；退出码 0 正常或告警 / 2 严重；同一问题 12 小时告警节流 |
 | 定时任务 | `BACKUP_SCHEDULE=yes` 维护每日备份 timer；`HEALTH_SCHEDULE=yes` 维护每日健康检查 timer |
 | 基线备份 | `install` 成功后自动做一次（已有备份则跳过）；失败只告警，不影响安装结果 |
 | 保留策略 | `BACKUP_KEEP_DAYS` 选保留天数（3/7/14/30/90/自定义）；`BACKUP_KEEP_COUNT=auto` 即天数×2，也可写显式份数。清理语义为「先按天数筛，再按份数截断」 |
 | 失败追踪 | 记录连续失败次数（含锁冲突跳过）；`health` 在连续失败达到 `HEALTH_BACKUP_FAIL_TOLERANCE`（默认 2）时告警、再多一次时严重；设 1 即严格模式 |
-| 系统基线 | `SYSCTL_TUNE`、`SWAP_SIZE`、`AUTO_SECURITY_UPDATES` 写托管配置；卸载只清理托管内容 |
+| 系统基线 | `SYSCTL_TUNE`、`SWAP_SIZE`、`AUTO_SECURITY_UPDATES`、`JOURNAL_MAX_USE` 写托管配置；卸载只清理托管内容 |
 
 > 备份的设计取舍（为什么保留策略改了语义、为什么 verify 不导入、
 > 为什么站点保持默认不备）见 [docs/backup-design.md](docs/backup-design.md)。
@@ -389,7 +392,7 @@ limit_req_status 429;                      # 超限返回 429 而非默认 503
 
 ## HTTPS 与续期
 
-- acme.sh 固定为 tag `v3.1.7`，归档与单文件放在 `vendor/`，按固定 SHA256 校验；`--mirror cn` 优先走 Gitee 固定副本，官方 GitHub 同 tag 兜底，失败再退单文件版。单文件版只支持 webroot / standalone，DNS-01 泛域名需要完整 tarball。
+- acme.sh 固定为 tag `v3.1.8`，归档与单文件放在 `vendor/`，按固定 SHA256 校验；`--mirror cn` 优先走 Gitee 固定副本，官方 GitHub 同 tag 兜底，失败再退单文件版。单文件版只支持 webroot / standalone，DNS-01 泛域名需要完整 tarball。
 - 续期统一由 `tools/renew-all.sh` 承担：systemd timer 优先、cron 兜底；同时看 `acme.sh --renew` 退出码和续期后证书剩余天数，能抓到「返回 0 但证书没换上」的假成功。未续到新证书时跳过部署与 reload，多张证书同时续期只 reload 一次。
 - 告警支持企微 / 钉钉 / 飞书 / Slack webhook 与邮件，带 12 小时节流。
 
@@ -530,7 +533,7 @@ templates/
 tools/
   renew-all.sh reset-db-password.sh selfcheck.sh sync-acme.sh oneghost-completion.bash
 vendor/
-  acme.sh acme.sh.sha256 acme.sh-v3.1.7.tar.gz acme.sh-v3.1.7.tar.gz.sha256 acme.sh.version LICENSE.acme.sh README.md
+  acme.sh acme.sh.sha256 acme.sh-v3.1.8.tar.gz acme.sh-v3.1.8.tar.gz.sha256 acme.sh.version LICENSE.acme.sh README.md
 tests/
   离线测试，由自检脚本统一调度
 ```

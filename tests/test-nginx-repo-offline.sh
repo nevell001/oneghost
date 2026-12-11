@@ -76,7 +76,7 @@ CANDIDATES='1.30.6-1~trixie
 1.30.7-2~trixie
 1.30.8-1~trixie'
 eq '解析最高匹配构建' "$(pin_resolve_pkg nginx 1.30.7)" '1.30.7-2~trixie'
-eq '不存在版本返回空' "$(pin_resolve_pkg nginx 1.30.9)" ''
+eq '不存在版本返回空' "$(pin_resolve_pkg nginx 1.30.10)" ''
 : >"$INSTALL_LOG"
 pin_install_pkg nginx 1.30.7-2~trixie
 has 'apt 精确版本带 =' "$(cat "$INSTALL_LOG")" 'nginx=1.30.7-2~trixie'

@@ -1,10 +1,12 @@
 # Managed by oneghost — DO NOT EDIT
-# 脚本日志：按天保留 30 份
-# 这些文件由脚本以 >> 追加写，没有 reopen 接口；copytruncate 在截断瞬间可能丢行。
+# 脚本日志与托管任务日志（tasks add 的输出）：按天保留。
+# auto = 30 天；LOG_KEEP_DAYS 可统一覆盖，rotate 与 maxage 同时生效。
+# 这些文件由脚本 / cron 以 >> 追加写，没有 reopen 接口；copytruncate 在截断瞬间可能丢行。
 # 能改成「写新文件 / reopen」的日志见下方 PHP-FPM 段。
-{{LOG_DIR}}/oneghost-*.log {
+{{LOG_DIR}}/oneghost-*.log {{LOG_DIR}}/tasks/*.log {
     daily
-    rotate 30
+    rotate {{LOG_ROTATE_SCRIPT}}
+    maxage {{LOG_MAXAGE_SCRIPT}}
     missingok
     notifempty
     compress
@@ -18,7 +20,8 @@
 # 不会丢并发写入的行，也不需要 reload 整个服务。
 /var/log/php-fpm/*.log {
     weekly
-    rotate 8
+    rotate {{LOG_ROTATE_WEEKLY}}
+    maxage {{LOG_MAXAGE_WEEKLY}}
     maxsize 50M
     missingok
     notifempty
@@ -38,7 +41,8 @@
 # 因此保留 copytruncate；轮转瞬间可能丢少量慢查询行，调整频率可降低影响。
 {{DB_SLOW_LOG_FILE}} {
     weekly
-    rotate 8
+    rotate {{LOG_ROTATE_WEEKLY}}
+    maxage {{LOG_MAXAGE_WEEKLY}}
     maxsize 100M
     missingok
     notifempty

@@ -123,10 +123,11 @@ has '给出处理建议' 'dnf repolist' "$out"
 
 echo '== 5) 可选依赖失败 → 只告警 =='
 : > "$INSTALLED"
-FAKE_DNF_FAIL='socat'
+FAKE_DNF_FAIL='socat logrotate'
 out=$( (ensure_base_deps nginx) 2>&1 ); rc=$?
 [[ $rc -eq 0 ]] && ok '不中止（exit 0）' || bad "不应中止，实为 exit $rc"
 has '明确说明是可选项' '可选依赖未装上' "$out"
+has 'logrotate 属于可选依赖（装不上只告警）' 'logrotate' "$out"
 
 echo '== 6) 严格安装失败 → 回显报错 =='
 FAKE_DNF_FAIL='mysql-community-server'

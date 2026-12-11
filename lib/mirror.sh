@@ -100,7 +100,7 @@ mirror_load_table() {
         nginx_official="${NGINX_DOWNLOAD_BASE:-https://nginx.org/download}/%FILE%"
     acme_official=${MIRROR_ACME_OFFICIAL:-}
     [[ -z $acme_official ]] && \
-        acme_official="${ACME_TARBALL_URL:-https://codeload.github.com/acmesh-official/acme.sh/tar.gz/refs/tags/v3.1.6}"
+        acme_official="${ACME_TARBALL_URL:-https://codeload.github.com/acmesh-official/acme.sh/tar.gz/refs/tags/v3.1.8}"
 
     mirror_register nginx "${MIRROR_NGINX_URLS:-}" "$nginx_official" ''
     mirror_register sury_key "${MIRROR_SURY_KEY_URLS:-}" "${MIRROR_SURY_KEY_OFFICIAL:-https://packages.sury.org/php/apt.gpg}" ''
@@ -723,7 +723,7 @@ mirror_source_check() {
     printf '  超时 %ss/个；只取响应头，不下载文件\n\n' "$tmo"
 
     local arch; arch=$(uname -m 2>/dev/null || printf 'x86_64')
-    local ngv=${NGINX_VERSION_DEFAULT:-1.30.8}
+    local ngv=${NGINX_VERSION_DEFAULT:-1.30.9}
     # Node 的默认值只是主版本号（24），而 URL 需要完整补丁号。
     # 自检时现查一次上游 index.json；查不到就退回主版本号拼路径
     # （此时该 URL 必然 404，报告里会显示出来，用户能看到「版本没解析出来」）。
@@ -740,7 +740,7 @@ mirror_source_check() {
     fi
     local jdv=${JDK_VERSION_DEFAULT:-21}
     local mav=${MAVEN_VERSION:-3.9.16}
-    local cv=${COMPOSER_VERSION:-2.11.3}
+    local cv=${COMPOSER_VERSION:-2.11.4}
 
     # 每组格式：组件名|URL|说明
     local -a items=()
@@ -886,7 +886,7 @@ mirror_check() {
     printf '\n===== 镜像候选探测（只读，不改任何配置）=====\n'
     printf '  当前档位: %s  探活超时: %ss\n' "$MIRROR_PROFILE" "$MIRROR_PROBE_TIMEOUT"
     local sample_kv=(
-        "FILE=nginx-${NGINX_VERSION_DEFAULT:-1.30.8}.tar.gz"
+        "FILE=nginx-${NGINX_VERSION_DEFAULT:-1.30.9}.tar.gz"
         "CODENAME=${OS_CODENAME:-bookworm}"
         "OS=${OS_ID:-debian}"
         "MAJOR=${OS_MAJOR:-12}"

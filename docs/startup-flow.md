@@ -222,9 +222,9 @@
 
 | 键 | 组件 / 动作 | 默认状态 | 子对话框默认值 |
 |---|---|---|---|
-| `1` | Nginx | 未选 | `1 安装/修改版本`（版本默认 `1.30.8`）/ `2 不安装` / `3 返回` |
+| `1` | Nginx | 未选 | `1 安装/修改版本`（版本默认 `1.30.9`）/ `2 不安装` / `3 返回` |
 | `2` | PHP-FPM | 未选 | `1 安装/修改`（`8.4`、缓存 `opcache,apcu,redis`、扩展默认清单）/ `2 不安装` / `3 返回` |
-| `3` | Composer | 不装 | `1 安装/修改版本`（固定 `2.11.3` + SHA256）/ `2 不安装` / `3 返回`；依赖 PHP CLI，本机已有 `php` 时不重复装 PHP 服务 |
+| `3` | Composer | 不装 | `1 安装/修改版本`（固定 `2.11.4` + SHA256）/ `2 不安装` / `3 返回`；依赖 PHP CLI，本机已有 `php` 时不重复装 PHP 服务 |
 | `4` | MariaDB LTS | 未选 | `1 安装`（`12.3`）→ 问 root 密码策略 / `2 不安装数据库` / `3 返回` |
 | `5` | MySQL LTS | 未选 | `1 安装`（`8.4`）→ 问 root 密码策略 / `2 不安装数据库` / `3 返回` |
 | `6` | PostgreSQL | 不装 | `1 安装/更新`（先选 auto / 18 / 17 / 16；发行版无版本化包时启用 PGDG，仅监听 `127.0.0.1:5432`、`ALTER SYSTEM` 写 `auto.conf`）/ `2 不安装` / `3 返回`；有 PHP-FPM 时自动补 `pdo_pgsql` |
@@ -643,6 +643,12 @@ www 记录不存在就只签主域名（CA 对每个 `-d` 单独做 HTTP-01，�
 
 日志轮转也不再写死 `/var/log/nginx` 与 `www`，改为按 `NGINX_LOG_DIR` / `RUN_USER:RUN_GROUP` 渲染（`templates/nginx-logrotate.tpl`），否则自定义日志目录后轮转脚本每天报「no such file」。
 
+临时文件目录（`client_body_temp_path` / `proxy_temp_path` / `fastcgi_temp_path` / `uwsgi_temp_path` / `scgi_temp_path`）固定渲染为 `/var/lib/nginx/*`，并在写主配置前 `install -d` 预创建（父目录 0755、子目录 0700、属主 `$RUN_USER`）。这不是洁癖：托管 unit 带 `ProtectSystem=full`，`/usr`（含默认前缀 `/usr/local/nginx`）只读，而源码编译的默认临时目录正是 `$NGINX_PREFIX/*_temp`——沿用默认值会让大上传 / 大 PHP 响应（超过 `fastcgi_buffers` 8×16k）在运行期以 `EROFS` 返回 500，安装期的 `nginx -t` 却因为目录已被 root 建好而全绿。`health` 也新增了对应检查，按主配置里的 `*_temp_path` 核对「存在 / 不在只读系统目录 / 属主与写权限」。
+
+日志保留期同样可配置，不再写死在模板里：`LOG_KEEP_DAYS`（脚本日志、托管任务日志、PHP-FPM、DB 慢日志，单位天）与 `NGINX_LOG_KEEP_DAYS`（Nginx 日志，单位天），默认 `auto` 维持 30 天 / 8 周 / 14 天。模板同时渲染 `rotate`（份数）与 `maxage`（按天硬删）——只写 `rotate` 时，logrotate 没按天跑就会变成「保留 N 份而不是 N 天」；按周轮转的组用 `ceil(天数/7)` 折算份数。`oneghost config check` 会拒绝非 `auto`、非 1-3650 的值，改动在重跑 `install` / `refresh` 时生效。
+
+journald 也纳入了系统基线：默认写 `/etc/systemd/journald.conf.d/99-oneghost.conf`（`SystemMaxUse=500M`），改完 `systemctl reload systemd-journald` 并 `journalctl --vacuum-size` 一次；`JOURNAL_MAX_USE=none` 会删除托管 drop-in，恢复发行版默认。`health` 新增「日志轮转」检查：托管规则存在但没装 `logrotate`、或状态文件显示上次运行超过 48 小时，都会告警——规则写进去不等于会执行，精简镜像里这是真实故障。
+
 ---
 
 ## 取消操作矩阵
@@ -914,7 +920,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 ### 2026-11-13 增补：acme.sh 供应链固定版本
 
 - 背景：Gitee 的 `neilpang/acme.sh` 只是原作者账号下的镜像（官方 README 未承诺），且 Gitee 一个仓库只能镜像一个 GitHub 上游，`nevell/oneghost` 无法直接同步 `acmesh-official/acme.sh`；此前默认还跟随 `master`，下载后默认不做哈希校验。
-- 固定副本（`vendor/`）：GitHub tag `v3.1.7`（commit `5567d7fe7298fd37aca53194885ba444c6678669`）的源码归档、单文件、`LICENSE.acme.sh`（GPL-3.0）与 `acme.sh.version` 元数据；归档 SHA256 `1b674f31…081e7`，单文件 SHA256 `35bf6b94…a5692`。
+- 固定副本（`vendor/`）：GitHub tag `v3.1.8`（commit `b97f768379c96213161ff2f8d2ae8a67dbf0411b`）的源码归档、单文件、`LICENSE.acme.sh`（GPL-3.0）与 `acme.sh.version` 元数据；归档 SHA256 `86aaff8a…a1a3a7`，单文件 SHA256 `b605e8d6…5d2c7b`。
 - 下载链：`--mirror cn` 时优先本仓库 Gitee 的 `vendor/` 固定 tarball → 官方 GitHub 同 tag 归档 → 本仓库 Gitee 单文件 → 官方同 tag 单文件；任何来源都按 `ACME_TARBALL_SHA256` / `ACME_SINGLE_SHA256` 校验，不符立即中止并删除坏缓存（否则按哈希命名的缓存会让每次重跑都读到同一份坏包）。缓存文件按预期哈希命名，版本升级后不会误用旧包。
 - 同步工具：`tools/sync-acme.sh --latest | --tag vX.Y.Z | --tarball FILE | --check | --outdated`，一次更新 `vendor/` 与 `config/mirrors.conf`；tag、commit、两个哈希都没变时只校验并跳过重写，保留原 `SYNCED_AT`，`mirrors.conf` 内容相同也不替换；`--check` 可离线校验三方一致性；`--outdated` 只联网查询上游 tag（0=已最新，1=有新版，2=查询失败），适合每周 cron / CI 告警，升级仍由人工审阅后提交。Gitee 下载地址已随本次提交推送，实测归档与单文件均可下载且 SHA256 与固定值一致。
 - 回归验证（WSL2 / Debian 13 trixie / bash 5.2.37 / x86_64）：本地在 `402aa7d` 上开发，推送前已 rebase 到远端 `d482b35`（伪静态 + MySQL 公钥轮换），因此基线取 `d482b35`。

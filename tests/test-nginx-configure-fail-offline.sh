@@ -179,12 +179,34 @@ nginx_stage_support_files() { :; }
 # tests/test-merge-blockers-offline.sh 第 3 节单独锁定。
 ws_guard_acme_webroot() { return 0; }
 backup_path() { return 1; }
+# 临时目录固定写 /var/lib/nginx；离线测试必须改到临时目录，否则会写到宿主机。
+NGINX_TMP_DIR=$STOCK/tmp
 out=$( (nginx_configure) 2>&1 ); rc=$?
 (( rc != 0 )) && ok '备份失败时中止' || bad '备份失败仍继续覆盖'
 has '点名备份失败' '备份失败，拒绝覆盖' "$out"
 cmp -s "$NGINX_CONF" "$NGINX_CONF.default" \
     && ok '原主配置未被覆盖' || bad '原主配置被覆盖了'
+[[ -d $NGINX_TMP_DIR/fastcgi ]] && ok '临时目录已预创建' || bad '临时目录未预创建'
+[[ $(stat -c %a "$NGINX_TMP_DIR/fastcgi" 2>/dev/null || printf '') == 700 ]] \
+    && ok '临时目录权限 0700' || bad '临时目录权限不是 0700'
 unset -f nginx_stage_support_files backup_path ws_guard_acme_webroot 2>/dev/null || true
+
+echo '== 6) 临时目录建不出来：中止，不写出一份起不来的配置 =='
+printf 'not a dir\n' >"$TMP/blocked"
+NGINX_TMP_DIR=$TMP/blocked/nginx
+out=$( (nginx_configure) 2>&1 ); rc=$?
+(( rc != 0 )) && ok '目录不可创建时中止' || bad "应中止，实际退出码 $rc"
+has '点名临时目录准备失败' '临时目录准备失败' "$out"
+cmp -s "$NGINX_CONF" "$NGINX_CONF.default" \
+    && ok '中止前未改写主配置' || bad '中止前已经改写了主配置'
+
+echo '== 6b) 临时目录指向 /usr：直接拒绝（ProtectSystem=full 下只读） =='
+NGINX_TMP_DIR=/usr/local/nginx/tmp
+out=$( (nginx_configure) 2>&1 ); rc=$?
+(( rc != 0 )) && ok '拒绝 /usr 下的临时目录' || bad "应拒绝，实际退出码 $rc"
+has '点名只读系统目录' '只读系统目录' "$out"
+cmp -s "$NGINX_CONF" "$NGINX_CONF.default" \
+    && ok '拒绝时未改写主配置' || bad '拒绝时已经改写了主配置'
 
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

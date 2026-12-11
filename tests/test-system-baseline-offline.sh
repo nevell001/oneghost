@@ -25,6 +25,12 @@ trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
 mkdir -p "$TMP/bin"
 printf '#!/bin/sh\nexit 0\n' >"$TMP/bin/sysctl"
 chmod +x "$TMP/bin/sysctl"
+# journalctl 只用于断言 --vacuum-size 被调用，不碰宿主机真实 journal。
+{
+    printf '#!/bin/sh\n'
+    printf 'printf "%%s\\n" "$*" >>"%s"\n' "$TMP/journalctl.log"
+} >"$TMP/bin/journalctl"
+chmod +x "$TMP/bin/journalctl"
 PATH="$TMP/bin:$PATH"
 
 PASS=0
@@ -53,6 +59,7 @@ SYSBASE_SWAPFILE=$TMP/swapfile.oneghost
 SYSBASE_APT_CONF=$TMP/etc/99-oneghost-security
 SYSBASE_DNF_CONF=$TMP/etc/automatic.conf.oneghost
 SYSBASE_DNF_DROPIN=$TMP/etc/dnf-automatic.dropin
+SYSBASE_JOURNALD_DROPIN=$TMP/etc/journald-99-oneghost.conf
 OUT=$TMP/out
 RUN_LOG=$TMP/run.log
 SYSTEMCTL_LOG=$TMP/systemctl.log
@@ -113,12 +120,14 @@ reset_env() {
     SYSCTL_TUNE=yes
     SWAP_SIZE=''
     AUTO_SECURITY_UPDATES=no
+    JOURNAL_MAX_USE=500M
     PKG_MGR=apt
     DRY_RUN=0
     SWAP_ACTIVE=0
     PKG_MISSING=0
     UNIT_ENABLED=1
     FAKE_SEC_COUNT=0
+    : >"$TMP/journalctl.log"
     OG_BACKUP_DIR=$TMP/backups
     OG_CHANGED_DST=()
     OG_CHANGED_BAK=()
@@ -290,6 +299,67 @@ sysbase_apply_security_updates >/dev/null 2>&1
 hasnt '不关闭原本已启用的 timer' "$(cat "$SYSTEMCTL_LOG")" 'disable --now dnf-automatic.timer'
 
 # ===========================================================================
+echo '== 3b) journald 上限：托管 drop-in / 立即生效 / 可关闭 =='
+reset_env
+JOURNAL_MAX_USE=500M
+sysbase_apply_journald >"$OUT" 2>&1
+eq 'journald 应用返回 0' "$?" 0
+[[ -f $SYSBASE_JOURNALD_DROPIN ]] && ok '已生成 journald drop-in' || bad '未生成 journald drop-in'
+JTEXT=$(cat "$SYSBASE_JOURNALD_DROPIN" 2>/dev/null || true)
+has 'drop-in 带托管标记' "$JTEXT" "$MANAGED_MARKER"
+has 'drop-in 写入 SystemMaxUse' "$JTEXT" 'SystemMaxUse=500M'
+has '重载 systemd-journald' "$(cat "$RUN_LOG")" 'systemctl reload systemd-journald'
+has '按新上限 vacuum 旧归档' "$(cat "$TMP/journalctl.log")" '--vacuum-size=500M'
+
+JOURNAL_MAX_USE=1G
+sysbase_apply_journald >"$OUT" 2>&1
+has '上限可改大' "$(cat "$SYSBASE_JOURNALD_DROPIN")" 'SystemMaxUse=1G'
+
+JOURNAL_MAX_USE=bad
+sysbase_apply_journald >"$OUT" 2>&1
+has '非法值回落默认并告警' "$(cat "$OUT")" '回退 500M'
+has '回落值已写入' "$(cat "$SYSBASE_JOURNALD_DROPIN")" 'SystemMaxUse=500M'
+
+reset_env
+JOURNAL_MAX_USE=500M
+sysbase_apply_journald >/dev/null 2>&1
+JOURNAL_MAX_USE=none
+sysbase_apply_journald >"$OUT" 2>&1
+[[ ! -e $SYSBASE_JOURNALD_DROPIN ]] && ok 'none 删除托管 drop-in' || bad 'none 未删除 drop-in'
+has '关闭提示' "$(cat "$OUT")" '未启用'
+
+reset_env
+JOURNAL_MAX_USE=500M
+sysbase_apply_journald >/dev/null 2>&1
+JOURNAL_MAX_USE=''
+sysbase_apply_journald >/dev/null 2>&1
+[[ ! -e $SYSBASE_JOURNALD_DROPIN ]] && ok '显式空值同样关闭' || bad '显式空值未关闭'
+
+reset_env
+JOURNAL_MAX_USE=500M
+sysbase_apply_journald >/dev/null 2>&1
+DRY_RUN=1
+JOURNAL_MAX_USE=none
+sysbase_apply_journald >/dev/null 2>&1
+[[ -e $SYSBASE_JOURNALD_DROPIN ]] && ok 'dry-run 不删除托管 drop-in' || bad 'dry-run 删除了 drop-in'
+DRY_RUN=0
+
+reset_env
+mkdir -p "$(dirname "$SYSBASE_JOURNALD_DROPIN")"
+printf '[Journal]\nSystemMaxUse=2G\n' >"$SYSBASE_JOURNALD_DROPIN"
+JOURNAL_MAX_USE=500M
+sysbase_apply_journald >"$OUT" 2>&1
+eq '用户 drop-in 不被覆盖' "$(cat "$SYSBASE_JOURNALD_DROPIN")" $'[Journal]\nSystemMaxUse=2G'
+has '提示未应用脚本上限' "$(cat "$OUT")" '用户自定义'
+
+reset_env
+DRY_RUN=1
+JOURNAL_MAX_USE=500M
+sysbase_apply_journald >"$OUT" 2>&1
+[[ ! -e $SYSBASE_JOURNALD_DROPIN ]] && ok 'dry-run 不写 drop-in' || bad 'dry-run 写了 drop-in'
+DRY_RUN=0
+
+# ===========================================================================
 echo '== 4) health：待安装安全更新提示 =='
 reset_env
 AUTO_SECURITY_UPDATES=no
@@ -323,6 +393,8 @@ SWAP_SIZE=64M
 sysbase_apply_swap >/dev/null 2>&1
 AUTO_SECURITY_UPDATES=yes
 sysbase_apply_security_updates >/dev/null 2>&1
+JOURNAL_MAX_USE=500M
+sysbase_apply_journald >/dev/null 2>&1
 UN_ITEMS=()
 UN_KEEP=()
 UN_STATES=()
@@ -332,6 +404,7 @@ plan=$(printf '%s\n' "${UN_ITEMS[@]-}")
 has '计划含托管 sysctl' "$plan" "file|oneghost|$SYSBASE_SYSCTL_FILE"
 has '计划含 swap 清理' "$plan" 'baseline|oneghost|'
 has '计划含安全更新清理' "$plan" 'baseline-security|oneghost|auto-security-updates'
+has '计划含 journald 上限清理' "$plan" "file|oneghost|$SYSBASE_JOURNALD_DROPIN"
 has '计划登记 swap 状态清理' "${UN_STATES[*]-}" 'sysbase-swapfile'
 has '计划登记安全更新状态清理' "${UN_STATES[*]-}" 'sysbase-security'
 
@@ -361,8 +434,12 @@ has 'health 检查安全更新' "$HEALTH_TEXT" 'health_check_updates'
 has '配置含 SYSCTL_TUNE' "$CONFIG_TEXT" 'SYSCTL_TUNE='
 has '配置含 SWAP_SIZE' "$CONFIG_TEXT" 'SWAP_SIZE='
 has '配置含 AUTO_SECURITY_UPDATES' "$CONFIG_TEXT" 'AUTO_SECURITY_UPDATES='
+has '配置含 JOURNAL_MAX_USE' "$CONFIG_TEXT" 'JOURNAL_MAX_USE='
 has 'config show 含系统基线分组' "$CONFIG_CMD_TEXT" '系统基线'
+has 'config show 含日志保留分组' "$CONFIG_CMD_TEXT" '日志保留'
+has '系统基线入口包含 journald' "$(cat "$ROOT/lib/sysbaseline.sh")" 'sysbase_apply_journald'
 has 'README 提及系统基线' "$README_TEXT" '系统基线'
+has 'README 提及 journald 上限' "$README_TEXT" 'journald'
 
 printf '\nPASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
