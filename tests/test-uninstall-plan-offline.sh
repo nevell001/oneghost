@@ -111,6 +111,7 @@ expect_rc '拒绝相对路径'               1 'opt/nginx'
 expect_rc '拒绝含 .. 的路径'           1 '/tmp/../etc/nginx'
 expect_rc '拒绝带空格的路径'           1 '/tmp/a b/nginx'
 expect_rc '允许安装前缀这类具体目录'   0 "$TMP/opt/nginx"
+expect_rc '允许 /etc/php.d 托管 ini'    0 '/etc/php.d/99-oneghost.ini' file
 expect_rc '允许深层站点目录'           0 "$TMP/data/wwwroot/a.com"
 
 echo '== 2) Nginx：托管配置删、用户配置留、编译产物删 =='

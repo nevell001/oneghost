@@ -397,6 +397,12 @@ printf '%s\n' "${UN_ITEMS[@]}" | grep -qxF "file|nginx|$NGINX_CONF|托管配置"
     || bad '失败原件没有登记到 UN_FAILED'
 unset MIRROR_RESTORE_FAILED
 
+printf '\n== 3h) 包已删但状态保留时仍能识别 PHP 版本 ==\n'
+printf '8.5\n' > "$STATE_DIR/state/php-8.5"
+printf 'php-cli,php-fpm\n' > "$STATE_DIR/state/php-8.5-pkgs"
+out=$(un_php_versions)
+case " $out " in *' 8.5 '*) ok '从状态补回 PHP 8.5' ;; *) bad "状态中的 PHP 8.5 未补回：$out" ;; esac
+
 printf '\n== 4) 静态护栏 ==\n'
 
 grep -q '^ensure_os$' "$ROOT/oneghost" \

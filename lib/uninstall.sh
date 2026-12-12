@@ -65,7 +65,10 @@ UN_FORBIDDEN=(
 # 由 wipedir 的显式 --purge-data / --purge-all 控制）。
 UN_PROTECTED_ROOTS=(/etc /usr /boot /bin /sbin /lib /lib64 /root)
 UN_MANAGED_PATHS=(
-    /etc/nginx /etc/php /etc/php-fpm.d /etc/mysql /etc/my.cnf.d /etc/redis
+    /etc/nginx /etc/php
+    # /etc/php.d：RHEL / remi 的 conf.d。漏了它，卸载会把脚本托管的
+    # 99-oneghost.ini / 10-oneghost-opcache.ini 判成「非托管路径」而拒绝删除。
+    /etc/php.d /etc/php-fpm.d /etc/mysql /etc/my.cnf.d /etc/redis
     # /etc/valkey：RHEL 10 / Rocky 10 用 Valkey 取代 Redis，托管配置在这条路径下。
     # 漏了它会让卸载护栏把 /etc/valkey/valkey.conf 判成「非托管路径」而拒绝删除。
     /etc/valkey
@@ -152,7 +155,7 @@ is_managed() {
 # 清点：探测本机由本脚本安装/托管的东西（只读）
 # ---------------------------------------------------------------------------
 un_php_versions() {
-    local d out='' v
+    local d out='' v key ver
     for d in /etc/php/*/fpm; do
         [[ -d $d ]] && out="$out $(basename "$(dirname "$d")")"
     done
@@ -160,6 +163,19 @@ un_php_versions() {
     if [[ -z $out && -f /etc/php-fpm.conf ]]; then
         v=$(php -v 2>/dev/null | head -n1 | grep -oE '^PHP [0-9]+\.[0-9]+' | awk '{print $2}')
         out="${v:-unknown}"
+    fi
+    # 卸载失败后包可能已删、FPM 目录也没了，但状态记录仍在（我们故意保留）。
+    # 从 state/php-<ver>[-pkgs] 补回版本，保证重跑 uninstall 仍能清理残留的
+    # /etc/php.d/99-oneghost.ini 等托管配置。
+    if [[ -d $STATE_DIR/state ]]; then
+        for f in "$STATE_DIR"/state/php-*; do
+            [[ -f $f ]] || continue
+            key=${f##*/}
+            [[ $key == php-[0-9]* ]] || continue
+            ver=${key#php-}; ver=${ver%-pkgs}
+            [[ $ver =~ ^[0-9]+([.][0-9]+)*$ ]] || continue
+            case " $out " in *" $ver "*) ;; *) out="$out $ver" ;; esac
+        done
     fi
     printf '%s' "${out# }"
 }
