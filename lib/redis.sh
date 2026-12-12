@@ -133,10 +133,12 @@ redis_present() {
 # 已安装版本：源码模式优先问源码二进制；否则问发行版二进制 / 状态记录。
 redis_version_installed() {
     local bin out f
+    local -a _to=()
+    command -v timeout >/dev/null 2>&1 && _to=(timeout 8)
     if redis_source_mode; then
         bin=$(redis_source_bin)
         if [[ -x $bin ]]; then
-            out=$("$bin" --version 2>/dev/null | head -n1 || true)
+            out=$("${_to[@]}" "$bin" --version 2>/dev/null </dev/null | head -n1 || true)
             if [[ $out =~ v=([0-9]+\.[0-9]+\.[0-9]+) ]]; then
                 printf '%s' "${BASH_REMATCH[1]}"
                 return 0
@@ -148,7 +150,7 @@ redis_version_installed() {
     for bin in "$(command -v redis-server 2>/dev/null)" /usr/bin/redis-server /usr/local/bin/redis-server \
                "$(command -v valkey-server 2>/dev/null)" /usr/bin/valkey-server; do
         [[ -n $bin && -x $bin ]] || continue
-        out=$("$bin" --version 2>/dev/null | head -n1 || true)
+        out=$("${_to[@]}" "$bin" --version 2>/dev/null </dev/null | head -n1 || true)
         [[ -n $out ]] || continue
         if [[ $out =~ v=([0-9]+\.[0-9]+\.[0-9]+) ]]; then
             printf '%s' "${BASH_REMATCH[1]}"
