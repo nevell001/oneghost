@@ -1244,8 +1244,17 @@ rollback_since() {
     for ((i=${#OG_CHANGED_DST[@]}-1; i>=start; i--)); do
         dst=${OG_CHANGED_DST[$i]}; bak=${OG_CHANGED_BAK[$i]}
         case $dst in /etc/systemd/system/*) reload=1 ;; esac
-        if [[ -n $bak && -e $bak ]]; then
-            cp -a -- "$bak" "$dst" && log_info "已还原：$dst"
+        if [[ -n $bak ]]; then
+            if [[ -e $bak ]]; then
+                if cp -a -- "$bak" "$dst"; then
+                    log_info "已还原：$dst"
+                else
+                    log_error "还原失败：$dst（备份：$bak）"
+                fi
+            else
+                # 备份记录存在但文件丢了（磁盘清理 / 手工删除）：不能把当前文件当新建文件删掉。
+                log_error "备份缺失，保留当前文件：$dst（应存在的备份：$bak）"
+            fi
         elif [[ -e $dst ]]; then
             rm -f -- "$dst" && log_info "已移除本次新建：$dst"
         fi
@@ -1428,8 +1437,17 @@ ws_logrotate_install() {
 
 state_key() { local k=${1//[^A-Za-z0-9_.-]/_}; printf '%s' "$k"; }
 state_set() {
-    mkdir -p "$STATE_DIR/state" 2>/dev/null || return 0
-    printf '%s\n' "${2:-$(date -Iseconds)}" > "$STATE_DIR/state/$(state_key "$1")"
+    local f
+    if ! mkdir -p "$STATE_DIR/state" 2>/dev/null; then
+        log_warn "无法创建状态目录：$STATE_DIR/state（状态未记录：$1）"
+        return 1
+    fi
+    f="$STATE_DIR/state/$(state_key "$1")"
+    if ! printf '%s\n' "${2:-$(date -Iseconds)}" > "$f" 2>/dev/null; then
+        log_warn "无法写入状态文件：$f"
+        return 1
+    fi
+    return 0
 }
 state_get() { local f="$STATE_DIR/state/$(state_key "$1")"; [[ -f $f ]] && cat "$f" || printf ''; }
 state_has() { [[ -f "$STATE_DIR/state/$(state_key "$1")" ]]; }
