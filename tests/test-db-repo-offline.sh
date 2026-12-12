@@ -528,6 +528,11 @@ curl() {
         printf -- '-----BEGIN PGP PUBLIC KEY BLOCK-----\n%s\n-----END PGP PUBLIC KEY BLOCK-----\n' "${u##*/}" > "$out"
     return 0
 }
+# 离线护栏：db_mysql_repo_yum 写源后会 force 刷新 dnf 可用包索引。
+# 真机（Rocky）上这会执行真实 `dnf --refresh list --available`，弱网/多仓库
+# 时单个测试卡 500s+（2026-12-12 实测 536s），还会被误当成自检失败。
+dnf_avail_cache_init() { return 0; }
+dnf() { return 1; }   # 任何真实 dnf 调用都必须立刻失败，而不是卡网络
 db_mysql_repo_yum 8.4 2>/dev/null
 MYSQL_REPO=$DB_REPO_YUM_DIR/oneghost-mysql.repo
 has '目录索引发现最新公钥并落到不带年份的文件' 'RPM-GPG-KEY-mysql-2025' "$(cat "$KEYCUR" 2>/dev/null)"

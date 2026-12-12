@@ -173,7 +173,12 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/oneghost-selfcheck.XXXXXX" 2>/dev/null)" || {
     exit 1
 }
 cleanup() { rm -rf -- "$TMP" 2>/dev/null || true; }
-trap cleanup EXIT INT TERM
+# 只在真正退出时清理；不要在 INT/TERM 里直接 rm 后继续跑。
+# 否则 Ctrl-C 一次会把 $TMP 删掉，后面每个测试写日志都失败，
+# 输出成片的「没有那个文件或目录」假失败（2026-12-12 实测）。
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 START=$SECONDS
 SYN_PASS=0
