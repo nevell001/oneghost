@@ -2068,10 +2068,16 @@ _ws_config_try_fix_mode() {
     # 这里只读自身文件、不信任外部输入，允许把该目录加入 safe.directory。
     local -a g=(git -C "$dir" -c "safe.directory=$dir")
     "${g[@]}" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 1
-    local rel; rel=$("${g[@]}" ls-files --full-name -- "$(basename "$f")" 2>/dev/null | head -n1)
+    local root; root=$("${g[@]}" rev-parse --show-toplevel 2>/dev/null) || return 1
+    # 关键：diff 必须在仓库根目录执行。若在子目录（如 lib/）执行，
+    # pathspec `lib/common.sh` 会被解析成 `lib/lib/common.sh`，
+    # 路径不存在时 diff 仍返回 0，导致“有本地改动也自动 chmod”的危险误判。
+    local -a gl=(git -C "$dir" -c "safe.directory=$dir")
+    local -a gr=(git -C "$root" -c "safe.directory=$root")
+    local rel; rel=$("${gl[@]}" ls-files --full-name -- "$(basename "$f")" 2>/dev/null | head -n1)
     [[ -n $rel ]] || return 1
     # 内容必须与 HEAD 一致：有本地改动就说明文件可能真被动过，不能自作主张
-    "${g[@]}" diff --quiet HEAD -- "$rel" 2>/dev/null || return 1
+    "${gr[@]}" diff --quiet HEAD -- "$rel" 2>/dev/null || return 1
     # 不用 `chmod --`：BSD/macOS 的 chmod 不认这个分隔符（脚本面向 Linux，
     # 但开发期在 macOS 上跑测试时会栽在这里）。路径来自本函数入参，非用户拼接。
     chmod go-w "$f" 2>/dev/null || return 1
@@ -2120,8 +2126,15 @@ _ws_source_trust_check() {
 _ws_source_guard() {
     local p=${1:?} label=${2:-代码文件}
     if ! _ws_source_trust_check "$p"; then
+        # 与 config 守卫同口径：文件在 git 工作区、内容与 HEAD 完全一致时，
+        # 只是 umask 002 造成的 664/775，可以安全地就地去掉组/其他写位。
+        # 有本地改动 / 未跟踪 / 非 git 仓库时不动，仍然拒绝。
+        if [[ $_WS_TRUST_REASON == *'组/其他可写'* ]] && _ws_config_try_fix_mode "$p"; then
+            log_info "$label 权限过宽（$p）：已按 git 记录自动修正为 go-w"
+            _ws_source_trust_check "$p" && return 0
+        fi
         # 符号链接、文件不存在、无法读取都属硬失败，OG_ALLOW_UNSAFE_CODE 不放行；
-        # 该开关只针对「属主/权限」这类部署形态问题。
+        # 该开关只针对「属主/权限」这类部署形态问题.
         case $_WS_TRUST_REASON in
             '是符号链接'|'不存在'|'无法读取属主'|'无法读取权限') ;;
             *)

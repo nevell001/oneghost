@@ -107,6 +107,29 @@ else
     ok '无 git，跳过自动修正用例'
 fi
 
+# 代码模块同样允许“git 内容未变 + 只是 umask 造成 664”自动修正；
+# 子目录必须从仓库根做 diff，否则 pathspec 解析错会误放行本地改动。
+if command -v git >/dev/null 2>&1 && (( EUID == 0 )); then
+    GITCODE="$TMP/gitcode"; mkdir -p "$GITCODE/lib"
+    printf 'M=1\n' >"$GITCODE/lib/module.sh"
+    ( cd "$GITCODE" && git init -q . && git add lib/module.sh \
+        && git -c user.email=t@example.com -c user.name=t commit -qm init ) >/dev/null 2>&1
+    chmod 664 "$GITCODE/lib/module.sh"
+    out=$( bash -c '. "$1/lib/common.sh"; _ws_source_guard "$2" "测试模块"; printf loaded' \
+        _ "$ROOT" "$GITCODE/lib/module.sh" 2>&1 )
+    [[ $out == *loaded* ]] && ok '代码模块权限过宽自动修正并加载' \
+        || bad "代码模块应自动修正（$out）"
+    has "$out" '自动修正' '代码模块修正有留痕'
+    eq_code=$(stat -L -c '%a' "$GITCODE/lib/module.sh" 2>/dev/null || stat -L -f '%Lp' "$GITCODE/lib/module.sh")
+    [[ $eq_code == '644' ]] && ok '代码模块修正后不再组可写' || bad "代码模块修正后仍是 $eq_code"
+    printf '# local\n' >>"$GITCODE/lib/module.sh"; chmod 664 "$GITCODE/lib/module.sh"
+    out=$( bash -c '. "$1/lib/common.sh"; _ws_source_guard "$2" "测试模块"; printf loaded' \
+        _ "$ROOT" "$GITCODE/lib/module.sh" 2>&1 )
+    [[ $out != *loaded* ]] && ok '代码模块内容有改动时仍拒绝' || bad '代码模块有改动时不该自动修正'
+else
+    ok '非 root 或无 git，跳过代码模块自动修正用例'
+fi
+
 chmod 600 "$CFG/versions.conf"
 out=$(run_guard "$CFG/versions.conf"); rc=$?
 [[ $rc -eq 0 ]] && ok '600 正常加载' || bad "600 应放行（rc=$rc，$out）"
