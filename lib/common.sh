@@ -1417,7 +1417,28 @@ ws_logrotate_install() {
     # /etc/logrotate.d/php-fpm（同样覆盖 /var/log/php-fpm/*log），规则重叠会
     # duplicate log entry，logrotate 整体报错、一份都不执行。Debian 的
     # php<ver>-fpm 规则只管 /var/log/php<ver>-fpm.log，与我们的站点日志不重叠。
-    if ! grep -l '/var/log/php-fpm' "$lr_distro"/php* >/dev/null 2>&1; then
+    # 只检查普通文件并限时：/etc/logrotate.d 下若混入 FIFO / 设备节点，
+    # 裸 grep 会永久阻塞，refresh 看起来就像卡死。
+    local php_rule=0 f grc
+    compgen -G "$lr_distro/php*" >/dev/null 2>&1 && \
+        log_info '检查发行版 PHP-FPM 轮转规则（最多 5 秒）'
+    for f in "$lr_distro"/php*; do
+        [[ -f $f ]] || continue
+        if command -v timeout >/dev/null 2>&1; then
+            timeout 5 grep -q '/var/log/php-fpm' "$f" 2>/dev/null
+            grc=$?
+            if (( grc == 0 )); then php_rule=1; break; fi
+            if (( grc == 124 )); then
+                # FIFO / 挂起文件系统：不能继续写 oneghost-php-fpm，避免与
+                # 发行版规则重复；记录告警后按“已有规则”处理。
+                log_warn "检查 $f 超时，跳过 oneghost-php-fpm 写入以避免规则重复"
+                php_rule=1; break
+            fi
+        else
+            grep -q '/var/log/php-fpm' "$f" 2>/dev/null && { php_rule=1; break; }
+        fi
+    done
+    if (( php_rule == 0 )); then
         tmp=$(mktemp) || return 1
         render_tpl "$OG_TPL_DIR/oneghost-logrotate-php.tpl" "$tmp" \
             "RUN_USER=${RUN_USER:-www}" \
