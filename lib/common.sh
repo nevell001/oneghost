@@ -2013,7 +2013,10 @@ ws_acquire_lock() {
 ws_release_lock() {
     local fd=${1:-}
     [[ -n $fd ]] || return 0
-    exec {fd}>&- 2>/dev/null || true
+    # 必须用 { ...; } 包住：`exec {fd}>&- 2>/dev/null` 会把当前 shell 的
+    # stderr 永久重定向到 /dev/null（exec 无命令时重定向作用于 shell 本身），
+    # 之后菜单/汇总全部静默，表现为“卸载完了但卡住”。
+    { exec {fd}>&-; } 2>/dev/null || true
     return 0
 }
 

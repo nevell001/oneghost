@@ -265,6 +265,11 @@ case $out in *"锁文件"*) ok '提示里给出锁文件路径' ;; *) bad '提�
 ws_release_lock "$FD1"
 ws_acquire_lock hardening_lock FD2 && ok '释放后可再次获取' || bad '释放后无法获取'
 ws_release_lock "$FD2"
+out=$(bash -c ". '$ROOT/lib/common.sh';
+        ws_acquire_lock hardening_release FD9 >/dev/null 2>&1;
+        ws_release_lock \"\$FD9\";
+        printf 'STDERR-ALIVE' >&2" 2>&1)
+case $out in *STDERR-ALIVE*) ok '释放锁后 stderr 仍然打开' ;; *) bad '释放锁把 stderr 重定向到了 /dev/null' ;; esac
 
 echo '== 9) HTTPS 站点识别 =='
 # shellcheck disable=SC1091

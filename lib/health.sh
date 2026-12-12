@@ -421,7 +421,7 @@ _health_port_listening() {
     fi
     # 没有 ss/netstat 时用 bash 自身连一下本机端口；已监听即可建立连接
     if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
-        exec 3>&- 2>/dev/null || true
+        { exec 3>&-; } 2>/dev/null || true
         return 0
     fi
     return 1
