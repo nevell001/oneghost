@@ -441,10 +441,12 @@ out=$( ( pkg_installed() { [[ $1 == mysql-community-server ]]; }; db_installed_t
 eq '按包名识别 MySQL' "$out" 'mysql'
 rm -f "$STATE_DIR/state/db-mariadb-11.8"
 : >"$STATE_DIR/state/db-mariadb-11.8"
-out=$( ( pkg_installed() { return 1; }; db_installed_type ) )
-eq '状态记录优先于包名' "$out" 'mariadb'
-out=$( ( db_installed_version ) )
-eq '从状态记录读版本' "$out" '11.8'
+out=$( ( pkg_installed() { return 1; }; db_server_present() { return 0; }; db_installed_type ) )
+eq '服务端存在时用状态记录补充类型' "$out" 'mariadb'
+out=$( ( pkg_installed() { return 1; }; db_server_present() { return 1; }; db_server_bin() { return 1; }; db_installed_type ) )
+eq '只有状态记录不算已安装' "$out" ''
+out=$( ( db_server_present() { return 0; }; db_installed_version ) )
+eq '服务端存在时从状态记录读版本' "$out" '11.8'
 rm -f "$STATE_DIR/state/db-mariadb-11.8"
 # db_server_bin 会先扫 /usr/sbin/mysqld 这类绝对路径，再退到 command -v。
 # 宿主机装了数据库服务端时（真机很常见），改 PATH 也挡不住绝对路径，

@@ -130,18 +130,16 @@ db_server_present() {
 # 已安装实例的类型 / 版本：优先读本脚本的状态记录（db-mariadb-11.8），
 # 其次看服务端包名，最后按服务单元名判断。
 db_installed_type() {
-    local f u
+    local f u state_type=''
     for f in "${STATE_DIR:-}/state"/db-mysql-* "${STATE_DIR:-}/state"/db-mariadb-*; do
         [[ -f $f ]] || continue
         f=${f##*/db-}
         [[ $f =~ ^(mysql|mariadb)-[0-9]+\.[0-9]+$ ]] || continue
-        printf '%s' "${BASH_REMATCH[1]}"
-        return 0
+        state_type=${BASH_REMATCH[1]}
+        break
     done
-    # 包名大小写是两种不同的包：RHEL 官方仓库发布的是 MariaDB-server，
-    # 发行版 AppStream 是 mariadb-server。只认小写会让「官方仓库装的 MariaDB」
-    # 完全检测不到 —— 进而让 db_install_type_switch_guard 判定为「没有既有实例」
-    # 而直接放行，后面再装 MySQL 才爆出几十行 file conflicts（实测反复踩过）。
+    # 只信实际存在的包 / 单元 / 二进制。状态记录可能因卸载失败保留下来，
+    # 不能单独拿它判断「本机已装 MySQL」，否则包已删掉还会拦住 MariaDB 安装。
     if pkg_installed MariaDB-server || pkg_installed mariadb-server; then
         printf 'mariadb'; return 0
     fi
@@ -150,12 +148,28 @@ db_installed_type() {
         printf 'mysql'; return 0
     fi
     u=$(db_detect_unit 2>/dev/null) || u=''
-    [[ -n $u ]] || return 1
-    if [[ $u == mariadb ]]; then printf 'mariadb'; else printf 'mysql'; fi
+    if [[ -n $u ]] && db_server_present; then
+        [[ $u == mariadb ]] && { printf 'mariadb'; return 0; }
+        { printf 'mysql'; return 0; }
+    fi
+    # 手装实例：先看 MariaDB 专有二进制，避免把 /usr/sbin/mysqld 误判成 MariaDB。
+    if [[ -x /usr/sbin/mariadbd || -x /usr/local/mariadb/bin/mariadbd ]]; then
+        printf 'mariadb'; return 0
+    fi
+    if db_server_bin mysql >/dev/null 2>&1; then
+        printf 'mysql'; return 0
+    fi
+    # 状态只用于「服务端确实存在」时补充类型；包已删掉则不再采信。
+    if [[ -n $state_type ]] && db_server_present; then
+        printf '%s' "$state_type"; return 0
+    fi
+    return 1
 }
 
 db_installed_version() {
     local f
+    # 包 / 二进制都已不在时，状态里的版本号只是卸载残留，不能继续当“已装版本”。
+    db_server_present || { printf ''; return 0; }
     for f in "${STATE_DIR:-}/state"/db-mysql-* "${STATE_DIR:-}/state"/db-mariadb-*; do
         [[ -f $f ]] || continue
         f=${f##*/db-}

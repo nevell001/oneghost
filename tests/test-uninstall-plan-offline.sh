@@ -45,6 +45,7 @@ PKG_MGR=''
 
 pkg_installed()  { return 1; }
 db_installed()   { return 1; }
+db_server_present() { return 1; }
 db_detect_unit() { printf 'mariadb'; }
 db_cred_file()   { printf '%s' "$TMP/cred"; }
 php_fpm_unit()   { printf 'php%s-fpm' "$1"; }
@@ -327,6 +328,7 @@ UN_PURGE_ALL=0; UN_PURGE_BACKUP=0; UN_PURGE_ACME=0
 
 echo '== 13) 数据库：非托管实例不停止 / 不卸包；托管实例才处理 =='
 db_installed()   { return 0; }
+db_server_present() { return 0; }
 db_detect_unit() { printf 'mysqld'; }
 pkg_installed()  { [[ $1 == mysql-server ]]; }
 UN_KEEP_PKGS=0

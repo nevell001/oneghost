@@ -435,6 +435,17 @@ un_db_pkg_candidates() {
 }
 un_plan_db() {
     local scope=db type='' ver='' f pkg datadir unit c
+    # 包 / 二进制都已不在、只剩状态记录时，先把残留记录登记为待清理。
+    # 否则 db_installed_type 会一直把它当“已装 MySQL”，下次装 MariaDB 被误拦。
+    if ! db_server_present; then
+        for f in "$STATE_DIR"/state/db-mysql-* "$STATE_DIR"/state/db-mariadb-*; do
+            [[ -f $f ]] || continue
+            UN_STATES+=("${f##*/}")
+        done
+        un_keep '数据库：未检测到服务端，跳过；残留状态记录已登记清理'
+        [[ -f $(db_cred_file) ]] && un_keep "$(db_cred_file)（root 密码备份）：保留，卸载数据库后建议手工删除"
+        return 0
+    fi
     if ! db_installed; then
         un_keep '数据库：未检测到服务端，跳过'
         return 0
@@ -1447,6 +1458,22 @@ _un_rollback_deleted_items() {
     done
 }
 
+# 清理本次计划删除项对应的状态记录；有失败项时全部保留，便于重试。
+_un_clear_states() {
+    local f path
+    if ((${#UN_FAILED[@]})); then
+        log_warn '本次有失败项：保留状态记录，便于重试或手工核对'
+        return 0
+    fi
+    ((${#UN_STATES[@]})) || return 0
+    for path in "${UN_STATES[@]}"; do
+        f="$STATE_DIR/state/$(state_key "$path")"
+        [[ -f $f ]] || continue
+        if [[ $DRY_RUN -eq 1 ]]; then log_info "[dry-run] 将清理状态：$f"; continue; fi
+        rm -f -- "$f" && log_debug "已清理状态：$path"
+    done
+}
+
 un_execute() {
     local it kind scope path desc i
     UN_ROLLBACK_DST=(); UN_ROLLBACK_BAK=(); UN_ROLLBACK_DIR_DST=(); UN_ROLLBACK_DIR_ARC=()
@@ -1519,16 +1546,7 @@ un_execute() {
     # 但只要本次有任何失败项，就保留全部状态：包可能还在、文件可能没删掉，
     # 清掉后下次会把托管实例误判成“用户自装”而不再卸载。
     progress_step '清理状态记录（否则重装会误判已安装）'
-    if ((${#UN_FAILED[@]})); then
-        log_warn '本次有失败项：保留状态记录，便于重试或手工核对'
-    elif ((${#UN_STATES[@]})); then
-        for path in "${UN_STATES[@]}"; do
-            local f="$STATE_DIR/state/$(state_key "$path")"
-            [[ -f $f ]] || continue
-            if [[ $DRY_RUN -eq 1 ]]; then log_info "[dry-run] 将清理状态：$f"; continue; fi
-            rm -f -- "$f" && log_debug "已清理状态：$path"
-        done
-    fi
+    _un_clear_states
 
     progress_step '收尾：刷新 systemd / 按需 reload Nginx'
     if (( UN_SYSD_RELOAD )) && [[ $DRY_RUN -eq 0 ]] && has_systemd; then
@@ -1982,7 +2000,19 @@ do_uninstall() {
 
     if ((${#UN_ITEMS[@]} == 0)); then
         un_render_plan
-        log_info '没有需要删除的内容，未做任何变更'
+        if ((${#UN_STATES[@]})); then
+            if [[ $DRY_RUN -eq 1 ]]; then
+                log_info '[dry-run] 将清理残留状态记录；未删除任何文件'
+            else
+                ws_acquire_lock install OG_UNINSTALL_LOCK_FD \
+                    || die '另一个写操作正在执行，本次未做任何变更（稍后重跑即可）'
+                _un_clear_states
+                ws_release_lock "${OG_UNINSTALL_LOCK_FD:-}"
+                log_info '已清理残留状态记录，未删除任何文件'
+            fi
+        else
+            log_info '没有需要删除的内容，未做任何变更'
+        fi
         return 0
     fi
 

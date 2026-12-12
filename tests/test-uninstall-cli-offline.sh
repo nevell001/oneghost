@@ -428,6 +428,30 @@ printf '%s\n' "${UN_ITEMS[@]}" | grep -qxF "file|nginx|$NGINX_CONF|托管配置"
     || bad '失败原件没有登记到 UN_FAILED'
 unset MIRROR_RESTORE_FAILED
 
+echo '== 3i) 数据库包已删但状态残留时清理状态 =='
+printf '8.4\n' > "$STATE_DIR/state/db-mysql-8.4"
+printf 'mysql-community-server\n' > "$STATE_DIR/state/db-mysql-8.4-pkg"
+UN_STATES=(); UN_ITEMS=()
+db_server_present() { return 1; }
+un_plan_db >/dev/null 2>&1
+unset -f db_server_present
+[[ " ${UN_STATES[*]-} " == *' db-mysql-8.4 '* && " ${UN_STATES[*]-} " == *' db-mysql-8.4-pkg '* ]] \
+    && ok '残留数据库状态进入清理清单' || bad '残留数据库状态未登记'
+out=$( (
+    un_init_from_cli() { UN_SCOPES=(db); }
+    un_validate() { :; }
+    un_plan_build() { UN_ITEMS=(); UN_STATES=('db-mysql-8.4' 'db-mysql-8.4-pkg'); }
+    un_ask_confirm() { :; }
+    un_render_plan() { :; }
+    un_summary() { :; }
+    ASSUME_YES=0; DRY_RUN=0; FORCE=0; UN_PURGE_SITES=0; UN_PURGE_DATA=0; UN_PURGE_BACKUP=0
+    UN_FAILED=()
+    do_uninstall
+    printf '|rc=%s' "$?"
+) 2>/dev/null )
+[[ $out == *'|rc=0'* && ! -e $STATE_DIR/state/db-mysql-8.4 ]] \
+    && ok '只剩状态记录时也会清理' || bad "状态清理未执行：$out"
+
 printf '\n== 3h) 包已删但状态保留时仍能识别 PHP 版本 ==\n'
 printf '8.5\n' > "$STATE_DIR/state/php-8.5"
 printf 'php-cli,php-fpm\n' > "$STATE_DIR/state/php-8.5-pkgs"
