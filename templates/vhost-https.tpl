@@ -1,15 +1,15 @@
 # Managed by oneghost — DO NOT EDIT
 # HTTPS 虚拟主机（443）。与 80 跳转块拼接后写入同一 .conf。
 server {
-    listen 443 ssl;
-    listen [::]:443 ssl;
+    listen 443 ssl backlog=65535;
+    listen [::]:443 ssl backlog=65535;
     http2 on;
     server_name {{SERVER_NAME}};
     root {{WEB_ROOT}};
     {{INDEX_LINE}}
     charset utf-8;
 
-    access_log {{NGINX_LOG_DIR}}/{{FILE_DOMAIN}}.access.log main;
+    access_log {{NGINX_LOG_DIR}}/{{FILE_DOMAIN}}.access.log main buffer=64k flush=5s;
     error_log  {{NGINX_LOG_DIR}}/{{FILE_DOMAIN}}.error.log warn;
 
     ssl_certificate     {{SSL_FULLCHAIN}};

@@ -160,6 +160,7 @@ else
 fi
 SYSCTL_OVERCOMMIT_FOR_REDIS=auto sysbase_apply_sysctl >"$OUT" 2>&1
 has 'somaxconn 已设置' "$SYSCTL_TEXT" 'net.core.somaxconn = 65535'
+has 'SYN 队列已设置' "$SYSCTL_TEXT" 'net.ipv4.tcp_max_syn_backlog = 65535'
 has 'fs.file-max 已设置' "$SYSCTL_TEXT" 'fs.file-max = 1048576'
 has 'swappiness 已设置' "$SYSCTL_TEXT" 'vm.swappiness = 10'
 has '立即应用 sysctl' "$(cat "$RUN_LOG")" "sysctl -p $SYSBASE_SYSCTL_FILE"

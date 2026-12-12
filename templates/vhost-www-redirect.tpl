@@ -12,8 +12,8 @@
 # ACME 验证必须在跳转之前放行，否则续期会被 301 打断（HTTP-01 要求
 # 原样返回验证文件，跟随跳转到另一个主机名会失败）。
 server {
-    listen 80;
-    listen [::]:80;
+    listen 80 backlog=65535;
+    listen [::]:80 backlog=65535;
     server_name {{SERVER_NAME}};
 
     include {{NGINX_SNIPPET_DIR}}/acme-challenge.conf;

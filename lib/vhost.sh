@@ -356,6 +356,14 @@ vhost_php_max_children() {
     local pools=${1:-1}
     local mem_mb limit_mb overhead=${PHP_FPM_CHILD_OVERHEAD_MB:-24}
     local usable per_pool children
+    # 显式覆盖：高并发站点按实测 RSS 设 20/30 往往比按 memory_limit 保守推导
+    # 更合理（后者会把 256M 上限当成每个进程的常驻内存，实际常见 20-40MB）。
+    # 每个 pool 使用同一上限；总内存仍由 vhost_php_budget_check 告警。
+    local override=${PHP_FPM_MAX_CHILDREN:-auto}
+    if [[ $override != auto && $override =~ ^[0-9]+$ ]] && (( 10#$override >= 1 )); then
+        (( 10#$override > 200 )) && override=200
+        printf '%s' "$((10#$override))"; return 0
+    fi
     (( pools > 0 )) || pools=1
     mem_mb=$(awk '/MemTotal/{print int($2/1024)}' "${OG_MEMINFO_FILE:-/proc/meminfo}" 2>/dev/null || printf 1024)
     [[ $mem_mb =~ ^[0-9]+$ ]] || mem_mb=1024
@@ -395,8 +403,14 @@ vhost_php_budget_check() {
     VHOST_PHP_BUDGET_LIMIT_MB=$budget
     (( pools > 0 )) && log_info "PHP-FPM 累计分配：${pools} 个托管 pool × 每进程约 ${per}MB ≈ ${total}MB（MemTotal 60% 上限 ${budget}MB）"
     if (( total > budget )); then
-        log_warn "PHP-FPM 累计预算超限：约 ${total}MB > MemTotal 60%（${budget}MB）"
-        log_warn "  这是告警，不中止安装；请减少站点、降低 PHP_MEMORY_LIMIT 或增加内存，避免 OOM"
+        if [[ ${PHP_FPM_MAX_CHILDREN:-auto} =~ ^[0-9]+$ ]]; then
+            # 显式覆盖通常是用户按实测 RSS 做的决定；不能拿 memory_limit 理论上限
+            # 当结论，否则 20×280MB 会把 3.5G 机器误报成必然 OOM。
+            log_info "PHP-FPM 预算：显式 PHP_FPM_MAX_CHILDREN=${PHP_FPM_MAX_CHILDREN}，按 memory_limit 上限估算 ${total}MB > 60%（${budget}MB）；请以实测 RSS 压测确认"
+        else
+            log_warn "PHP-FPM 累计预算超限：约 ${total}MB > MemTotal 60%（${budget}MB）"
+            log_warn '  这是告警，不中止安装；请减少站点、降低 PHP_MEMORY_LIMIT 或增加内存，避免 OOM'
+        fi
     fi
     return 0
 }

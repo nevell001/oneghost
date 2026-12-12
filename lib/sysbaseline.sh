@@ -88,6 +88,8 @@ _sysbase_sysctl_content() {
         printf 'vm.overcommit_memory = 1\n'
     fi
     printf 'net.core.somaxconn = 65535\n'
+    # Nginx listen backlog 已放到 65535；SYN 队列不跟上，突发连接仍会在握手阶段丢。
+    printf 'net.ipv4.tcp_max_syn_backlog = 65535\n'
     printf 'fs.file-max = 1048576\n'
     printf 'vm.swappiness = 10\n'
 }

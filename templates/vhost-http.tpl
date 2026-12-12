@@ -1,14 +1,14 @@
 # Managed by oneghost — DO NOT EDIT
 # HTTP 虚拟主机。手工定制后请删掉首行托管标记，脚本便不会再覆盖它。
 server {
-    listen 80;
-    listen [::]:80;
+    listen 80 backlog=65535;
+    listen [::]:80 backlog=65535;
     server_name {{SERVER_NAME}};
     root {{WEB_ROOT}};
     {{INDEX_LINE}}
     charset utf-8;
 
-    access_log {{NGINX_LOG_DIR}}/{{FILE_DOMAIN}}.access.log main;
+    access_log {{NGINX_LOG_DIR}}/{{FILE_DOMAIN}}.access.log main buffer=64k flush=5s;
     error_log  {{NGINX_LOG_DIR}}/{{FILE_DOMAIN}}.error.log warn;
 
     # ACME HTTP-01 验证（^~ 优先于下面的业务 rewrite，必须保留）

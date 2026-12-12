@@ -643,7 +643,7 @@ www 记录不存在就只签主域名（CA 对每个 `-d` 单独做 HTTP-01，�
 
 日志轮转也不再写死 `/var/log/nginx` 与 `www`，改为按 `NGINX_LOG_DIR` / `RUN_USER:RUN_GROUP` 渲染（`templates/nginx-logrotate.tpl`），否则自定义日志目录后轮转脚本每天报「no such file」。
 
-临时文件目录（`client_body_temp_path` / `proxy_temp_path` / `fastcgi_temp_path` / `uwsgi_temp_path` / `scgi_temp_path`）固定渲染为 `/var/lib/nginx/*`，并在写主配置前 `install -d` 预创建（父目录 0755、子目录 0700、属主 `$RUN_USER`）。这不是洁癖：托管 unit 带 `ProtectSystem=full`，`/usr`（含默认前缀 `/usr/local/nginx`）只读，而源码编译的默认临时目录正是 `$NGINX_PREFIX/*_temp`——沿用默认值会让大上传 / 大 PHP 响应（超过 `fastcgi_buffers` 8×16k）在运行期以 `EROFS` 返回 500，安装期的 `nginx -t` 却因为目录已被 root 建好而全绿。`health` 也新增了对应检查，按主配置里的 `*_temp_path` 核对「存在 / 不在只读系统目录 / 属主与写权限」。安装时还会在 `$NGINX_PREFIX` 下补建 `client_body_temp` 等旧目录：历史上用户可能给 unit 加过 `ReadWritePaths=/usr/local/nginx/client_body_temp`，systemd 要求该路径存在，否则启动会报 `226/NAMESPACE`；nginx 本身已不再使用这些目录。
+临时文件目录（`client_body_temp_path` / `proxy_temp_path` / `fastcgi_temp_path` / `uwsgi_temp_path` / `scgi_temp_path`）固定渲染为 `/var/lib/nginx/*`，并在写主配置前 `install -d` 预创建（父目录 0755、子目录 0700、属主 `$RUN_USER`）。这不是洁癖：托管 unit 带 `ProtectSystem=full`，`/usr`（含默认前缀 `/usr/local/nginx`）只读，而源码编译的默认临时目录正是 `$NGINX_PREFIX/*_temp`——沿用默认值会让大上传 / 大 PHP 响应（超过 `fastcgi_buffers` 16×16k）在运行期以 `EROFS` 返回 500，安装期的 `nginx -t` 却因为目录已被 root 建好而全绿。`health` 也新增了对应检查，按主配置里的 `*_temp_path` 核对「存在 / 不在只读系统目录 / 属主与写权限」。安装时还会在 `$NGINX_PREFIX` 下补建 `client_body_temp` 等旧目录：历史上用户可能给 unit 加过 `ReadWritePaths=/usr/local/nginx/client_body_temp`，systemd 要求该路径存在，否则启动会报 `226/NAMESPACE`；nginx 本身已不再使用这些目录。
 
 日志保留期同样可配置，不再写死在模板里：`LOG_KEEP_DAYS`（脚本日志、托管任务日志、PHP-FPM、DB 慢日志，单位天）与 `NGINX_LOG_KEEP_DAYS`（Nginx 日志，单位天），默认 `auto` 维持 30 天 / 8 周 / 14 天。模板同时渲染 `rotate`（份数）与 `maxage`（按天硬删）——只写 `rotate` 时，logrotate 没按天跑就会变成「保留 N 份而不是 N 天」；按周轮转的组用 `ceil(天数/7)` 折算份数。`oneghost config check` 会拒绝非 `auto`、非 1-3650 的值，改动在重跑 `install` / `refresh` 时生效。
 
@@ -1077,7 +1077,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 
 ### 2026-11-17 增补：系统基线（迭代 3）
 
-- sysctl：`SYSCTL_TUNE=yes`（默认）时写托管 `/etc/sysctl.d/99-oneghost.conf` 并 `sysctl -p`，内容为 `vm.overcommit_memory=1`、`net.core.somaxconn=65535`、`fs.file-max=1048576`、`vm.swappiness=10`。用户已有同名文件且无托管标记时只写 `.oneghost.dist`，不覆盖、不应用；`SYSCTL_TUNE=no` 只删除脚本托管文件。
+- sysctl：`SYSCTL_TUNE=yes`（默认）时写托管 `/etc/sysctl.d/99-oneghost.conf` 并 `sysctl -p`，内容为 `vm.overcommit_memory=1`、`net.core.somaxconn=65535`、`net.ipv4.tcp_max_syn_backlog=65535`、`fs.file-max=1048576`、`vm.swappiness=10`。用户已有同名文件且无托管标记时只写 `.oneghost.dist`，不覆盖、不应用；`SYSCTL_TUNE=no` 只删除脚本托管文件。
 - swap：`SWAP_SIZE` 非空（如 `2G`）时创建 `/swapfile.oneghost`（`fallocate`，失败退回 `dd`）→ `chmod 600` → `mkswap` → `swapon`，并在 `/etc/fstab` 写一条带托管标记的记录。重复执行不重复写；同一托管条目重复时先去重再写；用户自己的 swap 条目与 swapfile 不动。`SWAP_SIZE` 留空或 `0` 跳过。
 - 自动安全更新：`AUTO_SECURITY_UPDATES=yes` 时安装 `unattended-upgrades`（Debian）或 `dnf-automatic`（RHEL），只做安全更新、不自动重启。Debian 写托管 `/etc/apt/apt.conf.d/99-oneghost-security`（显式只保留 Debian/Ubuntu security 源）；RHEL 写托管配置 `/etc/dnf/automatic.conf.oneghost` + `dnf-automatic.service` drop-in，不改发行版 `/etc/dnf/automatic.conf`。脚本启用的 timer 记录为 `owned`，原本已启用的记录为 `preexisting`，关闭时只停前者。
 - 接线：`oneghost` 模块加载与 install 流程、`selfupdate` 的 `refresh`、`uninstall` 的 `un_plan_baseline`（新 kind `baseline` / `baseline-security`）、`health_check_updates`。卸载只清托管 sysctl 文件、托管 fstab 条目 / swapfile 与托管安全更新配置。

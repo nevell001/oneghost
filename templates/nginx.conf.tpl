@@ -23,17 +23,27 @@ http {
                     '"$http_user_agent" "$http_x_forwarded_for" '
                     'rt=$request_time uct=$upstream_connect_time urt=$upstream_response_time';
 
-    access_log  {{NGINX_LOG_DIR}}/access.log main;
+    # 日志缓冲：高 RPS 下避免每个请求一次小写入；轮转用 USR1，缓冲区会正常刷盘。
+    access_log  {{NGINX_LOG_DIR}}/access.log main buffer=64k flush=5s;
     error_log   {{NGINX_LOG_DIR}}/error.log warn;
 
     server_tokens off;
     sendfile      on;
     tcp_nopush    on;
     tcp_nodelay   on;
+    reset_timedout_connection on;
     types_hash_max_size 2048;
+    # 静态文件元数据缓存：博客的图片/CSS/JS 命中后不再每次 stat。
+    open_file_cache max=10000 inactive=30s;
+    open_file_cache_valid 60s;
+    open_file_cache_min_uses 2;
+    open_file_cache_errors on;
     keepalive_timeout  65;
     client_max_body_size {{CLIENT_MAX_BODY_SIZE}};
     client_body_buffer_size 128k;
+    client_header_timeout 15s;
+    client_body_timeout   30s;
+    send_timeout          30s;
 
     # 临时文件目录固定到 /var，不跟随安装前缀：托管 systemd 单元启用
     # ProtectSystem=full（/usr 连同默认前缀 /usr/local/nginx 只读），沿用
@@ -65,8 +75,8 @@ http {
     # 兜底站点：Host / SNI 未匹配任何站点时直接断开（444），不暴露默认页或证书。
     # 生成的站点配置都不带 default_server；手工配置也请保持该标记唯一。
     server {
-        listen 80 default_server;
-        listen [::]:80 default_server;
+        listen 80 default_server backlog=65535;
+        listen [::]:80 default_server backlog=65535;
         server_name _;
         return 444;
     }
@@ -75,8 +85,8 @@ http {
     # （否则直连 IP 访问 443 会拿到首个站点的证书与页面）。
     # ssl_reject_handshake 需要 nginx >= 1.19.4；本脚本可选版本均满足。
     server {
-        listen 443 ssl default_server;
-        listen [::]:443 ssl default_server;
+        listen 443 ssl default_server backlog=65535;
+        listen [::]:443 ssl default_server backlog=65535;
         server_name _;
         ssl_reject_handshake on;
     }

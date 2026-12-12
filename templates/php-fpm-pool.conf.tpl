@@ -8,6 +8,8 @@ listen = {{PHP_SOCKET}}
 listen.owner = {{RUN_USER}}
 listen.group = {{RUN_GROUP}}
 listen.mode = 0660
+; 内核 somaxconn 已是 65535；显式写出来，避免发行版默认值把它压回去。
+listen.backlog = 65535
 
 pm = dynamic
 pm.max_children = {{PM_MAX_CHILDREN}}

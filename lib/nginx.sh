@@ -198,7 +198,9 @@ nginx_make_jobs() {
 
 # worker_connections：显式 NGINX_WORKER_CONNECTIONS 优先；auto 按 MemTotal 与
 # CPU 数推导。每连接按 8KB（内核 socket + nginx 缓冲区）保守估算，再按 worker
-# 数均摊；下限 1024、上限 65535（与常见 fs.file-max / LimitNOFILE 对齐）。
+# 数均摊；下限 1024，auto 上限 60000。留 4096 个描述符给 listen socket、
+# 日志和临时文件，避免 worker_rlimit_nofile == worker_connections 时先 EMFILE。
+# 显式值仍允许到 65535，由用户自行保证 LimitNOFILE 有足够余量。
 nginx_worker_connections() {
     local v=${NGINX_WORKER_CONNECTIONS:-auto} jobs mem_mb conns
     if [[ $v != auto ]]; then
@@ -211,10 +213,10 @@ nginx_worker_connections() {
     jobs=$(nproc 2>/dev/null || printf 1)
     [[ $jobs =~ ^[0-9]+$ ]] && (( jobs > 0 )) || jobs=1
     mem_mb=$(awk '/MemTotal/{print int($2/1024)}' "${OG_MEMINFO_FILE:-/proc/meminfo}" 2>/dev/null || printf 0)
-    [[ $mem_mb =~ ^[0-9]+$ ]] && (( mem_mb > 0 )) || { printf '65535'; return 0; }
+    [[ $mem_mb =~ ^[0-9]+$ ]] && (( mem_mb > 0 )) || { printf '60000'; return 0; }
     conns=$(( mem_mb * 128 / jobs ))
     (( conns < 1024 )) && conns=1024
-    (( conns > 65535 )) && conns=65535
+    (( conns > 60000 )) && conns=60000
     printf '%s' "$conns"
 }
 

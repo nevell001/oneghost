@@ -254,7 +254,8 @@ bash oneghost config show --sources
 | Redis 源码版内存 | 默认写入 `maxmemory 256mb` + `allkeys-lru`，重跑会把既有实例的缓存容量**截断到 256MB** | 改配置里的 `REDIS_MAXMEMORY`（如 `1gb`）后重跑；不需要上限时设为空 |
 | Redis 密码 | `REDIS_REQUIREPASS` 默认为空（不认证，兼容旧客户端）；一旦设置，`redis.conf` 变 `0640` 并 `chgrp` 到 redis 组 | 客户端连接串需带密码；`REDIS_REQUIREPASS=""` 可关闭 |
 | `health` 退出码 | 只返回 `0`（正常）/ `2`（严重），**不再返回 `1`** | 依赖 `$? -eq 1` 判断告警的监控改读 `state/health-last` 或 `--json` 的 `severity` |
-| Nginx 并发推导 | `worker_connections` 由内存/核数推导（1G 2C ≈ 16384），不再是固定 65535 | 显式设 `NGINX_WORKER_CONNECTIONS` |
+| Nginx 并发推导 | `worker_connections` 由内存/核数推导（1G 2C ≈ 16384），auto 上限 60000 给文件句柄留余量 | 显式设 `NGINX_WORKER_CONNECTIONS` |
+| PHP-FPM 并发上限 | 新增 `PHP_FPM_MAX_CHILDREN`（auto/1-200）：默认仍按 `MemTotal 60% / (memory_limit+24MB)` 推导；高并发站点可显式设 20/30，仍会按 60% 预算告警 | 在 `config/versions.conf` 设置后重跑 `vhost` / `config` 生效 |
 | Nginx 未知 Host | 新增 80 端口 `444` 兜底 server，未匹配的 Host 不再回落到某个站点 | 需要保留旧行为时在站点里显式 `server_name _;` |
 | Nginx 限流 | `NGINX_LIMIT_ENABLE=yes` 目前只影响 fail2ban 的 `nginx-limit-req` jail 开关，**站点模板尚未注入 `limit_req`**，限流实际不生效 | 需自行在站点伪静态里写 `limit_req`；见「限流」一节 |
 | 备份默认内容 | `BACKUP_INCLUDE_CREDS` 默认不含数据库 root 凭据 | 需要连凭据一起备份时设为 `yes`（注意备份包安全性） |

@@ -55,6 +55,9 @@ eq "$(vhost_php_limit_mb 512K)" '16' '512K 向上取整并保底 16MB'
 eq "$(vhost_php_limit_mb bogus)" '256' '非法值回落 256MB'
 
 eq "$(OG_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_max_children 1)" '8' '4G / 1 pool / 256M → 8'
+eq "$(OG_MEMINFO_FILE=$mem4g PHP_FPM_MAX_CHILDREN=20 vhost_php_max_children 1)" '20' '显式 max_children 覆盖内存推导'
+eq "$(OG_MEMINFO_FILE=$mem4g PHP_FPM_MAX_CHILDREN=999 vhost_php_max_children 1)" '200' '显式值上限 200'
+eq "$(OG_MEMINFO_FILE=$mem4g PHP_FPM_MAX_CHILDREN=bogus vhost_php_max_children 1)" '8' '非法覆盖回落 auto'
 eq "$(OG_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_max_children 2)" '4' '4G / 2 pool → 4'
 eq "$(OG_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_max_children 40)" '4' 'pool 过多时保底 4'
 printf 'MemTotal:       67108864 kB\n' >"$TMP/mem-64g"
@@ -285,6 +288,7 @@ eq "$(PATH="$STUB_BIN:$PATH" OG_MEMINFO_FILE=$mem1g nginx_worker_connections)" '
 eq "$(PATH="$STUB_BIN:$PATH" OG_MEMINFO_FILE=$TMP/mem-256total nginx_worker_connections)" '4096' '256M / 8 CPU → 4096'
 eq "$(PATH="$STUB_BIN:$PATH" OG_MEMINFO_FILE=$mem1g NGINX_WORKER_CONNECTIONS=12345 nginx_worker_connections)" '12345' '显式连接数优先'
 eq "$(PATH="$STUB_BIN:$PATH" OG_MEMINFO_FILE=$mem1g NGINX_WORKER_CONNECTIONS=999999 nginx_worker_connections)" '65535' '显式值仍以 65535 封顶'
+eq "$(PATH="$STUB_BIN:$PATH" OG_MEMINFO_FILE=$TMP/mem-64g nginx_worker_connections)" '60000' 'auto 上限 60000，给 rlimit 留 4096 余量'
 eq "$(PATH="$STUB_BIN:$PATH" OG_MEMINFO_FILE=$mem1g nginx_worker_rlimit_nofile)" '20480' 'rlimit = 连接数 + 4096'
 eq "$(PATH="$STUB_BIN:$PATH" OG_MEMINFO_FILE=$mem1g NGINX_WORKER_CONNECTIONS=65535 nginx_worker_rlimit_nofile)" '65535' 'rlimit 上限 65535'
 
@@ -301,7 +305,11 @@ render_tpl "$OG_TPL_DIR/nginx.conf.tpl" "$TPL_OUT" \
 TPL_CFG=$(cat "$TPL_OUT")
 has "$TPL_CFG" 'worker_connections 16384;' '模板写入推导后的 worker_connections'
 has "$TPL_CFG" 'worker_rlimit_nofile 20480;' '模板写入推导后的 rlimit'
-has "$TPL_CFG" 'listen 80 default_server;' 'HTTP 兜底站点使用 default_server'
+has "$TPL_CFG" 'listen 80 default_server backlog=65535;' 'HTTP 兜底站点使用 default_server + 大 backlog'
+has "$TPL_CFG" 'listen 443 ssl default_server backlog=65535;' 'HTTPS 兜底站点同样放大 backlog'
+has "$TPL_CFG" 'reset_timedout_connection on;' '及时释放超时连接'
+has "$TPL_CFG" 'open_file_cache max=10000' '静态文件元数据缓存'
+has "$TPL_CFG" 'buffer=64k flush=5s' '访问日志有缓冲'
 has "$TPL_CFG" 'return 444;' '兜底站点直接断开未知 Host'
 has "$TPL_CFG" '# limit_req_zone' '限流区默认注释'
 has "$TPL_CFG" '# limit_conn_zone' '连接限制区默认注释'
@@ -309,6 +317,20 @@ has "$TPL_CFG" 'client_body_temp_path /var/lib/nginx/client_body;' '临时目录
 has "$TPL_CFG" 'fastcgi_temp_path     /var/lib/nginx/fastcgi;' 'FastCGI 临时目录显式配置'
 has "$TPL_CFG" 'proxy_temp_path       /var/lib/nginx/proxy;' '反代临时目录显式配置'
 hasnt "$TPL_CFG" '{{NGINX_TMP_DIR}}' '临时目录占位符已全部替换'
+
+HTTP_VHOST=$(cat "$OG_TPL_DIR/vhost-http.tpl")
+HTTPS_VHOST=$(cat "$OG_TPL_DIR/vhost-https.tpl")
+PHP_LOCATION=$(cat "$OG_TPL_DIR/php-location.conf.tpl")
+FPM_POOL=$(cat "$OG_TPL_DIR/php-fpm-pool.conf.tpl")
+has "$HTTP_VHOST" 'listen 80 backlog=65535;' 'HTTP 站点 listen 放大 backlog'
+has "$HTTPS_VHOST" 'listen 443 ssl backlog=65535;' 'HTTPS 站点 listen 放大 backlog'
+has "$HTTPS_VHOST" 'buffer=64k flush=5s' '站点访问日志有缓冲'
+has "$PHP_LOCATION" 'fastcgi_buffers 16 16k;' 'FastCGI 缓冲提升到 256k'
+has "$PHP_LOCATION" 'fastcgi_busy_buffers_size 32k;' 'FastCGI busy buffer 足够'
+has "$PHP_LOCATION" 'fastcgi_keep_conn on;' '复用 FPM 连接'
+has "$PHP_LOCATION" 'fastcgi_connect_timeout 5s;' '本地 socket 快速失败'
+has "$FPM_POOL" 'listen.backlog = 65535' 'FPM socket backlog 显式 65535'
+
 
 UNIT_OUT=$TMP/nginx.service
 render_tpl "$OG_TPL_DIR/nginx.service.tpl" "$UNIT_OUT" \

@@ -83,7 +83,7 @@ HEALTH_BACKUP_CRIT_HOURS="72"
 
 **交付**
 - `lib/sysbaseline.sh`：sysctl / swap / 自动安全更新，install 与 refresh 共用；每项失败只告警，不阻断组件安装。
-- sysctl：托管 `/etc/sysctl.d/99-oneghost.conf`（`vm.overcommit_memory=1`、`net.core.somaxconn=65535`、`fs.file-max=1048576`、`vm.swappiness=10`）并立即 `sysctl -p`；用户同名文件无托管标记时只写 `.oneghost.dist`。
+- sysctl：托管 `/etc/sysctl.d/99-oneghost.conf`（`vm.overcommit_memory=1`、`net.core.somaxconn=65535`、`net.ipv4.tcp_max_syn_backlog=65535`、`fs.file-max=1048576`、`vm.swappiness=10`）并立即 `sysctl -p`；用户同名文件无托管标记时只写 `.oneghost.dist`。
 - swap：`SWAP_SIZE` 非空时 `fallocate`（失败退回 `dd`）+ `mkswap` + `swapon`，fstab 写一条带托管标记的记录；重复执行不重复写，托管条目重复时去重；用户 swap 条目 / swapfile 不动。
 - 安全更新：`AUTO_SECURITY_UPDATES=yes` 时安装 `unattended-upgrades` / `dnf-automatic`，只做安全更新、不自动重启；Debian 写托管 apt drop-in，RHEL 写托管配置 + systemd drop-in（不改发行版 `/etc/dnf/automatic.conf`）；脚本启用的 timer 与原本已启用的分开记录。
 - health：新增 `updates` 检查，启用自动安全更新后用本地索引提示待安装的安全更新。
