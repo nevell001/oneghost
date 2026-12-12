@@ -475,6 +475,9 @@ if [[ ${OG_HEALTH_HOST_NGINX:-0} != 1 ]]; then
         builtin command "$@"
     }
 fi
+# 真机 /usr/sbin/nginx 存在时，上面的 command 桩挡不住函数里的绝对路径检查；
+# 这里直接模拟「找不到 nginx 二进制」，本节只验证状态漂移的检出，不测探测实现。
+_health_nginx_present() { return 1; }
 health_check_state_drift_scan
 if (( HEALTH_STATE_DRIFT >= 3 )); then
     ok "检出 ${HEALTH_STATE_DRIFT} 项漂移（数据库/nginx/站点）"

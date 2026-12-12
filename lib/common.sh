@@ -1382,6 +1382,8 @@ ws_logrotate_install() {
     local slow=${DB_SLOW_LOG_FILE:-/var/log/oneghost/db-slow.log}
     local logdir=${LOG_DIR:-/var/log/oneghost}
     local keep_script keep_weekly rotate_weekly
+    # 发行版规则目录可覆盖（离线测试用；生产默认 /etc/logrotate.d）。
+    local lr_distro=${LOG_ROTATE_DISTRO_DIR:-/etc/logrotate.d}
     [[ ${DRY_RUN:-0} -eq 1 ]] && { log_info '[dry-run] 将写入日志轮转规则：/etc/logrotate.d/oneghost-core'; return 0; }
     id -u "$db_user" >/dev/null 2>&1 || { db_user=root; db_group=root; }
     keep_script=$(_log_keep_days 30 "${LOG_KEEP_DAYS:-auto}" LOG_KEEP_DAYS)
@@ -1406,7 +1408,7 @@ ws_logrotate_install() {
     # /etc/logrotate.d/php-fpm（同样覆盖 /var/log/php-fpm/*log），规则重叠会
     # duplicate log entry，logrotate 整体报错、一份都不执行。Debian 的
     # php<ver>-fpm 规则只管 /var/log/php<ver>-fpm.log，与我们的站点日志不重叠。
-    if ! grep -l '/var/log/php-fpm' /etc/logrotate.d/php* >/dev/null 2>&1; then
+    if ! grep -l '/var/log/php-fpm' "$lr_distro"/php* >/dev/null 2>&1; then
         tmp=$(mktemp) || return 1
         render_tpl "$OG_TPL_DIR/oneghost-logrotate-php.tpl" "$tmp" \
             "RUN_USER=${RUN_USER:-www}" \

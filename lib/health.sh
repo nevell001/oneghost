@@ -1061,8 +1061,9 @@ health_check_state_drift_scan() {
         [[ $base =~ ^nginx-([0-9.]+)$ ]] || continue
         nver=${BASH_REMATCH[1]}
         binf="${NGINX_PREFIX:-/usr/local/nginx}/sbin/nginx"
-        if [[ ! -x $binf ]] && ! command -v nginx >/dev/null 2>&1 \
-           && [[ ! -x /usr/sbin/nginx ]]; then
+        # 复用同一套探测逻辑：源码前缀、PATH、/usr/sbin 三处都看，
+        # 避免这里和 _health_nginx_present 各写一份、以后改漏。
+        if ! _health_nginx_present; then
             out+="  Nginx ${nver}：状态记录存在，但找不到 nginx 二进制（$binf）"$'\n'
             ((n++))
         fi

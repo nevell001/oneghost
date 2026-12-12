@@ -44,6 +44,10 @@ safe_install() {
 }
 
 echo '== 1) 渲染并安装统一的轮转规则 =='
+# 隔离宿主发行版自带的 /etc/logrotate.d/php-fpm（Rocky/Remi 上确实存在，
+# 会让「拆分写 oneghost-php-fpm」这条被正确跳过，测试却误判为没写）。
+LOG_ROTATE_DISTRO_DIR=$TMP/distro-logrotate
+mkdir -p "$LOG_ROTATE_DISTRO_DIR"
 ws_logrotate_install
 eq '安装返回 0' "$?" '0'
 has '写入 oneghost-core' '/etc/logrotate.d/oneghost-core' "$(cat "$SAFE_LOG")"
