@@ -741,12 +741,15 @@ ws_refresh() {
     fi
 
     if declare -F ws_logrotate_install >/dev/null 2>&1; then
+        log_step '刷新日志轮转规则'
         ws_logrotate_install || log_warn '日志轮转规则写入失败；请检查 /etc/logrotate.d/oneghost-core'
     fi
     if declare -F backup_install_schedule >/dev/null 2>&1; then
+        log_step '刷新备份定时任务（systemd / cron）'
         backup_install_schedule || log_warn '备份定时任务配置失败；请检查 BACKUP_SCHEDULE / systemd / cron'
     fi
     if declare -F health_install_schedule >/dev/null 2>&1; then
+        log_step '刷新健康检查定时任务（systemd）'
         health_install_schedule || log_warn '健康检查定时任务配置失败；请检查 HEALTH_SCHEDULE / systemd'
     fi
 

@@ -1530,7 +1530,7 @@ un_execute() {
 
     progress_step '收尾：刷新 systemd / 按需 reload Nginx'
     if (( UN_SYSD_RELOAD )) && [[ $DRY_RUN -eq 0 ]] && has_systemd; then
-        run_nofail systemctl daemon-reload || true
+        run_nofail ws_systemctl_mutate daemon-reload || true
         log_info '已重新加载 systemd 单元'
     fi
 

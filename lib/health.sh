@@ -948,7 +948,7 @@ health_remove_schedule() {
         changed=1
     fi
     if (( changed )); then
-        has_systemd && run_nofail systemctl daemon-reload || true
+        has_systemd && run_nofail ws_systemctl_mutate daemon-reload || true
         log_info '已移除脚本托管的健康检查定时任务'
     fi
     return 0
@@ -1010,7 +1010,7 @@ EOF
     safe_install "$tmp" "$unitd/oneghost-health.timer" 0644 || [[ $? -eq 3 ]] || { rm -f "$tmp"; return 1; }
     rm -f "$tmp"
 
-    run_nofail systemctl daemon-reload || true
+    run_nofail ws_systemctl_mutate daemon-reload || true
     if run_nofail systemctl enable --now oneghost-health.timer; then
         log_info "健康检查定时任务已启用（systemd timer，按 ${HEALTH_TIME} 执行）"
     else

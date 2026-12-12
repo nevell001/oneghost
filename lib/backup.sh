@@ -1277,7 +1277,7 @@ backup_remove_schedule() {
     fi
     [[ -f $cronf ]] && { rm -f -- "$cronf"; changed=1; }
     if ((changed == 1)); then
-        has_systemd && run_nofail systemctl daemon-reload || true
+        has_systemd && run_nofail ws_systemctl_mutate daemon-reload || true
         log_info '已移除脚本托管的备份定时任务'
     fi
     return 0
@@ -1337,7 +1337,7 @@ WantedBy=timers.target
 EOF
         safe_install "$tmp" "$unitd/oneghost-backup.timer" 0644 || [[ $? -eq 3 ]] || { rm -f "$tmp"; return 1; }
         rm -f "$tmp"
-        run_nofail systemctl daemon-reload || true
+        run_nofail ws_systemctl_mutate daemon-reload || true
         if run_nofail ws_systemctl_mutate enable --now oneghost-backup.timer; then
             log_info "备份定时任务已启用（systemd timer，每日按 ${BACKUP_TIME} 执行）"
         else
@@ -1350,7 +1350,7 @@ EOF
     if [[ -f $unitd/oneghost-backup.timer || -f $unitd/oneghost-backup.service ]]; then
         has_systemd && run_nofail systemctl disable --now oneghost-backup.timer || true
         rm -f -- "$unitd/oneghost-backup.timer" "$unitd/oneghost-backup.service"
-        has_systemd && run_nofail systemctl daemon-reload || true
+        has_systemd && run_nofail ws_systemctl_mutate daemon-reload || true
         log_info '已移除旧的备份 systemd timer，改用 cron 调度'
     fi
     # 从 OnCalendar / HH:MM 里取时间
@@ -1956,7 +1956,7 @@ _do_restore_locked() {
             _restore_config_rollback "$dir" "$safety" || log_error '配置回滚失败，请手工处理'
             die '配置已回滚（Nginx 校验失败）；详见日志'
         fi
-        has_systemd && run_nofail systemctl daemon-reload || true
+        has_systemd && run_nofail ws_systemctl_mutate daemon-reload || true
         if has_systemd && ws_systemctl_probe is-active --quiet nginx 2>/dev/null; then
             run_nofail systemctl reload nginx || log_warn 'Nginx reload 失败，请手工处理'
         fi
