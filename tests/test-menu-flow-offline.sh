@@ -294,6 +294,23 @@ for pick in 1 2 3 4; do
     esac
 done
 unset -f menu_pick
+
+printf '\n== 10b) 主菜单帮助选项 ==\n'
+ACTION=menu; OPT=()
+_pick_file=$TMP/menu-pick-seq; rm -f "$_pick_file"
+menu_pick() {
+    if [[ ! -e $_pick_file ]]; then
+        : >"$_pick_file"
+        printf '7'
+    else
+        printf '1'
+    fi
+}
+usage_short() { printf 'HELP-SHOWN\n'; }
+_help_out=$(menu_choose_action 2>&1)
+case $_help_out in *HELP-SHOWN*) ok '选 7 显示帮助' ;; *) bad '选 7 没有显示帮助' ;; esac
+[[ $ACTION == menu ]] && ok '帮助后回到主菜单' || bad "帮助后路由错误：ACTION=$ACTION"
+unset -f menu_pick usage_short
 menu_line=$(grep -n 'menu_choose_action$' "$ROOT/oneghost" | cut -d: -f1)
 preflight_line=$(grep -n 'OG_PREFLIGHT_INTERACTIVE=1' "$ROOT/oneghost" | cut -d: -f1)
 if [[ -n $menu_line && -n $preflight_line ]] && (( menu_line < preflight_line )); then
@@ -398,20 +415,20 @@ _seq=$(printf '%s\n' "$_lib" | awk '/^menu_choose_action\(\)/,/menu_pick/' \
         | grep -oE "menu_item [0-9] '" | grep -oE '[0-9]' | tr '\n' ' ')
 # 去掉末尾的 0（退出项）
 _seq_main=$(printf '%s' "$_seq" | sed 's/0 $//')
-if [[ ${_seq_main// /} == "123456" ]]; then
+if [[ ${_seq_main// /} == "1234567" ]]; then
     ok "主菜单序号连续：${_seq_main}"
 else
-    bad "主菜单序号异常：${_seq_main}（期望 1 2 3 4 5 6）"
+    bad "主菜单序号异常：${_seq_main}（期望 1 2 3 4 5 6 7）"
 fi
 
 # 分发分支必须与序号对应（编号交换后若漏改 case，按 5 会走错动作）
 _dispatch=$(printf '%s\n' "$_lib" | awk '/choice=\$\(menu_pick .请选择要执行的动作/,/esac/')
-if printf '%s' "$_dispatch" | grep -A1 '^        5)' | grep -q 'db-downgrade'; then
+if printf '%s' "$_dispatch" | grep -A1 '^[[:space:]]*5)' | grep -q 'db-downgrade'; then
     ok '序号 5 → db-downgrade'
 else
     bad '序号 5 未对应 db-downgrade'
 fi
-if printf '%s' "$_dispatch" | grep -A1 '^        6)' | grep -q 'self-update'; then
+if printf '%s' "$_dispatch" | grep -A1 '^[[:space:]]*6)' | grep -q 'self-update'; then
     ok '序号 6 → self-update'
 else
     bad '序号 6 未对应 self-update'
@@ -421,6 +438,7 @@ fi
 _help=$(cat "$ROOT/oneghost")
 has_h() { if [[ $2 == *"$3"* ]]; then ok "$1"; else bad "$1（未找到：$3）"; fi; }
 has_h '帮助文本含降级序号' "$_help" '5 数据库跨大版本降级、6 更新 OneGhost 方案'
+has_h '帮助文本含主菜单帮助项' "$_help" '7 查看帮助'
 
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

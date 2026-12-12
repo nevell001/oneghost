@@ -1712,45 +1712,53 @@ quick_deploy() {
 # 卸载 / 升级是独立的执行路径，不能被安装向导体检里的「端口 / 磁盘 / 组件现状」
 # 检查挡住；选安装时保持 ACTION=menu，后面的体检与部署向导原样执行。
 menu_choose_action() {
-    printf '\n===== OneGhost 主菜单 =====\n' >&2
-    menu_item 1 '安装 / 修改组件' normal '进入部署向导（阶段 0 体检 → 快速部署 / 自定义安装 → 清单复核）'
-    menu_item 2 '卸载全部组件' normal '移除本脚本托管的组件与站点配置；数据库数据与站点目录默认保留'
-    menu_item 3 '升级已安装组件' normal '只升级已安装且由本脚本托管的组件（同分支补丁）'
-    menu_item 4 '数据库跨大版本升级' normal '显式选择目标分支：先全库备份，再停服、切换仓库、升级并校验（不可逆）'
-    # 降级紧跟升级：数据字典不可逆，用户升完发现需要回退时这里是唯一入口，
-    # 藏在命令行里容易被忽略。编号必须顺延——菜单是给人按序号输入的，
-    # 出现 1 2 3 4 6 5 这种顺序会让人以为漏了一项或按错（上一版就是这样）。
-    menu_item 5 '数据库跨大版本降级' normal '显式选择更低分支：备份 → 停服 → 卸包 → 移走数据目录（保留）→ 装旧版 → 导入'
-    menu_item 6 '更新 OneGhost 方案' normal '先只读检查代码更新；确认后更新并重建托管系统配置（不装组件）'
-    menu_item 0 '退出' normal '不执行任何动作，直接退出'
-    menu_note '安装成功后退出；其它动作完成后回到此菜单；输入 0 或 q 可退出。'
     local choice
-    choice=$(menu_pick '请选择要执行的动作' 1 '0 1 2 3 4 5 6')
-    case $choice in
-        0)
-            log_info '已退出 OneGhost'
-            exit 0 ;;
-        2)
-            ACTION=uninstall
-            # 与 `uninstall --with all` 等价：全部范围，但 purge 开关保持关闭。
-            OPT[components]=all
-            log_info '已选择卸载全部组件：先打印清单，输入 yes 才会执行；数据默认保留' ;;
-        3)
-            ACTION=upgrade
-            log_info '已选择升级已安装组件：先打印升级计划，确认后才执行' ;;
-        4)
-            ACTION=db-upgrade
-            log_info '已选择数据库跨大版本升级：先选择目标分支并打印计划，输入 yes 才会执行' ;;
-        5)
-            ACTION=db-downgrade
-            log_info '已选择数据库跨大版本降级：先选择目标分支并打印计划，输入 yes 才会执行' ;;
-        6)
-            ACTION=self-update
-            OPT[self_update_apply]=1
-            log_info '已选择更新 OneGhost 方案：先打印检查结果，确认后才更新' ;;
-        *)
-            ACTION=menu ;;
-    esac
+    while :; do
+        printf '\n===== OneGhost 主菜单 =====\n' >&2
+        menu_item 1 '安装 / 修改组件' normal '进入部署向导（阶段 0 体检 → 快速部署 / 自定义安装 → 清单复核）'
+        menu_item 2 '卸载全部组件' normal '移除本脚本托管的组件与站点配置；数据库数据与站点目录默认保留'
+        menu_item 3 '升级已安装组件' normal '只升级已安装且由本脚本托管的组件（同分支补丁）'
+        menu_item 4 '数据库跨大版本升级' normal '显式选择目标分支：先全库备份，再停服、切换仓库、升级并校验（不可逆）'
+        # 降级紧跟升级：数据字典不可逆，用户升完发现需要回退时这里是唯一入口，
+        # 藏在命令行里容易被忽略。编号必须顺延——菜单是给人按序号输入的，
+        # 出现 1 2 3 4 6 5 这种顺序会让人以为漏了一项或按错（上一版就是这样）。
+        menu_item 5 '数据库跨大版本降级' normal '显式选择更低分支：备份 → 停服 → 卸包 → 移走数据目录（保留）→ 装旧版 → 导入'
+        menu_item 6 '更新 OneGhost 方案' normal '先只读检查代码更新；确认后更新并重建托管系统配置（不装组件）'
+        menu_item 7 '帮助' normal '查看主菜单动作说明与完整帮助入口（不执行任何变更）'
+        menu_item 0 '退出' normal '不执行任何动作，直接退出'
+        menu_note '输入 7 / h / ? 查看帮助；安装成功后退出；其它动作完成后回到此菜单；输入 0 或 q 可退出。'
+        choice=$(menu_pick '请选择要执行的动作' 1 '0 1 2 3 4 5 6 7 h help ?')
+        case $choice in
+            0)
+                log_info '已退出 OneGhost'
+                exit 0 ;;
+            7|h|help|\?)
+                usage_short
+                menu_note '帮助已显示；输入 1-6 继续，输入 0 或 q 退出。'
+                continue ;;
+            2)
+                ACTION=uninstall
+                # 与 `uninstall --with all` 等价：全部范围，但 purge 开关保持关闭。
+                OPT[components]=all
+                log_info '已选择卸载全部组件：先打印清单，输入 yes 才会执行；数据默认保留' ;;
+            3)
+                ACTION=upgrade
+                log_info '已选择升级已安装组件：先打印升级计划，确认后才执行' ;;
+            4)
+                ACTION=db-upgrade
+                log_info '已选择数据库跨大版本升级：先选择目标分支并打印计划，输入 yes 才会执行' ;;
+            5)
+                ACTION=db-downgrade
+                log_info '已选择数据库跨大版本降级：先选择目标分支并打印计划，输入 yes 才会执行' ;;
+            6)
+                ACTION=self-update
+                OPT[self_update_apply]=1
+                log_info '已选择更新 OneGhost 方案：先打印检查结果，确认后才更新' ;;
+            *)
+                ACTION=menu ;;
+        esac
+        return 0
+    done
 }
 
 interactive_menu() {
