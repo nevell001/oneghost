@@ -179,6 +179,11 @@ do_logs() {
     local site='' type='' follow=0 lines=50
     while (($#)); do
         case $1 in
+            --site|--type)
+                (($# >= 2)) && [[ -n ${2:-} ]] \
+                    || { printf '[FAIL] logs 参数 %s 缺少值\n' "$1" >&2; return 2; } ;;
+        esac
+        case $1 in
             --site)  site=${2:-}; shift 2 ;;
             --type)  type=${2:-}; shift 2 ;;
             --follow|-f) follow=1; shift ;;

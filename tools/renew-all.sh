@@ -82,7 +82,10 @@ else
             # 没有 pid 记录或记录不可信时，用 2 小时 mtime 兜底
             [[ -n $(find "$LOCK_DIR" -maxdepth 0 -mmin +120 2>/dev/null) ]] && stale=1
         fi
-        if (( stale )) && rmdir "$LOCK_DIR" 2>/dev/null; then
+        if (( stale )); then
+            # 锁目录里已写有 pid 文件，rmdir 对非空目录必然失败（等于永远清不掉）。
+            # 只有判定为陈锁（进程已死 / 超时）才允许 rm -rf，活锁不动。
+            rm -rf -- "$LOCK_DIR" 2>/dev/null || true
             mkdir "$LOCK_DIR" 2>/dev/null || { log_warn '已有续期任务在运行，本次退出'; exit 0; }
         else
             log_warn '已有续期任务在运行，本次退出'
@@ -125,7 +128,14 @@ for meta in "$STATE_DIR"/certs/*; do
 
     local_args=(--renew -d "$primary" --server "${ca:-letsencrypt}")
     (( FORCE == 1 )) && local_args+=(--force)
-    if ! acme "${local_args[@]}" >>"$OG_LOG" 2>&1; then
+    renew_rc=0
+    acme "${local_args[@]}" >>"$OG_LOG" 2>&1 || renew_rc=$?
+    if (( renew_rc == 2 )); then
+        # acme.sh 的 RENEW_SKIP=2 表示「证书仍在有效期内，跳过签发」——
+        # 不是失败。以前这里按失败处理，健康证书每天都会被告警刷一次。
+        log_info "$domain 证书仍在有效期内，acme.sh 跳过续期（exit 2）"
+        renew_rc=0
+    elif (( renew_rc != 0 )); then
         failures+=("$domain：acme.sh --renew 执行失败")
         log_error "$domain 续期命令失败"
         continue

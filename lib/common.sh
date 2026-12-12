@@ -1402,6 +1402,22 @@ ws_logrotate_install() {
         "LOG_MAXAGE_WEEKLY=$keep_weekly"
     safe_install "$tmp" /etc/logrotate.d/oneghost-core 0644
     rm -f "$tmp"
+    # PHP-FPM 站点日志的轮转拆成独立文件：RHEL 系 php-fpm 包自带
+    # /etc/logrotate.d/php-fpm（同样覆盖 /var/log/php-fpm/*log），规则重叠会
+    # duplicate log entry，logrotate 整体报错、一份都不执行。Debian 的
+    # php<ver>-fpm 规则只管 /var/log/php<ver>-fpm.log，与我们的站点日志不重叠。
+    if ! grep -l '/var/log/php-fpm' /etc/logrotate.d/php* >/dev/null 2>&1; then
+        tmp=$(mktemp) || return 1
+        render_tpl "$OG_TPL_DIR/oneghost-logrotate-php.tpl" "$tmp" \
+            "RUN_USER=${RUN_USER:-www}" \
+            "RUN_GROUP=${RUN_GROUP:-www}" \
+            "LOG_ROTATE_WEEKLY=$rotate_weekly" \
+            "LOG_MAXAGE_WEEKLY=$keep_weekly"
+        safe_install "$tmp" /etc/logrotate.d/oneghost-php-fpm 0644
+        rm -f "$tmp"
+    else
+        log_info '发行版已自带覆盖 /var/log/php-fpm 的轮转规则，跳过 oneghost-php-fpm'
+    fi
     # 规则写进去不等于会执行：精简镜像 / 容器里经常没有 logrotate 包。
     if ! command -v logrotate >/dev/null 2>&1; then
         log_warn '未安装 logrotate：轮转规则已写入，但不会执行（日志会无限增长）；请安装 logrotate 后重跑'
@@ -1905,7 +1921,10 @@ ws_apply_cli_sets() {
         # 等于把凭据抄了一份。原来靠「日志 640 only root」兜着，但那是隐藏
         # 而不是消除——root 之外的审计、备份、日志转发都会带出去。
         case ${key^^} in
-            *PASSWORD*|*PASSWD*|*SECRET*|*TOKEN*|*_KEY|*KEY_*|*CREDENTIAL*)
+            # webhook 地址里的 key 就是发送凭据、API/私钥同理：与 config_cmd
+            # 的脱敏口径保持一致，否则 --set NOTIFY_WEBHOOK_URL=… 会把完整
+            # URL（含 token）原样打进终端与 2>&1 的 tee 捕获里。
+            *PASSWORD*|*PASSWD*|*SECRET*|*TOKEN*|*_KEY|*KEY_*|*CREDENTIAL*|*WEBHOOK_URL*|*API_KEY*|*PRIVATE_KEY*)
                 log_info "--set 覆盖：$key=（已隐藏，${#val} 字符）（仅本次运行生效）" ;;
             *)
                 log_info "--set 覆盖：$key=$val（仅本次运行生效）" ;;
@@ -2270,10 +2289,22 @@ ws_code_version() {
     local ver v='' dirty=''
     ver=$(ws_version_value)
     if [[ -d $OG_ROOT/.git ]] && command -v git >/dev/null 2>&1; then
-        v=$(git -C "$OG_ROOT" rev-parse --short HEAD 2>/dev/null) || v=''
+        # safe.directory 必须带上：README 推荐用户家目录 clone + sudo 运行，
+        # 不带它 git 会以 dubious ownership 拒绝执行 → v 为空 → 正常 checkout
+        # 被显示成「离线包」（self-update 的版本比对也随之失效）。
+        # 测试桩（shell 函数 git）不认识 -c 参数：桩场景下保持原调用形态。
+        if declare -F git >/dev/null 2>&1; then
+            v=$(git -C "$OG_ROOT" rev-parse --short HEAD 2>/dev/null) || v=''
+        else
+            v=$(git -C "$OG_ROOT" -c safe.directory="$OG_ROOT" rev-parse --short HEAD 2>/dev/null) || v=''
+        fi
         if [[ -n $v ]]; then
             # 用 sed 读第一行而不是 `| head`：pipefail 下 git 写满管道会 SIGPIPE。
-            dirty=$(git -C "$OG_ROOT" status --porcelain --untracked-files=no 2>/dev/null | sed -n '1p') || dirty=''
+            if declare -F git >/dev/null 2>&1; then
+                dirty=$(git -C "$OG_ROOT" status --porcelain --untracked-files=no 2>/dev/null | sed -n '1p') || dirty=''
+            else
+                dirty=$(git -C "$OG_ROOT" -c safe.directory="$OG_ROOT" status --porcelain --untracked-files=no 2>/dev/null | sed -n '1p') || dirty=''
+            fi
             if [[ -n $dirty ]]; then
                 printf '%s+改动未提交 (%s)' "$ver" "$v"
                 return 0

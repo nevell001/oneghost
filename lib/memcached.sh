@@ -248,6 +248,9 @@ memcached_render_dropin() {
         printf 'ExecStart=\n'
         printf 'ExecStart=%s -m %s -p %s -l %s -c %s -U 0\n' \
             "$bin" "$MEMCACHED_MEMORY_MB" "$MEMCACHED_PORT" "$MEMCACHED_BIND_ADDRESS" "$MEMCACHED_MAX_CONNECTIONS"
+        # -c（最大连接）调大时句柄上限必须跟上，否则超过 1024 后连接被静默丢弃：
+        # 默认 LimitNOFILE=1024，这里按 max_connections + 512 余量写死。
+        printf 'LimitNOFILE=%s\n' "$(( 10#${MEMCACHED_MAX_CONNECTIONS:-1024} + 512 ))"
         printf 'Restart=on-failure\n'
         printf 'RestartSec=3s\n'
     } >"$dest"

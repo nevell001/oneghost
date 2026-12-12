@@ -185,8 +185,11 @@ VHOST_WWW_REDIRECT_STATE=''
 # 失败时 rollback 找不到本次写入的 pool / 片段。函数只负责设置这个变量。
 VHOST_PHP_FRAG=''
 
+# 跳转块必须落在 vhost 目录（conf.d）而不是 snippets：
+# 主配置只 include conf.d/*.conf，snippets 下的文件没有任何 include 引用，
+# 写在那里等于没有生效（裸域会被 80/443 default_server 直接断开）。
 vhost_www_redirect_path() {
-    printf '%s/www-redirect-%s.conf' "$NGINX_SNIPPET_DIR" "$1"
+    printf '%s/www-redirect-%s.conf' "$NGINX_VHOST_DIR" "$1"
 }
 
 # 是否启用：显式参数 > 状态记录 > 默认否
@@ -231,6 +234,22 @@ vhost_www_redirect_setup() {
         "WWW_NAME=$www_name" \
         "WWW_SCHEME=$scheme" \
         "NGINX_SNIPPET_DIR=$NGINX_SNIPPET_DIR"
+    # 站点已有证书时追加裸域的 443 跳转块：证书同时覆盖裸域与 www，
+    # 没有 443 块时 https://裸域 会落到 443 default_server 被
+    # ssl_reject_handshake 拒绝（连握手都建立不了，比 404 更难排查）。
+    if [[ $scheme == https ]] && declare -F https_site_cert_paths >/dev/null 2>&1 \
+       && https_site_cert_paths "$fd" && [[ -n $HTTPS_SITE_CERT && -n $HTTPS_SITE_KEY ]]; then
+        local tmp2
+        tmp2=$(mktemp)
+        render_tpl "$OG_TPL_DIR/vhost-www-redirect-https.tpl" "$tmp2" \
+            "SERVER_NAME=$domain" \
+            "WWW_NAME=$www_name" \
+            "SSL_FULLCHAIN=$HTTPS_SITE_CERT" \
+            "SSL_KEY=$HTTPS_SITE_KEY" \
+            "NGINX_SNIPPET_DIR=$NGINX_SNIPPET_DIR"
+        cat "$tmp2" >>"$tmp"
+        rm -f "$tmp2"
+    fi
     safe_install "$tmp" "$target" 0644
     rm -f "$tmp"
     log_info "已生成裸域跳转：${domain} → ${scheme}://${www_name}（${target}）"
@@ -275,6 +294,15 @@ EOF
     else
         log_info "站点目录已存在，保留原有属主与权限：$root"
     fi
+    # 托管 nginx.service 的 ProtectHome 渲染时只看 WEB_ROOT_BASE；用 --root
+    # 把站点指到 /home、/root 下时 unit 若仍是 true，该目录对 nginx 完全不可见。
+    case ${root%/} in
+        /home|/home/*|/root|/root/*)
+            log_warn "站点目录在 ProtectHome 保护范围内：$root"
+            log_warn '  若 systemctl cat nginx 的 ProtectHome=true，该站点会 403/404；'
+            log_warn '  处理：sudo systemctl edit nginx 加入 [Service] ProtectHome=false 后 systemctl restart nginx'
+            ;;
+    esac
 }
 
 # PHP 内存上限换算成 MB（256M / 1G / 512K）；非法值回落 256M
@@ -386,7 +414,14 @@ vhost_php_rebalance_pools() {
         cur=$(awk -F'=' '$1 ~ /^pm\.max_children[[:space:]]*$/ { gsub(/[[:space:]]/, "", $2); print $2; exit }' "$f")
         [[ $cur == "$children" ]] && continue
         tmp=$(mktemp)
-        awk -v v="$children" '$1 == "pm.max_children" { print "pm.max_children = " v; next } { print }' "$f" >"$tmp"
+        # max_children 缩小时必须同步钳制 max_spare_servers（≤ max_children），
+        # 否则用户调大过 PHP_FPM_MAX_SPARE_SERVERS 后 php-fpm -t 直接拒绝配置。
+        awk -v v="$children" '
+            /^[[:space:]]*pm\.max_children[[:space:]]*=/ { print "pm.max_children = " v; next }
+            /^[[:space:]]*pm\.max_spare_servers[[:space:]]*=/ {
+                if (($3 + 0) > v) { print "pm.max_spare_servers = " v; next }
+            }
+            { print }' "$f" >"$tmp"
         safe_install "$tmp" "$f" 0644
         rm -f "$tmp"
         log_info "FPM 预算重算：$f pm.max_children ${cur:-?} → $children（共 $total 个托管 pool）"
@@ -479,7 +514,7 @@ vhost_php_setup() {
             "RUN_USER=$RUN_USER" \
             "RUN_GROUP=$RUN_GROUP" \
             "PHP_SOCKET=$socket" \
-            "WEB_ROOT=$root" \
+            "WEB_ROOT=${root%/}" \
             "PM_MAX_CHILDREN=$max_children" \
             "PM_START_SERVERS=$start_servers" \
             "PM_MIN_SPARE_SERVERS=$min_spare" \
@@ -957,10 +992,12 @@ vhost_site_pool_files() {
 # 避免生成「看着成功、实际缺库」的迁移包。
 
 # 列出服务端上用户创建的库（排除系统库），用于导出前核验与报错提示
+# 必须用 SQL 客户端（mysql/mariadb）而不是 mysqldump：dump 工具不认
+# --batch/--skip-column-names 这类查询开关，调用必然失败、导出被整体中止。
 _dbs_site_user_db_list() {
-    local dump pass out rc=0
-    dump=$(db_dump_bin 2>/dev/null || printf '')
-    [[ -n $dump ]] || return 1
+    local cli pass out rc=0
+    cli=$(db_client_bin 2>/dev/null || printf '')
+    [[ -n $cli ]] || return 1
     pass=$(db_cred_password 2>/dev/null || printf '')
     local -a args=(--batch --skip-column-names -e
         "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('information_schema','performance_schema','mysql','sys') ORDER BY schema_name")
@@ -968,10 +1005,10 @@ _dbs_site_user_db_list() {
     sock=$(db_socket_opt 2>/dev/null || printf '')
     # shellcheck disable=SC2086
     if [[ -n $pass ]]; then
-        out=$(MYSQL_PWD=$pass "$dump" --protocol=tcp -h127.0.0.1 -P "${DB_PORT:-3306}" \
+        out=$(MYSQL_PWD=$pass "$cli" --protocol=tcp -h127.0.0.1 -P "${DB_PORT:-3306}" \
             -uroot "${args[@]}" 2>/dev/null) || rc=$?
     else
-        out=$("$dump" $sock --protocol=socket -uroot "${args[@]}" 2>/dev/null) || rc=$?
+        out=$("$cli" $sock --protocol=socket -uroot "${args[@]}" 2>/dev/null) || rc=$?
     fi
     (( rc == 0 )) || return 1
     printf '%s' "$out"
@@ -1524,14 +1561,17 @@ vhost_site_remove() {
     frag=$(state_get "vhost-${fd}-php" 2>/dev/null || printf '')
     # 伪静态片段现在带预设名（<fd>-rewrite-<preset>.conf），可能有多个
     # （换过预设时理论上只会剩一个，但手工操作可能留下多个），全删。
-    rw=''
+    # 这里只「列出」，真正删除在下面的确认 / dry-run 判断之后：
+    # 以前在这个位置就直接删了，--dry-run 与确认取消都会留下已被删除的文件。
     custom=$(vhost_rewrite_custom_path "$fd")
-    local _rwf
+    local _rwf wrf
+    wrf=$(vhost_www_redirect_path "$fd")
     for _rwf in "$NGINX_SNIPPET_DIR/$fd"-rewrite-*.conf "$NGINX_SNIPPET_DIR/rewrite-$fd.conf"; do
         [[ -f $_rwf ]] || continue
         [[ $_rwf == "$custom" ]] && continue    # 自定义伪静态单独处理
-        vhost_site_rm_file "$_rwf"
+        log_info "将删除伪静态片段：$_rwf"
     done
+    [[ -f $wrf ]] && log_info "将删除裸域跳转配置：$wrf"
     certdir=''
     if [[ -n ${SSL_DIR:-} ]]; then
         certdir=$(ws_guard_ssl_cert_dir "$SSL_DIR" "$SSL_DIR/$fd") \
@@ -1581,6 +1621,12 @@ vhost_site_remove() {
     VSITE_REMOVED=(); VSITE_BACKUPS=()
     [[ -n $frag ]] && vhost_site_rm_file "$frag"
     [[ -n $custom && -f $custom ]] && vhost_site_rm_file "$custom"
+    for _rwf in "$NGINX_SNIPPET_DIR/$fd"-rewrite-*.conf "$NGINX_SNIPPET_DIR/rewrite-$fd.conf"; do
+        [[ -f $_rwf ]] || continue
+        [[ $_rwf == "$custom" ]] && continue
+        vhost_site_rm_file "$_rwf"
+    done
+    [[ -f $wrf ]] && vhost_site_rm_file "$wrf"
     while IFS= read -r f; do
         [[ -n $f && -f $f ]] && vhost_site_rm_file "$f"
     done < <(vhost_site_pool_files "$fd")
@@ -1625,7 +1671,7 @@ vhost_site_remove() {
                 "cert-${fd}-cert" "cert-${fd}-key" "cert-${fd}-domain" )
         log_info "acme.sh 里的续期记录保留；需要一起清理时执行 uninstall --with https --domain $domain"
     fi
-    for k in "${keys[@]}"; do
+    for k in ${keys[@]+"${keys[@]}"}; do
         rm -f -- "$STATE_DIR/state/$(state_key "$k")"
     done
 

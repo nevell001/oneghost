@@ -96,13 +96,14 @@ grep -qE '^date\.timezone[[:space:]]*=' "$INI" 2>/dev/null \
     && bad '清空配置后仍残留 date.timezone' \
     || ok '清空时区配置后恢复为注释'
 
-echo '== 2) 文件名必须排在 99-oneghost.ini 之后 =='
+echo '== 2) 文件名必须排在发行版 10-opcache.ini 与 99-oneghost.ini 之后 =='
 # PHP 用字节序（strcmp）扫描目录，这里也固定 C locale，避免测试受宿主 locale 影响
 if ( LC_ALL=C; [[ zz-oneghost-custom.ini > 99-oneghost.ini ]] && \
-                 [[ zz-oneghost-custom.ini > 10-oneghost-opcache.ini ]] ); then
-    ok '按文件名字典序最后加载'
+                 [[ zz-oneghost-custom.ini > 99-oneghost-opcache.ini ]] && \
+                 [[ 99-oneghost-opcache.ini > 10-opcache.ini ]] ); then
+    ok '调优文件按字典序后于发行版 10-opcache.ini 加载'
 else
-    bad '文件名排序不在 99-oneghost.ini 之后，用户配置会被覆盖'
+    bad '文件名排序不正确，opcache 调优会被发行版默认覆盖'
 fi
 
 echo '== 3) 重跑不覆盖用户修改 =='

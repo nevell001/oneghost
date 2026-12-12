@@ -861,7 +861,9 @@ draw_component_catalog() {
     menu_note 'Maven 依赖 JDK：选 Maven 会自动补齐 JDK（本机已有 java 时跳过）。'
     # Maven 3.9 / 3.10 都只要求 Java 8+，本脚本的 JDK 17/21/25 都满足；
     # 但用户机器上可能已有更老的 java 被优先使用，这里把要求写出来便于对照。
-    if flag maven; then
+    # 注意不能写 flag maven：OPT 里没有 maven 键（选组件记录在 MENU_COMPS），
+    # flag 永远为假，这条提示从未显示过。
+    if list_contains "${MENU_COMPS[*]-}" maven; then
         local _mv _need
         _mv=$(opt maven_version "$MAVEN_VERSION_DEFAULT")
         _need=$(maven_min_java_major "$_mv" 2>/dev/null || printf '8')
@@ -1438,8 +1440,11 @@ configure_site() {
                 unset 'OPT[web_root]'
             elif [[ -n $root ]]; then
                 if [[ $root != "${WEB_ROOT_BASE%/}"/* ]] && (( allow_outside == 0 )); then
+                    # 确认通过必须写回全局 OG_ALLOW_OUTSIDE_WEBROOT：后续
+                    # plan_compute → validate_install_relation 用的是全局值，
+                    # 只改局部变量会让用户确认过的目录在确认后又被拒绝。
                     confirm "站点根目录不在 ${WEB_ROOT_BASE} 下（$root），仍要使用？" \
-                        && allow_outside=1 || root=''
+                        && { allow_outside=1; OG_ALLOW_OUTSIDE_WEBROOT=1; } || root=''
                 fi
                 if [[ -n $root ]] && cfg_validate path "$root" \
                    && { ! declare -F ws_guard_site_root >/dev/null 2>&1 \

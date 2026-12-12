@@ -10,8 +10,9 @@
     compress
     delaycompress
     sharedscripts
-    create 0644 {{RUN_USER}} {{RUN_GROUP}}
+    create 0640 {{RUN_USER}} {{RUN_GROUP}}
     postrotate
-        if [ -f /run/nginx.pid ]; then kill -USR1 "$(cat /run/nginx.pid)"; fi
+        # 用 -s 而不是 -f：nginx 停服后可能留下空 PID 文件，空值会让 kill 报 usage
+        if [ -s /run/nginx.pid ]; then kill -USR1 "$(cat /run/nginx.pid)"; fi
     endscript
 }

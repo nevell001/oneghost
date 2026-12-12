@@ -1116,6 +1116,11 @@ runtime_install() {
         fi
         log_info "Node.js 主版本 ${ver} → 最新补丁版本 ${resolved}"
         ver=$resolved
+        # download_ver 决定下载 URL（v%VER%/node-v%VER%-linux-%ARCH%.tar.gz）：
+        # 只改 ver 不改 download_ver 会拼出 /dist/v24/node-v24-linux-*.tar.gz
+        # 这种必然 404 的路径（该分支只在 PATCH_POLICY=latest 之外走到，
+        # 实测 keep 策略下首次安装就是全源 404）。
+        download_ver=$resolved
         if [[ -n $cur ]] && _rt_version_matches "$ver" "$cur"; then
             log_info "${label} ${ver} 已安装（$home，实际 ${cur}）→ 跳过（重复执行安全）"
             _rt_repair_install "$id" "$cur" "$home" "$profile"

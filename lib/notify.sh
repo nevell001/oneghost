@@ -49,7 +49,7 @@ notify_webhook() {
     }
     command -v curl >/dev/null 2>&1 || { log_warn "缺少 curl，无法发送 webhook"; return 0; }
 
-    local text="$1" payload
+    local text="$1" payload url=$NOTIFY_WEBHOOK_URL
     text="[oneghost@$(hostname)] $text"
     case ${NOTIFY_WEBHOOK_TYPE:-generic} in
         wecom)
@@ -60,8 +60,8 @@ notify_webhook() {
             # &timestamp=<毫秒>&sign=<签名>，否则钉钉返回 310000 sign not match。
             # 算法：stringToSign = timestamp + "\n" + secret，
             #       HMAC-SHA256(secret, stringToSign) → base64 → urlencode。
-            # 之前 NOTIFY_WEBHOOK_SECRET 只在 conf 里定义、代码从未读取，
-            # 配了等于没配（钉钉侧照样拒收），属于「配置项存在性谎言」。
+            # 注意改的是局部 url，不动全局 NOTIFY_WEBHOOK_URL——同一进程发
+            # 第二条告警时再拼一次 timestamp/sign 会验签失败。
             if [[ -n ${NOTIFY_WEBHOOK_SECRET:-} ]]; then
                 local _ts _sign
                 _ts=$(( $(date +%s) * 1000 ))
@@ -71,9 +71,9 @@ notify_webhook() {
                 if [[ -n $_sign ]]; then
                     # base64 结果需 URL 编码：+ / = 在 query 里有特殊含义
                     _sign=$(printf '%s' "$_sign" | sed -e 's/+/%2B/g' -e 's|/|%2F|g' -e 's/=/%3D/g')
-                    case $NOTIFY_WEBHOOK_URL in
-                        *\?*) NOTIFY_WEBHOOK_URL="${NOTIFY_WEBHOOK_URL}&timestamp=${_ts}&sign=${_sign}" ;;
-                        *)    NOTIFY_WEBHOOK_URL="${NOTIFY_WEBHOOK_URL}?timestamp=${_ts}&sign=${_sign}" ;;
+                    case $url in
+                        *\?*) url="${url}&timestamp=${_ts}&sign=${_sign}" ;;
+                        *)    url="${url}?timestamp=${_ts}&sign=${_sign}" ;;
                     esac
                 else
                     log_warn '钉钉加签失败（缺 openssl）：本次按未加签发送，机器人若启用加签会被拒收'
@@ -89,7 +89,7 @@ notify_webhook() {
     local tmp cfg; tmp=$(mktemp); cfg=$(mktemp)
     # webhook 地址本身就是凭据：写进 600 的临时 curl 配置，避免出现在 ps 命令行里
     chmod 600 "$cfg"
-    printf 'url = "%s"\n' "${NOTIFY_WEBHOOK_URL//\"/\\\"}" > "$cfg"
+    printf 'url = "%s"\n' "${url//\"/\\\"}" > "$cfg"
     local code
     code=$(curl -sS -o "$tmp" -w '%{http_code}' --max-time "${NOTIFY_TIMEOUT:-10}" \
         -H 'Content-Type: application/json' -X POST --data "$payload" \

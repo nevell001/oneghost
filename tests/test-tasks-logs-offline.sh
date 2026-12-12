@@ -74,7 +74,9 @@ cron_text=$(cat "$CRONFILE" 2>/dev/null)
 has "$cron_text" '# oneghost-task: wp-cron' '含任务标记行'
 has "$cron_text" '*/10 * * * *' '含计划表达式'
 has "$cron_text" 'echo hello' '含命令'
-has "$cron_text" 'Managed by oneghost' '任务行带托管标记'
+# 任务行不再拼内联尾注释：命令里若含未引用的 #，cron 的 /bin/sh 会从那里
+# 开始当注释，把 >> 日志重定向一起吞掉。归属识别只靠标记行（上一条断言）。
+has "$cron_text" 'echo hello >> ' '任务行保留日志重定向（无内联注释吞掉重定向）'
 
 echo '== 1b) cron 命令中的 % 必须转义 =='
 do_tasks add --name pct-task --schedule '0 * * * *' --command 'date +%F && echo 100%' >/dev/null 2>&1

@@ -452,10 +452,17 @@ nginx_configure() {
 
     # systemd 单元；非 systemd 环境退化为 @reboot cron
     if has_systemd; then
+        # ProtectHome=true 会把 /home、/root 对 nginx 完全隐藏：站点根目录
+        # 基址落在这两个位置时必须放宽，否则站点全部 403/404。
+        local protect_home=true
+        case ${WEB_ROOT_BASE:-} in
+            /home|/home/*|/root|/root/*) protect_home=false ;;
+        esac
         tmp=$(mktemp)
         render_tpl "$OG_TPL_DIR/nginx.service.tpl" "$tmp" \
             "NGINX_BIN=$NGINX_BIN" \
             "NGINX_CONF=$NGINX_CONF" \
+            "NGINX_PROTECT_HOME=$protect_home" \
             "NGINX_METHOD_LABEL=$([[ $(nginx_method 2>/dev/null) == repo ]] && printf 'package' || printf 'source build')"
         safe_install "$tmp" /etc/systemd/system/nginx.service 0644
         rm -f "$tmp"
@@ -463,24 +470,31 @@ nginx_configure() {
     else
         log_warn "非 systemd 环境：使用 @reboot cron 实现开机自启"
         unit=$(mktemp)
-        printf '@reboot root %s -c %s\n' "$NGINX_BIN" "$NGINX_CONF" > "$unit"
+        printf '# %s\n@reboot root %s -c %s\n' "$MANAGED_MARKER" "$NGINX_BIN" "$NGINX_CONF" > "$unit"
         safe_install "$unit" /etc/cron.d/oneghost-nginx 0644
         rm -f "$unit"
     fi
 
-    logrotate=$(mktemp)
-    # 日志目录 / 运行身份 / 保留天数都可配置，轮转规则不能写死：
-    # 写死目录会让轮转脚本每天报「no such file」，写死天数则无法满足更长保留期。
-    local nginx_keep_days
-    nginx_keep_days=$(_log_keep_days 14 "${NGINX_LOG_KEEP_DAYS:-auto}" NGINX_LOG_KEEP_DAYS)
-    render_tpl "$OG_TPL_DIR/nginx-logrotate.tpl" "$logrotate" \
-        "NGINX_LOG_DIR=$NGINX_LOG_DIR" \
-        "RUN_USER=$RUN_USER" \
-        "RUN_GROUP=$RUN_GROUP" \
-        "NGINX_ROTATE=$nginx_keep_days" \
-        "NGINX_MAXAGE=$nginx_keep_days"
-    safe_install "$logrotate" /etc/logrotate.d/oneghost-nginx 0644
-    rm -f "$logrotate"
+    # 仓库模式：nginx.org 官方包自带 /etc/logrotate.d/nginx（同样覆盖
+    # /var/log/nginx/*.log），再写一份会 duplicate log entry，logrotate
+    # 整体报错不执行。源码编译没有发行版规则，才需要我们补。
+    if [[ $(nginx_method 2>/dev/null) == repo ]]; then
+        log_info '仓库模式：沿用发行版自带 nginx 轮转规则，不写 oneghost-nginx'
+    else
+        logrotate=$(mktemp)
+        # 日志目录 / 运行身份 / 保留天数都可配置，轮转规则不能写死：
+        # 写死目录会让轮转脚本每天报「no such file」，写死天数则无法满足更长保留期。
+        local nginx_keep_days
+        nginx_keep_days=$(_log_keep_days 14 "${NGINX_LOG_KEEP_DAYS:-auto}" NGINX_LOG_KEEP_DAYS)
+        render_tpl "$OG_TPL_DIR/nginx-logrotate.tpl" "$logrotate" \
+            "NGINX_LOG_DIR=$NGINX_LOG_DIR" \
+            "RUN_USER=$RUN_USER" \
+            "RUN_GROUP=$RUN_GROUP" \
+            "NGINX_ROTATE=$nginx_keep_days" \
+            "NGINX_MAXAGE=$nginx_keep_days"
+        safe_install "$logrotate" /etc/logrotate.d/oneghost-nginx 0644
+        rm -f "$logrotate"
+    fi
 }
 
 # 80/443 被别的进程占着时，nginx 一定起不来。这时重启服务只会得到
@@ -559,7 +573,7 @@ nginx_pkg() {
 }
 
 nginx_repo_base() {
-    local ver=${1:-} key
+    local ver=${1:-} key base
     local suffix
     case ${OS_FAMILY:-debian} in
         rhel) suffix=RHEL ;;
@@ -569,7 +583,13 @@ nginx_repo_base() {
         "${NGINX_MAINLINE%.*}") key="NGINX_REPO_MAINLINE_$suffix" ;;
         *)                      key="NGINX_REPO_STABLE_$suffix" ;;
     esac
-    printf '%s' "${!key-}"
+    base=${!key-}
+    # nginx.org 的 Ubuntu 仓库目录是 /packages/ubuntu；配置里写的是 debian
+    # 前缀，直接沿用会在 apt update 时 404（ubuntu/noble 不存在于 /debian）。
+    if [[ ${OS_ID,,} == ubuntu && $base == */debian* ]]; then
+        base=${base/debian/ubuntu}
+    fi
+    printf '%s' "$base"
 }
 
 _nginx_download_key() {
@@ -621,13 +641,19 @@ nginx_repo_setup() {
             src=${NGINX_APT_LIST:-/etc/apt/sources.list.d/oneghost-nginx.list}
             if [[ -f $src ]] && ! grep -qF "$MANAGED_MARKER" "$src" 2>/dev/null; then
                 log_warn "沿用已有 Nginx apt 源：$src（非脚本托管，不覆盖）"
-            elif [[ ! -f $src ]]; then
+            else
+                # 托管源也要随目标版本（stable ↔ mainline）更新：以前只在文件
+                # 不存在时写入，从 1.30 切 1.31 时源里还是旧目录，装不到新版本。
                 tmp=$(mktemp) || return 1
                 printf '# %s\ndeb [signed-by=%s] %s %s nginx\n' \
                     "$MANAGED_MARKER" "$NGINX_APT_KEYRING" "$base" "$OS_CODENAME" >"$tmp"
-                safe_install "$tmp" "$src" 0644 || { rm -f "$tmp"; return 1; }
+                if [[ -f $src ]] && cmp -s "$tmp" "$src"; then
+                    log_info "Nginx apt 源无变化：$src"
+                else
+                    safe_install "$tmp" "$src" 0644 || { rm -f "$tmp"; return 1; }
+                    state_set nginx-repo-list "$src"
+                fi
                 rm -f "$tmp"
-                state_set nginx-repo-list "$src"
             fi
             apt_update_once force || return 1
             ;;
@@ -647,15 +673,24 @@ nginx_repo_setup() {
                     || { log_error "已有 RPM 公钥指纹不符：$NGINX_RPM_KEY_FILE"; return 1; }
             fi
             src=${NGINX_YUM_REPO:-/etc/yum.repos.d/oneghost-nginx.repo}
+            # 用 os_el_major 而不是裸 $OS_MAJOR：第三方仓库目录只有 el8/9/10，
+            # openEuler 24.03 裸拼会得到 rhel-24 这种必然 404 的路径。
+            local el
+            el=$(os_el_major "${OS_MAJOR:-9}" 2>/dev/null) || el=${OS_MAJOR:-9}
             if [[ -f $src ]] && ! grep -qF "$MANAGED_MARKER" "$src" 2>/dev/null; then
                 log_warn "沿用已有 Nginx yum 源：$src（非脚本托管，不覆盖）"
-            elif [[ ! -f $src ]]; then
+            else
+                # 同 apt：托管源随目标版本（stable ↔ mainline）更新
                 tmp=$(mktemp) || return 1
                 printf '# %s\n[nginx-oneghost]\nname=OneGhost nginx\nbaseurl=%s/%s/%s/\nenabled=1\ngpgcheck=1\ngpgkey=file://%s\nmodule_hotfixes=true\n' \
-                    "$MANAGED_MARKER" "$base" "${OS_MAJOR:-}" "$arch" "$NGINX_RPM_KEY_FILE" >"$tmp"
-                safe_install "$tmp" "$src" 0644 || { rm -f "$tmp"; return 1; }
+                    "$MANAGED_MARKER" "$base" "$el" "$arch" "$NGINX_RPM_KEY_FILE" >"$tmp"
+                if [[ -f $src ]] && cmp -s "$tmp" "$src"; then
+                    log_info "Nginx yum 源无变化：$src"
+                else
+                    safe_install "$tmp" "$src" 0644 || { rm -f "$tmp"; return 1; }
+                    state_set nginx-repo-yum "$src"
+                fi
                 rm -f "$tmp"
-                state_set nginx-repo-yum "$src"
             fi
             pkg_makecache_raw || log_warn 'Nginx 仓库索引刷新失败，安装时可能找不到包'
             ;;

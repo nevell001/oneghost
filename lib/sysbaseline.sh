@@ -269,8 +269,26 @@ sysbase_apply_swap() {
     elif run_nofail swapon "$file"; then
         log_info "已启用 swap：$file（目标 ${mb}MB）"
     else
-        log_warn "swapon $file 失败：请检查文件大小与内核支持（手工命令：swapon $file）"
-        return 0
+        # fallocate 在部分文件系统（Btrfs / fd 形式）上产出的文件含空洞，
+        # swapon 会以 "swapon failed: Invalid argument" 拒绝；用 dd 实写一遍重试。
+        log_warn "swapon $file 失败，改用 dd 实写重试"
+        rm -f -- "$file" 2>/dev/null || true
+        if ! run_nofail dd if=/dev/zero of="$file" bs=1M count="$mb" status=none; then
+            rm -f -- "$file" 2>/dev/null || true
+            log_warn "创建 swapfile 失败（dd）：$file"
+            return 0
+        fi
+        chmod 600 "$file" 2>/dev/null || true
+        if ! run_nofail mkswap "$file"; then
+            rm -f -- "$file" 2>/dev/null || true
+            log_warn "mkswap 失败：$file（已删除未格式化的文件）"
+            return 0
+        fi
+        if ! run_nofail swapon "$file"; then
+            log_warn "swapon $file 仍失败：请检查文件大小与内核支持（手工命令：swapon $file）"
+            return 0
+        fi
+        log_info "已启用 swap：$file（dd 实写，目标 ${mb}MB）"
     fi
     _sysbase_fstab_ensure "$file" || log_warn 'swap 持久化条目写入失败：重启后可能不再启用'
     state_set sysbase-swapfile "$file"

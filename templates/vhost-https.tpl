@@ -20,6 +20,12 @@ server {
 
     include {{NGINX_SNIPPET_DIR}}/acme-challenge.conf;
 
+    # 隐藏文件拦截必须先于下面的正则 location 书写：
+    # 正则 location 按出现顺序匹配，放最后会被 location ~ \.php$ 与静态资源
+    # location 抢先 —— /.env.php 会被交给 PHP 执行，/.git/config.js 会被返回。
+    # （^~ 的 ACME 片段优先级更高，不受此处顺序影响。）
+    location ~ /\.(?!well-known) { deny all; }
+
     {{PHP_INCLUDE}}
 
     # 自定义伪静态：只生成一次、之后不覆盖；server 级规则先于 location 执行。
@@ -37,6 +43,4 @@ server {
         # nosniff / X-Frame-Options / Referrer-Policy / HSTS 全部失效。
         # expires 已生成 Cache-Control；文件名无哈希，不标 immutable。
     }
-
-    location ~ /\.(?!well-known) { deny all; }
 }

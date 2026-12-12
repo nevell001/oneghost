@@ -70,8 +70,10 @@ _backup_sites_archive() {
     # 排除规则要在「全量 / 选择性」两条路径上都生效。
     # 原来只建在下面的全量分支里，导致「只备份某几个站点」时
     # cache / node_modules / logs 全被打进归档——备份体积可能翻几倍。
-    read -r -a pats <<<"${BACKUP_SITE_EXCLUDES:-}"
-    for x in "${pats[@]}"; do
+    read -r -a pats <<<"${BACKUP_SITE_EXCLUDES:-}" || pats=()
+    # BACKUP_SITE_EXCLUDES 留空是合法配置（排除任何目录）：
+    # bash 4.2/4.3 + set -u 下展开空数组会 unbound variable，必须加守卫。
+    for x in ${pats[@]+"${pats[@]}"}; do
         [[ -n $x ]] || continue
         ex+=("--exclude=$x")
         case $x in
@@ -650,9 +652,12 @@ _backup_pick_from_list() {
             BACKUP_PICK_NAMES=("${names[@]}"); return 0 ;;
     esac
     local -a picks=()
-    IFS=',' read -r -a picks <<<"$ans"
+    IFS=',' read -r -a picks <<<"$ans" || picks=()
+    # 直接回车 / 只有分隔符时 picks 为空：bash 4.2/4.3 + set -u 下
+    # 展开 "${picks[@]}" 会报 unbound variable 并中止整个备份会话。
+    ((${#picks[@]})) || { printf '  未选择任何项\n' >&2; return 1; }
     local p
-    for p in "${picks[@]}"; do
+    for p in ${picks[@]+"${picks[@]}"}; do
         p=${p// /}
         [[ $p =~ ^[0-9]+$ ]] || continue
         (( p >= 1 && p <= ${#names[@]} )) || continue
@@ -868,7 +873,12 @@ BACKUP_SEL_CONFIG=1
 BACKUP_SEL_SITES=0
 BACKUP_DB_NAMES=()
 BACKUP_SITE_NAMES=()
+# 交互选库写这里：db_backup_dump（lib/db.sh）与 _backup_write_meta 都读
+# DB_BACKUP_NAMES（逗号分隔）。以前交互选择写进 BACKUP_DB_NAMES、dump 读
+# DB_BACKUP_NAMES，两个名字对不上，选完仍全库导出。
+DB_BACKUP_NAMES=''
 backup_choose_content() {
+    DB_BACKUP_NAMES=''
     # 只在 backup_interactive_menu 里调用（那里已保证是终端）。
     # 这里不再重复 -t 0 检查：多余的守卫会让「非交互时静默走全量」这条
     # 隐性行为更难被发现，也让单元测试必须绕过它。
@@ -906,7 +916,7 @@ backup_choose_content() {
             _backup_pick_from_list '选择数据库（隐藏系统库）' \
                 '没有可供备份的业务库（只有系统库）' backup_list_databases || return 1
             if (( ${#BACKUP_PICK_NAMES[@]} )); then
-                BACKUP_DB_NAMES=("${BACKUP_PICK_NAMES[@]}")
+                DB_BACKUP_NAMES=$(IFS=','; printf '%s' "${BACKUP_PICK_NAMES[*]}")
             fi
             BACKUP_SEL_DB=1
             return 0 ;;
@@ -930,7 +940,7 @@ backup_choose_content() {
                     BACKUP_SEL_DB=1
                     _backup_pick_from_list '选择数据库（隐藏系统库）' \
                         '没有可供备份的业务库' backup_list_databases \
-                        && BACKUP_DB_NAMES=("${BACKUP_PICK_NAMES[@]}") \
+                        && DB_BACKUP_NAMES=$(IFS=','; printf '%s' "${BACKUP_PICK_NAMES[*]}") \
                         || BACKUP_SEL_DB=0 ;;
             esac
 
@@ -1654,8 +1664,11 @@ _restore_config_apply() {
         _restore_copy_path "$bak" "$orig" || return 1
     done <"$dir/MANIFEST.txt"
     if (( skipped > 0 )); then
-        log_error "有 $skipped 条配置未恢复（被校验拒绝，见上面的 [WARN]）"
-        return 1
+        # 跳过项只告警不失败：到这里有效记录都已复制完成。若在这里 return 1，
+        # 调用方会直接 die——nginx -t / 回滚 / reload 全部不执行，系统停在
+        # 「一半新一半旧」且 reload 缺失的状态，正是本函数注释要避免的局面。
+        # 返回 0 让调用方继续走 nginx -t：配置坏了会触发回滚。
+        log_error "有 $skipped 条配置未恢复（被校验拒绝，见上面的 [WARN]）；继续校验已恢复的配置"
     fi
     return 0
 }
@@ -1710,9 +1723,17 @@ _restore_sites_apply() {
         return 1
     fi
     log_info "解压站点归档：$file → $WEB_ROOT_BASE"
-    tar -xzf "$file" -C "$WEB_ROOT_BASE" --no-same-owner --no-same-permissions \
+    # 归档由本脚本以保属主方式打包（www:www / setgid 位都在包里）。
+    # 恢复必须保留属主：--no-same-owner 会把整站解成 root:root，
+    # PHP-FPM（www）立刻写不进 uploads / storage，恢复完站点是坏的。
+    # 成员路径已过 ws_tar_validate（拒绝绝对路径 / ..），root 解包安全。
+    tar -xzf "$file" -C "$WEB_ROOT_BASE" \
         >>"${OG_LOG:-/dev/null}" 2>&1 || rc=$?
     (( rc == 0 )) || { log_error "站点归档解压失败（tar 退出码 $rc）：$file"; return 1; }
+    # 非 root 恢复（罕见）拿不到属主：兜底归一到 WEB 运行身份，避免整站 root 属主。
+    if (( EUID != 0 )) && declare -F vhost_fix_owner >/dev/null 2>&1; then
+        log_warn '非 root 恢复无法保留归档属主；请恢复后执行 vhost --fix-owner 修正站点属主'
+    fi
     return 0
 }
 

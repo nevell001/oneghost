@@ -124,7 +124,24 @@ un_add() {
 }
 un_keep() { UN_KEEP+=("$*"); }
 
-is_managed() { [[ -f ${1:-} ]] && grep -qF "$MANAGED_MARKER" "$1" 2>/dev/null; }
+# 托管判定必须与覆盖侧（common.sh 的 safe_install）同一把尺：只认文件首行。
+# 以前这里全文 grep——用户改写过配置、删了首行但正文提到「Managed by oneghost」
+# 时，覆盖侧会拒绝触碰，卸载侧却把它当成脚本产物删掉，两边口径互相矛盾。
+is_managed() {
+    if declare -F ws_is_managed_file >/dev/null 2>&1; then
+        ws_is_managed_file "$1"
+        return $?
+    fi
+    local first
+    [[ -f ${1:-} ]] || return 1
+    IFS= read -r first <"$1" 2>/dev/null || return 1
+    case $first in
+        "${MANAGED_MARKER:-Managed by oneghost}"*|\
+        "# ${MANAGED_MARKER:-Managed by oneghost}"*|\
+        "; ${MANAGED_MARKER:-Managed by oneghost}"*) return 0 ;;
+    esac
+    return 1
+}
 
 # ---------------------------------------------------------------------------
 # 清点：探测本机由本脚本安装/托管的东西（只读）
@@ -214,6 +231,14 @@ un_plan_nginx() {
     fi
     if [[ -f /etc/logrotate.d/oneghost-nginx ]]; then
         un_add file "$scope" /etc/logrotate.d/oneghost-nginx '日志轮转规则（脚本托管）'
+    fi
+    if [[ -f /etc/logrotate.d/oneghost-php-fpm ]]; then
+        un_add file "$scope" /etc/logrotate.d/oneghost-php-fpm 'PHP-FPM 日志轮转规则（脚本托管）'
+    fi
+    # 非 systemd 环境的 @reboot 兜底：nginx 二进制删掉后，这条 cron 每次开机
+    # 都会以「找不到命令」报错，必须随 nginx 一起删。
+    if [[ -f $UN_CRON_DIR/oneghost-nginx ]]; then
+        un_add file "$scope" "$UN_CRON_DIR/oneghost-nginx" '开机自启 cron 兜底（脚本托管）'
     fi
     if [[ -f $NGINX_CONF ]]; then
         if is_managed "$NGINX_CONF"; then
@@ -658,6 +683,29 @@ un_plan_storage() {
     fi
 }
 
+# 应用服务（lib/app.sh 安装的 oneghost-<name>.service 与 /etc/oneghost/apps/*.env）。
+# 以前不在任何 scope 里：uninstall --all / --purge-all 会留下仍在运行的 unit
+# 与含敏感变量的环境文件，既没删也不在「将保留」清单里出现。
+un_plan_app() {
+    local scope=app f name env found=0
+    for f in "$UN_UNIT_DIR"/oneghost-*.service; do
+        [[ -f $f ]] || continue
+        # 只接管 app 生成的 unit：必须带 oneghost-app-type= 类型注释（证书续期等
+        # 其它托管 unit 没有这个标记，交给对应 scope 处理）。
+        grep -q '^# oneghost-app-type=' "$f" 2>/dev/null || continue
+        is_managed "$f" || continue
+        name=${f##*/oneghost-}; name=${name%.service}
+        un_add unit "$scope" "oneghost-$name" "应用服务 $name（停止并删除托管 unit）"
+        env=$(state_get "app-$name-env" 2>/dev/null || printf '')
+        [[ -n $env ]] || env="${APP_ENV_DIR:-/etc/oneghost/apps}/$name.env"
+        [[ -f $env ]] && is_managed "$env" \
+            && un_add file "$scope" "$env" "应用环境文件 $name（含环境变量，删除前备份）"
+        found=1
+    done
+    (( found )) || true
+    return 0
+}
+
 # ---------------------------------------------------------------------------
 # 计划入口：把 scope 列表展开成具体条目
 # ---------------------------------------------------------------------------
@@ -666,7 +714,7 @@ un_plan_build() {
     UN_ITEMS=(); UN_KEEP=(); UN_ACME=(); UN_STATES=(); UN_CERT_FDS=(); UN_SEEN='|'
 
     if list_contains "${UN_SCOPES[*]-}" all; then
-        UN_SCOPES=(nginx php db site https runtime composer redis memcached postgresql fail2ban oneghost)
+        UN_SCOPES=(nginx php db site https app runtime composer redis memcached postgresql fail2ban oneghost)
     fi
     # 只给了 --domain 没给 --with：按「卸这个站点」处理
     if ((${#UN_SCOPES[@]} == 0)) && [[ -n $(opt domain) ]]; then
@@ -685,6 +733,7 @@ un_plan_build() {
         un_plan_runtime
     fi
     list_contains "${UN_SCOPES[*]-}" composer && un_plan_composer
+    list_contains "${UN_SCOPES[*]-}" app && un_plan_app
     list_contains "${UN_SCOPES[*]-}" memcached && un_plan_memcached
     list_contains "${UN_SCOPES[*]-}" postgresql && un_plan_postgresql
     list_contains "${UN_SCOPES[*]-}" fail2ban && un_plan_fail2ban
@@ -1098,7 +1147,7 @@ un_render_plan() {
                 dir)     printf '    - [目录] %s\n             %s\n' "$path" "$desc" >&2 ;;
                 wipedir) printf '    - [数据] %s\n             %s\n' "$path" "$desc" >&2 ;;
                 baseline) printf '    - [基线] %s\n             %s\n' "$path" "$desc" >&2 ;;
-                baseline-security) printf '    - [基线] %s\n             %s\n' "$desc" "$path" >&2 ;;
+                baseline-security) printf '    - [基线] %s\n             %s\n' "$path" "$desc" >&2 ;;
             esac
         done
     fi
@@ -1153,10 +1202,19 @@ un_rm_file() {
         return 0
     fi
     [[ -e $p || -L $p ]] || return 0
-    if bak=$(backup_path "$p" 2>/dev/null); then
+    if bak=$(backup_path "$p" 2>/dev/null) && [[ -n $bak ]]; then
         log_debug "已备份：$p → $bak"
     else
-        log_warn "备份失败，仍继续删除：$p"
+        # 删前备份失败（磁盘满 / 备份目录不可写）时不能照删：证书私钥、
+        # acme 账户密钥这类文件没有第二份，删了就真没了。--force 显式担责才放行。
+        if (( ${FORCE:-0} == 1 )); then
+            log_warn "备份失败；--force 已指定，继续删除（此文件将无备份）：$p"
+        else
+            log_error "备份失败，已跳过删除：$p"
+            log_error '  处理：清理备份目录后重跑，或确认放弃该文件备份时加 --force'
+            UN_FAILED+=("$p")
+            return 0
+        fi
     fi
     if rm -f -- "$p"; then
         log_info "已删除：$p（$desc）"
@@ -1216,6 +1274,16 @@ un_stop_unit() {
             un_keep "$f（无托管标记，保留）"
         fi
     done
+    # 非 systemd 环境的 cron 兜底（如 /etc/cron.d/oneghost-renew）：
+    # 以前只删 unit，cron 留下来每天继续跑 acme.sh --renew-all——证书都删光了
+    # 还在续期，且每次都以失败告终。
+    if [[ -f $UN_CRON_DIR/$base ]]; then
+        if is_managed "$UN_CRON_DIR/$base"; then
+            un_rm_file "$UN_CRON_DIR/$base" 'cron 兜底任务（脚本托管）'
+        else
+            un_keep "$UN_CRON_DIR/$base（无托管标记，保留）"
+        fi
+    fi
     return 0
 }
 

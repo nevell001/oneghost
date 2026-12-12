@@ -174,7 +174,9 @@ eval "$(sed -n '/^_restore_manifest_entry()/,/^}/p' "$ROOT/lib/backup.sh")"
 eval "$(sed -n '/^_restore_config_apply()/,/^}/p' "$ROOT/lib/backup.sh")"
 
 _restore_config_apply "$RB/bk/run-1" "$RB/safety" >/dev/null 2>&1; rc=$?
-eq "$rc" '1' '有跳过项时整体返回非 0'
+# 跳过项只告警不失败：在这里返回 1 会让调用方直接 die，nginx -t / 回滚 /
+# reload 全部不执行，系统停在「一半新一半旧」且 reload 缺失的状态。
+eq "$rc" '0' '有跳过项时告警但不中断（交给 nginx -t 与回滚兜底）'
 eq "$(cat "$RB/etc/nginx/a.conf")" 'bak-a' '被拒项之前的记录已恢复'
 eq "$(cat "$RB/etc/nginx/c.conf")" 'bak-c' '被拒项之后的记录也已恢复（不中断）'
 [[ -e $RB/etc/sysconfig/b.conf ]] && bad '被拒项不应写入' || ok '被拒项未写入'

@@ -157,6 +157,11 @@ https_install_acme() {
     # 缓存按预期哈希命名：版本升级后不会误用旧包，也不会出现「旧缓存 + 新哈希」死循环
     tarball="$SRC_CACHE_DIR/acme.sh-${tarball_expect:0:12}.tar.gz"
     if [[ ! -f $tarball ]]; then
+        # 最终兜底的候选路径：仓库内 vendor/ 固定 tarball（与哈希清单同一份）。
+        # git clone 本仓库的机器手里就有同一份文件，Gitee 对匿名 raw 下载加锁后
+        # 这是唯一的离线来源；放在所有网络候选之后，不改变既有下载次序。
+        local _vtag=${ACME_TARBALL_URL##*/} _vendor=''
+        [[ -n $_vtag && -n ${OG_ROOT:-} ]] && _vendor="$OG_ROOT/vendor/acme.sh-${_vtag}.tar.gz"
         # 先走镜像/官方候选；仍失败则无条件尝试固定副本（与 --mirror 档位无关）
         if ! mirror_download acme "$tarball" 'acme.sh 源码包'; then
             # 再试 Gitee 固定 tarball（项目仓库 vendor/ 下）
@@ -177,7 +182,14 @@ https_install_acme() {
                     chmod +x "$single"
                     src=$fallback_dir
                 fi
-                [[ -n $src ]] || die "acme.sh 下载失败：未联网 / GitHub 与 Gitee 均不可达。可设置 ACME_TARBALL_URL 指向内网镜像，或手工把源码包放到 $tarball 后重跑"
+                # 最终兜底：仓库内 vendor/ 固定 tarball（与哈希清单同一份文件）。
+                # 拷入缓存路径后交给外层统一的 SHA256 校验 + 解包流程。
+                if [[ -z $src && -n $_vendor && -s $_vendor ]] \
+                   && cp -f -- "$_vendor" "${tarball}.part" 2>>"${OG_LOG:-/dev/null}" \
+                   && mv -f "${tarball}.part" "$tarball" 2>/dev/null; then
+                    log_info "在线候选全部失败，使用仓库内固定副本：$_vendor"
+                fi
+                [[ -n $src || -s $tarball ]] || die "acme.sh 下载失败：未联网 / GitHub 与 Gitee 均不可达。可设置 ACME_TARBALL_URL 指向内网镜像，或手工把源码包放到 $tarball 后重跑"
             fi
         fi
     fi
@@ -286,6 +298,11 @@ https_issue() {
     log_step "申请证书：$domain（CA=${ACME_CA:-letsencrypt}，模式=$mode）"
 
     args+=(--issue --server "${ACME_CA:-letsencrypt}" --keylength 2048)
+    # --force 提前拼进 args：standalone 分支在 case 内部就执行签发，
+    # 放在 case 之后会让 standalone 忽略 --force（webroot / dns 不受影响）。
+    if [[ -n ${OPT[force_renew]-} || ${ACME_FORCE_RENEW:-no} == yes ]]; then
+        args+=(--force)
+    fi
     if [[ ${ACME_WILDCARD:-no} == yes || ${OPT[wildcard]-} == 1 ]]; then
         [[ $mode == dns ]] || die '泛域名证书必须使用 --issue-mode dns（DNS-01）'
         [[ $domain == \*.* ]] || domain="*.${domain}"
@@ -378,8 +395,14 @@ https_issue() {
                 die "standalone 签发完成，但 nginx 恢复失败：请立即执行 systemctl start nginx，否则站点不可用"
             fi
             if (( rc != 0 )); then
-                ws_show_cmd_tail
-                die "standalone 签发失败（退出码 $rc），nginx 已恢复；详见 $OG_LOG"
+                # 与 webroot / dns 同一把尺：exit 2 = 证书仍在有效期内，
+                # 本地有证书副本就继续部署，不当成失败。
+                if https_issue_skip_ok "$rc" "$primary"; then
+                    log_info "证书仍在有效期内：acme.sh 跳过重新签发（exit 2），继续部署现有证书"
+                else
+                    ws_show_cmd_tail
+                    die "standalone 签发失败（退出码 $rc），nginx 已恢复；详见 $OG_LOG"
+                fi
             fi
             log_info 'standalone 签发完成，nginx 已恢复'
             HTTPS_PRIMARY=$primary
@@ -387,9 +410,6 @@ https_issue() {
         dns)        args+=(--dns "$dns_plugin") ;;
     esac
 
-    if [[ -n ${OPT[force_renew]-} || ${ACME_FORCE_RENEW:-no} == yes ]]; then
-        args+=(--force)
-    fi
     OG_CMD_LABEL="acme.sh 签发 $primary"
     OG_LIVE_KIND=tail
     local rc=0
@@ -803,8 +823,23 @@ https_enable() {
     cert=$HTTPS_CERT
     key="$SSL_DIR/$fd/privkey.pem"
 
-    https_render_vhost "$domain" "$fd" "$cert" "$key" "$conf"
+    # 裸域跳 www 时业务 443 块的 server_name 必须是 www（与 vhost_add 一致）；
+    # 裸域本体由 www-redirect 的 443 跳转块负责。否则 www.域名 会落到
+    # 443 default_server 被 ssl_reject_handshake 拒绝，主站直接打不开。
+    local server_name=$domain
+    if vhost_www_redirect_enabled "$fd" ''; then
+        case $domain in
+            www.*|\*.*) ;;
+            *.*.*) ;;
+            *.*) server_name="www.${domain}" ;;
+        esac
+    fi
+    https_render_vhost "$server_name" "$fd" "$cert" "$key" "$conf"
     https_record_cert "$domain" "$primary" "$fd" "$cert" "$key" "$mode"
+    # 证书元数据落盘后再重建跳转块：裸域 443 跳转需要从 state 读证书路径。
+    # 用空 enable 参数：只在站点确实开启了跳转时才生成，不会替用户开启。
+    vhost_www_redirect_setup "$domain" "$fd" '' "$conf" \
+        || log_warn "裸域跳转配置未能生成：$domain（证书与 vhost 不受影响，重跑 vhost 可修复）"
     https_install_renew_schedule
 
     local enddate

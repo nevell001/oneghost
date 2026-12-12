@@ -22,7 +22,10 @@ if [ -z "${BASH_VERSION:-}" ]; then
     exit 1
 fi
 
-TASKS_LOG_DIR=${TASKS_LOG_DIR:-/var/log/oneghost/tasks}
+# 任务日志必须落在 LOG_DIR 下：logrotate 规则（oneghost-core）只覆盖
+# {{LOG_DIR}}/tasks/*.log。以前写死 /var/log/oneghost/tasks，用户把 LOG_DIR
+# 改到 /data/logs 后任务日志留在旧目录，匹配不到任何轮转规则、无限增长。
+TASKS_LOG_DIR=${TASKS_LOG_DIR:-${LOG_DIR:-/var/log/oneghost}/tasks}
 TASKS_MARK='# oneghost-task'
 
 _tasks_usage_text() {
@@ -128,6 +131,11 @@ _tasks_add() {
     local name='' schedule='' command=''
     while (($#)); do
         case $1 in
+            --name|--schedule|--command)
+                (($# >= 2)) && [[ -n ${2:-} ]] \
+                    || { printf '[FAIL] tasks add 参数 %s 缺少值\n' "$1" >&2; return 2; } ;;
+        esac
+        case $1 in
             --name)     name=${2:-}; shift 2 ;;
             --schedule) schedule=${2:-}; shift 2 ;;
             --command)  command=${2:-}; shift 2 ;;
@@ -152,14 +160,18 @@ _tasks_add() {
     fi
 
     local cron_command; cron_command=$(_tasks_escape_command "$command")
-    mkdir -p "$TASKS_LOG_DIR" 2>/dev/null || true
+    # dry-run 不创建日志目录（「零写入」承诺）：真实执行时才建。
+    [[ ${DRY_RUN:-0} -eq 1 ]] || mkdir -p "$TASKS_LOG_DIR" 2>/dev/null || true
     local logf="$TASKS_LOG_DIR/${name}.log"
     local tmp; tmp=$(mktemp) || return 1
     {
         [[ -n $cur ]] && printf '%s\n' "$cur"
-        # 标记行放在任务行之前，便于 list / remove 精确定位，也方便人工阅读
+        # 标记行放在任务行之前，便于 list / remove 精确定位，也方便人工阅读。
+        # 任务行不能再拼「  # Managed by oneghost」尾注释：命令里若含未引用的
+        # #，cron 的 /bin/sh 会从那里开始当注释，把 >> 日志重定向一起吞掉。
+        # 归属识别只靠上面的标记行（list / remove 也只认它）。
         printf '%s: %s\n' "$TASKS_MARK" "$name"
-        printf '%s %s >> %s 2>&1  # %s\n' "$schedule" "$cron_command" "$logf" "$MANAGED_MARKER"
+        printf '%s %s >> %s 2>&1\n' "$schedule" "$cron_command" "$logf"
     } >"$tmp"
 
     if ! _tasks_crontab_set "$tmp"; then
@@ -179,6 +191,11 @@ _tasks_add() {
 _tasks_remove() {
     local name=''
     while (($#)); do
+        case $1 in
+            --name)
+                (($# >= 2)) && [[ -n ${2:-} ]] \
+                    || { printf '[FAIL] tasks remove 参数 --name 缺少值\n' >&2; return 2; } ;;
+        esac
         case $1 in
             --name) name=${2:-}; shift 2 ;;
             -h|--help) _tasks_usage_text; return 0 ;;
@@ -242,6 +259,11 @@ _tasks_run() {
     local name=''
     while (($#)); do
         case $1 in
+            --name)
+                (($# >= 2)) && [[ -n ${2:-} ]] \
+                    || { printf '[FAIL] tasks run 参数 --name 缺少值\n' >&2; return 2; } ;;
+        esac
+        case $1 in
             --name) name=${2:-}; shift 2 ;;
             -h|--help) _tasks_usage_text; return 0 ;;
             *) printf '[FAIL] tasks run 未知参数：%s\n' "$1" >&2; return 2 ;;
@@ -260,6 +282,13 @@ _tasks_run() {
         local sched
         sched=$(printf '%s' "$line" | awk '{print $1" "$2" "$3" "$4" "$5}')
         cmd=${line#*"$sched" }; cmd=${cmd%% >> *}
+    fi
+
+    if [[ ${DRY_RUN:-0} -eq 1 ]]; then
+        log_info "[dry-run] 将执行任务：$name"
+        log_info "[dry-run]   命令：$cmd"
+        log_info "[dry-run]   输出将追加到：$TASKS_LOG_DIR/${name}.log（本次不执行、不写日志）"
+        return 0
     fi
 
     mkdir -p "$TASKS_LOG_DIR" 2>/dev/null || true

@@ -236,7 +236,7 @@ bash oneghost config show --sources
 
 | 项目 | 位置 / 做法 |
 |---|---|
-| PHP ini | 不改编发行版 `php.ini`；只写 `10-oneghost-opcache.ini` 与 `99-oneghost.ini`。自定义写同目录的 `zz-oneghost-custom.ini`，已存在永不覆盖 |
+| PHP ini | 不改编发行版 `php.ini`；只写 `99-oneghost-opcache.ini` 与 `99-oneghost.ini`（99- 前缀保证后于发行版的 `10-opcache.ini` 加载）。自定义写同目录的 `zz-oneghost-custom.ini`，已存在永不覆盖 |
 | 站点目录属主 | 站点目录属于 `www:www`。Nginx worker（`nginx.conf` 的 `user`）、PHP-FPM pool（`user`/`group`）、目录属主**三者同身份**才不会 403。用 `sudo` 传文件会让新文件变 `root:root`，PHP 随即写不进去；用 `vhost --domain X --fix-owner` 递归改回（`--dry-run` 先看影响范围）。想改成"属主是你自己"见下节 |
 | 站点伪静态 | 预设规则在 `rewrite-<域名>.conf`（托管，勿改）。`--rewrite` 可选 `wordpress` / `thinkphp` / `laravel` / `other` / `none` |
 | 伪静态自写 | `other` 生成带 8 类示例的模板，去掉行首 `#` 即生效；另有一份 `rewrite-<域名>-custom.conf`（只生成一次，永不覆盖）|
@@ -531,7 +531,7 @@ templates/
   24 个配置模板：Nginx 主配置、vhost、SSL、ACME、FPM pool、PHP ini、伪静态、
   systemd unit、日志轮转、数据库调优、登录环境脚本
 tools/
-  renew-all.sh reset-db-password.sh selfcheck.sh sync-acme.sh oneghost-completion.bash
+  renew-all.sh reset-db-password.sh selfcheck.sh sync-acme.sh check-versions.sh oneghost-completion.bash
 vendor/
   acme.sh acme.sh.sha256 acme.sh-v3.1.8.tar.gz acme.sh-v3.1.8.tar.gz.sha256 acme.sh.version LICENSE.acme.sh README.md
 tests/

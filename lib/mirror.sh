@@ -885,12 +885,20 @@ mirror_source_check() {
 mirror_check() {
     printf '\n===== 镜像候选探测（只读，不改任何配置）=====\n'
     printf '  当前档位: %s  探活超时: %ss\n' "$MIRROR_PROFILE" "$MIRROR_PROBE_TIMEOUT"
+    # 占位符必须补全并与 el 映射一致：
+    #  - mysql_yum 探针用 %OS_MAJOR%（mirrors.conf），缺了会渲染成空 → 探测 URL
+    #    少一段，RHEL 系上整行「不可达」；
+    #  - %MAJOR% / remi 的 %PATH% 必须走 os_el_major：openEuler 24 裸拼成
+    #    remi-release-24.rpm / el/24/，同样是必然不可达的假阴性。
+    local _el
+    _el=$(os_el_major "${OS_MAJOR:-9}" 2>/dev/null) || _el=${OS_MAJOR:-9}
     local sample_kv=(
         "FILE=nginx-${NGINX_VERSION_DEFAULT:-1.30.9}.tar.gz"
         "CODENAME=${OS_CODENAME:-bookworm}"
         "OS=${OS_ID:-debian}"
-        "MAJOR=${OS_MAJOR:-12}"
-        "PATH=enterprise/remi-release-${OS_MAJOR:-9}.rpm"
+        "OS_MAJOR=${OS_MAJOR:-12}"
+        "MAJOR=${_el}"
+        "PATH=enterprise/remi-release-${_el}.rpm"
         "ARCH=$(uname -m 2>/dev/null || printf 'x86_64')"
         "VER=8.4"
     )

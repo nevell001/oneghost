@@ -241,7 +241,8 @@ _app_render_env() {
     local name=$1 type=$2 port=$3 out=$4
     cat >"$out" <<EOF
 # Managed by oneghost — DO NOT EDIT
-# 应用：${name}（${type}）；修改后执行 systemctl restart oneghost-${name}
+# 应用：${name}（${type}）。本文件由脚本托管，重装 / 重跑会被覆盖；
+# 自定义变量请新建 ${name}.local.env 并在 unit 里追加 EnvironmentFile（去掉首行托管标记亦可接管编辑）。
 APP_NAME=${name}
 APP_PORT=${port}
 EOF
@@ -289,10 +290,15 @@ app_add() {
     else
         run_user=root; run_group=root
     fi
-    # ProtectHome 会把 /home、/root 设为不可见：应用目录在这些位置时必须关掉
-    case $dir in
-        /home|/home/*|/root|/root/*) protect_home=false ;;
-    esac
+    # ProtectHome 会把 /home、/root 设为不可见：应用目录在这些位置时必须关掉。
+    # 入口文件与解释器同样会被 systemd 隐藏，三者都要检查。
+    local _ph_path
+    for _ph_path in "$dir" "$target" "$bin"; do
+        [[ -n $_ph_path ]] || continue
+        case $_ph_path in
+            /home|/home/*|/root|/root/*) protect_home=false ;;
+        esac
+    done
 
     unit=$(_app_unit_path "$name")
     env=$(_app_env_path "$name")
@@ -360,11 +366,9 @@ app_add() {
         rm -f "$tmp_u" "$tmp_e"
         return 1
     fi
-    # 服务以非 root 运行时必须能读环境文件（0640 + 属主运行用户）
-    if [[ $run_user != root ]] && _app_is_managed "$env"; then
-        chown -- "$run_user:$run_group" "$env" 2>/dev/null \
-            || _app_warn "无法把环境文件属主改为 ${run_user}:${run_group}：$env"
-    fi
+    # 环境文件保持 root 属主：它由 systemd（PID 1，root）读取后注入进程环境，
+    # 应用进程本身不需要读文件。交给运行用户属主反而允许应用改自己的
+    # EnvironmentFile（重启后生效），是一个不必要的提权入口。
     if ! safe_install "$tmp_u" "$unit" 0644; then
         rm -f "$tmp_u" "$tmp_e"
         rollback_since "$mark"

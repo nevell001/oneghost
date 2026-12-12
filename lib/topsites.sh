@@ -113,6 +113,11 @@ do_top_sites() {
     local limit=20 sort_by=cpu json=0
     while (($#)); do
         case $1 in
+            --limit|--sort)
+                (($# >= 2)) && [[ -n ${2:-} ]] \
+                    || { printf '[FAIL] top-sites 参数 %s 缺少值\n' "$1" >&2; return 2; } ;;
+        esac
+        case $1 in
             --limit)
                 [[ ${2:-} =~ ^[0-9]+$ ]] || { printf '[FAIL] --limit 需要数字\n' >&2; return 2; }
                 limit=${2:-20}; shift 2 ;;

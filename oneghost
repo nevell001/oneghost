@@ -126,6 +126,11 @@ _ws_on_exit() {
     if declare -F db_reset_emergency_cleanup >/dev/null 2>&1; then
         db_reset_emergency_cleanup >/dev/null || true
     fi
+    # db-downgrade 中途 die 的兜底回滚（db_install 失败走 exit，调用方的
+    # if ! db_install 分支永远走不到；详见 lib/db.sh _dbd_exit_rollback）
+    if declare -F _dbd_exit_rollback >/dev/null 2>&1; then
+        _dbd_exit_rollback || true
+    fi
     # dnf 可用包索引是临时文件，退出时清理（见 lib/common.sh 的 dnf_avail_cache_init）
     [[ -n ${_DNF_AVAIL_CACHE:-} && -f ${_DNF_AVAIL_CACHE:-} ]] && rm -f "$_DNF_AVAIL_CACHE"
 }
@@ -689,7 +694,8 @@ _opt_takes_value() {
         --config|--set|--preset|--mirror|--mirror-provider|--mirror-os-repos|\
         --with|--components|--nginx-version|--nginx-method|--php-version|--node-version|--jdk-version|\
         --maven-version|--composer-version|--redis-version|--postgresql-version|--db|--db-version|--db-root-password|--php-cache|--php-ext|\
-        --domain|--root|--rewrite|--php-pool|--email|--issue-mode|--dns-plugin|--to|--from|--only) return 0 ;;
+        --domain|--root|--rewrite|--php-pool|--email|--issue-mode|--dns-plugin|--to|--from|--only|\
+        --limit|--site|--backup-dir|--type|--sort) return 0 ;;
     esac
     return 1
 }
@@ -732,6 +738,9 @@ while (($#)); do
         --limit)            OPT[slow_limit]=${2:-}; shift 2 ;;
         --site)             OPT[slow_site]=${2:-}; shift 2 ;;
         --fpm)              OPT[slow_fpm]=1; shift ;;
+        --follow|-f)        OPT[logs_follow]=1; shift ;;
+        --type)             OPT[logs_type]=${2:-}; shift 2 ;;
+        --sort)             OPT[top_sort]=${2:-}; shift 2 ;;
         --mirror-restore)   OPT[mirror_restore]=1; shift ;;
         # tasks 有独立参数空间，在下面单独分支处理，不能放进这条通用白名单
         # （放进来会被更早匹配，TASKS_ARGS 永远是空的——实测踩过）
@@ -1010,7 +1019,7 @@ if [[ $ACTION == config ]]; then
     [[ -f "$_cfg_dir/local.conf" ]] && _cfg_files+=("$_cfg_dir/local.conf")
     # 安全基线始终来自仓库配置目录，与 ws_init 保持一致
     [[ -f "$OG_CONFIG_DIR/security.conf" ]] && _cfg_files+=("$OG_CONFIG_DIR/security.conf")
-    for _cf in "${_cfg_files[@]}"; do
+    for _cf in ${_cfg_files[@]+"${_cfg_files[@]}"}; do
         if [[ ! -f $_cf ]]; then
             printf '[FAIL] 配置文件不存在：%s\n' "$_cf" >&2
             exit 1
@@ -1029,7 +1038,9 @@ if [[ $ACTION == config ]]; then
     fi
     # shellcheck disable=SC1091
     . "$OG_LIB_DIR/config_cmd.sh"
-    config_cmd_main "${CONFIG_ARGS[@]}"
+    # Bash 4.2/4.3 + set -u：CONFIG_ARGS 可能为空（oneghost config 不带子参数），
+    # 直接展开空数组会报 unbound variable，必须加守卫。
+    config_cmd_main ${CONFIG_ARGS[@]+"${CONFIG_ARGS[@]}"}
     exit $?
 fi
 
@@ -2481,14 +2492,25 @@ case $ACTION in
             do_status text
         fi ;;
     top-sites)
-        # 只读：按站点聚合 FPM worker 的进程数 / CPU / 内存
+        # 只读：按站点聚合 FPM worker 的进程数 / CPU / 内存。
+        # 参数已由全局解析器收进 OPT，$@ 在这里是空的，必须从 OPT 重建。
         _ts_rc=0
-        do_top_sites "$@" || _ts_rc=$?
+        _ts_args=()
+        flag json && _ts_args+=(--json)
+        [[ -n $(opt top_sort '') ]] && _ts_args+=(--sort "$(opt top_sort)")
+        [[ -n $(opt slow_limit '') ]] && _ts_args+=(--limit "$(opt slow_limit)")
+        do_top_sites ${_ts_args[@]+"${_ts_args[@]}"} || _ts_rc=$?
         exit "$_ts_rc" ;;
     logs)
-        # 只读：统一日志查看；读不到时明确提示权限
+        # 只读：统一日志查看；读不到时明确提示权限。
+        # 与 slow / top-sites 同理：参数在 OPT 里，$@ 已空，从 OPT 重建。
         _logs_rc=0
-        do_logs "$@" || _logs_rc=$?
+        _logs_args=()
+        flag logs_follow && _logs_args+=(--follow)
+        [[ -n $(opt logs_type '') ]] && _logs_args+=(--type "$(opt logs_type)")
+        [[ -n $(opt slow_site '') ]] && _logs_args+=(--site "$(opt slow_site)")
+        [[ -n $(opt slow_limit '') ]] && _logs_args+=(--lines "$(opt slow_limit)")
+        do_logs ${_logs_args[@]+"${_logs_args[@]}"} || _logs_rc=$?
         exit "$_logs_rc" ;;
     tasks)
         # 子命令：list / add / remove / run
@@ -2510,7 +2532,7 @@ case $ACTION in
         flag json && _slow_args+=(--json)
         [[ -n $(opt slow_limit '') ]] && _slow_args+=(--limit "$(opt slow_limit)")
         [[ -n $(opt slow_site '') ]] && _slow_args+=(--site "$(opt slow_site)")
-        do_slow "${_slow_args[@]}" || _slow_rc=$?
+        do_slow ${_slow_args[@]+"${_slow_args[@]}"} || _slow_rc=$?
         exit "$_slow_rc" ;;
     doctor)
         # 端到端连通性：真的发请求 / 真的连一次 / 真的执行一段代码。

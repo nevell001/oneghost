@@ -29,6 +29,9 @@ fi
 : "${FAIL2BAN_FINDITIME:=10m}"
 : "${FAIL2BAN_MAXRETRY:=5}"
 : "${FAIL2BAN_JAILS:=sshd nginx-http-auth nginx-limit-req}"
+# sshd jail 监视的端口：默认 ssh（22）。改过 SSH 端口的机器必须填实际端口号，
+# 否则 jail 只盯 22，打真实端口的爆破不会被封。
+: "${FAIL2BAN_SSH_PORT:=ssh}"
 : "${FAIL2BAN_JAIL_FILE:=/etc/fail2ban/jail.d/99-oneghost.local}"
 : "${FAIL2BAN_UNIT:=fail2ban}"
 : "${FAIL2BAN_PKG:=fail2ban}"
@@ -218,6 +221,11 @@ fail2ban_validate_config() {
         _fail2ban_warn "FAIL2BAN_MAXRETRY 必须是 1-100 的整数：${FAIL2BAN_MAXRETRY:-空}"
         ok=1
     fi
+    # 端口号或服务名（fail2ban 的 port= 两者都接受）；带空格 / 分号会注入 jail 配置
+    if [[ ! ${FAIL2BAN_SSH_PORT:-} =~ ^([0-9]{1,5}|[a-z][a-z0-9-]*)$ ]]; then
+        _fail2ban_warn "FAIL2BAN_SSH_PORT 必须是端口号或服务名（如 ssh / 2222）：${FAIL2BAN_SSH_PORT:-空}"
+        ok=1
+    fi
     if [[ -z ${FAIL2BAN_JAILS:-} ]]; then
         _fail2ban_warn 'FAIL2BAN_JAILS 不能为空：至少启用 sshd'
         ok=1
@@ -307,7 +315,7 @@ fail2ban_render_jail() {
             printf '\n[%s]\n' "$j"
             printf 'enabled = true\n'
             case $j in
-                sshd) printf 'port = ssh\n' ;;
+                sshd) printf 'port = %s\n' "${FAIL2BAN_SSH_PORT:-ssh}" ;;
                 nginx-http-auth|nginx-limit-req)
                     # 显式用文件后端：systemd 机器上 backend=auto 会改读 journal，
                     # 而 nginx 的错误日志不在 journal 里，jail 会静默失效。

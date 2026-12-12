@@ -512,8 +512,10 @@ if [[ -f $ROOTDIR/webstack.sh ]]; then
         *) warn '兼容入口未做终端判断，提示可能进入管道' ;;
     esac
     # 体量约束：正常薄转发 23 行；实现若被复制进来会立刻超过上限。
-    n=$(wc -l <"$ROOTDIR/webstack.sh" 2>/dev/null || printf 0)
-    if [[ $n =~ ^[0-9]+$ ]] && (( n <= 60 )); then
+    # macOS 的 wc -l 输出带前导空格，必须去空白，否则正则判定在开发机上假失败。
+    n=$(wc -l <"$ROOTDIR/webstack.sh" 2>/dev/null | tr -d '[:space:]')
+    n=${n:-0}
+    if [[ $n =~ ^[0-9]+$ ]] && (( 10#$n <= 60 )); then
         ok "兼容入口保持薄转发（${n} 行）"
     else
         bad "兼容入口行数异常（${n} 行，疑似复制实现）"

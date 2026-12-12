@@ -71,6 +71,16 @@ http {
         return 444;
     }
 
+    # 443 兜底：未匹配的 SNI 直接拒绝握手，不回落到字母序第一个 HTTPS 站点
+    # （否则直连 IP 访问 443 会拿到首个站点的证书与页面）。
+    # ssl_reject_handshake 需要 nginx >= 1.19.4；本脚本可选版本均满足。
+    server {
+        listen 443 ssl default_server;
+        listen [::]:443 ssl default_server;
+        server_name _;
+        ssl_reject_handshake on;
+    }
+
     # 每个站点一个 .conf；脚本生成的带托管标记，用户手写的不会被覆盖
     include {{VHOST_DIR}}/*.conf;
 }

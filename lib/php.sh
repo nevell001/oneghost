@@ -664,14 +664,14 @@ php_install() {
         php_fix_php_common
         IFS=',' read -r -a cache_items <<< "$cache_list"
         IFS=',' read -r -a ext_items <<< "$ext_list"
-        for c in "${cache_items[@]}"; do
+        for c in ${cache_items[@]+"${cache_items[@]}"}; do
             c=$(printf '%s' "$c" | tr -d '[:space:]'); [[ -n $c ]] || continue
             pkg=$(php_cache_pkg "$ver" "$c") || pkg=''
             [[ -n $pkg ]] || continue
             pkg_installed "$pkg" && continue
             pkg_available "$pkg" && addpkgs+=("$pkg") || log_warn "仓库无 $pkg，跳过缓存组件 $c"
         done
-        for e in "${ext_items[@]}"; do
+        for e in ${ext_items[@]+"${ext_items[@]}"}; do
             e=$(printf '%s' "$e" | tr -d '[:space:]'); [[ -n $e ]] || continue
             pkg=$(php_ext_pkg "$ver" "$e") || pkg=''
             [[ -n $pkg ]] || continue
@@ -741,6 +741,11 @@ php_install() {
             # 于是 enable php:remi-8.4 永远失败）。--refresh 会重新拉取。
             dnf --refresh makecache -y >>"${OG_LOG:-/dev/null}" 2>&1 || \
                 dnf makecache -y >>"${OG_LOG:-/dev/null}" 2>&1 || true
+            # pkg_available 走的是独立快照（dnf_avail_cache_init 建后不重建）：
+            # 刚启用的 remi 仓库里的包在旧快照里不可见，自救会白做，必须强制重建。
+            if declare -F dnf_avail_cache_init >/dev/null 2>&1; then
+                dnf_avail_cache_init force >/dev/null 2>&1 || true
+            fi
             # 模块化包（版本带 .module_php.X.Y）必须 enable 模块流才可见
             if ! dnf module list --enabled php 2>/dev/null | grep -q "remi-${ver}"; then
                 dnf module reset php -y >>"${OG_LOG:-/dev/null}" 2>&1 || true
@@ -925,14 +930,14 @@ php_install() {
 
         # 缓存/扩展单独一批：失败只告警，不让核心 PHP 和已装 Nginx 一起中止。
         local -a uniq=() x
-        for x in "${extra_pkgs[@]}"; do list_contains "${uniq[*]-}" "$x" || uniq+=("$x"); done
+        for x in ${extra_pkgs[@]+"${extra_pkgs[@]}"}; do list_contains "${uniq[*]-}" "$x" || uniq+=("$x"); done
         if ((${#uniq[@]})); then
             log_info "将安装 ${#uniq[@]} 个 PHP 缓存/扩展包：${uniq[*]}"
             php_install_soft "${uniq[@]}" || true
         fi
         # 记下实际装上的包：核心 + 成功配置的扩展；卸载时按这份清单精确反装
         local -a installed=()
-        for x in "${core_pkgs[@]}" "${uniq[@]}"; do
+        for x in ${core_pkgs[@]+"${core_pkgs[@]}"} ${uniq[@]+"${uniq[@]}"}; do
             if pkg_installed "$x"; then
                 list_contains "${installed[*]-}" "$x" || installed+=("$x")
             fi
@@ -1031,6 +1036,9 @@ php_configure() {
         "PHP_UPLOAD_MAX_FILESIZE=${PHP_UPLOAD_MAX_FILESIZE:-64M}" \
         "PHP_POST_MAX_SIZE=${PHP_POST_MAX_SIZE:-${PHP_UPLOAD_MAX_FILESIZE:-64M}}" \
         "PHP_DATE_TIMEZONE_LINE=$tz_line"
+    # 注意：post_max_size 必须大于 upload_max_filesize、且 ≤ CLIENT_MAX_BODY_SIZE，
+    # 三层阈值的关系在 config/versions.conf 里维护（默认 64M / 72M / 72m），
+    # 调大上传限制时三处要一起改，否则大文件会在某一层被 413 或静默截断。
     local rc=0
     safe_install "$tmp" "$cdir/99-oneghost.ini" 0644 || rc=$?
     rm -f "$tmp"
@@ -1050,10 +1058,14 @@ php_configure() {
         render_tpl "$OG_TPL_DIR/php-opcache.ini.tpl" "$tmp" \
             "PHP_OPCACHE_MEMORY=${PHP_OPCACHE_MEMORY:-128}"
         rc=0
-        safe_install "$tmp" "$cdir/10-oneghost-opcache.ini" 0644 || rc=$?
+        # 文件名必须按 99- 前缀排序：RHEL/remi 自带的 10-opcache.ini 定义了
+        # memory_consumption=128 / interned_strings_buffer=8 / max_accelerated_files=4000，
+        # 以前叫 10-oneghost-opcache.ini 时按字母序先加载，调优参数全部被发行版
+        # 默认覆盖（99-oneghost.ini 不含 opcache 项，救不回来）。
+        safe_install "$tmp" "$cdir/99-oneghost-opcache.ini" 0644 || rc=$?
         rm -f "$tmp"
         if [[ ${SAFE_INSTALL_RESULT:-} == skipped ]]; then
-            log_warn "保留用户自定义的 ${cdir}/10-oneghost-opcache.ini（未覆盖）"
+            log_warn "保留用户自定义的 ${cdir}/99-oneghost-opcache.ini（未覆盖）"
         elif (( rc != 0 )); then
             log_error "PHP opcache 配置写入失败：$cdir/10-oneghost-opcache.ini（rc=$rc）"
             return 1

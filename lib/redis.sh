@@ -123,10 +123,10 @@ redis_installed_pkg() {
 redis_present() {
     redis_source_mode && [[ -x $(redis_source_bin) ]] && return 0
     redis_installed_pkg >/dev/null 2>&1 && return 0
+    # 只认服务端二进制：只装了 redis-cli / valkey-cli 客户端的机器不算
+    # 「已有安装」，否则 install --with redis 会沿用「已有安装」而什么都不装。
     command -v redis-server >/dev/null 2>&1 && return 0
-    command -v redis-cli >/dev/null 2>&1 && return 0
     command -v valkey-server >/dev/null 2>&1 && return 0
-    command -v valkey-cli >/dev/null 2>&1 && return 0
     return 1
 }
 
@@ -263,17 +263,15 @@ redis_ping_check() {
     return 0
 }
 
-# 源码下载候选：国内网络先华为云，再官方；国际网络只官方
+# 源码下载候选：优先采用 config 里的 REDIS_SOURCE_BASES（用户可指向内网镜像）；
+# 留空才按网络档位推导（国内先华为云，再官方；国际只官方）。
 _redis_source_bases() {
-    local first='' second=''
-    if declare -F _rt_mirror_preferred >/dev/null 2>&1 && _rt_mirror_preferred; then
-        first='https://repo.huaweicloud.com/redis'
-        second='https://download.redis.io/releases'
-    else
-        first='https://download.redis.io/releases'
+    local b seen=' ' base_list=${REDIS_SOURCE_BASES:-}
+    if [[ -z $base_list ]] && declare -F _rt_mirror_preferred >/dev/null 2>&1 && _rt_mirror_preferred; then
+        base_list='https://repo.huaweicloud.com/redis https://download.redis.io/releases'
     fi
-    local b seen=' '
-    for b in $first $second; do
+    [[ -n $base_list ]] || base_list='https://download.redis.io/releases'
+    for b in $base_list; do
         [[ -n $b ]] || continue
         case $seen in *" $b "*) continue ;; esac
         seen+="$b "
@@ -364,17 +362,25 @@ _redis_extracted_src() {
 
 # 源码版默认没有 requirepass：只允许回环监听。0.0.0.0 暴露出去等于把缓存
 # （以及 CONFIG / FLUSHALL 等命令）开放给所有人，必须在使用前拦下。
+# 显式配置了认证（REDIS_REQUIREPASS / REDIS_ACL）时允许非回环监听，但保留告警。
 redis_validate_source_net() {
     local host=${REDIS_BIND_ADDRESS:-127.0.0.1} port=${REDIS_PORT:-6379} addr
     local -a addrs=()
     read -r -a addrs <<<"$host"
     ((${#addrs[@]})) || { log_error 'REDIS_BIND_ADDRESS 不能为空'; return 1; }
+    local has_auth=0
+    [[ -n ${REDIS_REQUIREPASS:-} || -n ${REDIS_ACL:-} ]] && has_auth=1
     for addr in "${addrs[@]}"; do
         if [[ $addr == localhost || $addr == ::1 || $addr =~ ^127(\.[0-9]{1,3}){3}$ ]]; then
             continue
         fi
+        if (( has_auth )); then
+            log_warn "REDIS_BIND_ADDRESS 含非回环地址（$addr）：已启用认证；请确认防火墙 / 云安全组只放行可信来源"
+            continue
+        fi
         log_error "源码版 Redis 只允许监听回环地址（当前：$addr）：默认无密码，监听公网等于把缓存完全开放"
-        log_error '  请把 REDIS_BIND_ADDRESS 改回 127.0.0.1；确需远程访问请走 SSH 隧道 / 内网代理，并在 Redis 侧配置 ACL'
+        log_error '  请把 REDIS_BIND_ADDRESS 改回 127.0.0.1；确需远程访问请先设置 REDIS_REQUIREPASS，'
+        log_error '  并用防火墙 / 安全组限制来源，或改走 SSH 隧道 / 内网代理'
         return 1
     done
     if [[ ! $port =~ ^[0-9]+$ ]] || (( 10#$port < 1 || 10#$port > 65535 )); then
@@ -385,12 +391,23 @@ redis_validate_source_net() {
         log_error 'REDIS_REQUIREPASS 不能包含空白或 #（会破坏 redis.conf 语法）；请改用无空白的强随机密码'
         return 1
     fi
+    if [[ -n ${REDIS_ACL:-} ]]; then
+        if [[ $REDIS_ACL == *[#]* || $REDIS_ACL == *$'\n'* || $REDIS_ACL == *$'\r'* ]]; then
+            log_error 'REDIS_ACL 不能包含 # 或换行（会破坏 redis.conf 语法）；多条规则请写成一行空格分隔'
+            return 1
+        fi
+    fi
     return 0
 }
 
 # 源码版 maxmemory：接受 Redis 的字节 / kb / mb / gb 写法，非法值回退 256mb。
+# 留空 = 不设上限（返回空串，配置里不写 maxmemory 行）。
 redis_source_maxmemory() {
-    local v=${REDIS_MAXMEMORY:-256mb}
+    local v=${REDIS_MAXMEMORY-256mb}
+    if [[ -z $v ]]; then
+        printf ''
+        return 0
+    fi
     if [[ $v =~ ^[0-9]+(b|k|kb|m|mb|g|gb)?$ ]]; then
         printf '%s' "${v,,}"
     else
@@ -417,8 +434,8 @@ redis_source_appendonly() {
 # 源码编译安装：独占端口；不碰发行版 redis 的包 / 配置 / 数据
 _redis_source_install() {
     local ver=${1:-} rev='' bin='' service='' port='' host='' build='' src='' jobs='' conf='' unit='' data='' _rp=''
-    local maxmem='' policy='' appendonly='' auth_lines='' auth_env='' conf_mode=0644 unit_mode=0644
-    local archive='' rc=0
+    local maxmem='' policy='' appendonly='' auth_lines='' auth_env='' envfile='' conf_mode=0644
+    local archive='' rc=0 skip_build=0
     redis_validate_source_net || return 1
     ver=$(redis_resolve_version "$ver")
     rev=${ver%.*}.${ver##*.}
@@ -433,25 +450,27 @@ _redis_source_install() {
     data=$(ws_guard_redis_data_dir "$data") || return 1
     REDIS_SOURCE_DATA_DIR=$data
 
-    # 升级：停旧服务（同一脚本管理的源码服务），保留旧版本目录
+    # 升级 / 同版本重跑：同版本时跳过编译但仍要刷新托管配置——
+    # 改了 REDIS_REQUIREPASS / REDIS_MAXMEMORY / REDIS_APPENDONLY 等配置后
+    # 重跑 install 必须把新值落盘（以前这里直接 return，改配置等于没生效）。
     if redis_source_mode; then
         local old; old=$(redis_source_version)
         if [[ $old == "$ver" && -x $bin ]]; then
-            log_info "Redis ${ver}（源码）已安装 → 跳过编译，仅校验服务"
-            service_start_soft "$service" || log_warn "Redis 服务 $service 启动失败，请查看 systemctl status"
-            redis_ping_check || true
-            return 0
-        fi
-        log_info "Redis 源码升级：${old:-?} → ${ver}（旧目录保留）"
-        if declare -F service_stop_soft >/dev/null 2>&1; then
-            service_stop_soft "$service" || true
+            log_info "Redis ${ver}（源码）已安装 → 跳过编译，刷新托管配置与服务"
+            skip_build=1
         else
-            systemctl stop "$service" 2>/dev/null || true
+            log_info "Redis 源码升级：${old:-?} → ${ver}（旧目录保留）"
+            if declare -F service_stop_soft >/dev/null 2>&1; then
+                service_stop_soft "$service" || true
+            else
+                systemctl stop "$service" 2>/dev/null || true
+            fi
         fi
     fi
 
-    # 端口必须空闲：源码版与发行版 Redis 不能抢 6379
-    if declare -F ws_port_owner >/dev/null 2>&1; then
+    # 端口必须空闲：源码版与发行版 Redis 不能抢 6379。
+    # 同版本重跑时端口由本脚本自己的服务占着，属正常，跳过检查（稍后 restart 接管）。
+    if (( skip_build == 0 )) && declare -F ws_port_owner >/dev/null 2>&1; then
         local owner=''
         owner=$(ws_port_owner "$port" 2>/dev/null || printf '')
         if [[ -n $owner ]]; then
@@ -469,69 +488,73 @@ _redis_source_install() {
         fi
     fi
 
-    # 编译依赖
-    local miss=''
-    command -v gcc >/dev/null 2>&1 || miss="$miss gcc"
-    command -v make >/dev/null 2>&1 || miss="$miss make"
-    if [[ -n $miss ]]; then
-        log_info "补齐 Redis 编译依赖：${miss# }"
-        pkg_install $miss || { log_error "Redis 编译依赖安装失败：${miss# }"; return 1; }
-    fi
-    if ! _redis_cc_probe; then
-        log_warn 'gcc 存在但无法编译 C 程序（通常缺 libc 开发头文件）'
-        case ${OS_FAMILY:-} in
-            debian) pkg_install build-essential ;;
-            *)      pkg_install gcc gcc-c++ make ;;
-        esac || { log_error 'Redis 编译工具链安装失败'; return 1; }
+    if (( skip_build == 0 )); then
+        # 编译依赖
+        local miss=''
+        command -v gcc >/dev/null 2>&1 || miss="$miss gcc"
+        command -v make >/dev/null 2>&1 || miss="$miss make"
+        if [[ -n $miss ]]; then
+            log_info "补齐 Redis 编译依赖：${miss# }"
+            pkg_install $miss || { log_error "Redis 编译依赖安装失败：${miss# }"; return 1; }
+        fi
         if ! _redis_cc_probe; then
-            log_error 'C 工具链仍不可用：请手工安装 build-essential 后重跑'
+            log_warn 'gcc 存在但无法编译 C 程序（通常缺 libc 开发头文件）'
+            case ${OS_FAMILY:-} in
+                debian) pkg_install build-essential ;;
+                *)      pkg_install gcc gcc-c++ make ;;
+            esac || { log_error 'Redis 编译工具链安装失败'; return 1; }
+            if ! _redis_cc_probe; then
+                log_error 'C 工具链仍不可用：请手工安装 build-essential 后重跑'
+                return 1
+            fi
+        fi
+
+        if ! mkdir -p -- "${REDIS_SOURCE_PREFIX%/}/${ver}" "$data" 2>/dev/null; then
+            log_error "无法创建 Redis 源码安装目录"
             return 1
         fi
-    fi
-
-    if ! mkdir -p -- "${REDIS_SOURCE_PREFIX%/}/${ver}" "$data" 2>/dev/null; then
-        log_error "无法创建 Redis 源码安装目录"
-        return 1
-    fi
-    build="${SRC_CACHE_DIR:-/var/cache/oneghost/src}/redis-${ver}.build"
-    rm -rf -- "$build" 2>/dev/null || true
-    if ! mkdir -p -- "$build" 2>/dev/null; then
-        log_error "无法创建 Redis 编译目录：$build"
-        return 1
-    fi
-    archive="${SRC_CACHE_DIR:-/var/cache/oneghost/src}/redis-${ver}.tar.gz"
-    if ! _redis_source_download "$ver" "$archive"; then
-        return 1
-    fi
-    ws_tar_validate "$archive"; rc=$?
-    if (( rc != 0 )); then
-        rm -f -- "$archive" 2>/dev/null || true
-        if (( rc == 1 )); then
-            log_error "Redis 源码包包含绝对路径或 .. 成员，拒绝解包（已删除缓存）：$archive"
-        else
-            log_error "Redis 源码包损坏（tar 无法读取），已删除缓存：$archive"
+        build="${SRC_CACHE_DIR:-/var/cache/oneghost/src}/redis-${ver}.build"
+        rm -rf -- "$build" 2>/dev/null || true
+        if ! mkdir -p -- "$build" 2>/dev/null; then
+            log_error "无法创建 Redis 编译目录：$build"
+            return 1
         fi
-        return 1
+        archive="${SRC_CACHE_DIR:-/var/cache/oneghost/src}/redis-${ver}.tar.gz"
+        if ! _redis_source_download "$ver" "$archive"; then
+            return 1
+        fi
+        ws_tar_validate "$archive"; rc=$?
+        if (( rc != 0 )); then
+            rm -f -- "$archive" 2>/dev/null || true
+            if (( rc == 1 )); then
+                log_error "Redis 源码包包含绝对路径或 .. 成员，拒绝解包（已删除缓存）：$archive"
+            else
+                log_error "Redis 源码包损坏（tar 无法读取），已删除缓存：$archive"
+            fi
+            return 1
+        fi
+        log_info "解压 Redis 源码"
+        tar -xzf "$archive" -C "$build" --no-same-owner --no-same-permissions || {
+            log_error "Redis 源码解压失败"; return 1; }
+        src=$(_redis_extracted_src "$build")
+        [[ -n $src ]] || { log_error "Redis 源码目录结构异常：$build"; return 1; }
+        jobs=${BUILD_JOBS:-$(nproc 2>/dev/null || printf '2')}
+        log_info "编译 Redis ${ver}（make -C src -j${jobs}，日志见 $OG_LOG）"
+        # 只构建 src/ 核心：Redis 8 的顶层默认目标会额外尝试构建 RedisJSON /
+        # RediSearch 等模块（需要 Rust/Cargo 子模块），本脚本只用 redis-server /
+        # redis-cli，模块失败不应阻断安装。src/Makefile 在 7.x / 8.x 都存在。
+        if ! _redis_make "$src/src" -j"$jobs"; then
+            _redis_show_build_failure '编译' "$src"
+            return 1
+        fi
+        if ! _redis_make "$src/src" PREFIX="${REDIS_SOURCE_PREFIX%/}/${ver}" install; then
+            _redis_show_build_failure '安装' "$src"
+            return 1
+        fi
+        rm -rf -- "$build" 2>/dev/null || true
+    else
+        mkdir -p -- "${REDIS_SOURCE_PREFIX%/}/${ver}" "$data" 2>/dev/null || true
     fi
-    log_info "解压 Redis 源码"
-    tar -xzf "$archive" -C "$build" --no-same-owner --no-same-permissions || {
-        log_error "Redis 源码解压失败"; return 1; }
-    src=$(_redis_extracted_src "$build")
-    [[ -n $src ]] || { log_error "Redis 源码目录结构异常：$build"; return 1; }
-    jobs=${BUILD_JOBS:-$(nproc 2>/dev/null || printf '2')}
-    log_info "编译 Redis ${ver}（make -C src -j${jobs}，日志见 $OG_LOG）"
-    # 只构建 src/ 核心：Redis 8 的顶层默认目标会额外尝试构建 RedisJSON /
-    # RediSearch 等模块（需要 Rust/Cargo 子模块），本脚本只用 redis-server /
-    # redis-cli，模块失败不应阻断安装。src/Makefile 在 7.x / 8.x 都存在。
-    if ! _redis_make "$src/src" -j"$jobs"; then
-        _redis_show_build_failure '编译' "$src"
-        return 1
-    fi
-    if ! _redis_make "$src/src" PREFIX="${REDIS_SOURCE_PREFIX%/}/${ver}" install; then
-        _redis_show_build_failure '安装' "$src"
-        return 1
-    fi
-    rm -rf -- "$build" 2>/dev/null || true
 
     # 运行用户（若发行版已建 redis 用户则复用；卸载不删用户，避免影响系统）
     if ! id -u "$REDIS_SOURCE_USER" >/dev/null 2>&1; then
@@ -562,17 +585,34 @@ _redis_source_install() {
     maxmem=$(redis_source_maxmemory)
     policy=$(redis_source_maxmemory_policy)
     appendonly=$(redis_source_appendonly)
+    local mem_line
+    if [[ -n $maxmem ]]; then
+        mem_line="maxmemory ${maxmem}"
+    else
+        mem_line='# maxmemory 未设置（REDIS_MAXMEMORY 留空）：按物理内存使用，无上限；'
+        mem_line+=$'\n'# OOM 风险自行评估，建议内存紧张时设置上限 + 淘汰策略。
+    fi
     if [[ -n ${REDIS_REQUIREPASS:-} ]]; then
         auth_lines="requirepass ${REDIS_REQUIREPASS}"
         conf_mode=0640
-        unit_mode=0640
-        auth_env="Environment=REDISCLI_AUTH=$(ws_systemd_quote "$REDIS_REQUIREPASS")"
+        # 密码不进 unit（systemctl show -p Environment 普通用户可读）：
+        # 放 0600 的 EnvironmentFile，由 systemd（root）读取注入。
+        envfile="/etc/oneghost/redis/${service}.env"
+        mkdir -p -- "$(dirname "$envfile")" 2>/dev/null || true
+        ( umask 077; printf 'REDISCLI_AUTH=%s\n' "$REDIS_REQUIREPASS" >"$envfile" ) \
+            || log_warn "无法写入认证环境文件：$envfile（ExecStop 将无法带认证 shutdown）"
+        chmod 600 "$envfile" 2>/dev/null || true
+        auth_env="EnvironmentFile=${envfile}"
     else
         # 兼容默认：不设置密码，但把风险直接写进配置，避免误以为已经加固。
         auth_lines='# 安全告警：REDIS_REQUIREPASS 未设置，Redis 无认证。仅允许回环绑定；
 # 如需远程 / 多用户访问，请在 versions.conf 设置 REDIS_REQUIREPASS 或 REDIS_ACL 后重跑 install。'
     fi
-    [[ -n ${REDIS_ACL:-} ]] && auth_lines+=$'\n'"${REDIS_ACL}"
+    if [[ -n ${REDIS_ACL:-} ]]; then
+        auth_lines+=$'\n'"${REDIS_ACL}"
+        # ACL 规则通常含 >密码：配置一并收紧，避免凭据全局可读。
+        conf_mode=0640
+    fi
 
     # 托管配置（不改发行版 /etc/redis/redis.conf）
     local tmp; tmp=$(mktemp)
@@ -593,7 +633,7 @@ save 60 10000
 # appendonly=no 只用 RDB 快照：恢复快、写放大低；宕机可能丢最后一次快照后的数据。
 # 需要更强持久性时设 REDIS_APPENDONLY=yes（AOF 会持续写盘，需预留磁盘与重写开销）。
 appendonly ${appendonly}
-maxmemory ${maxmem}
+${mem_line}
 maxmemory-policy ${policy}
 ${auth_lines}
 CONF
@@ -608,7 +648,8 @@ CONF
     fi
     rm -f "$tmp"
 
-    # 托管 systemd 单元
+    # 托管 systemd 单元（unit 本身不含密钥；密钥在 0600 的 EnvironmentFile 里）
+    local host_first=${host%% *}
     tmp=$(mktemp)
     cat > "$tmp" <<UNIT
 # ${MANAGED_MARKER:-Managed by oneghost} — DO NOT EDIT
@@ -623,16 +664,23 @@ User=${REDIS_SOURCE_USER}
 Group=${REDIS_SOURCE_USER}
 ExecStart=${REDIS_SOURCE_PREFIX%/}/current/bin/redis-server ${REDIS_SOURCE_CONF}
 ${auth_env}
-ExecStop=${REDIS_SOURCE_PREFIX%/}/current/bin/redis-cli -p ${port} shutdown
+# -h 必须显式指定：bind 配成 ::1 / 127.0.0.2 时默认连 127.0.0.1 会 shutdown 失败，
+# systemd 超时后 SIGKILL，等于总是被强杀。
+ExecStop=${REDIS_SOURCE_PREFIX%/}/current/bin/redis-cli -h ${host_first} -p ${port} shutdown
 Restart=always
 LimitNOFILE=65535
 RuntimeDirectory=${service}
 RuntimeDirectoryMode=0750
+NoNewPrivileges=true
+ProtectSystem=full
+ReadWritePaths=${data}
+ProtectHome=true
+PrivateTmp=true
 
 [Install]
 WantedBy=multi-user.target
 UNIT
-    safe_install "$tmp" "/etc/systemd/system/${service}.service" "$unit_mode"; rc=$?
+    safe_install "$tmp" "/etc/systemd/system/${service}.service" 0644; rc=$?
     if (( rc != 0 && rc != 3 )); then
         rm -f "$tmp"; return 1
     fi

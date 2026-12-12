@@ -177,7 +177,7 @@ health_check_jdk_security() {
         [[ -n $min ]] || continue
         adv=$(jdk_security_advisory "$branch")
         idx=-1
-        for i in "${!br[@]}"; do
+        for i in ${!br[@]+"${!br[@]}"}; do
             if [[ ${br[$i]} == "$branch" ]]; then
                 idx=$i
                 break

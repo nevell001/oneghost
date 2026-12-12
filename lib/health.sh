@@ -119,7 +119,10 @@ _health_unit_active() {
 
 _health_nginx_present() {
     [[ -n ${NGINX_BIN:-} && -x ${NGINX_BIN:-} ]] && return 0
-    command -v nginx >/dev/null 2>&1
+    command -v nginx >/dev/null 2>&1 && return 0
+    # 非 root 的 PATH 通常不含 /usr/sbin：直接看两个标准安装位置，
+    # 否则普通用户跑 health 会把「源码 nginx 已装」误报成「未安装」。
+    [[ -x /usr/sbin/nginx || -x ${NGINX_PREFIX:-/usr/local/nginx}/sbin/nginx ]]
 }
 
 # 输出需要检查的 PHP-FPM unit；Debian 按 /etc/php/<ver>/fpm 逐版本，RHEL 只有 php-fpm。
@@ -1058,7 +1061,8 @@ health_check_state_drift_scan() {
         [[ $base =~ ^nginx-([0-9.]+)$ ]] || continue
         nver=${BASH_REMATCH[1]}
         binf="${NGINX_PREFIX:-/usr/local/nginx}/sbin/nginx"
-        if [[ ! -x $binf ]] && ! command -v nginx >/dev/null 2>&1; then
+        if [[ ! -x $binf ]] && ! command -v nginx >/dev/null 2>&1 \
+           && [[ ! -x /usr/sbin/nginx ]]; then
             out+="  Nginx ${nver}：状态记录存在，但找不到 nginx 二进制（$binf）"$'\n'
             ((n++))
         fi

@@ -142,15 +142,18 @@ _slow_agg_by_site() {
         }' filter="$site_filter" "$file" 2>/dev/null | sort -t $'\t' -k2,2nr | head -n "$limit"
 }
 
-# 从慢日志里取每条慢查询的耗时摘要（按站点），用于 --by-site 展示最慢的几条
+# 从慢日志里取每条慢查询的耗时摘要（按站点），用于 --by-site 展示最慢的几条。
+# 第三参数是站点过滤：必须进 awk 内部过滤而不是取完 head 再滤——
+# head 在前会把目标站点的记录挤出前 N 条，--site 下列不出该站的最慢查询。
 _slow_top_queries() {
-    local file=${1:-} limit=${2:-10}
+    local file=${1:-} limit=${2:-10} filter=${3:-}
     _slow_check_readable "$file" '数据库慢查询日志' || return 1
-    awk -v limit="$limit" '
+    awk -v limit="$limit" -v filter="$filter" '
         function flush() {
             if (qt != "") {
                 key = (cur == "" ? "（未标记）" : cur)
-                printf "%10.2f\t%s\t%s\n", qt, key, qtext
+                if (filter == "" || key == filter)
+                    printf "%10.2f\t%s\t%s\n", qt, key, qtext
             }
             qt = ""; qtext = ""
         }
@@ -261,7 +264,7 @@ do_slow() {
                 fi
                 printf '\n  最慢的 %d 条：\n' "$limit"
                 local top
-                top=$(_slow_top_queries "$dbfile" "$limit")
+                top=$(_slow_top_queries "$dbfile" "$limit" "$site_filter")
                 if [[ -z $top ]]; then
                     printf '  （无）\n'
                 else
@@ -345,7 +348,7 @@ _slow_json_output() {
             printf '{"site":"%s","slow_queries":%s}' "$(_slow_json_esc "$item")" "${sep:-0}"
         done < <(_slow_agg_by_site "$dbfile" "$limit" "$site_filter")
     fi
-    printf '],"top":[' 
+    printf '],"top":['
     if [[ $only_fpm -eq 0 && -f $dbfile && -r $dbfile ]] && [[ $by_site -eq 1 ]]; then
         first=1
         local t dur stmt
@@ -359,7 +362,7 @@ _slow_json_output() {
             dur=${dur//[[:space:]]/}
             printf '{"site":"%s","seconds":%s,"query":"%s"}' \
                 "$(_slow_json_esc "$site")" "${dur:-0}" "$(_slow_json_esc "$stmt")"
-        done < <(_slow_top_queries "$dbfile" "$limit")
+        done < <(_slow_top_queries "$dbfile" "$limit" "$site_filter")
     fi
     printf ']},'
 

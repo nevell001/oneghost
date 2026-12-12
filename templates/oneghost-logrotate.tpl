@@ -15,30 +15,15 @@
     create 0640 root root
 }
 
-# PHP-FPM 站点 pool 的 slow / error 日志（每站独立文件）。
-# 使用 reopen（SIGUSR1）而不是 copytruncate：php-fpm 收到信号后重新打开日志 fd，
-# 不会丢并发写入的行，也不需要 reload 整个服务。
-/var/log/php-fpm/*.log {
-    weekly
-    rotate {{LOG_ROTATE_WEEKLY}}
-    maxage {{LOG_MAXAGE_WEEKLY}}
-    maxsize 50M
-    missingok
-    notifempty
-    compress
-    delaycompress
-    sharedscripts
-    postrotate
-        for pid in /run/php-fpm/*.pid /run/php/php*-fpm.pid /run/php-fpm/php*-fpm.pid; do
-            [ -s "$pid" ] || continue
-            kill -USR1 "$(cat "$pid" 2>/dev/null)" 2>/dev/null || true
-        done
-    endscript
-    create 0640 {{RUN_USER}} {{RUN_GROUP}}
-}
+# PHP-FPM 站点 pool 的 slow / error 日志拆到独立文件
+# /etc/logrotate.d/oneghost-php-fpm（见 templates/oneghost-logrotate-php.tpl）：
+# RHEL 系 php-fpm 包自带覆盖 /var/log/php-fpm 的规则，写在同一份里会
+# duplicate log entry，logrotate 整体报错不执行。
 
 # 数据库慢查询日志：MySQL 需要 FLUSH SLOW LOGS 才会 reopen，脚本不持有管理凭据，
 # 因此保留 copytruncate；轮转瞬间可能丢少量慢查询行，调整频率可降低影响。
+# 注意：copytruncate 下 create 不生效（logrotate 手册明确说明），文件权限由
+# 创建时的 chmod 600（lib/db.sh）固定，不要指望这里的 create 收紧权限。
 {{DB_SLOW_LOG_FILE}} {
     weekly
     rotate {{LOG_ROTATE_WEEKLY}}
@@ -49,5 +34,4 @@
     compress
     delaycompress
     copytruncate
-    create 0640 {{DB_RUN_USER}} {{DB_RUN_GROUP}}
 }

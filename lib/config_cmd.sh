@@ -768,7 +768,8 @@ _cc_check_file() {
     local -a enum_keys=(MIRROR_PROFILE DB_DEFAULT ACME_CA ACME_ISSUE_MODE
         ACME_WILDCARD ACME_INCLUDE_WWW NGINX_HSTS NOTIFY_CHANNELS
         HEALTH_SCHEDULE HEALTH_CHECK_PORTS SYSCTL_TUNE AUTO_SECURITY_UPDATES FAIL2BAN_ENABLE
-        JDK_SECURITY_CHECK PHP_SECURITY_CHECK NGINX_METHOD NGINX_VERSION_POLICY NGINX_SOURCE_FALLBACK
+        JDK_SECURITY_CHECK PHP_SECURITY_CHECK JDK_SECURITY_ALERT_LEVEL PHP_SECURITY_ALERT_LEVEL
+        NGINX_METHOD NGINX_VERSION_POLICY NGINX_SOURCE_FALLBACK
         NGINX_LIMIT_ENABLE NGINX_OCSP_STAPLING DB_BIND_FORCE
         PHP_VERSION_POLICY NODE_VERSION_POLICY JDK_VERSION_POLICY MAVEN_VERSION_POLICY)
     local ek ev allowed desc token badtoken
@@ -854,14 +855,19 @@ _cc_check_file() {
     # 静默不参与校验（8.6 加进来时就漏过——循环停在 85）。
     # 改为按「已配置的 PHP_SECURITY_MIN_*」逐个检查，新增配置自动生效。
     local -a _php_branches=()
-    local _k
+    local _k _sec_root
     for _k in "${!vals[@]}"; do
         [[ $_k =~ ^PHP_SECURITY_MIN_([0-9]+)$ ]] && _php_branches+=("${BASH_REMATCH[1]}")
     done
     ((${#_php_branches[@]})) || _php_branches=(82 83 84 85)
+    # 仓库根目录：运行时用 OG_ROOT；单独 source 本模块（测试 / 工具）时按
+    # 本文件位置推导。以前写的是 $ROOT——运行时不存在，每次 config check
+    # 都报 unbound variable，security.conf 的兜底扫描从未执行过。
+    _sec_root=${OG_ROOT:-}
+    [[ -n $_sec_root ]] || _sec_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd) || _sec_root=''
     while IFS= read -r _k; do
         [[ -n $_k ]] && _php_branches+=("$_k")
-    done < <(grep -oE '^PHP_SECURITY_MIN_[0-9]+' "$ROOT/config/security.conf" 2>/dev/null | sed 's/.*_//')
+    done < <(grep -oE '^PHP_SECURITY_MIN_[0-9]+' "$_sec_root/config/security.conf" 2>/dev/null | sed 's/.*_//')
     mapfile -t _php_branches < <(printf '%s\n' "${_php_branches[@]}" | sort -uV)
     for php_branch in "${_php_branches[@]}"; do
         phk="PHP_SECURITY_MIN_$php_branch"

@@ -2,10 +2,11 @@
 # ===========================================================================
 # tests/test-logrotate-offline.sh —— 统一日志轮转规则
 # ---------------------------------------------------------------------------
-# 1) 只写一个 /etc/logrotate.d/oneghost-core；
-# 2) 覆盖 oneghost 日志 / PHP-FPM pool 日志 / 数据库慢日志；
-# 3) dry-run 零写入；
-# 4) DB 慢日志模板与安装 / refresh 接线。
+# 1) core 规则覆盖 oneghost 日志 / 数据库慢日志；PHP-FPM pool 日志拆到
+#    独立的 /etc/logrotate.d/oneghost-php-fpm（RHEL 发行版自带 php-fpm 规则
+#    时与之重叠会 duplicate log entry，必须分开）；
+# 2) dry-run 零写入；
+# 3) DB 慢日志模板与安装 / refresh 接线。
 # ===========================================================================
 set -uo pipefail
 # 测试可能在真实终端里被 selfcheck 直接执行：被测函数里有 `[[ -t 0 ]]`
@@ -49,30 +50,41 @@ has '写入 oneghost-core' '/etc/logrotate.d/oneghost-core' "$(cat "$SAFE_LOG")"
 conf=$(awk -F'\t' '$2=="/etc/logrotate.d/oneghost-core"{print $1; exit}' "$SAFE_LOG")
 text=$(cat "$conf" 2>/dev/null || true)
 has '覆盖 oneghost 日志' "$LOG_DIR/oneghost-*.log" "$text"
-has '覆盖 FPM pool 日志' '/var/log/php-fpm/*.log' "$text"
 has '覆盖慢查询日志' "$DB_SLOW_LOG_FILE" "$text"
 has '脚本日志保留 30 天' 'rotate 30' "$text"
-has 'FPM / DB 日志保留 8 份' 'rotate 8' "$text"
-has 'FPM 日志创建属主正确' "create 0640 $RUN_USER $RUN_GROUP" "$text"
+has 'DB 日志保留 8 份' 'rotate 8' "$text"
 has '使用 copytruncate 避免 reload' 'copytruncate' "$text"
 has '文件名不存在时不报错' 'missingok' "$text"
-fpm_block=$(awk '/^\/var\/log\/php-fpm\/\*\.log \{/{f=1} f{print} f&&/^\}/{exit}' "$conf")
-has 'FPM 使用 SIGUSR1 reopen' 'kill -USR1' "$fpm_block"
-if grep -q 'copytruncate' <<<"$fpm_block"; then
-    bad 'FPM 块仍使用 copytruncate'
-else
-    ok 'FPM 块不再使用 copytruncate'
-fi
 has '脚本日志说明丢行风险' 'copytruncate 在截断瞬间可能丢行' "$text"
 has '慢日志说明丢行风险' '轮转瞬间可能丢少量慢查询行' "$text"
 eq '脚本写一个文件即可' "$(grep -Fc '/etc/logrotate.d/oneghost-core' "$SAFE_LOG")" '1'
 has '覆盖托管任务日志' "$LOG_DIR/tasks/*.log" "$text"
 has '脚本/任务日志默认保留 30 天' 'rotate 30' "$text"
 has '脚本/任务日志默认 maxage 30 天' 'maxage 30' "$text"
-has 'FPM 默认 8 份（8 周）' 'rotate 8' "$fpm_block"
-has 'FPM 默认 maxage 56 天' 'maxage 56' "$fpm_block"
 db_block=$(awk '/db-slow\.log \{/{f=1} f{print} f&&/^\}/{exit}' "$conf")
 has 'DB 慢日志默认 maxage 56 天' 'maxage 56' "$db_block"
+
+echo '== 1a) PHP-FPM pool 日志拆到 oneghost-php-fpm =='
+pfconf=$(awk -F'\t' '$2=="/etc/logrotate.d/oneghost-php-fpm"{print $1; exit}' "$SAFE_LOG")
+if [[ -n $pfconf ]]; then
+    ok '拆分写入 oneghost-php-fpm（与发行版规则解耦）'
+else
+    bad '未写入 /etc/logrotate.d/oneghost-php-fpm'
+    pfconf=/dev/null
+fi
+pftext=$(cat "$pfconf" 2>/dev/null || true)
+has '覆盖 FPM pool 日志' '/var/log/php-fpm/*.log' "$pftext"
+has 'FPM 日志创建属主正确' "create 0640 $RUN_USER $RUN_GROUP" "$pftext"
+has 'FPM 配 su（目录属主非 root）' "su $RUN_USER $RUN_GROUP" "$pftext"
+fpm_block=$(awk '/^\/var\/log\/php-fpm\/\*\.log \{/{f=1} f{print} f&&/^\}/{exit}' "$pfconf")
+has 'FPM 使用 SIGUSR1 reopen' 'kill -USR1' "$fpm_block"
+if grep -q 'copytruncate' <<<"$fpm_block"; then
+    bad 'FPM 块仍使用 copytruncate'
+else
+    ok 'FPM 块不再使用 copytruncate'
+fi
+has 'FPM 默认 8 份（8 周）' 'rotate 8' "$fpm_block"
+has 'FPM 默认 maxage 56 天' 'maxage 56' "$fpm_block"
 
 echo '== 1b) LOG_KEEP_DAYS 覆盖：rotate 与 maxage 同时生效 =='
 LOG_KEEP_DAYS=90
@@ -82,7 +94,8 @@ text=$(cat "$conf")
 has '脚本/任务日志 90 天 rotate' 'rotate 90' "$text"
 has '脚本/任务日志 maxage 90' 'maxage 90' "$text"
 has '周轮转按 90 天折算 13 份' 'rotate 13' "$text"
-fpm_block=$(awk '/^\/var\/log\/php-fpm\/\*\.log \{/{f=1} f{print} f&&/^\}/{exit}' "$conf")
+pfconf=$(awk -F'\t' '$2=="/etc/logrotate.d/oneghost-php-fpm"{print $1; exit}' "$SAFE_LOG")
+fpm_block=$(awk '/^\/var\/log\/php-fpm\/\*\.log \{/{f=1} f{print} f&&/^\}/{exit}' "$pfconf")
 has 'FPM 保留跟随 LOG_KEEP_DAYS' 'rotate 13' "$fpm_block"
 has 'FPM maxage 90' 'maxage 90' "$fpm_block"
 LOG_KEEP_DAYS=auto

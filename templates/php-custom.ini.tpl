@@ -17,5 +17,9 @@
 ;memory_limit = 512M
 ;upload_max_filesize = 128M
 ;post_max_size = 128M
+; 注意：把 max_execution_time 调到 60 以上时，还要同步放宽两处硬限制，
+; 否则请求仍会在 60s 被掐断——
+;   FPM pool：/etc/php-fpm.d/<站点>.conf（或 pool.d）的 request_terminate_timeout
+;   Nginx   ：snippets/php-<站点>.conf 的 fastcgi_read_timeout
 ;max_execution_time = 120
 ;date.timezone = Asia/Shanghai

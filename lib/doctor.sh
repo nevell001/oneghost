@@ -141,10 +141,16 @@ doctor_check_db() {
     cli=$(command -v mariadb 2>/dev/null || command -v mysql 2>/dev/null)
     pass=$(db_cred_password 2>/dev/null || printf '')
     if [[ -n $pass ]]; then
+        # 密码走 MYSQL_PWD 环境变量而不是 -p"..."：命令行参数对同机所有用户
+        # 的 ps / /proc 可见（全项目约定，卫生测试会扫 -p"$ 形式）。
+        # 显式 --protocol=tcp -h127.0.0.1：与「TCP + 密码认证」的结论文案一致，
+        # 否则可能实际走 socket 却被描述成 TCP。
         if command -v timeout >/dev/null 2>&1; then
-            out=$(timeout 10 "$cli" -uroot -p"$pass" --connect-timeout=5 -N -B -e 'SELECT 1' 2>&1)
+            out=$(timeout 10 env MYSQL_PWD="$pass" "$cli" --protocol=tcp -h127.0.0.1 \
+                -P "${DB_PORT:-3306}" --connect-timeout=5 -N -B -e 'SELECT 1' 2>&1)
         else
-            out=$("$cli" -uroot -p"$pass" --connect-timeout=5 -N -B -e 'SELECT 1' 2>&1)
+            out=$(env MYSQL_PWD="$pass" "$cli" --protocol=tcp -h127.0.0.1 \
+                -P "${DB_PORT:-3306}" --connect-timeout=5 -N -B -e 'SELECT 1' 2>&1)
         fi
         rc=$?
         if (( rc == 0 )) && [[ $out == *1* ]]; then
@@ -185,9 +191,13 @@ doctor_check_redis() {
         [[ -n $cli ]] && label='Redis（Valkey，协议兼容）'
     fi
     [[ -n $cli ]] || { _doctor_skip redis 'Redis' '未安装 redis-cli / valkey-cli'; return 0; }
-    local port=${REDIS_PORT:-6379} out
-    systemctl is-active --quiet redis 2>/dev/null || systemctl is-active --quiet valkey 2>/dev/null || {
-        _doctor_skip redis "$label" '服务未运行'; return 0; }
+    local port=${REDIS_PORT:-6379} out u up=0
+    # 单元名覆盖四种形态：Debian redis-server、RHEL redis、源码版 redis-oneghost、
+    # 以及 RHEL 10 的 valkey。只查 redis/valkey 会把源码版 / Debian 误判为「未运行」。
+    for u in redis-server redis redis-oneghost valkey; do
+        systemctl is-active --quiet "$u" 2>/dev/null && { up=1; break; }
+    done
+    (( up )) || { _doctor_skip redis "$label" '服务未运行'; return 0; }
     if command -v timeout >/dev/null 2>&1; then
         out=$(timeout 5 "$cli" -h 127.0.0.1 -p "$port" --no-raw PING 2>&1 || true)
     else
@@ -224,18 +234,26 @@ doctor_check_memcached() {
 # ---------------------------------------------------------------------------
 doctor_check_postgresql() {
     command -v psql >/dev/null 2>&1 || { _doctor_skip postgresql 'PostgreSQL' '未安装 psql'; return 0; }
-    local unit out
-    for unit in postgresql postgresql-16 postgresql-15 postgresql-14; do
+    local unit out want='' pgport=${POSTGRESQL_PORT:-5432}
+    # 优先用状态推导的 unit（显式大版本时装的是 postgresql-<ver>），
+    # 再逐个探测常见命名：版本化单元清单必须包含 17/18/19 这些新大版本。
+    if declare -F postgresql_unit >/dev/null 2>&1; then
+        want=$(postgresql_unit 2>/dev/null || printf '')
+    fi
+    for unit in ${want:-} postgresql postgresql-19 postgresql-18 postgresql-17 \
+                postgresql-16 postgresql-15 postgresql-14; do
+        [[ -n $unit ]] || continue
         systemctl is-active --quiet "$unit" 2>/dev/null && break
         unit=''
     done
     [[ -n $unit ]] || { _doctor_skip postgresql 'PostgreSQL' '服务未运行'; return 0; }
+    # 端口必须带上：ALTER SYSTEM 改过端口后，默认 5432 会连不上而被误报失败。
     # 必须加超时：su 在某些 PAM 配置下会等待输入，没有超时会让整个
     # doctor（进而 selfcheck）无限挂住。psql 本身也可能卡在 DNS / socket。
     if command -v timeout >/dev/null 2>&1; then
-        out=$(timeout 8 su - postgres -c "psql -tAc 'SELECT 1'" 2>&1 || true)
+        out=$(timeout 8 su - postgres -c "psql -p ${pgport} -tAc 'SELECT 1'" 2>&1 || true)
     else
-        out=$(su - postgres -c "psql -tAc 'SELECT 1'" 2>&1 || true)
+        out=$(su - postgres -c "psql -p ${pgport} -tAc 'SELECT 1'" 2>&1 || true)
     fi
     if [[ $out == *1* ]]; then
         _doctor_ok postgresql 'PostgreSQL' "SELECT 1 成功（unit=$unit）"
@@ -286,13 +304,19 @@ doctor_check_sites() {
         found=1
 
         # 该站点是否启用 PHP
-        if [[ $deep == 1 ]] && grep -qE 'fastcgi_pass' \
+        # 探针文件不能带前导点：vhost 模板的 location ~ /\.(?!well-known)
+        # 会把点开头的请求全部 deny，带点的探针必然 403，PHP 端到端必失败。
+        local conf_fd="${NGINX_VHOST_DIR:-/etc/nginx/conf.d}/${fd}.conf"
+        if [[ $deep == 1 ]] && grep -qE 'listen[[:space:]]+[^;]*443' "$conf_fd" 2>/dev/null; then
+            _doctor_skip "php-${fd}" "站点 $fd 的 PHP" \
+                'HTTPS 站点：HTTP 探针会被 301 打断，跳过端到端验证（手工验证：浏览器打开 https://域名/探针.php）'
+        elif [[ $deep == 1 ]] && grep -qE 'fastcgi_pass' \
              "${NGINX_SNIPPET_DIR:-/etc/nginx/snippets}"/*"${fd}"*.conf 2>/dev/null; then
-            tmpprobe="${root%/}/.oneghost-doctor-$$.php"
+            tmpprobe="${root%/}/oneghost-doctor-$$.php"
             if printf '<?php echo "DOCTOR", 6*7;' >"$tmpprobe" 2>/dev/null; then
                 # 属主与站点一致，否则 php-fpm 读不到
                 chown --reference="$root" "$tmpprobe" 2>/dev/null || chmod 644 "$tmpprobe"
-                out=$(curl -sS --max-time 8 -H "Host: ${fd}" "$url/.oneghost-doctor-$$.php" 2>/dev/null || printf '')
+                out=$(curl -sS --max-time 8 -H "Host: ${fd}" "$url/oneghost-doctor-$$.php" 2>/dev/null || printf '')
                 rm -f "$tmpprobe" 2>/dev/null
                 if [[ $out == *DOCTOR42* ]]; then
                     _doctor_ok "php-${fd}" "站点 $fd 的 PHP" '端到端执行成功（Nginx → FPM → PHP）'

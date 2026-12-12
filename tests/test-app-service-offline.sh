@@ -263,7 +263,9 @@ if (( EUID == 0 )) && id -u nobody >/dev/null 2>&1; then
     reset_env
     app_add demo jar "$JAR" 8080 "$APP_DIR" "$JAVA" nobody >"$OUT" 2>&1
     eq '--user nobody 安装返回 0' "$?" 0
-    eq '环境文件属主改为运行用户' "$(stat -c %U "$ENVFILE" 2>/dev/null)" 'nobody'
+    # 环境文件保持 root 属主：由 systemd（root）读取注入，应用进程不需要读它；
+    # 交给运行用户属主反而允许应用改写自己的 EnvironmentFile（提权入口）。
+    eq '环境文件保持 root 属主（systemd 读取，不给应用写权限）' "$(stat -c %U "$ENVFILE" 2>/dev/null)" 'root'
     eq '环境文件权限仍为 640' "$(stat -c %a "$ENVFILE" 2>/dev/null)" '640'
 else
     ok '非 root 环境：跳过环境文件属主断言'

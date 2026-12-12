@@ -1552,7 +1552,9 @@ db_mysql_conflicting_mariadb_pkgs() {
                 | grep -iE '^(mariadb-server|mariadb-client|mariadb-common|mariadb-server-core|mariadb-client-core)$') || true
             for p in $list; do found+=("$p"); done ;;
     esac
-    printf '%s' "${found[*]}"
+    # ${found[*]} 在空数组 + bash 4.2/4.3 + set -u 下报 unbound variable，
+    # 会让「MySQL 与 MariaDB 文件互斥」的预检整体失效（命令替换里只炸子 shell）。
+    printf '%s' "${found[*]-}"
 }
 
 db_mysql_repo_yum() {
@@ -1770,7 +1772,13 @@ db_buffer_pool() {
     avail=$(( total * 60 / 100 ))
     mb=$(( avail * 70 / 100 ))
     (( mb < 128 )) && mb=128
-    (( mb > 4096 )) && mb=4096
+    if (( mb > 4096 )); then
+        # 保守上限：>16GB 内存的机器公式值会被 4096M 截断，必须说清楚而不是
+        # 让用户以为 64G 机器真的分到了 40% 内存。要更大请显式设
+        # DB_INNODB_BUFFER_POOL（如 8G / 16G）。
+        log_warn "buffer pool auto 推导值 ${mb}M 超出保守上限，已截断为 4096M（MemTotal ${total}MB）；大内存机器建议显式设置 DB_INNODB_BUFFER_POOL"
+        mb=4096
+    fi
     printf '%sM' "$mb"
 }
 
@@ -1908,9 +1916,20 @@ db_configure() {
         mkdir -p "$(dirname "$slow_log")" 2>/dev/null || log_warn "无法创建慢日志目录：$(dirname "$slow_log")"
         touch "$slow_log" 2>/dev/null || log_warn "无法创建慢日志文件：$slow_log"
         [[ ! -L $slow_log ]] || { log_error "慢日志文件是符号链接，拒绝 chown：$slow_log"; return 1; }
+        # 慢日志记录完整 SQL 文本（可能含敏感字面量）：logrotate 对该文件的
+        # copytruncate 分支的 create 不生效，权限必须在创建时收紧到 600。
+        chmod 600 "$slow_log" 2>/dev/null || true
         if id -u mysql >/dev/null 2>&1; then
             # 只改叶子文件，绝不对父目录递归 chown。
             chown mysql:mysql "$slow_log" 2>/dev/null || true
+        fi
+        # SELinux Enforcing 时，/var/log/oneghost 下的文件默认不是 mysqld 可写
+        # 上下文，慢日志会静默为空。登记类型 + restorecon（失败不阻断安装）。
+        if [[ -d /sys/fs/selinux ]] && [[ $(getenforce 2>/dev/null || printf '') == Enforcing ]] \
+           && command -v semanage >/dev/null 2>&1 && command -v restorecon >/dev/null 2>&1; then
+            semanage fcontext -a -t mysqld_log_t "$slow_log" >/dev/null 2>&1 \
+                || semanage fcontext -m -t mysqld_log_t "$slow_log" >/dev/null 2>&1 || true
+            restorecon "$slow_log" >/dev/null 2>&1 || true
         fi
     fi
     # 阈值必须规范化：非法值会让服务端启动失败（long_query_time 只接受数字）
@@ -3639,7 +3658,9 @@ db_install() {
     if db_server_present; then
         log_info "检测到本脚本已安装 ${type} ${ver}：跳过装包，补齐配置 / 服务 / root 密码（重复执行安全）"
         DB_ALLOW_ROOT_RESET=1
-        db_configure "$type"
+        # 失败不能静默：调优片段（含 bind-address）没写进去却照常启动，
+        # 对外表现是「配置了只听回环但 3306/33060 全网卡监听」。
+        db_configure "$type" || die "${type} 配置生成失败（见上方 [ERROR]）；服务未做任何变更"
         db_start_and_secure "$type"
         return 0
     fi
@@ -3707,7 +3728,10 @@ db_install() {
     # 记录实际装上的服务端包名：卸载时按记录反装，兼容各发行版不同的包名
     state_set "db-${type}-${ver}-pkg" "$pkg"
 
-    db_configure "$type"
+    # db_configure 失败（如慢日志路径被白名单拒绝 / 是符号链接）绝不能静默：
+    # 返回值被忽略时整份调优片段（含 bind-address / mysqlx 绑定）都没写进
+    # my.cnf，服务起来后 3306/33060 监听在所有网卡，而日志还声称只听回环。
+    db_configure "$type" || die "${type} 配置生成失败（见上方 [ERROR]，常见原因：DB_SLOW_LOG_FILE 不在允许目录或指向符号链接）；未启动服务"
     # 本次亲手装的全新实例才允许走 skip-grant-tables 兜底重置
     DB_ALLOW_ROOT_RESET=1
     db_start_and_secure "$type"
@@ -4402,6 +4426,15 @@ _dbd_restore_env() {
     DB_TYPE=${DBD_OLD_DB_TYPE:-}
 }
 
+# EXIT 兜底：db_install 内部失败走 die（exit 1），db_downgrade_execute 里
+# `if ! db_install` 的回滚分支永远走不到。这里在进程退出时补一次回滚，
+# 保证「卸了包 / 移了数据目录」的中途失败也能恢复旧版本。
+_dbd_exit_rollback() {
+    [[ ${DBD_ROLLBACK_ARMED:-0} -eq 1 && ${DBD_ROLLBACK_DONE:-1} -eq 0 ]] || return 0
+    _dbd_rollback '安装目标版本失败（流程中断退出）' || true
+    return 0
+}
+
 # 降级任一步失败后的自动恢复：装回旧包 → 找回旧数据目录 → 启动旧服务。
 # 只改名不删除新数据目录，尽量保证两条路都留有余地。
 _dbd_rollback() {
@@ -4519,6 +4552,20 @@ db_downgrade_execute() {
     fi
     DBD_ROLLBACK_DONE=0
     DBD_ROLLBACK_ARMED=0
+
+    # 预配置目标版本软件源：必须发生在停服 / 卸包 / 移数据目录之前。
+    # 以前源切换留给第 5 步的 db_install，而它没带 DB_REPO_FORCE_VERSION，
+    # 本机已有旧版本源时（默认 MariaDB 12.3 降级到 11.8 必然如此）会以
+    # 「不覆盖用户源」die——此时旧包已卸、数据目录已改名，却没有任何回滚。
+    # 这里提前切源并显式放行版本重写，失败时旧实例原封不动。
+    log_step "1.5/7 预配置 ${label} ${DBD_TARGET} 软件源（旧实例仍在运行，失败即中止）"
+    DB_REPO_FORCE_VERSION=1
+    if ! db_repo_setup "$DBD_TYPE" "$DBD_TARGET"; then
+        DB_REPO_FORCE_VERSION=0
+        log_error "目标版本 ${DBD_TARGET} 的软件源配置失败，降级未做任何改动"
+        return 1
+    fi
+    DB_REPO_FORCE_VERSION=0
 
     log_step '2/7 停止数据库服务'
     if ! _dbd_stop_service "${DBD_UNIT:-}"; then

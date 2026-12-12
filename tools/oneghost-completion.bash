@@ -28,14 +28,21 @@ if [ -z "${BASH_VERSION:-}" ]; then
 fi
 
 # 一级动作与常用选项（与 oneghost 的参数解析保持一致）
-_ONEGHOST_ACTIONS="install vhost site app https renew uninstall db-passwd db-upgrade status health backup check mirror preflight config version-check upgrade self-update refresh menu --help --list-versions"
-_ONEGHOST_GLOBAL_OPTS="--config --force --dry-run -y --no-progress --debug --trace --set --mirror --no-mirror --mirror-provider --mirror-os-repos --mirror-check --mirror-restore -V --version --list-versions --latest"
-_ONEGHOST_INSTALL_OPTS="--with --nginx-version --nginx-method --php-version --db --db-version --php-cache --php-ext --domain --root --allow-outside-webroot --rewrite --no-php --php-pool --email --issue-mode --dns-plugin --wildcard --no-www --hsts --https --all --node-version --jdk-version --maven-version --composer-version --postgresql-version --preset --set"
+_ONEGHOST_ACTIONS="install vhost site app https renew uninstall db-passwd db-upgrade db-downgrade status health doctor slow logs top-sites backup restore check mirror preflight config tasks version-check upgrade self-update refresh menu --help --list-versions"
+_ONEGHOST_GLOBAL_OPTS="--config --force --dry-run -y --no-progress --debug --trace --set --mirror --no-mirror --mirror-provider --mirror-os-repos --mirror-check --mirror-restore --allow-outside-webroot --by-site --fpm --follow -V --version --list-versions --latest"
+_ONEGHOST_INSTALL_OPTS="--with --nginx-version --nginx-method --php-version --db --db-version --php-cache --php-ext --domain --root --allow-outside-webroot --rewrite --no-php --php-pool --email --issue-mode --dns-plugin --wildcard --no-www --hsts --https --all --node-version --jdk-version --maven-version --composer-version --postgresql-version --redis-version --preset --set"
 _ONEGHOST_UNINSTALL_OPTS="--with --domain --purge-sites --purge-data --keep-packages --purge-acme --purge-backup --purge-all"
 _ONEGHOST_DBPASSWD_OPTS="--force-reset --allow-weak-db-password"
 _ONEGHOST_DBUPGRADE_OPTS="--db --db-version"
+_ONEGHOST_DBDOWNGRADE_OPTS="--db --db-version"
 _ONEGHOST_SELFUPDATE_OPTS="--to --apply --rollback --backup-db"
 _ONEGHOST_HEALTH_OPTS="--json"
+_ONEGHOST_SLOW_OPTS="--by-site --fpm --site --limit --json"
+_ONEGHOST_LOGS_OPTS="--site --type --follow --lines"
+_ONEGHOST_TOPSITES_OPTS="--limit --sort --json"
+_ONEGHOST_TASKS_SUBS="list add remove run"
+_ONEGHOST_TASKS_OPTS="--name --schedule --command"
+_ONEGHOST_RESTORE_OPTS="--from --only --latest-backup --list --backup-db --verify --dry-run"
 _ONEGHOST_MIRROR_PROFILES="off cn auto"
 _ONEGHOST_MIRROR_PROVIDERS="auto aliyun tuna ustc huawei tencent custom"
 _ONEGHOST_PRESETS="web node java full"
@@ -46,9 +53,10 @@ _ONEGHOST_APP_ADD_OPTS="--type --name --port --jar --node --dir --java --node-bi
 _ONEGHOST_APP_REMOVE_OPTS="--name --dry-run"
 _ONEGHOST_SITE_SUBS="list show set remove export import"
 _ONEGHOST_SITE_SET_OPTS="--domain --php-version --static --rewrite --root --allow-outside-webroot --php-pool --db --dry-run"
-_ONEGHOST_SITE_REMOVE_OPTS="--domain --purge-dir --dry-run"
+_ONEGHOST_SITE_REMOVE_OPTS="--domain --purge-dir --dry-run -y"
 _ONEGHOST_SITE_EXPORT_OPTS="--domain --out --with-db --dry-run"
 _ONEGHOST_SITE_IMPORT_OPTS="--from --domain --root --with-cert --force --dry-run"
+_ONEGHOST_LOG_TYPES="nginx php slow app access"
 
 # 该选项后面是否跟一个参数（用于扫描命令行时跳过选项值）。
 _oneghost_takes_arg() {
@@ -58,8 +66,8 @@ _oneghost_takes_arg() {
             --db | --db-version | --db-root-password | --php-cache | --php-ext | \
             --domain | --root | --rewrite | --php-pool | --email | --issue-mode | --dns-plugin | \
             --preset | --set | --node-version | --jdk-version | --maven-version | \
-            --composer-version | --postgresql-version | --to | --type | --name | --port | --jar | --node | \
-            --dir | --java | --node-bin)
+            --composer-version | --redis-version | --postgresql-version | --to | --type | --name | --port | --jar | --node | \
+            --dir | --java | --node-bin | --from | --only | --out | --schedule | --command | --lines | --limit | --backup-dir)
             return 0
             ;;
     esac
@@ -129,7 +137,7 @@ _oneghost_config_keys() {
 
 # 主补全函数。
 _oneghost_complete() {
-    local cur prev action='' config_sub='' app_sub='' site_sub='' seen_action=0 i w
+    local cur prev action='' config_sub='' app_sub='' site_sub='' tasks_sub='' seen_action=0 i w
     COMPREPLY=()
     cur=${COMP_WORDS[COMP_CWORD]-}
     prev=''
@@ -157,6 +165,8 @@ _oneghost_complete() {
                     app_sub=$w
                 elif [[ $action == site && -z $site_sub ]]; then
                     site_sub=$w
+                elif [[ $action == tasks && -z $tasks_sub ]]; then
+                    tasks_sub=$w
                 fi
                 ;;
         esac
@@ -268,6 +278,22 @@ _oneghost_complete() {
             COMPREPLY=()
             return 0
             ;;
+        --type)
+            COMPREPLY=($(compgen -W "$_ONEGHOST_LOG_TYPES" -- "$cur"))
+            return 0
+            ;;
+        --sort)
+            COMPREPLY=($(compgen -W 'cpu mem workers' -- "$cur"))
+            return 0
+            ;;
+        --limit | --lines)
+            COMPREPLY=()
+            return 0
+            ;;
+        --only)
+            COMPREPLY=($(compgen -W 'all db config sites' -- "$cur"))
+            return 0
+            ;;
     esac
 
     # 2) 当前词以 - 开头：补全选项。
@@ -277,9 +303,23 @@ _oneghost_complete() {
             install | vhost | https) opts="$_ONEGHOST_INSTALL_OPTS $opts" ;;
             uninstall) opts="$_ONEGHOST_UNINSTALL_OPTS $opts" ;;
             db-passwd) opts="$_ONEGHOST_DBPASSWD_OPTS $opts" ;;
-            db-upgrade) opts="$_ONEGHOST_DBUPGRADE_OPTS $opts" ;;
+            db-upgrade | db-downgrade) opts="$_ONEGHOST_DBUPGRADE_OPTS $opts" ;;
             self-update) opts="$_ONEGHOST_SELFUPDATE_OPTS $opts" ;;
             health) opts="$_ONEGHOST_HEALTH_OPTS $opts" ;;
+            slow) opts="$_ONEGHOST_SLOW_OPTS $opts" ;;
+            logs) opts="$_ONEGHOST_LOGS_OPTS $opts" ;;
+            top-sites) opts="$_ONEGHOST_TOPSITES_OPTS $opts" ;;
+            restore) opts="$_ONEGHOST_RESTORE_OPTS $opts" ;;
+            tasks)
+                if [[ -z $tasks_sub ]]; then
+                    COMPREPLY=($(compgen -W "$_ONEGHOST_TASKS_SUBS" -- "$cur"))
+                    return 0
+                fi
+                case $tasks_sub in
+                    add) opts="$_ONEGHOST_TASKS_OPTS $opts" ;;
+                    remove | run) opts="--name $opts" ;;
+                    *) opts="" ;;
+                esac ;;
             app)
                 case $app_sub in
                     add) opts="$_ONEGHOST_APP_ADD_OPTS $opts" ;;
@@ -355,6 +395,16 @@ _oneghost_complete() {
     if [[ $action == site ]]; then
         if [[ -z $site_sub ]]; then
             COMPREPLY=($(compgen -W "$_ONEGHOST_SITE_SUBS" -- "$cur"))
+        else
+            COMPREPLY=()
+        fi
+        return 0
+    fi
+
+    # 4d) tasks 子命令：list / add / remove / run。
+    if [[ $action == tasks ]]; then
+        if [[ -z $tasks_sub ]]; then
+            COMPREPLY=($(compgen -W "$_ONEGHOST_TASKS_SUBS" -- "$cur"))
         else
             COMPREPLY=()
         fi

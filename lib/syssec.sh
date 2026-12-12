@@ -26,6 +26,20 @@ syssec_firewall_backend() {
     printf none
 }
 
+# ufw status 里某端口是否存在「放行入站」规则。
+# 简式输出（ufw status）是 "80/tcp ALLOW Anywhere"（没有 IN），verbose 才有
+# "ALLOW IN"；只匹配端口数字则会把 DENY 行当放行。因此同时满足：
+# 端口匹配 + 有独立的 ALLOW 词 + 不含 DENY/REJECT/BLOCK + 不是 ALLOW OUT。
+_syssec_ufw_port_allowed() {
+    local out=$1 port=$2
+    printf '%s\n' "$out" | awk -v p="$port" '
+        $0 ~ "(^|[^0-9])" p "(/tcp)?([[:space:]]|$)" \
+        && $0 ~ /(^|[[:space:]])ALLOW([[:space:]]|$)/ \
+        && $0 !~ /(DENY|REJECT|BLOCK)/ \
+        && $0 !~ /ALLOW[[:space:]]+OUT/ { found = 1 }
+        END { exit !found }'
+}
+
 # 只读：80/443 是否都已放行。返回 0=已放行，1=有缺口，2=无活动防火墙。
 syssec_firewall_web_allowed() {
     local be out h=0 s=0
@@ -38,8 +52,8 @@ syssec_firewall_web_allowed() {
             return 1 ;;
         ufw)
             out=$(ufw status 2>/dev/null || true)
-            text_has '(^|[[:space:]])80(/tcp)?([[:space:]]|$)' "$out" && h=1
-            text_has '(^|[[:space:]])443(/tcp)?([[:space:]]|$)' "$out" && s=1
+            _syssec_ufw_port_allowed "$out" 80 && h=1
+            _syssec_ufw_port_allowed "$out" 443 && s=1
             (( h && s )) && return 0
             return 1 ;;
         *) return 2 ;;
@@ -85,9 +99,10 @@ syssec_listen_summary() {
 }
 
 # 敏感端口绑到非回环地址：放行 80/443 时一并暴露，需要在动作前显著提醒。
+# 33060 是 MySQL X Protocol：它不跟随 bind-address，必须单独点名。
 syssec_sensitive_listeners() {
     syssec_listen_summary | awk -F'|' '
-        $1 == "3306" || $1 == "5432" || $1 == "6379" || $1 == "11211" || $1 == "27017" {
+        $1 == "3306" || $1 == "33060" || $1 == "5432" || $1 == "6379" || $1 == "11211" || $1 == "27017" {
             host = $2
             loop = 0
             if (host ~ /^127\./) loop = 1
@@ -184,7 +199,7 @@ syssec_firewall_open_web() {
             local -a added_ufw=()
             out=$(ufw status 2>/dev/null || true)
             for port in 80 443; do
-                if text_has "(^|[[:space:]])${port}(/tcp)?([[:space:]]|$)" "$out"; then
+                if _syssec_ufw_port_allowed "$out" "$port"; then
                     continue
                 fi
                 if run_nofail ufw allow "$port/tcp"; then
@@ -256,19 +271,30 @@ syssec_selinux_apply() {
 }
 
 # 为站点根目录设置持久化文件上下文并立即恢复标签。
+# 根目录用只读的 httpd_sys_content_t；常见「应用要写」的目录
+# （uploads / wp-content/uploads / storage / runtime）单独给
+# httpd_sys_rw_content_t，否则 Enforcing 下 WordPress 上传、Laravel storage、
+# ThinkPHP runtime 会全部被拒绝写。
 syssec_selinux_label_root() {
-    local root=${1:-}
+    local root=${1:-} sub writable=''
     [[ -n $root ]] || return 0
     syssec_selinux_enforcing || return 0
     is_true "${SELINUX_AUTO_ADAPT:-yes}" || return 0
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
-        log_info "[dry-run] 将设置 SELinux 标签：$root → httpd_sys_content_t"
+        log_info "[dry-run] 将设置 SELinux 标签：$root → httpd_sys_content_t（可写子目录 → httpd_sys_rw_content_t）"
         return 0
     fi
     if command -v semanage >/dev/null 2>&1; then
         semanage fcontext -a -t httpd_sys_content_t "${root}(/.*)?" >/dev/null 2>&1 || \
             semanage fcontext -m -t httpd_sys_content_t "${root}(/.*)?" >/dev/null 2>&1 || \
             log_warn "SELinux：登记 $root 的 httpd_sys_content_t 失败"
+        for sub in uploads wp-content/uploads storage runtime cache temp; do
+            [[ -d "$root/$sub" ]] || continue
+            semanage fcontext -a -t httpd_sys_rw_content_t "${root}/${sub}(/.*)?" >/dev/null 2>&1 || \
+                semanage fcontext -m -t httpd_sys_rw_content_t "${root}/${sub}(/.*)?" >/dev/null 2>&1 || \
+                log_warn "SELinux：登记 ${root}/${sub} 的 httpd_sys_rw_content_t 失败"
+            writable+=" ${sub}"
+        done
     else
         log_warn 'SELinux：缺少 semanage，站点目录标签只能临时用 chcon；建议安装 policycoreutils-python-utils'
     fi
@@ -277,5 +303,6 @@ syssec_selinux_label_root() {
     else
         log_warn 'SELinux：缺少 restorecon，站点目录标签可能未生效'
     fi
+    [[ -n $writable ]] && log_info "SELinux：已把可写目录标记为 httpd_sys_rw_content_t：${writable# }"
     return 0
 }

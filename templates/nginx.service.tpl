@@ -21,7 +21,9 @@ LimitNOFILE=65535
 PrivateTmp=true
 NoNewPrivileges=true
 ProtectSystem=full
-ProtectHome=true
+# 站点目录在 /home、/root 下时由 nginx_configure 渲染为 false：
+# ProtectHome=true 会把这两个目录对 nginx 不可见，站点直接 403/404。
+ProtectHome={{NGINX_PROTECT_HOME}}
 PrivateDevices=true
 ProtectKernelTunables=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

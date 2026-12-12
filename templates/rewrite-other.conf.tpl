@@ -53,11 +53,12 @@
 #location ^~ /.env         { deny all; }
 #location ~*  \.(sql|bak)$ { deny all; }
 
-# --- 6. 静态资源长缓存 ---
-#location ~* \.(?:css|js|woff2?|png|jpe?g|gif|svg|webp)$ {
-#    expires 30d;
-#    add_header Cache-Control "public, immutable";
-#}
+# --- 6. 单点缓存微调（不要在这里写静态资源正则 location 或 add_header）---
+# vhost 模板已带静态资源 expires=30d 的正则 location；这里再写同名正则
+# 永远抢不过它，且 location 内 add_header 会屏蔽 server 级安全头（HSTS 等）。
+# 只对单个文件微调时用精确匹配：
+#location = /favicon.ico { expires 30d; log_not_found off; access_log off; }
+#location = /robots.txt  { log_not_found off; }
 
 # --- 7. 把 /docs/ 反代到内部服务 ---
 #location ^~ /docs/ {

@@ -189,21 +189,28 @@ _up_collect_plan() {
 
     # ---- PHP：按已安装分支升级仓库包 ----
     if _up_wanted php; then
-        local b pkgs unit
+        local b pkgs unit probe_pkg
         while IFS= read -r b; do
             [[ -n $b ]] || continue
-            if [[ $(state_get version-php-policy 2>/dev/null || printf '') == pin ]]; then
-                UP_ROWS+=("PHP ${b}    ${cur:-?}（已锁定，跳过）")
-                continue
-            fi
+            # 探测包名必须按发行版家族：RHEL/remi 的 CLI 包是无版本号的
+            # php-cli（php8.4-cli 不存在），以前按 Debian 包名探测，在
+            # Rocky / Alma / openEuler 上永远查不到，PHP 补丁升级被静默
+            # 跳过还谎报「已是仓库最新」。
+            case ${OS_FAMILY:-debian} in
+                debian) probe_pkg="php${b}-cli" ;;
+                *)      probe_pkg="php-cli" ;;
+            esac
             cur=$(command -v "php${b}" >/dev/null 2>&1 && "php${b}" -v 2>/dev/null | head -n1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)
             if [[ -z $cur ]] && command -v php >/dev/null 2>&1; then
                 local v; v=$(php -v 2>/dev/null | head -n1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1) || v=''
                 [[ ${v%.*} == "$b" ]] && cur=$v
             fi
+            if [[ $(state_get version-php-policy 2>/dev/null || printf '') == pin ]]; then
+                UP_ROWS+=("PHP ${b}    ${cur:-?}（已锁定，跳过）")
+                continue
+            fi
             pkgs=$(state_get "php-${b}-pkgs" 2>/dev/null || printf '')
-            [[ -n $pkgs ]] || pkgs="php${b}-cli php${b}-fpm php${b}-common"
-            tgt=$(_up_pkg_candidate "php${b}-cli" 2>/dev/null || printf '')
+            tgt=$(_up_pkg_candidate "$probe_pkg" 2>/dev/null || printf '')
             if [[ -n $tgt ]] && { [[ -z $cur ]] || _up_vgt "$tgt" "$cur"; }; then
                 UP_ACTIONS+=("php|$b|$tgt|升级 PHP ${b} 软件包到 ${tgt}（仓库最新补丁）")
                 UP_ROWS+=("PHP ${b}    ${cur:-?} → $tgt（apt/dnf 包升级）")
@@ -249,6 +256,14 @@ _up_collect_plan() {
         [[ -n $cur2 ]] || continue
         if [[ $(state_get "runtime-${id}-policy" 2>/dev/null || printf '') == pin ]]; then
             UP_ROWS+=("$id      ${cur2}（已锁定，跳过）")
+            continue
+        fi
+        # RUNTIME_PATCH_POLICY=keep 的语义是「已装同主版本即跳过、补丁完全手工
+        # 控制」（config/runtimes.conf）。本计划解析出的目标与当前必然同主版本，
+        # apply 阶段会被 runtime_install 跳过——计划里直接如实标注，不再列成
+        # 升级动作，避免谎报「升级步骤完成」。
+        if [[ ${RUNTIME_PATCH_POLICY:-latest} == keep && $id != maven ]]; then
+            UP_ROWS+=("$id      ${cur2}（RUNTIME_PATCH_POLICY=keep，不自动升补丁；要升级改 latest 或指定完整版本）")
             continue
         fi
         case $id in
@@ -602,7 +617,13 @@ upgrade_apply() {
                 fi ;;
             node|jdk)
                 major=${f2%%+*}; major=${major%%.*}
-                runtime_install "$id" "$major" || rc=$? ;;
+                runtime_install "$id" "$major" || rc=$?
+                # keep 策略下 runtime_install 对同主版本会「已安装 → 跳过」：
+                # 核对实际版本，没换上就如实告警，不再谎报升级完成。
+                local _got=''; _got=$(runtime_detect "$id" 2>/dev/null || printf '')
+                if [[ -n $_got && ${_got%%+*} != "${step_target%%+*}" ]]; then
+                    log_warn "$id 实际仍是 ${_got}（目标 ${step_target} 未应用；RUNTIME_PATCH_POLICY=keep 时补丁由手工控制）"
+                fi ;;
             maven)
                 runtime_install maven "$f3" || rc=$? ;;
         esac
@@ -618,14 +639,17 @@ upgrade_apply() {
 
 do_upgrade() {
     local want=${OPT[components]:-} rc=0 step need_db_backup=0 need_pg_backup=0
+    # 先刷新索引、再算升级计划：apt-cache policy / dnf list 读的都是本地缓存，
+    # 索引过期时所有包都「已是最新」，会以「无需升级」收场且从不刷新。
+    # dry-run 保持零写入，用现有索引预演。
+    if [[ ${DRY_RUN:-0} -ne 1 && ${PKG_MGR:-} == apt ]]; then
+        apt_update_once force || log_warn 'apt 索引刷新失败，按现有索引计算升级计划'
+    fi
     upgrade_plan "$want"
     ((${#UP_ACTIONS[@]} == 0)) && { log_info '无需升级'; return 0; }
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
         log_info '[dry-run] 以上升级未执行，系统保持不变'
         return 0
-    fi
-    if [[ ${PKG_MGR:-} == apt ]]; then
-        apt_update_once force || log_warn 'apt 索引刷新失败，继续使用现有索引'
     fi
     if (( ! ASSUME_YES )); then
         confirm '确认执行以上补丁升级？（数据库 / Redis 包升级可能短暂重启服务）' || {

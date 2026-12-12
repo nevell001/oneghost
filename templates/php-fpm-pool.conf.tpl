@@ -15,7 +15,9 @@ pm.start_servers = {{PM_START_SERVERS}}
 pm.min_spare_servers = {{PM_MIN_SPARE_SERVERS}}
 pm.max_spare_servers = {{PM_MAX_SPARE_SERVERS}}
 pm.max_requests = 1000
-pm.process_idle_timeout = 10s
+; pm.process_idle_timeout 只在 pm = ondemand 时生效，dynamic 下写了会被忽略；
+; 需要快速回收空闲进程时改用 pm = ondemand 并取消下一行注释。
+; pm.process_idle_timeout = 10s
 
 request_terminate_timeout = 60s
 ; worker 的 stdout/stderr 不再往主 php-fpm.log 里灌（catch_workers_output = no）：
@@ -28,7 +30,9 @@ request_slowlog_timeout = {{PHP_SLOW_TIMEOUT}}s
 security.limit_extensions = .php
 php_admin_value[error_log] = /var/log/php-fpm/{{POOL_NAME}}.error.log
 php_admin_flag[log_errors] = on
-php_admin_value[open_basedir] = {{WEB_ROOT}}:/tmp/:/var/tmp/
+; open_basedir 按前缀匹配：站点根必须带尾斜杠，否则 /data/wwwroot/foo
+; 能读到 /data/wwwroot/foo.com、/data/wwwroot/foo-bak 这类同前缀目录。
+php_admin_value[open_basedir] = {{WEB_ROOT}}/:/tmp/:/var/tmp/
 ; 站点启用 HTTPS 时才注入（见 lib/vhost.sh）；纯 HTTP 站点留空，否则登录态会失效。
 {{SESSION_SECURE_LINE}}
 

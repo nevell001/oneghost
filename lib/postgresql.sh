@@ -200,7 +200,11 @@ postgresql_present() {
     command -v postgres >/dev/null 2>&1 && return 0
     command -v pg_ctl >/dev/null 2>&1 && return 0
     _postgresql_pkg_installed && return 0
-    command -v psql >/dev/null 2>&1
+    [[ -d /etc/postgresql || -d /var/lib/pgsql/data || -d /var/lib/postgresql ]] && return 0
+    # psql 只能作为最后兜底且不能单独成立「已装服务端」：只装客户端的机器
+    # 走到这里就返回 1，install --with postgresql 才会真正去装服务端
+    # （以前 client-only 会被当成已有安装沿用，结果什么都没装）。
+    command -v psql >/dev/null 2>&1 && _postgresql_pkg_installed
 }
 
 postgresql_bin() {
@@ -676,7 +680,7 @@ _postgresql_apt_repo_setup() {
 }
 
 _postgresql_yum_repo_setup() {
-    local req=$1 base arch osmajor keytmp src marker
+    local req=$1 base arch osmajor el keytmp src marker
     marker='# Managed by oneghost — DO NOT EDIT'
     base=$(_postgresql_rpm_base)
     base=${base%/}
@@ -689,6 +693,10 @@ _postgresql_yum_repo_setup() {
         _postgresql_die '无法识别 RHEL 系主版本号，无法配置 PGDG 源'
         return 1
     fi
+    # PGDG 只提供 el8 / el9 / el10 目录：openEuler 24.03 这类衍生版的
+    # OS_MAJOR=24，直接拼会得到 rhel-24 的死链（且 enabled=1 的坏源会
+    # 让之后所有 dnf 事务都卡在 404）。必须先映射到兼容的 EL 大版本。
+    el=$(os_el_major "$osmajor" 2>/dev/null) || el=$osmajor
 
     if [[ ! -s $PGDG_RPM_KEY_FILE ]] || ! _postgresql_state_has postgresql-pgdg-rpm-key; then
         keytmp=$(mktemp 2>/dev/null) || { _postgresql_die '无法创建临时文件'; return 1; }
@@ -723,9 +731,9 @@ _postgresql_yum_repo_setup() {
     {
         printf '%s\n' "$marker"
         printf '[pgdg-common]\nname=PostgreSQL common RPMs (OneGhost)\nbaseurl=%s/common/redhat/rhel-%s-%s\nenabled=1\ngpgcheck=1\ngpgkey=file://%s\n' \
-            "$base" "$osmajor" "$arch" "$PGDG_RPM_KEY_FILE"
+            "$base" "$el" "$arch" "$PGDG_RPM_KEY_FILE"
         printf '[pgdg%s]\nname=PostgreSQL %s RPMs (OneGhost)\nbaseurl=%s/%s/redhat/rhel-%s-%s\nenabled=1\ngpgcheck=1\ngpgkey=file://%s\n' \
-            "$req" "$req" "$base" "$req" "$osmajor" "$arch" "$PGDG_RPM_KEY_FILE"
+            "$req" "$req" "$base" "$req" "$el" "$arch" "$PGDG_RPM_KEY_FILE"
     } >"$src"
     if [[ -f $PGDG_YUM_REPO ]] && cmp -s "$src" "$PGDG_YUM_REPO"; then
         _postgresql_info "PGDG 源无变化，跳过：$PGDG_YUM_REPO"
@@ -735,7 +743,7 @@ _postgresql_yum_repo_setup() {
             _postgresql_die "写入 PGDG 源失败：$PGDG_YUM_REPO"
             return 1
         }
-        _postgresql_info "已配置 PGDG yum 源：$req（el${osmajor}/${arch}）"
+        _postgresql_info "已配置 PGDG yum 源：$req（el${el}/${arch}）"
     fi
     rm -f "$src"
     _postgresql_state_set postgresql-pgdg-yum-repo "$PGDG_YUM_REPO"
@@ -846,6 +854,12 @@ postgresql_install() {
                 fi
                 if declare -F apt_update_once >/dev/null 2>&1; then
                     apt_update_once force
+                fi
+                # dnf 侧必须同步刷新 pkg_available 用的可用包快照：
+                # 快照建于 PGDG 启用之前时不重建，下面的 pkg_available 仍查不到
+                # postgresql<ver>-server，会以「软件源中仍找不到」误报收场。
+                if declare -F dnf_avail_cache_init >/dev/null 2>&1; then
+                    dnf_avail_cache_init force >/dev/null 2>&1 || true
                 fi
             fi
         fi
