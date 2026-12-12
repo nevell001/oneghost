@@ -306,6 +306,7 @@ printf '\n== 3e) nginx 校验失败必须记失败并回滚 ==\n'
 UN_SRC=$(cat "$ROOT/lib/uninstall.sh")
 case $UN_SRC in *"UN_FAILED+=('nginx: 配置校验失败"*) ok 'nginx 失败写入 UN_FAILED' ;; *) bad 'nginx 失败未记入 UN_FAILED' ;; esac
 case $UN_SRC in *_un_rollback_deleted_items*) ok 'nginx 失败会尝试还原删除项' ;; *) bad 'nginx 失败无还原逻辑' ;; esac
+case $UN_SRC in *'本次有失败项：保留状态记录'*) ok '有失败项时保留状态记录' ;; *) bad '失败时仍清状态记录' ;; esac
 
 out=$( (
     un_confirm_text() { printf '确认? '; }

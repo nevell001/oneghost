@@ -137,9 +137,17 @@ echo '== 3) 站点：配置删、目录默认留；--purge-sites 才删目录 ==
 write_managed "$NGINX_VHOST_DIR/a.com.conf"
 mkdir -p "$WEB_ROOT_BASE/a.com" && printf 'app\n' > "$WEB_ROOT_BASE/a.com/index.php"
 printf '%s\n' "$WEB_ROOT_BASE/a.com" > "$STATE_DIR/state/vhost-a.com-root"
+printf '8.4\n' > "$STATE_DIR/state/vhost-a.com-phpver"
+printf 'yes\n' > "$STATE_DIR/state/vhost-a.com-php-pool"
+printf 'appdb\n' > "$STATE_DIR/state/vhost-a.com-db"
 UN_PURGE_SITES=0
 reset_plan
 un_plan_site a.com
+for _k in root phpver php-pool db; do
+    [[ " ${UN_STATES[*]-} " == *" vhost-a.com-${_k} "* ]] \
+        && ok "站点状态 vhost-a.com-${_k} 进入清理清单" \
+        || bad "站点状态 vhost-a.com-${_k} 未清理"
+done
 has_item "$NGINX_VHOST_DIR/a.com.conf" && ok '站点 vhost 进入删除清单' || bad '站点 vhost 未进入清单'
 has_item "$WEB_ROOT_BASE/a.com"        && bad '默认就把站点目录列进删除清单' || ok '默认不删站点目录'
 kept "$WEB_ROOT_BASE/a.com"            && ok '站点目录登记为保留并说明开关' || bad '保留清单缺站点目录'

@@ -250,7 +250,8 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
                   --rollback 退回上一次升级前的版本（按升级前快照降级软件包）
   self-update     更新 OneGhost 方案本身：默认只读检查；--apply 执行、-y 免确认
                   （更新代码/模板后自动 refresh；不装组件、不改站点 vhost）
-  refresh         只重建脚本托管的系统级配置（Nginx/PHP/systemd/证书续期），不装组件
+  refresh         只重建脚本托管的系统级配置（Nginx/PHP/systemd/证书续期），不装组件；
+                  --vhosts 额外按状态重建所有托管站点 vhost
   backup          备份配置、数据库与（可选）站点，按保留策略清理旧备份；
                   交互式显示现状（备份内容 / 保留策略 / 上次备份 / 连续失败）；
                   --verify 验证最近一次备份的结构完整性；--yes/--quiet 跳过菜单
@@ -287,6 +288,7 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
   sudo bash oneghost self-update --rollback   回退到上一次自动更新前的提交并 refresh
                   （两者作用对象不同：upgrade 回退组件版本，self-update 回退脚本自身）
   sudo bash oneghost refresh                  只重建托管系统配置（不装组件、不改站点 vhost）
+  sudo bash oneghost refresh --vhosts         同时按状态重建所有托管站点 vhost
   说明：更新前会备份配置文件并生成当前代码快照；工作区有未提交改动时拒绝执行。
         config/local.conf 是本机覆盖层，不随代码更新（只写要改的键即可）。
   --backup-db          self-update 应用前额外做一次数据库逻辑备份
@@ -718,6 +720,7 @@ while (($#)); do
         --latest)         WANT_LATEST=1; shift ;;
         --config)         CONFIG_FILE=${2:-}; shift 2 ;;
         --force)          FORCE=1; shift ;;
+        --vhosts)         OPT[refresh_vhosts]=1; shift ;;   # 仅 refresh：重建托管站点 vhost
         --dry-run)        DRY_RUN=1; shift ;;
         --allow-outside-webroot) OG_ALLOW_OUTSIDE_WEBROOT=1; shift ;;
         -y|--yes)         ASSUME_YES=1; shift ;;

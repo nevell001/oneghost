@@ -629,13 +629,52 @@ ws_refresh_php_branch() {
     return 0
 }
 
-ws_refresh() {
-    local b nginx_present=0 php_found=0 cert_found=0
+# 按状态记录重建所有「首行带托管标记」的站点 vhost。
+# 只用于 refresh --vhosts：用户自建 / 已去掉标记的 vhost 不动。
+ws_refresh_managed_vhosts() {
+    local conf fd domain root phpver static pool rewrite rc=0
+    if ! declare -F vhost_add >/dev/null 2>&1 || ! declare -F is_managed >/dev/null 2>&1; then
+        log_warn '站点模块未加载，跳过托管 vhost 重建'
+        return 1
+    fi
+    for conf in "$NGINX_VHOST_DIR"/*.conf; do
+        [[ -f $conf ]] || continue
+        is_managed "$conf" || continue
+        fd=${conf##*/}; fd=${fd%.conf}
+        domain=$(vhost_file_domain "$fd" 2>/dev/null || printf '%s' "$fd")
+        root=$(state_get "vhost-${fd}-root" 2>/dev/null || printf '')
+        if [[ -z $root ]]; then
+            log_warn "跳过托管站点 ${domain}：没有根目录状态记录"
+            continue
+        fi
+        phpver=$(state_get "vhost-${fd}-phpver" 2>/dev/null || printf '')
+        [[ -n $phpver ]] || phpver=${PHP_VERSION_DEFAULT:-}
+        static=$(state_get "vhost-${fd}-static" 2>/dev/null || printf '0')
+        [[ $static == 0 || $static == 1 ]] || static=0
+        pool=$(state_get "vhost-${fd}-php-pool" 2>/dev/null || printf 'yes')
+        [[ $pool == yes || $pool == no ]] || pool=yes
+        rewrite=$(state_get "vhost-${fd}-rewrite" 2>/dev/null || printf '')
+        log_step "重建托管站点：$domain（PHP=${phpver}，静态=${static}，pool=${pool}，伪静态=${rewrite:-默认}）"
+        if ! vhost_add "$domain" "$root" "$phpver" "$static" "$pool" "$rewrite"; then
+            rc=1
+            break
+        fi
+    done
+    return "$rc"
+}
 
-    log_step 'refresh：重建脚本托管的系统级配置（不安装组件、不改站点 vhost）'
+ws_refresh() {
+    local b nginx_present=0 php_found=0 cert_found=0 mark=0 vhost_note=''
+    local refresh_desc='不安装组件、不改站点 vhost'
+    if flag refresh_vhosts; then
+        vhost_note='（含托管站点 vhost）'
+        refresh_desc='不安装组件、重建托管站点 vhost'
+    fi
+
+    log_step "refresh：重建脚本托管的系统级配置（${refresh_desc}）"
     detect_os
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
-        log_info '[dry-run] 将执行 schema 迁移并重建 Nginx / PHP / systemd / 证书续期配置；本次不做任何变更'
+        log_info "[dry-run] 将执行 schema 迁移并重建 Nginx / PHP / systemd / 证书续期配置${vhost_note}；本次不做任何变更"
         return 0
     fi
     # 手动 refresh 与 install / vhost / upgrade 共用同一把锁；self-update 的
@@ -650,8 +689,22 @@ ws_refresh() {
     if [[ -x ${NGINX_BIN:-} ]] || command -v nginx >/dev/null 2>&1; then
         nginx_present=1
         log_step '刷新 Nginx 主配置 / snippets / systemd / 日志轮转'
+        mark=${#OG_CHANGED_DST[@]}
         nginx_configure
-        nginx_test_and_reload || die 'Nginx 配置校验失败，托管配置未重载（详见日志）'
+        if ! nginx_test_and_reload; then
+            # 先把本次写的主配置 / 单元 / 轮转文件还原，再按旧配置 reload。
+            # 否则“新主配置 + 旧 vhost”会留在磁盘上，下次重启 Nginx 直接失败。
+            rollback_since "$mark"
+            nginx_test_and_reload || log_error '回滚后旧 Nginx 配置仍未通过校验，请手工检查'
+            die 'Nginx 配置校验失败，已还原本次托管配置（详见日志）'
+        fi
+        if flag refresh_vhosts; then
+            if ! ws_refresh_managed_vhosts; then
+                rollback_since "$mark"
+                nginx_test_and_reload || log_error '回滚后旧 Nginx 配置仍未通过校验，请手工检查'
+                die '托管站点 vhost 重建失败，已还原本次写入（详见日志）'
+            fi
+        fi
     else
         log_info '未检测到 Nginx，跳过 Nginx 配置刷新'
     fi
@@ -700,7 +753,7 @@ ws_refresh() {
     if (( nginx_present == 0 )) && (( php_found == 0 )) && (( cert_found == 0 )); then
         log_warn '未检测到本脚本安装的组件，refresh 未重建任何配置'
     fi
-    log_info 'refresh 完成：站点 vhost、用户自定义文件、软件源均未改动'
+    log_info "refresh 完成：托管系统配置${vhost_note}已重建；用户自定义文件、软件源未改动"
     ws_release_lock "${OG_REFRESH_LOCK_FD:-}"
     return 0
 }

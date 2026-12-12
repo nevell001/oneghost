@@ -411,6 +411,12 @@ grep -q 'ws_acquire_lock install' "$ROOT/lib/selfupdate.sh" \
     && ok 'self-update 接入安装锁' || bad 'self-update 未接入安装锁'
 grep -q 'OG_REFRESH_LOCK_HELD=1' "$ROOT/lib/selfupdate.sh" \
     && ok 'refresh 子进程跳过二次加锁' || bad 'refresh 子进程会重复加锁'
+grep -q 'rollback_since "$mark"' "$ROOT/lib/selfupdate.sh" \
+    && ok 'refresh 失败会回滚本次托管配置' || bad 'refresh 失败无回滚'
+grep -q 'refresh_vhosts' "$ROOT/oneghost" \
+    && ok 'refresh 支持 --vhosts' || bad 'refresh 缺少 --vhosts'
+grep -q 'ws_refresh_managed_vhosts' "$ROOT/lib/selfupdate.sh" \
+    && ok 'refresh 可重建托管 vhost' || bad '缺少托管 vhost 重建函数'
 
 echo '== 15) OCSP resolver 可配置 / stapling 可关闭 =='
 SSL_OUT=$TMP/ssl-params.conf

@@ -577,7 +577,14 @@ un_plan_site() {
     fi
     # 有站点即有其证书，必须一起清，否则 vhost 里引用的证书文件消失会导致 nginx -t 失败
     un_plan_https "$fd"
-    UN_STATES+=("vhost-${fd}-rewrite")
+    # 站点状态按前缀整组清理：root / phpver / static / php / php-pool / db / www-redirect
+    # 等键都要走，和 vhost_site_remove 的清理口径一致；只清 -rewrite 会让同域名重建
+    # 时继承旧 PHP 池 / 旧数据库 / 旧跳转状态。
+    local sf
+    for sf in "$STATE_DIR"/state/"vhost-${fd}-"*; do
+        [[ -e $sf || -L $sf ]] || continue
+        UN_STATES+=("${sf##*/}")
+    done
     return 0
 }
 
@@ -1490,9 +1497,13 @@ un_execute() {
         done
     done
 
-    # 清掉状态记录：不清的话下次 install 会以为组件还在，跳过安装
+    # 清掉状态记录：不清的话下次 install 会以为组件还在，跳过安装。
+    # 但只要本次有任何失败项，就保留全部状态：包可能还在、文件可能没删掉，
+    # 清掉后下次会把托管实例误判成“用户自装”而不再卸载。
     progress_step '清理状态记录（否则重装会误判已安装）'
-    if ((${#UN_STATES[@]})); then
+    if ((${#UN_FAILED[@]})); then
+        log_warn '本次有失败项：保留状态记录，便于重试或手工核对'
+    elif ((${#UN_STATES[@]})); then
         for path in "${UN_STATES[@]}"; do
             local f="$STATE_DIR/state/$(state_key "$path")"
             [[ -f $f ]] || continue
