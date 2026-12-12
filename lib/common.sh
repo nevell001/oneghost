@@ -2444,7 +2444,7 @@ ws_install_report() {
     if (( ! planned_php )); then
         # 没装 PHP 时别拿默认版本冒充本机已有版本
         php_ver=''
-        for php_dir in /etc/php/*/fpm; do
+        for php_dir in "${PHP_ETC:-/etc/php}"/*/fpm; do
             [[ -d $php_dir ]] || continue
             php_ver=$(basename "$(dirname "$php_dir")")
             break

@@ -78,6 +78,8 @@ setup() {
     LOG_DIR=$TMP/log
     BACKUP_ROOT=$TMP/backup
     STATE_DIR=$TMP/state
+    PHP_ETC=$TMP/php-etc
+    mkdir -p "$PHP_ETC"
     SSL_DIR=$TMP/ssl
     OG_LOG=$TMP/oneghost.log
     OG_BACKUP_DIR=$TMP/backup/run-1

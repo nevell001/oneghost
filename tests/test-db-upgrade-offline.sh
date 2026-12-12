@@ -61,8 +61,11 @@ READY_RC=0
 UP_RC=0
 
 db_server_present() { return 0; }
-# 测试不依赖宿主机 systemd：否则真机上会走到真实 systemctl 分支
+# 测试不依赖宿主机 systemd：避免真实 systemctl 的 active/inactive 改变分支
 has_systemd() { return 1; }
+systemctl() { return 1; }
+ws_systemctl_probe() { return 1; }
+ws_systemctl_mutate() { printf 'systemctl:%s\n' "$*" >>"$ACTIONS"; return 0; }
 # 命令行升级不经过安装向导；计划阶段必须自己补齐发行版 / EL 主版本。
 OS_ID=''; OS_MAJOR=''
 detect_os() { printf 'detect-os\n' >>"$ACTIONS"; OS_ID=rocky; OS_MAJOR=10; OS_FAMILY=rhel; PKG_MGR=dnf; }

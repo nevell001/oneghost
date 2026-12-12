@@ -177,6 +177,10 @@ redis_unit() {
         return 0
     fi
     local d
+    if [[ -n ${REDIS_UNIT_OVERRIDE:-} ]]; then
+        printf '%s' "$REDIS_UNIT_OVERRIDE"
+        return 0
+    fi
     for u in redis-server redis valkey; do
         for d in ${REDIS_UNIT_DIRS:-/etc/systemd/system /usr/lib/systemd/system /lib/systemd/system}; do
             if [[ -f "$d/$u.service" || -f "$d/$u" ]]; then
@@ -186,10 +190,6 @@ redis_unit() {
         done
         [[ -f "/etc/init.d/$u" ]] && { printf '%s' "$u"; return 0; }
     done
-    if [[ -n ${REDIS_UNIT_OVERRIDE:-} ]]; then
-        printf '%s' "$REDIS_UNIT_OVERRIDE"
-        return 0
-    fi
     # 走到这里说明没找到 unit 文件（package 刚装、unit 目录不在上述路径，或在容器里）。
     # 不能按发行版硬猜名字：RHEL 10 / Rocky 10 的发行版包是 valkey，
     # 猜成 redis 会让健康检查报「unit=redis 未运行」、升级后重启失败。
