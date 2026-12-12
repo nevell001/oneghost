@@ -1,8 +1,8 @@
 # Managed by oneghost — DO NOT EDIT
 # HTTPS 虚拟主机（443）。与 80 跳转块拼接后写入同一 .conf。
 server {
-    listen 443 ssl backlog=65535;
-    listen [::]:443 ssl backlog=65535;
+    listen 443 ssl;
+    listen [::]:443 ssl;
     http2 on;
     server_name {{SERVER_NAME}};
     root {{WEB_ROOT}};

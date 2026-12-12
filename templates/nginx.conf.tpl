@@ -75,8 +75,8 @@ http {
     # 兜底站点：Host / SNI 未匹配任何站点时直接断开（444），不暴露默认页或证书。
     # 生成的站点配置都不带 default_server；手工配置也请保持该标记唯一。
     server {
-        listen 80 default_server;
-        listen [::]:80 default_server;
+        listen 80 default_server backlog=65535;
+        listen [::]:80 default_server backlog=65535;
         server_name _;
         return 444;
     }
@@ -85,8 +85,8 @@ http {
     # （否则直连 IP 访问 443 会拿到首个站点的证书与页面）。
     # ssl_reject_handshake 需要 nginx >= 1.19.4；本脚本可选版本均满足。
     server {
-        listen 443 ssl default_server;
-        listen [::]:443 ssl default_server;
+        listen 443 ssl default_server backlog=65535;
+        listen [::]:443 ssl default_server backlog=65535;
         server_name _;
         ssl_reject_handshake on;
     }

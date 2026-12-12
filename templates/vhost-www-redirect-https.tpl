@@ -3,8 +3,8 @@
 # 证书同时覆盖裸域与 www，所以裸域可以直接在 443 上接握手再跳走；
 # 没有 443 块时，https://裸域 会落到 443 default_server 被 ssl_reject_handshake 拒绝。
 server {
-    listen 443 ssl backlog=65535;
-    listen [::]:443 ssl backlog=65535;
+    listen 443 ssl;
+    listen [::]:443 ssl;
     http2 on;
     server_name {{SERVER_NAME}};
     ssl_certificate     {{SSL_FULLCHAIN}};

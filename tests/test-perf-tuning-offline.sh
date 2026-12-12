@@ -305,9 +305,9 @@ render_tpl "$OG_TPL_DIR/nginx.conf.tpl" "$TPL_OUT" \
 TPL_CFG=$(cat "$TPL_OUT")
 has "$TPL_CFG" 'worker_connections 16384;' '模板写入推导后的 worker_connections'
 has "$TPL_CFG" 'worker_rlimit_nofile 20480;' '模板写入推导后的 rlimit'
-has "$TPL_CFG" 'listen 80 default_server;' 'HTTP 兜底站点使用 default_server'
-has "$TPL_CFG" 'listen 443 ssl default_server;' 'HTTPS 兜底站点使用 default_server'
-hasnt "$TPL_CFG" 'default_server backlog' '兜底站点不能带 backlog（与站点块选项冲突）'
+has "$TPL_CFG" 'listen 80 default_server backlog=65535;' 'HTTP 兜底站点设置 socket backlog'
+has "$TPL_CFG" 'listen 443 ssl default_server backlog=65535;' 'HTTPS 兜底站点设置 socket backlog'
+eq "$(grep -c 'backlog=65535' <<<"$TPL_CFG")" '2' 'backlog 只在兜底 server 出现一次/协议'
 has "$TPL_CFG" 'reset_timedout_connection on;' '及时释放超时连接'
 has "$TPL_CFG" 'open_file_cache max=10000' '静态文件元数据缓存'
 has "$TPL_CFG" 'buffer=64k flush=5s' '访问日志有缓冲'
@@ -323,8 +323,8 @@ HTTP_VHOST=$(cat "$OG_TPL_DIR/vhost-http.tpl")
 HTTPS_VHOST=$(cat "$OG_TPL_DIR/vhost-https.tpl")
 PHP_LOCATION=$(cat "$OG_TPL_DIR/php-location.conf.tpl")
 FPM_POOL=$(cat "$OG_TPL_DIR/php-fpm-pool.conf.tpl")
-has "$HTTP_VHOST" 'listen 80 backlog=65535;' 'HTTP 站点 listen 放大 backlog'
-has "$HTTPS_VHOST" 'listen 443 ssl backlog=65535;' 'HTTPS 站点 listen 放大 backlog'
+hasnt "$HTTP_VHOST" 'backlog=65535' '站点块不再重复设置 backlog（否则 Nginx 报 duplicate listen options）'
+hasnt "$HTTPS_VHOST" 'backlog=65535' 'HTTPS 站点同样不重复设置 backlog'
 has "$HTTPS_VHOST" 'buffer=64k flush=5s' '站点访问日志有缓冲'
 has "$PHP_LOCATION" 'fastcgi_buffers 16 16k;' 'FastCGI 缓冲提升到 256k'
 has "$PHP_LOCATION" 'fastcgi_busy_buffers_size 32k;' 'FastCGI busy buffer 足够'
