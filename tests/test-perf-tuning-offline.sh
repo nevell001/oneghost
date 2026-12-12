@@ -305,8 +305,9 @@ render_tpl "$OG_TPL_DIR/nginx.conf.tpl" "$TPL_OUT" \
 TPL_CFG=$(cat "$TPL_OUT")
 has "$TPL_CFG" 'worker_connections 16384;' '模板写入推导后的 worker_connections'
 has "$TPL_CFG" 'worker_rlimit_nofile 20480;' '模板写入推导后的 rlimit'
-has "$TPL_CFG" 'listen 80 default_server backlog=65535;' 'HTTP 兜底站点使用 default_server + 大 backlog'
-has "$TPL_CFG" 'listen 443 ssl default_server backlog=65535;' 'HTTPS 兜底站点同样放大 backlog'
+has "$TPL_CFG" 'listen 80 default_server;' 'HTTP 兜底站点使用 default_server'
+has "$TPL_CFG" 'listen 443 ssl default_server;' 'HTTPS 兜底站点使用 default_server'
+hasnt "$TPL_CFG" 'default_server backlog' '兜底站点不能带 backlog（与站点块选项冲突）'
 has "$TPL_CFG" 'reset_timedout_connection on;' '及时释放超时连接'
 has "$TPL_CFG" 'open_file_cache max=10000' '静态文件元数据缓存'
 has "$TPL_CFG" 'buffer=64k flush=5s' '访问日志有缓冲'
