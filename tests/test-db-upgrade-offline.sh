@@ -28,6 +28,7 @@ before() {
 . "$ROOT/lib/db.sh"
 
 STATE_DIR=$TMP/state; mkdir -p "$STATE_DIR/state"
+DB_INITD_DIR=$TMP/initd; mkdir -p "$DB_INITD_DIR"
 OG_BACKUP_DIR=$TMP/backups/run; mkdir -p "$OG_BACKUP_DIR"
 DB_CRED_FILE=$TMP/cred
 DB_PORT=3306
@@ -60,6 +61,8 @@ READY_RC=0
 UP_RC=0
 
 db_server_present() { return 0; }
+# 测试不依赖宿主机 systemd：否则真机上会走到真实 systemctl 分支
+has_systemd() { return 1; }
 # 命令行升级不经过安装向导；计划阶段必须自己补齐发行版 / EL 主版本。
 OS_ID=''; OS_MAJOR=''
 detect_os() { printf 'detect-os\n' >>"$ACTIONS"; OS_ID=rocky; OS_MAJOR=10; OS_FAMILY=rhel; PKG_MGR=dnf; }

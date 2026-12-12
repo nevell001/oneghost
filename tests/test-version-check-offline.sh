@@ -105,6 +105,10 @@ echo '== 5) Redis 探测要认 Valkey（RHEL 10 / Rocky 10）=='
 _VK=$TMP/valkeybin; mkdir -p "$_VK"
 printf '#!/bin/sh\necho "valkey-server v=8.0.11"\n' >"$_VK/valkey-server"
 chmod +x "$_VK/valkey-server"
+# 宿主机可能自带 redis-server（Debian 13 实测 7.0.15）；放一个不输出版本的
+# 假 redis-server 占住 `command -v` 的首个命中，才能测到 valkey 回退。
+printf '#!/bin/sh\nexit 1\n' >"$_VK/redis-server"
+chmod +x "$_VK/redis-server"
 _saved_path=$PATH
 PATH=$_VK:$PATH
 # 复用 redis 模块的探测函数时

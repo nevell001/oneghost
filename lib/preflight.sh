@@ -141,7 +141,7 @@ _ws_db_unit_exists() {
     for d in $(_ws_db_unit_dirs); do
         [[ -f "$d/$u.service" || -f "$d/$u" ]] && return 0
     done
-    [[ -f "/etc/init.d/$u" ]] && return 0
+    [[ -f "${OG_DB_INITD_DIR:-/etc/init.d}/$u" ]] && return 0
     return 1
 }
 

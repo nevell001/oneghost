@@ -43,9 +43,10 @@ OG_DB_DATADIRS=$TMP/no-such-datadir
 STATE_DIR=$TMP/state
 OG_DB_STATE_DIR=$STATE_DIR/state
 OG_DB_UNIT_DIRS=$TMP/units
+OG_DB_INITD_DIR=$TMP/initd
 OG_PHP_ETC=$TMP/php
 FAKE_BIN=$TMP/bin
-mkdir -p "$OG_DB_STATE_DIR" "$OG_DB_UNIT_DIRS" "$OG_PHP_ETC" "$FAKE_BIN"
+mkdir -p "$OG_DB_STATE_DIR" "$OG_DB_UNIT_DIRS" "$OG_DB_INITD_DIR" "$OG_PHP_ETC" "$FAKE_BIN"
 PATH=$FAKE_BIN:$PATH
 export PATH
 # 客户端探测有两步：先扫固定目录（/usr/local/mysql/bin、/usr/bin…），

@@ -33,6 +33,10 @@ if [ -z "${BASH_VERSION:-}" ]; then
 fi
 
 set -uo pipefail
+# 测试会创建临时配置 / 模块文件；目标机常是 umask 002（Debian 默认），
+# 664 会触发 OneGhost 的组/其他可写安全守卫，造成“测试自身被守卫拦住”的假失败。
+# 自检统一用 022，测试对权限有专门断言时会自行 chmod。
+umask 022
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" 2>/dev/null || { printf '[FAIL] 无法进入仓库根目录：%s\n' "$ROOT" >&2; exit 1; }

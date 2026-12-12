@@ -176,12 +176,15 @@ redis_unit() {
         printf '%s' "$(redis_source_service)"
         return 0
     fi
+    local d
     for u in redis-server redis valkey; do
-        if [[ -f /etc/systemd/system/$u.service || -f /usr/lib/systemd/system/$u.service \
-              || -f /lib/systemd/system/$u.service || -f /etc/init.d/$u ]]; then
-            printf '%s' "$u"
-            return 0
-        fi
+        for d in ${REDIS_UNIT_DIRS:-/etc/systemd/system /usr/lib/systemd/system /lib/systemd/system}; do
+            if [[ -f "$d/$u.service" || -f "$d/$u" ]]; then
+                printf '%s' "$u"
+                return 0
+            fi
+        done
+        [[ -f "/etc/init.d/$u" ]] && { printf '%s' "$u"; return 0; }
     done
     if [[ -n ${REDIS_UNIT_OVERRIDE:-} ]]; then
         printf '%s' "$REDIS_UNIT_OVERRIDE"

@@ -48,6 +48,9 @@ dir /var/lib/redis
 maxmemory 256mb
 CONF
 REDIS_UNIT_OVERRIDE=redis-server
+# 隔离真实 systemd unit：Debian/RHEL 上装过 redis/valkey 时，真实 unit 会
+# 抢在测试桩前面，导致断言随宿主机漂移。
+REDIS_UNIT_DIRS=$TMP/units; mkdir -p "$REDIS_UNIT_DIRS"
 
 echo '== 1) 组件注册：Redis 与 LNMP / 运行时同级 =='
 component_register_builtin
@@ -104,27 +107,8 @@ _og_shadow_redis_bins
 # 这些是绝对路径，command 函数挡不住。宿主机装了 Valkey 时
 # /lib/systemd/system/valkey.service 存在，就会返回 valkey
 # —— 实测 Rocky 上第 2 段就报「期望 redis-server，实际 valkey」。
-_real_redis_unit() { redis_unit; }
-redis_unit() {
-    # 顺序必须与 lib/redis.sh 一致：源码模式优先于 override，
-    # 否则源码版会返回发行版单元名（实测：源码模式 unit 期望
-    # redis-oneghost，实际 redis-server）。
-    if redis_source_mode 2>/dev/null; then
-        printf '%s' "$(redis_source_service)"
-        return 0
-    fi
-    if [[ -n ${REDIS_UNIT_OVERRIDE:-} ]]; then
-        printf '%s' "$REDIS_UNIT_OVERRIDE"
-        return 0
-    fi
-    if [[ ${OG_REDIS_HOST_PRESENT:-0} == 1 ]]; then
-        _real_redis_unit; return $?
-    fi
-    case ${OS_FAMILY:-debian} in
-        debian) printf 'redis-server' ;;
-        *)      printf 'redis' ;;
-    esac
-}
+# redis_unit 使用 lib/redis.sh 的真实实现；真实 systemd 路径已由
+# REDIS_UNIT_DIRS 指向测试临时目录，不再需要覆盖函数。
 eq 'redis-server 版本解析' '8.0.2' "$(redis_version_installed)"
 eq '配置 port 读取' '6380' "$(redis_config_value port 6379)"
 eq '配置 bind 读取' '127.0.0.1' "$(redis_config_value bind 127.0.0.1)"
@@ -346,10 +330,11 @@ EOS
 # 真实 unit 文件」的前提下跑，否则断言随着宿主是否安装 valkey 而漂移。
 _has_real_unit() { # <unit 名>
     local u=$1
-    [[ -f /etc/systemd/system/$u.service || -f /usr/lib/systemd/system/$u.service \
-       || -f /lib/systemd/system/$u.service || -f /etc/init.d/$u ]]
+    [[ -f $REDIS_UNIT_DIRS/$u.service || -f $REDIS_UNIT_DIRS/$u ]]
 }
 
+unset REDIS_UNIT_OVERRIDE
+: >"$REDIS_UNIT_DIRS/redis-server.service"
 if _has_real_unit valkey || _has_real_unit redis || _has_real_unit redis-server; then
     # 真机上：unit 文件在，redis_unit 必须直接返回它，而不是靠回退猜
     _real_unit=''

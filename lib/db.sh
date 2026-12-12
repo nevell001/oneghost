@@ -39,7 +39,7 @@ db_unit_exists() {
     for d in $(db_unit_dirs); do
         [[ -f "$d/$u.service" || -f "$d/$u" ]] && return 0
     done
-    [[ -f "/etc/init.d/$u" ]] && return 0
+    [[ -f "${DB_INITD_DIR:-/etc/init.d}/$u" ]] && return 0
     has_systemd || return 1
     out=$(systemctl list-unit-files --type=service --no-legend --no-pager 2>/dev/null) || out=''
     text_has "^${u}\.service" "$out"

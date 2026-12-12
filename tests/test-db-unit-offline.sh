@@ -46,7 +46,8 @@ DRY_RUN=0
 STATE_DIR=$TMP/state
 mkdir -p "$STATE_DIR/state"
 DB_UNIT_DIRS=$TMP/units
-mkdir -p "$DB_UNIT_DIRS"
+DB_INITD_DIR=$TMP/initd
+mkdir -p "$DB_UNIT_DIRS" "$DB_INITD_DIR"
 
 # 日志桩：把关键行写进 $LOG，便于断言顺序
 LOG=$TMP/log
