@@ -307,7 +307,7 @@ has "$TPL_CFG" 'worker_connections 16384;' '模板写入推导后的 worker_conn
 has "$TPL_CFG" 'worker_rlimit_nofile 20480;' '模板写入推导后的 rlimit'
 has "$TPL_CFG" 'listen 80 default_server backlog=65535;' 'HTTP 兜底站点设置 socket backlog'
 has "$TPL_CFG" 'listen 443 ssl default_server backlog=65535;' 'HTTPS 兜底站点设置 socket backlog'
-eq "$(grep -c 'backlog=65535' <<<"$TPL_CFG")" '2' 'backlog 只在兜底 server 出现一次/协议'
+eq "$(grep -c 'backlog=65535' <<<"$TPL_CFG")" '4' 'backlog 只在兜底 server 出现（HTTP/HTTPS × v4/v6）'
 has "$TPL_CFG" 'reset_timedout_connection on;' '及时释放超时连接'
 has "$TPL_CFG" 'open_file_cache max=10000' '静态文件元数据缓存'
 has "$TPL_CFG" 'buffer=64k flush=5s' '访问日志有缓冲'
