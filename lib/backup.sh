@@ -1748,7 +1748,7 @@ _restore_pg_apply() {
 
 # 只读列表 / dry-run 不拿锁；真正写入前与备份互斥，避免恢复过程中 timer 又做一次备份。
 do_restore() {
-    local lock rc=0 lock_fd
+    local lock rc=0 lock_fd install_lock=''
     # 交互入口：没给 --from / --latest 时进菜单选备份与范围。
     # 选了 0 就整段跳过（不要继续走到「缺参数」的 die）。
     if restore_wants_interactive; then
@@ -1758,17 +1758,26 @@ do_restore() {
         _do_restore_locked
         return $?
     fi
+    # 恢复会改站点 / 配置 / 数据库：先与 install/vhost/upgrade 共用互斥锁，
+    # 再拿备份锁与定时备份互斥；两层锁都拿不到就立即失败。
+    ws_acquire_lock install OG_RESTORE_LOCK_FD || return 1
+    install_lock=${OG_RESTORE_LOCK_FD:-}
     lock=$(_backup_lock_file)
     mkdir -p -- "$(dirname -- "$lock")" 2>/dev/null || true
-    exec {lock_fd}>"$lock" || return 1
+    if ! exec {lock_fd}>"$lock"; then
+        ws_release_lock "$install_lock"
+        return 1
+    fi
     if ! flock -n "$lock_fd"; then
         log_error "已有备份 / 恢复任务在运行（锁：$lock），已拒绝本次恢复"
         exec {lock_fd}>&-
+        ws_release_lock "$install_lock"
         return 1
     fi
     _do_restore_locked
     rc=$?
     exec {lock_fd}>&-
+    ws_release_lock "$install_lock"
     return $rc
 }
 

@@ -22,6 +22,11 @@ UN_ACME=()       # 需要从 acme.sh 续期表移除的域名
 UN_CERT_FDS=()   # 本次计划删除证书的站点文件标识
 UN_STATES=()     # 需要清掉的状态键
 UN_FAILED=()     # 执行失败的步骤
+# 卸载过程中删掉的配置/证书，用于 nginx -t 失败时按备份还原。
+UN_ROLLBACK_DST=()
+UN_ROLLBACK_BAK=()
+UN_ROLLBACK_DIR_DST=()
+UN_ROLLBACK_DIR_ARC=()
 UN_SEEN='|'
 UN_SCOPES=()
 UN_PURGE_SITES=0
@@ -1204,6 +1209,8 @@ un_rm_file() {
     [[ -e $p || -L $p ]] || return 0
     if bak=$(backup_path "$p" 2>/dev/null) && [[ -n $bak ]]; then
         log_debug "已备份：$p → $bak"
+        UN_ROLLBACK_DST+=("$p")
+        UN_ROLLBACK_BAK+=("$bak")
     else
         # 删前备份失败（磁盘满 / 备份目录不可写）时不能照删：证书私钥、
         # acme 账户密钥这类文件没有第二份，删了就真没了。--force 显式担责才放行。
@@ -1237,11 +1244,23 @@ un_rm_dir() {
         log_info "[dry-run] 将删除目录：$p（$desc）"
         return 0
     fi
-    if (( archive )) && [[ -n ${OG_BACKUP_DIR:-} ]]; then
+    if (( archive )); then
+        if [[ -z ${OG_BACKUP_DIR:-} ]]; then
+            log_error "没有可用的备份目录，拒绝删除：$p"
+            UN_FAILED+=("$p")
+            return 0
+        fi
         if tar_out=$(un_archive "$p"); then
             log_info "已打包备份：$tar_out"
+            UN_ROLLBACK_DIR_DST+=("$p")
+            UN_ROLLBACK_DIR_ARC+=("$tar_out")
+        elif (( ${FORCE:-0} == 1 )); then
+            log_warn "打包备份失败；--force 已指定，继续删除（此目录将无备份）：$p"
         else
-            log_warn "打包备份失败，仍继续删除：$p（如需保留请立刻 Ctrl-C）"
+            log_error "打包备份失败，已跳过删除：$p"
+            log_error '  处理：清理备份目录后重跑，或确认放弃备份时加 --force'
+            UN_FAILED+=("$p")
+            return 0
         fi
     fi
     if rm -rf -- "$p"; then
@@ -1376,8 +1395,36 @@ _un_kind_label() {
     esac
 }
 
+# nginx -t 失败时，把本次删除的配置/证书按备份还原，避免留下半删状态。
+# 只还原「原文件有备份」的 file 与「已成功打包」的 dir；wipedir 是显式破坏，不还原。
+_un_rollback_deleted_items() {
+    local i dst bak arc
+    for ((i = ${#UN_ROLLBACK_DST[@]} - 1; i >= 0; i--)); do
+        dst=${UN_ROLLBACK_DST[$i]}; bak=${UN_ROLLBACK_BAK[$i]}
+        [[ -n $dst && -e $bak ]] || continue
+        [[ -e $dst ]] && continue
+        mkdir -p "$(dirname "$dst")" 2>/dev/null || true
+        if cp -a -- "$bak" "$dst"; then
+            log_info "已还原：$dst"
+        else
+            log_error "还原失败：$dst（备份：$bak）"
+        fi
+    done
+    for ((i = ${#UN_ROLLBACK_DIR_DST[@]} - 1; i >= 0; i--)); do
+        dst=${UN_ROLLBACK_DIR_DST[$i]}; arc=${UN_ROLLBACK_DIR_ARC[$i]}
+        [[ -n $dst && -e $arc ]] || continue
+        [[ -e $dst ]] && continue
+        if tar xzf "$arc" -C "$(dirname "$dst")" >>"${OG_LOG:-/dev/null}" 2>&1; then
+            log_info "已从备份还原目录：$dst"
+        else
+            log_error "目录还原失败：$dst（备份：$arc）"
+        fi
+    done
+}
+
 un_execute() {
     local it kind scope path desc i
+    UN_ROLLBACK_DST=(); UN_ROLLBACK_BAK=(); UN_ROLLBACK_DIR_DST=(); UN_ROLLBACK_DIR_ARC=()
     # wipedir 放最后：日志/备份/状态目录要留到卸载结束，删早了后续输出没地方落
     local -a order=(unit baseline baseline-security file dir pkg purge wipedir)
     local step
@@ -1468,6 +1515,16 @@ un_execute() {
         else
             log_error 'nginx -t 未通过（很可能还有别的站点引用了已删除的资源）'
             nginx_test_report
+            UN_FAILED+=('nginx: 配置校验失败（卸载未完成）')
+            log_warn '尝试按本次备份还原已删除的配置/证书...'
+            _un_rollback_deleted_items
+            if nginx_test; then
+                nginx_reload && log_info '已还原删除的配置并 reload；但本次卸载仍判定为失败'
+            else
+                log_error '还原后 nginx -t 仍失败，请根据上面的报告手工处理'
+            fi
+            progress_finish
+            return 0
         fi
     fi
     progress_finish
@@ -1890,6 +1947,12 @@ do_uninstall() {
     un_render_plan
     un_ask_confirm
 
+    # 确认之后、真正删除/卸包之前拿安装锁：避免与 install / upgrade / restore 并发。
+    if [[ ${DRY_RUN:-0} -ne 1 ]]; then
+        ws_acquire_lock install OG_UNINSTALL_LOCK_FD \
+            || die '另一个写操作正在执行，本次未做任何变更（稍后重跑即可）'
+    fi
+
     if [[ $DRY_RUN -eq 1 ]]; then
         # 预览就是预览：连 un_execute 都不进入，彻底避免任何停止服务/删除/卸载包。
         un_summary
@@ -1900,6 +1963,7 @@ do_uninstall() {
     log_step '开始卸载'
     un_execute
     un_summary
+    ws_release_lock "${OG_UNINSTALL_LOCK_FD:-}"
     # 有失败步骤就别静默返回 0：CI / 自动化要靠退出码判断卸载是否干净
     ((${#UN_FAILED[@]})) && return 1
     return 0

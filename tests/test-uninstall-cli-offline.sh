@@ -266,6 +266,47 @@ un_rm_dir /tmp '测试：公共目录' >/dev/null 2>&1
 [[ ${UN_FAILED[*]-} == *'/tmp'* ]] && ok 'un_rm_dir 拒绝公共目录并记失败' \
     || bad 'un_rm_dir 未拦截公共目录'
 
+printf '\n== 3d) 备份失败时不得删除目录（证书/私钥保护） ==\n'
+mkdir -p "$EXEC/archive-fail"
+printf 'key\n' >"$EXEC/archive-fail/privkey.pem"
+OG_BACKUP_DIR=$EXEC/backup
+UN_FAILED=()
+un_archive() { return 1; }
+un_rm_dir "$EXEC/archive-fail" '测试：备份失败' >/dev/null 2>&1
+[[ -d $EXEC/archive-fail ]] && ok '备份失败时保留目录' || bad '备份失败仍删除了目录'
+[[ ${UN_FAILED[*]-} == *archive-fail* ]] && ok '备份失败记入失败清单' || bad '备份失败未记失败'
+# 显式 --force 才允许无备份删除
+FORCE=1
+un_rm_dir "$EXEC/archive-fail" '测试：--force' >/dev/null 2>&1
+[[ ! -e $EXEC/archive-fail ]] && ok '--force 允许无备份删除' || bad '--force 未删除'
+FORCE=0
+unset -f un_archive
+printf '\n== 3f) nginx 失败时的还原助手 ==\n'
+mkdir -p "$EXEC/rollback"
+printf 'old\n' >"$EXEC/rollback/site.conf"
+printf 'old\n' >"$EXEC/rollback/site.conf.bak"
+UN_ROLLBACK_DST=("$EXEC/rollback/site.conf")
+UN_ROLLBACK_BAK=("$EXEC/rollback/site.conf.bak")
+UN_ROLLBACK_DIR_DST=(); UN_ROLLBACK_DIR_ARC=()
+rm -f "$EXEC/rollback/site.conf"
+_un_rollback_deleted_items >/dev/null 2>&1
+[[ -f $EXEC/rollback/site.conf ]] && ok '按文件备份还原配置' || bad '未还原文件配置'
+mkdir -p "$EXEC/rollback/cert"
+printf 'key\n' >"$EXEC/rollback/cert/privkey.pem"
+arc=$EXEC/rollback/cert.tar.gz
+( cd "$EXEC/rollback" && tar czf "$arc" cert )
+rm -rf "$EXEC/rollback/cert"
+UN_ROLLBACK_DST=(); UN_ROLLBACK_BAK=()
+UN_ROLLBACK_DIR_DST=("$EXEC/rollback/cert")
+UN_ROLLBACK_DIR_ARC=("$arc")
+_un_rollback_deleted_items >/dev/null 2>&1
+[[ -f $EXEC/rollback/cert/privkey.pem ]] && ok '按归档还原证书目录' || bad '未还原证书目录'
+
+printf '\n== 3e) nginx 校验失败必须记失败并回滚 ==\n'
+UN_SRC=$(cat "$ROOT/lib/uninstall.sh")
+case $UN_SRC in *"UN_FAILED+=('nginx: 配置校验失败"*) ok 'nginx 失败写入 UN_FAILED' ;; *) bad 'nginx 失败未记入 UN_FAILED' ;; esac
+case $UN_SRC in *_un_rollback_deleted_items*) ok 'nginx 失败会尝试还原删除项' ;; *) bad 'nginx 失败无还原逻辑' ;; esac
+
 out=$( (
     un_confirm_text() { printf '确认? '; }
     ws_cancel() { printf 'CANCELED'; }

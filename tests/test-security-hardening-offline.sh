@@ -401,6 +401,16 @@ if sed -n '/# 所有写系统配置的动作共用 install 的锁文件/,/^esac/
 else
     bad '写操作未接入全局互斥锁'
 fi
+grep -q 'upgrade)' "$ROOT/oneghost" && grep -q 'ws_acquire_lock install OG_MUTATION_LOCK_FD' "$ROOT/oneghost" \
+    && ok 'upgrade 接入安装锁' || bad 'upgrade 未接入安装锁'
+grep -q 'ws_acquire_lock install' "$ROOT/lib/uninstall.sh" \
+    && ok 'uninstall 接入安装锁' || bad 'uninstall 未接入安装锁'
+grep -q 'ws_acquire_lock install' "$ROOT/lib/backup.sh" \
+    && ok 'restore 接入安装锁' || bad 'restore 未接入安装锁'
+grep -q 'ws_acquire_lock install' "$ROOT/lib/selfupdate.sh" \
+    && ok 'self-update 接入安装锁' || bad 'self-update 未接入安装锁'
+grep -q 'OG_REFRESH_LOCK_HELD=1' "$ROOT/lib/selfupdate.sh" \
+    && ok 'refresh 子进程跳过二次加锁' || bad 'refresh 子进程会重复加锁'
 
 echo '== 15) OCSP resolver 可配置 / stapling 可关闭 =='
 SSL_OUT=$TMP/ssl-params.conf

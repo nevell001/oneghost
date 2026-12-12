@@ -442,7 +442,8 @@ ws_su_run_refresh() {
             args=(--set "$kv" "${args[@]}")
         done
     fi
-    bash "$OG_ROOT/oneghost" "${args[@]}"
+    # 父进程（self-update）已持有 install 锁，子进程 refresh 跳过重复加锁。
+    OG_REFRESH_LOCK_HELD=1 bash "$OG_ROOT/oneghost" "${args[@]}"
 }
 
 ws_self_update_apply() {
@@ -475,6 +476,10 @@ ws_self_update_apply() {
     fi
 
     ws_su_lock
+    # self-update 会 merge + refresh，必须与 install/vhost/upgrade 共用互斥锁；
+    # refresh 子进程靠 OG_REFRESH_LOCK_HELD=1 跳过二次加锁。
+    ws_acquire_lock install OG_SU_INSTALL_LOCK_FD \
+        || die '另一个安装/写操作正在执行，本次未做任何变更'
     old=$(ws_su_git rev-parse HEAD) || die '无法读取当前提交'
     oldshort=${old:0:7}
 
@@ -491,6 +496,7 @@ ws_self_update_apply() {
     if ! out=$(ws_su_git merge --ff-only "$OG_SU_TARGET" 2>&1); then
         log_error 'git merge --ff-only 失败，代码未变更'
         [[ -n $out ]] && printf '%s\n' "$out" >> "${OG_LOG:-/dev/null}"
+        ws_release_lock "${OG_SU_INSTALL_LOCK_FD:-}"
         return 1
     fi
 
@@ -507,9 +513,11 @@ ws_self_update_apply() {
         log_error '代码已更新，但 refresh 失败；系统可能处于「新代码 + 旧托管配置」状态'
         log_error "排查后重跑：sudo bash $OG_ROOT/oneghost refresh"
         log_error "或回退代码：sudo bash $OG_ROOT/oneghost self-update --rollback"
+        ws_release_lock "${OG_SU_INSTALL_LOCK_FD:-}"
         return 1
     fi
     log_info '方案更新完成（组件版本、站点 vhost、用户自定义配置均未改动）'
+    ws_release_lock "${OG_SU_INSTALL_LOCK_FD:-}"
     return 0
 }
 
@@ -543,6 +551,8 @@ ws_self_update_rollback() {
     fi
 
     ws_su_lock
+    ws_acquire_lock install OG_SU_INSTALL_LOCK_FD \
+        || die '另一个安装/写操作正在执行，本次未做任何变更'
     # 配置先恢复：代码 reset 之后如果 refresh 立刻读配置，必须读到更新前那一份。
     cfgdir=$(dirname "$CONFIG_FILE")
     cfg_backup=$(state_get self-update-config-backup)
@@ -561,9 +571,11 @@ ws_self_update_rollback() {
     log_step '用回退后的代码重建托管配置（refresh）'
     if ! ws_su_run_refresh; then
         log_error '代码已回退，但 refresh 失败；请手工执行 refresh 并检查日志'
+        ws_release_lock "${OG_SU_INSTALL_LOCK_FD:-}"
         return 1
     fi
     log_info '回滚完成'
+    ws_release_lock "${OG_SU_INSTALL_LOCK_FD:-}"
     return 0
 }
 
@@ -626,6 +638,12 @@ ws_refresh() {
         log_info '[dry-run] 将执行 schema 迁移并重建 Nginx / PHP / systemd / 证书续期配置；本次不做任何变更'
         return 0
     fi
+    # 手动 refresh 与 install / vhost / upgrade 共用同一把锁；self-update 的
+    # 子进程由父进程持锁，靠 OG_REFRESH_LOCK_HELD=1 跳过，避免自己锁死自己。
+    if [[ ${OG_REFRESH_LOCK_HELD:-0} -ne 1 ]]; then
+        ws_acquire_lock install OG_REFRESH_LOCK_FD \
+            || die '另一个写操作正在执行，本次未做任何变更（稍后重跑即可）'
+    fi
     # 新代码可能带来新的 schema 迁移；必须在重渲染配置之前执行。
     ws_schema_migrate || die '配置 schema 迁移失败'
 
@@ -683,5 +701,6 @@ ws_refresh() {
         log_warn '未检测到本脚本安装的组件，refresh 未重建任何配置'
     fi
     log_info 'refresh 完成：站点 vhost、用户自定义文件、软件源均未改动'
+    ws_release_lock "${OG_REFRESH_LOCK_FD:-}"
     return 0
 }
