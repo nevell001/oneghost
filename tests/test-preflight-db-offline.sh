@@ -37,6 +37,8 @@ hasnt() { if [[ ${1:-} == *"$2"* ]]; then bad "$3（不该出现：$2）"; else 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-preflight-db.XXXXXX")
 command -v cygpath >/dev/null 2>&1 && TMP=$(cygpath -u "$TMP")
 trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
+# 隔离真实 /var/lib/mysql：真机上它非空，会让“无数据目录”用例误判。
+OG_DB_DATADIRS=$TMP/no-such-datadir
 
 STATE_DIR=$TMP/state
 OG_DB_STATE_DIR=$STATE_DIR/state
@@ -157,7 +159,8 @@ mkdir -p "$DATADIR_FAKE" && : >"$DATADIR_FAKE/ibdata1"
 OG_DB_DATADIRS=$DATADIR_FAKE
 _ws_probe_db_state
 eq '有 unit + 数据目录 → 服务端存在' "$OG_ENV_DB_SERVER" 'yes'
-OG_DB_DATADIRS=/var/lib/mysql
+# 不能用真实 /var/lib/mysql：真机上它非空，会让后面的“无数据目录”用例误判。
+OG_DB_DATADIRS=$TMP/no-such-datadir
 rm -rf "$DATADIR_FAKE"
 rm -f "$OG_DB_UNIT_DIRS/mariadb.service"
 # 不能 unset：unset 后 _ws_db_server_bins 会回落到写死的绝对路径列表

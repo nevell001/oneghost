@@ -38,6 +38,8 @@ eq()  { if [[ $2 == "$3" ]]; then ok "$1"; else bad "$1（期望 '$3'，实际 '
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-dbpass.XXXXXX")
 command -v cygpath >/dev/null 2>&1 && TMP=$(cygpath -u "$TMP")
 trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
+# 隔离真实机器的数据库状态，避免本机残留的 db-mysql-* 影响断言。
+STATE_DIR=$TMP/state; mkdir -p "$STATE_DIR/state"
 
 LOG=$TMP/log
 : >"$LOG"
