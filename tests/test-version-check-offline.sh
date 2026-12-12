@@ -88,13 +88,13 @@ has "$out" '补丁升级怎么处理' '仍给出升级指引'
 echo '== 4) VERSION_POLICY_STRICT 严格模式 =='
 VC_DIR=$TMP/vc
 _vc_fetch() { mkdir -p "$VC_DIR"; cp "$TMP/fixtures/$1.json" "$VC_DIR/$1.json" 2>/dev/null; return 0; }
-_vc_installed_php() { printf '8.4.20'; }
+_vc_installed_php() { printf '8.5.10'; }
 runtime_detect() { case $1 in node) printf '24.20.0' ;; jdk) printf '21.0.13' ;; maven) printf '3.9.16' ;; esac; }
 VERSION_POLICY_STRICT=yes
 out=$(version_check_report 2>&1); rc=$?
 eq "$rc" '1' 'strict=yes 且补丁落后时退出 1'
 has "$out" '严格模式' 'strict 模式给出明确提示'
-has "$out" 'PHP 8.4.20→8.4.27' 'strict 报告列出漂移组件'
+has "$out" 'PHP 8.5.10→8.5.12' 'strict 报告列出漂移组件'
 VERSION_POLICY_STRICT=no
 out=$(version_check_report 2>&1); rc=$?
 eq "$rc" '0' 'strict=no 时落后也退出 0'

@@ -331,7 +331,7 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
 
 安装选项:
   --with, --components LIST   组件组合：nginx,php,mariadb,mysql,node,jdk,maven,composer,redis,memcached,postgresql,fail2ban
-                              （也可写 php8.4）例：nginx,php,mariadb / nginx,node,jdk / php,composer
+                              （也可写 php8.5）例：nginx,php,mariadb / nginx,node,jdk / php,composer
   --preset NAME               套用预设组合（优先级低于 --with，高于默认值）：
                               web = nginx,php,mariadb
                               node = nginx,node,mariadb
