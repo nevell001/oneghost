@@ -152,13 +152,7 @@ db_installed_type() {
         [[ $u == mariadb ]] && { printf 'mariadb'; return 0; }
         { printf 'mysql'; return 0; }
     fi
-    # 手装实例：先看 MariaDB 专有二进制，避免把 /usr/sbin/mysqld 误判成 MariaDB。
-    if [[ -x /usr/sbin/mariadbd || -x /usr/local/mariadb/bin/mariadbd ]]; then
-        printf 'mariadb'; return 0
-    fi
-    if db_server_bin mysql >/dev/null 2>&1; then
-        printf 'mysql'; return 0
-    fi
+    # 只看包 / 单元；单独残留的二进制不构成可管理实例，不能据此拦住安装。
     # 状态只用于「服务端确实存在」时补充类型；包已删掉则不再采信。
     if [[ -n $state_type ]] && db_server_present; then
         printf '%s' "$state_type"; return 0
