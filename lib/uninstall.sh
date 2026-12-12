@@ -40,6 +40,8 @@ UN_PURGE_ALL=0
 UN_SYSD_RELOAD=0
 UN_NGINX_GOING=0
 UN_SITE_DONE=0
+# 二级范围菜单选 b 时置 1，让 do_uninstall 直接返回主菜单而不是继续出清单。
+UN_WIZARD_BACK=0
 UN_GUARD_MSG=''
 # 单元目录与 cron 目录可覆盖：离线测试指向临时目录，生产保持系统默认
 UN_UNIT_DIR=${UN_UNIT_DIR:-/etc/systemd/system}
@@ -1787,11 +1789,13 @@ un_wizard_scopes() {
         menu_item 11 'PostgreSQL（本地数据库；数据默认保留）' "$(un_scope_state postgresql)"
         menu_item p "附加选项：$(un_extra_summary)"
         menu_note 'a) 全选（等价全部组件；数据默认保留）'
+        menu_note 'b) 返回主菜单（零变更）'
         menu_note 'd) 完成选择，生成卸载清单'
         menu_note 'q) 取消并退出（零变更）'
-        ans=$(menu_pick '输入序号 / a 全选 / p 附加选项 / d 完成' d 'a 1 2 3 4 5 6 7 8 9 10 11 p d q')
+        ans=$(menu_pick '输入序号 / a 全选 / p 附加选项 / b 返回 / d 完成' d 'a 1 2 3 4 5 6 7 8 9 10 11 p b d q')
         case $ans in
             a) UN_SCOPES=(all); log_info '已选择全部组件：数据默认保留，下一步会打印卸载清单'; return 0 ;;
+            b) UN_SCOPES=(); UN_WIZARD_BACK=1; return 0 ;;
             1) un_toggle_scope nginx ;;
             2) un_toggle_scope php ;;
             3) un_toggle_scope db ;;
@@ -1962,7 +1966,16 @@ do_uninstall() {
         if (( ASSUME_YES )); then
             die 'uninstall 需要指定范围：--with nginx,php,mysql,site,https,node,jdk,maven,composer,redis,memcached,fail2ban,runtime,all（或加 --domain 只卸某个站点）'
         fi
+        UN_WIZARD_BACK=0
         un_wizard_scopes
+        if (( UN_WIZARD_BACK )); then
+            if (( ${OG_MENU_LOOP:-0} == 1 )); then
+                log_info '已返回主菜单，未做任何变更'
+            else
+                log_info '已取消卸载，未做任何变更'
+            fi
+            return 0
+        fi
     fi
     un_validate
     un_plan_build

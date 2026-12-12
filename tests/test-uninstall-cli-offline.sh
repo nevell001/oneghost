@@ -336,6 +336,37 @@ out=$( (
     printf '|%s' "${UN_SCOPES[*]}"
 ) 2>/dev/null )
 [[ $out == *'|nginx'* ]] && ok '选 1 后 d 只卸 Nginx' || bad "单选组件失败：$out"
+out=$( (
+    un_phase() { :; }
+    un_note() { :; }
+    menu_item() { :; }
+    menu_note() { :; }
+    menu_sub() { :; }
+    un_scope_state() { printf 'normal'; }
+    un_runtime_menu_state() { printf 'normal'; }
+    un_extra_summary() { printf '默认'; }
+    menu_pick() { printf 'b'; }
+    UN_SCOPES=(nginx)
+    UN_WIZARD_BACK=0
+    un_wizard_scopes
+    printf '|back=%s|scopes=%s' "$UN_WIZARD_BACK" "${UN_SCOPES[*]-}"
+) 2>/dev/null )
+[[ $out == *'|back=1|scopes='* ]] && ok '选 b 返回且清空已选范围' || bad "返回处理失败：$out"
+out=$( (
+    un_init_from_cli() { UN_SCOPES=(); }
+    un_inventory() { :; }
+    un_wizard_scopes() { UN_WIZARD_BACK=1; }
+    un_validate() { printf 'VALIDATE-CALLED\n'; }
+    un_plan_build() { printf 'PLAN-CALLED\n'; }
+    un_ask_confirm() { :; }
+    un_summary() { :; }
+    ASSUME_YES=0; DRY_RUN=0; FORCE=0
+    UN_PURGE_SITES=0; UN_PURGE_DATA=0; UN_PURGE_BACKUP=0
+    do_uninstall
+    printf '|rc=%s' "$?"
+) 2>/dev/null )
+[[ $out == *'|rc=0'* && $out != *VALIDATE-CALLED* && $out != *PLAN-CALLED* ]] \
+    && ok 'do_uninstall 在 b 返回后不生成清单' || bad "返回后仍继续卸载：$out"
 
 printf '\n== 3e) nginx 校验失败必须记失败并回滚 ==\n'
 UN_SRC=$(cat "$ROOT/lib/uninstall.sh")
