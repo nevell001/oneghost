@@ -11,8 +11,8 @@
 ```
 [入口] 参数解析 → --help / --list-versions（无需 root，直接退出）
    │
-   ├─ 主菜单  1 安装/修改组件 / 2 卸载全部组件 / 3 升级已安装组件 / 4 数据库跨大版本升级 / 5 数据库跨大版本降级 / 6 更新 OneGhost 方案 / 7 帮助 / 0 退出
-   │           ├─ 2 卸载：跳过安装向导体检，直接进入卸载清单确认（数据默认保留）
+   ├─ 主菜单  1 安装/修改组件 / 2 卸载组件（全部或单个）/ 3 升级已安装组件 / 4 数据库跨大版本升级 / 5 数据库跨大版本降级 / 6 更新 OneGhost 方案 / 7 帮助 / 0 退出
+   │           ├─ 2 卸载：跳过安装向导体检，清点已安装内容 → 选全部/单个组件 → 清单确认（数据默认保留）
    │           ├─ 3 升级：只做同分支补丁，进入阶段 0 体检后打印计划
    │           ├─ 4 数据库升级：选择目标版本 → 登录 / 版本预检 → 全库备份 → 停服升包（交互输入 yes）
    │           ├─ 5 更新方案：先只读检查，确认后 self-update + refresh（不装组件）
@@ -774,7 +774,7 @@ Git 身份：以 root 运行（`sudo bash oneghost self-update`）时，`fetch` 
 | 阶段 | 内容 | 确认 / 取消方式 |
 |---|---|---|
 | U1 清点 | 只读扫描：Nginx 版本与二进制、PHP 各版本 FPM、数据库 unit、PostgreSQL 集群 / 服务、站点列表、证书列表、日志/备份目录 | 无需确认，`q` 取消 |
-| U2 选范围 | `1` Nginx / `2` PHP / `3` 数据库 / `4` 全部站点 / `5` 仅证书 / `6` 运行时（**子菜单**：Node.js / JDK / Maven 可单独选，也可整组）/ `7` Redis / `8` Composer / `9` fail2ban / `10` Memcached / `11` PostgreSQL / `p` 附加选项（删站点目录、删数据库数据、保留软件包、删日志备份、删 acme.sh） | 再次输入同一序号=取消该项；只选一项即只卸该组件；`d` 生成清单；`q` 取消（零变更） |
+| U2 选范围 | `a` 全部组件（数据默认保留）/ `1` Nginx / `2` PHP / `3` 数据库 / `4` 全部站点 / `5` 仅证书 / `6` 运行时（**子菜单**：Node.js / JDK / Maven 可单独选，也可整组）/ `7` Redis / `8` Composer / `9` fail2ban / `10` Memcached / `11` PostgreSQL / `p` 附加选项（删站点目录、删数据库数据、保留软件包、删日志备份、删 acme.sh） | 再次输入同一序号=取消该项；只选一项即只卸该组件；`a` 直接全选并生成清单；`d` 生成清单；`q` 取消（零变更） |
 | U3 复核 | 分三区展示：**将停止并禁用的服务** / **将删除的文件与目录**（`[配置]` `[目录]` `[数据]` 标注）/ **将卸载的软件包**，外加**将保留**区块 | 输入 `yes` 执行；其他任意键取消 |
 
 **判定规则（决定一项东西删还是留）**
@@ -849,7 +849,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 ## 验证记录（2026-11-11）
 
 > **本节是历史快照，不是当前状态。** 每一条记录的是当时那次验证的数字，
-> 测试数量与断言数一路在涨（从 15 个脚本 / 630 项断言到今天的 68 个 / 4950 项）。
+> 测试数量与断言数一路在涨（从 15 个脚本 / 630 项断言到今天的 68 个 / 4952 项）。
 > 想知道现在的基线，只看下方「当前全量」那一条，或直接跑 `bash tools/selfcheck.sh`。
 >
 > 历史条目（2026-11-10，15 个离线脚本 / 630 项断言）保留在下方；2026-11-11 增补了
@@ -870,9 +870,9 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - root 密码层（`tests/test-db-root-password-offline.sh`，136 项断言）：SQL 转义（单引号 / 反斜杠 / 混合）、随机密码长度与字符集、手动密码门槛（空 / 7 位 / 含换行）、auto/manual/config 三种策略落法、清单只显示位数不回显明文、密码来源三层优先、三条改密策略各自生效、兜底只对新装实例开放且临时配置必删、全失败返回 1 不 die、计划阶段拦下空值/过短、收尾结论两种状态、密码不写进日志、dry-run 不落盘；重置动作的密码来源（显式 / 交互两次确认 / `-y` 随机、不沿用旧凭据）、弱密码或不一致时提示重输而不立刻退出（连续 3 次才中止）、改密前健康检查（已就绪不动 / 未就绪先启动 / 启动失败或连不上则中止且不改密）、实例类型与版本识别（残留单元不算服务端，服务端二进制存在才算）、重置只换密码不清理匿名用户 / test 库、`db-passwd` 与独立脚本的入口接线（健康检查在问密码之前）。
 - 密码策略层（`tests/test-db-password-policy-offline.sh`，36 项断言）：按 `policy/length/mixed/number/special` 逐条判定并给出具体理由（纯数字点出缺小写/大写/特殊字符，长度不够点出位数）；生成器连抽 100 次全部满足 STRONG/length=12 且不含需转义字符；读策略的三种通道（socket / 临时密码 / 无组件视为放行）；对齐三分支（合规不动 / 凭据里能登录就沿用 / 都没有才换新的）；端到端复现线上那一幕（8 位纯数字 + MEDIUM 策略）最终改密成功且凭据记录 NOTE；合规密码不被替换；重跑不轮换；失败时文案点名 ERROR 1819；门槛默认拒绝弱密码、`--allow-weak-db-password` 才放行。
 - 证书失败路径（`tests/test-https-fail-offline.sh`，23 项断言）：签发成功经 `HTTPS_PRIMARY` 返回、www 解析不到时剔除 www、签发/部署失败退出码为 1（`die` 不再被 `$( )` 吞掉）、主域名为空提前拦截、证书为空或文件不存在时拒绝渲染且不落盘、源码层不含 `$(https_issue ...)`、全链路上 CA 失败时原 HTTP vhost 字节级不变且不生成任何 443 配置、进度条超预算不撑大总数。
-- 卸载入口层（`tests/test-uninstall-cli-offline.sh`，47 项断言）：未探测系统时 `pkg_installed` / `pkg_available` / `pkg_candidates` / `_ws_dep_spec` 全部自愈且不出现 `unbound variable`；`ensure_os` 正确认出 apt（debian）/ dnf（rhel）并在已探测时保持幂等；`--all` 等价于 `--with all`、`--purge-all` 打开全部范围与删除开关；直接跑 `--with all --purge-sites --purge-data` 的规划阶段与 `do_uninstall` dry-run 全流程不崩、计划含文件 / 单元 / `wipedir` 条目、dry-run 不删文件不产备份包；静态护栏确保入口分发前调用 `ensure_os` 且全仓没有裸 `$PKG_MGR`。
+- 卸载入口层（`tests/test-uninstall-cli-offline.sh`，57 项断言）：未探测系统时 `pkg_installed` / `pkg_available` / `pkg_candidates` / `_ws_dep_spec` 全部自愈且不出现 `unbound variable`；`ensure_os` 正确认出 apt（debian）/ dnf（rhel）并在已探测时保持幂等；`--all` 等价于 `--with all`、`--purge-all` 打开全部范围与删除开关；直接跑 `--with all --purge-sites --purge-data` 的规划阶段与 `do_uninstall` dry-run 全流程不崩、计划含文件 / 单元 / `wipedir` 条目、dry-run 不删文件不产备份包；静态护栏确保入口分发前调用 `ensure_os` 且全仓没有裸 `$PKG_MGR`。
 - 完整安装（编译 Nginx / 装包 / 签发证书）仍需在目标 Linux 主机复验。
-- 菜单流程（`tests/test-menu-flow-offline.sh`，96 项断言）：空清单默认动作 = `f`、已有选择默认 = `d`；`f` 恢复 `DEFAULT_COMPONENTS` 且不碰站点 / 证书、数据库类型变化时清掉旧版本；`u` 快照恢复组件 / 自动标注 / 选项键值，不误删无关项且只能撤一步；快速部署三种输入（不留域名 / 建站不开 HTTPS / 开 HTTPS 并填邮箱 + 国内镜像）；`configure_site` 根目录采用派生默认值时不写入 `OPT[web_root]`；PHP / 数据库版本补丁号截断、Nginx 保留完整版本；主菜单四条路由（安装 / 卸载全部 / 补丁升级 / 数据库跨大版本）、帮助项（7 / h / ?）及「主菜单先于阶段 0 体检」的顺序护栏。
+- 菜单流程（`tests/test-menu-flow-offline.sh`，96 项断言）：空清单默认动作 = `f`、已有选择默认 = `d`；`f` 恢复 `DEFAULT_COMPONENTS` 且不碰站点 / 证书、数据库类型变化时清掉旧版本；`u` 快照恢复组件 / 自动标注 / 选项键值，不误删无关项且只能撤一步；快速部署三种输入（不留域名 / 建站不开 HTTPS / 开 HTTPS 并填邮箱 + 国内镜像）；`configure_site` 根目录采用派生默认值时不写入 `OPT[web_root]`；PHP / 数据库版本补丁号截断、Nginx 保留完整版本；主菜单四条路由（安装 / 卸载组件 / 补丁升级 / 数据库跨大版本）、卸载二级菜单的 a 全选、帮助项（7 / h / ?）及「主菜单先于阶段 0 体检」的顺序护栏。
 - 站点伪静态（`tests/test-rewrite-offline.sh`，79 项断言）：`wp` / `tp` / `关闭` 等别名归一化、未知档位报错、`REWRITE_DEFAULT` / `REWRITE_CHOICES` 可覆盖；三套模板内容与托管标记；片段写入 `${NGINX_SNIPPET_DIR}/rewrite-<fd>.conf`、`none` 不写预设文件；所有站点生成 `rewrite-<fd>-custom.conf` 说明文件（只含注释、重跑保留用户规则）；vhost 模板在 server 级引用该文件，且位于 managed PHP location 之后；HTTPS 重建只引用已有片段（不写盘）、按状态保留 ThinkPHP、`none` 站点仍 `=404`、片段被手工删除时退回通用回退；老站点沿用已有 include 或退回通用回退，且不会把 `-custom.conf` 误当成预设；静态站点固定 `=404`；`vhost_add` dry-run 预告档位且不建目录；CLI / 向导 / 卸载 / 状态记录接线齐全；生成文件首行带 ASCII 编码提示，非 UTF-8 locale 安装时给出 `LANG=C.UTF-8 vim` 告警；自定义模板禁止 `location /` 与 `location ~ \.php$`。
 - 预演边界（`tests/test-dry-run-offline.sh`，23 项断言）：`safe_install` 不建目录、`nginx_install` 不报「源码包损坏」也不建安装前缀、`php_install` 不配置仓库、`vhost_add` 不要求 Nginx 二进制也不建站点目录、`mirror_setup_os_repos` 不改写系统源；`--mirror-check` 在 Debian 不列 remi / yum 候选、在 RHEL 不列 sury / apt 候选，没有镜像候选的类型不显示。
 - 编译失败反馈与链接探测（`tests/test-nginx-configure-fail-offline.sh`，26 项断言）：configure 失败回显真实报错、`objs/autoconf.err`（含 `ld: cannot find -lpcre2-8`）、常见原因与「真实输出」标题，不再只说「详见日志」；完整输出仍进日志；make 失败同样回显；`make` 与 `make install` 分开执行，编译成功但安装失败时精确报「Nginx 安装失败」并回显 `make install` 的真实报错；链接探测在库链接失败时判为不可用并保留编译器报错，无编译器时返回「退回看头文件」。
@@ -895,7 +895,7 @@ lib/common.sh: line 371: PKG_MGR: unbound variable
 - 版本体检（`tests/test-version-check-offline.sh`，25 项断言）：上游 JSON 解析（最新版 / EOL / LTS）、报告字段、网络不可达优雅降级、只读退出 0。
 - 入口与危险路径护栏（`tests/test-safety-guards-offline.sh`，156 项断言）：`--domain` / `--config` / `--with` 等 19 个需要值的选项漏写参数时 rc=2 快速失败（不再 `shift 2` 死循环）；`--root /etc|/usr|/var/lib|相对路径|..` 在清单前拒绝且 dry-run 零目录写入；`un_valid_domain` 拒绝 `../` 逃逸；`un_rm_file` 过路径护栏；同目录 `*.local.conf` 真正加载。
 - 备份与恢复（`tests/test-backup-restore-offline.sh`，173 项断言）：配置 / 数据库 / 站点归档与排除、`.backup-meta` / `MANIFEST` / `SHA256SUMS`、dry-run 零写入、按份数保留、恢复源路径与哈希校验、恢复前安全备份、`--only db/sites/config`、Nginx 校验失败自动回滚、cron 与 systemd timer 渲染。
-- 当前全量：**111 个文件 `bash -n` 通过、68 个离线测试脚本、4950 项断言通过**（2026-12-12，Debian 12 / bash 5.2.15 / aarch64，`bash tools/selfcheck.sh` 约 88s；已在 Rocky Linux 10.3 真机复跑，同样全绿）。此数字随测试增删而变化，以 `bash tools/selfcheck.sh` 的实际输出为准。
+- 当前全量：**111 个文件 `bash -n` 通过、68 个离线测试脚本、4952 项断言通过**（2026-12-12，Debian 12 / bash 5.2.15 / aarch64，`bash tools/selfcheck.sh` 约 88s；已在 Rocky Linux 10.3 真机复跑，同样全绿）。此数字随测试增删而变化，以 `bash tools/selfcheck.sh` 的实际输出为准。
 - 第三轮真机反馈修复（2026-11-11 晚）：新增 PHP/DB 软件源后强制刷新 apt 索引（否则先装依赖置位 APT_UPDATED，新仓库不入索引 → 误报「仓库中找不到 php8.5-cli」）；去掉并不存在的 apt 包 `xz` 伪依赖；卸载 Nginx 后若仍有手工启动的进程占用 80/443，点名 PID 提示；`--set` 白名单、config 注入检测、runtime 归属卸载等回归测试同步。
 - 第二轮审计修复（2026-11-11 晚）：非托管 `/usr/local/node` 不再被 uninstall 删除（状态 + `.oneghost-version` 双判定）；`config check` 拦截配置里的命令注入且不执行；`config show/get --config` 位置参数读到正确值；`--set` 只允许覆盖配置文件里定义过的键；运行时校验改为严格模式（清单不可得即失败，可配置放宽）并支持 JDK Adoptium checksum；`config init` 用 `install -m 600` 原子写入。
 - 真机反馈修复（2026-11-11 晚）：`status` / `check` 严格只读（不建目录、不探测 auto 镜像、不写缓存）；卸载按归属执行（非本脚本安装的 MySQL/PHP 不再被停服务 / 卸包 / 删数据，状态里的逗号包清单会被归一化）；向导版本号当场校验（不再拖到阶段 3）、预设后数据库版本不再显示空、root 密码连续失败自动改用随机密码；acme.sh 在官方源不可达时自动尝试 Gitee 备用源（与 `--mirror` 档位无关）。

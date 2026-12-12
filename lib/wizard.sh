@@ -1716,7 +1716,7 @@ menu_choose_action() {
     while :; do
         printf '\n===== OneGhost 主菜单 =====\n' >&2
         menu_item 1 '安装 / 修改组件' normal '进入部署向导（阶段 0 体检 → 快速部署 / 自定义安装 → 清单复核）'
-        menu_item 2 '卸载全部组件' normal '移除本脚本托管的组件与站点配置；数据库数据与站点目录默认保留'
+        menu_item 2 '卸载组件' normal '进入二级菜单：可卸全部组件，也可只卸已安装的单个组件；数据默认保留'
         menu_item 3 '升级已安装组件' normal '只升级已安装且由本脚本托管的组件（同分支补丁）'
         menu_item 4 '数据库跨大版本升级' normal '显式选择目标分支：先全库备份，再停服、切换仓库、升级并校验（不可逆）'
         # 降级紧跟升级：数据字典不可逆，用户升完发现需要回退时这里是唯一入口，
@@ -1738,9 +1738,10 @@ menu_choose_action() {
                 continue ;;
             2)
                 ACTION=uninstall
-                # 与 `uninstall --with all` 等价：全部范围，但 purge 开关保持关闭。
-                OPT[components]=all
-                log_info '已选择卸载全部组件：先打印清单，输入 yes 才会执行；数据默认保留' ;;
+                # 不预置 all：进入卸载向导，先清点已安装内容，再由二级菜单选择
+                # 「全部组件」或单个组件；数据默认保留。
+                unset 'OPT[components]'
+                log_info '已选择卸载组件：先清点已安装内容，再在二级菜单选择全部或单个组件；数据默认保留' ;;
             3)
                 ACTION=upgrade
                 log_info '已选择升级已安装组件：先打印升级计划，确认后才执行' ;;

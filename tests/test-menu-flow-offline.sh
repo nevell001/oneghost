@@ -282,8 +282,8 @@ for pick in 1 2 3 4; do
         1) [[ $ACTION == menu && -z ${OPT[components]-} ]] \
                && ok '选 1 保持安装向导（ACTION=menu，不预置组件）' \
                || bad "选 1 路由错误：ACTION=$ACTION components=${OPT[components]-}" ;;
-        2) [[ $ACTION == uninstall && ${OPT[components]-} == all ]] \
-               && ok '选 2 = 卸载全部范围（与 uninstall --with all 等价）' \
+        2) [[ $ACTION == uninstall && -z ${OPT[components]-} ]] \
+               && ok '选 2 = 进入卸载组件二级菜单（不预置 all）' \
                || bad "选 2 路由错误：ACTION=$ACTION components=${OPT[components]-}" ;;
         3) [[ $ACTION == upgrade ]] \
                && ok '选 3 = 补丁升级' \
@@ -318,8 +318,8 @@ if [[ -n $menu_line && -n $preflight_line ]] && (( menu_line < preflight_line ))
 else
     bad "主菜单应在体检之前（menu=$menu_line preflight=$preflight_line）"
 fi
-grep -qF '2 卸载全部组件' "$ROOT/oneghost" \
-    && ok '帮助文本列出卸载全部组件' || bad '帮助文本未列出卸载全部组件'
+grep -qF '2 卸载组件' "$ROOT/oneghost" \
+    && ok '帮助文本列出卸载组件' || bad '帮助文本未列出卸载组件'
 grep -qF '3 升级已安装组件' "$ROOT/oneghost" \
     && ok '帮助文本列出升级' || bad '帮助文本未列出升级'
 grep -qF '4 数据库跨大版本升级' "$ROOT/oneghost" \

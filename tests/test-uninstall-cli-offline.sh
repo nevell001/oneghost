@@ -302,6 +302,41 @@ UN_ROLLBACK_DIR_ARC=("$arc")
 _un_rollback_deleted_items >/dev/null 2>&1
 [[ -f $EXEC/rollback/cert/privkey.pem ]] && ok '按归档还原证书目录' || bad '未还原证书目录'
 
+printf '\n== 3g) 卸载范围二级菜单：a 全选 ==\n'
+out=$( (
+    un_phase() { :; }
+    un_note() { :; }
+    menu_item() { :; }
+    menu_note() { :; }
+    menu_sub() { :; }
+    un_scope_state() { printf 'normal'; }
+    un_runtime_menu_state() { printf 'normal'; }
+    un_extra_summary() { printf '默认'; }
+    menu_pick() { printf 'a'; }
+    UN_SCOPES=()
+    un_wizard_scopes
+    printf '|%s' "${UN_SCOPES[*]}"
+) 2>/dev/null )
+[[ $out == *'|all'* ]] && ok '选 a 全选组件' || bad "选 a 未全选：$out"
+out=$( (
+    un_phase() { :; }
+    un_note() { :; }
+    menu_item() { :; }
+    menu_note() { :; }
+    menu_sub() { :; }
+    un_scope_state() { printf 'normal'; }
+    un_runtime_menu_state() { printf 'normal'; }
+    un_extra_summary() { printf '默认'; }
+    _p=$TMP/scope-pick; rm -f "$_p"
+    menu_pick() {
+        if [[ ! -e $_p ]]; then : >"$_p"; printf '1'; else printf 'd'; fi
+    }
+    UN_SCOPES=()
+    un_wizard_scopes
+    printf '|%s' "${UN_SCOPES[*]}"
+) 2>/dev/null )
+[[ $out == *'|nginx'* ]] && ok '选 1 后 d 只卸 Nginx' || bad "单选组件失败：$out"
+
 printf '\n== 3e) nginx 校验失败必须记失败并回滚 ==\n'
 UN_SRC=$(cat "$ROOT/lib/uninstall.sh")
 case $UN_SRC in *"UN_FAILED+=('nginx: 配置校验失败"*) ok 'nginx 失败写入 UN_FAILED' ;; *) bad 'nginx 失败未记入 UN_FAILED' ;; esac

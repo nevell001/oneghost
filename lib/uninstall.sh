@@ -1754,8 +1754,10 @@ un_wizard_scopes() {
     local ans key
     un_phase 2 '选择要卸载的内容'
     un_note '只卸一个组件：只按对应序号即可（再按一次取消）；数据默认不动，见 p。'
+    un_note '未安装的项也可选中，用于清理残留；不会安装任何东西。'
     while :; do
         printf '\n' >&2
+        menu_item a '全部组件（清空本脚本托管内容；数据默认保留）' "$(un_scope_state all)"
         menu_item 1 'Nginx（服务 + 托管配置 + 编译产物）' "$(un_scope_state nginx)"
         menu_item 2 'PHP-FPM（服务 + 托管 ini / pool + 软件包）' "$(un_scope_state php)"
         menu_item 3 '数据库（服务 + 仓库文件 + 软件包；数据默认保留）' "$(un_scope_state db)"
@@ -1768,10 +1770,12 @@ un_wizard_scopes() {
         menu_item 10 'Memcached（本地缓存）' "$(un_scope_state memcached)"
         menu_item 11 'PostgreSQL（本地数据库；数据默认保留）' "$(un_scope_state postgresql)"
         menu_item p "附加选项：$(un_extra_summary)"
+        menu_note 'a) 全选（等价全部组件；数据默认保留）'
         menu_note 'd) 完成选择，生成卸载清单'
         menu_note 'q) 取消并退出（零变更）'
-        ans=$(menu_pick '输入序号选择 / p 附加选项 / d 完成' d '1 2 3 4 5 6 7 8 9 10 11 p d q')
+        ans=$(menu_pick '输入序号 / a 全选 / p 附加选项 / d 完成' d 'a 1 2 3 4 5 6 7 8 9 10 11 p d q')
         case $ans in
+            a) UN_SCOPES=(all); log_info '已选择全部组件：数据默认保留，下一步会打印卸载清单'; return 0 ;;
             1) un_toggle_scope nginx ;;
             2) un_toggle_scope php ;;
             3) un_toggle_scope db ;;
@@ -1786,7 +1790,7 @@ un_wizard_scopes() {
             p) un_wizard_extras ;;
             d)
                 if ((${#UN_SCOPES[@]} == 0)); then
-                    log_warn '还没有选中任何内容：请先输入 1-11 选择，或输入 q 取消'
+                    log_warn '还没有选中任何内容：请先输入 1-11 选择，或输入 a 全选，或输入 q 取消'
                     continue
                 fi
                 return 0 ;;
