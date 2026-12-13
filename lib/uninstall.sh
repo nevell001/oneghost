@@ -408,7 +408,7 @@ un_plan_nginx() {
 }
 
 un_plan_php() {
-    local scope=php ver pkgs p f
+    local scope=php ver pkgs p f php_managed_any=0
     # PHP 的 apt 源属于 php scope（以前错放在 db scope，只卸 PHP 时源文件会残留）
     f="$UN_APT_SOURCES_D/oneghost-php.list"
     [[ -f $f ]] && is_managed "$f" && un_add file "$scope" "$f" 'PHP 软件仓库定义（脚本托管）'
@@ -434,6 +434,8 @@ un_plan_php() {
         local php_managed=0
         state_has "php-${ver}" && php_managed=1
         state_has "php-${ver}-pkgs" && php_managed=1
+        (( php_managed )) && php_managed_any=1
+        php_managed_all=1
         [[ $ver == unknown ]] && php_managed=0
         if (( php_managed )); then
             un_add unit "$scope" "$(php_fpm_unit "$ver")" "停止并禁用 PHP ${ver} FPM"
@@ -477,6 +479,12 @@ un_plan_php() {
             UN_STATES+=("php-${ver}" "php-${ver}-pkgs")
         fi
     done
+    # remi 的 php-* 包会通过依赖带入 nginx-filesystem（提供 /etc/nginx、
+    # /usr/share/nginx/html 等目录骨架）。它不是脚本直接装的，卸载也不该替用户删，
+    # 但 dnf 不会自动清理这类「不再被依赖」的孤儿包——不点名，用户永远不知道它的来历。
+    if [[ $UN_KEEP_PKGS -eq 0 ]] && [[ ${OS_FAMILY:-debian} != debian ]] && (( php_managed_any )); then
+        un_keep 'nginx-filesystem（由 remi 的 php-* 依赖带入，非脚本直接安装）：不会自动删除；确认不再需要可执行 sudo dnf remove nginx-filesystem（rpm 会保留目录里你的自定义文件）'
+    fi
 }
 
 un_db_datadir() {

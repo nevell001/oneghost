@@ -408,6 +408,14 @@ case $_un_src in *'dry-run] 将清理站点目录的 SELinux'*) ok 'dry-run 下�
 
 echo '== nginx 残留目录不再叫「源码编译安装目录」 =='
 case $_un_src in *'不含 nginx 二进制'*) ok '区分二进制缺失的情形' ;; *) bad '缺少残留目录描述' ;; esac
+
+echo '== remi 的 php-* 依赖带入 nginx-filesystem 要点名 =='
+# 真机：dnf history 显示 18:10:31 装 nginx-filesystem，18:10:32 oneghost 在装
+# php-cli 等包——它是依赖带入，不是脚本直接装的。dnf 不会自动清这类孤儿包。
+_un_src2=$(cat "$ROOT/lib/uninstall.sh")
+case $_un_src2 in *'nginx-filesystem（由 remi 的 php-* 依赖带入'*) ok '保留清单点名 nginx-filesystem' ;; *) bad '未点名 nginx-filesystem' ;; esac
+case $_un_src2 in *'dnf remove nginx-filesystem'*) ok '给出清除命令' ;; *) bad '缺少清除命令' ;; esac
+case $_un_src2 in *'保留目录里你的自定义文件'*) ok '说明 rpm 会保留自定义文件' ;; *) bad '缺少副作用说明' ;; esac
 echo
 printf '结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
