@@ -13,6 +13,9 @@
 # 用法：bash tests/test-self-update-offline.sh
 # ===========================================================================
 set -uo pipefail
+# 配置权限护栏拒绝「组/其他可写」的配置文件（防注入）。测试夹具必须在任何
+# 宿主 umask 下都按 644/755 落盘，否则再合规的代码也会被自带护栏拦下。
+umask 022
 # 测试可能在真实终端里被 selfcheck 直接执行：被测函数里有 `[[ -t 0 ]]`
 # 二次确认，不关掉会一直等输入（实测 openEuler 真机上 test-syssec 卡 900s）。
 export OG_NONINTERACTIVE=1
