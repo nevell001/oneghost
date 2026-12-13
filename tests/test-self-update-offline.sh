@@ -234,6 +234,13 @@ else
     bad 'SSH 建议可能写死了地址'
 fi
 unset -f timeout 2>/dev/null || true
+# 清掉上一步探测写入的超时变量：残留的 _WS_SU_GIT_TMO 会让后续 git 调用全部
+# 套上「已被 unset 的 timeout 函数」，命令直接 not found，检查结果一片空白。
+unset _WS_SU_GIT_TMO
+# ws_su_git 会加 `git -C "$OG_ROOT"`，直接打真实仓库：CI 里仓库是只读挂载
+# （fetch 报 Read-only file system），开发机上则会改动真实 .git。
+# 这里让所有 self-update 的 git 操作都落到本测试的 git 桩上。
+ws_su_git() { git "$@"; }
 
 out=$(ws_self_update_check 2>&1)
 has '检查显示远端版本' '远端版本   1.2.0' <(printf '%s' "$out")
