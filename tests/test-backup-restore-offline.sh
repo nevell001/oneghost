@@ -658,6 +658,21 @@ if [[ $BK2 == *'BACKUP_SEL_CONFIG=1; BACKUP_SEL_DB=1; BACKUP_SEL_SITES=1'* ]]; t
 else
     bad '选「全部」仍受 BACKUP_INCLUDE_SITES=no 静默降级'
 fi
+# 选 2 / 3 / 4 也必须置位，否则 BACKUP_INCLUDE_SITES=yes 时会多打包站点。
+_sel_lib=$(sed -n '/backup_choose_content() {/,/^}$/p' "$ROOT/lib/backup.sh" | tr -d "\r")
+_n_set=$(printf '%s\n' "$_sel_lib" | grep 'BACKUP_SEL_SITES_SET=1' | grep -vc '^[[:space:]]*#')
+if (( _n_set >= 4 )); then
+    ok "全部 4 个分支都置位 BACKUP_SEL_SITES_SET（${_n_set} 处）"
+else
+    bad "只有 ${_n_set} 个分支置位 BACKUP_SEL_SITES_SET（应为 4：1/2/3/4）"
+fi
+# 选「全部」这条路径必须紧跟着置位，不能只在函数入口设。
+if printf '%s\n' "$_sel_lib" | grep -A5 'BACKUP_SEL_CONFIG=1; BACKUP_SEL_DB=1; BACKUP_SEL_SITES=1' \
+     | grep -v '^[[:space:]]*#' | grep -q '^[[:space:]]*BACKUP_SEL_SITES_SET=1'; then
+    ok '选「全部」后立即置位选择标记'
+else
+    bad '选「全部」没有置位选择标记（站点会静默不备份）'
+fi
 # 但不能在用户不知情时静默变大：必须提示体积
 if [[ $BK2 == *'本次将包含站点文件'* ]]; then
     ok '包含站点时提示体积'

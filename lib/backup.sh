@@ -908,6 +908,11 @@ backup_choose_content() {
             # 备份日志里写着「站点未包含」，恢复时才发现站点根本没备。
             # 选项名承诺了什么就必须做什么；真要排除站点，用户会选 2 或 4。
             BACKUP_SEL_CONFIG=1; BACKUP_SEL_DB=1; BACKUP_SEL_SITES=1
+            # 必须置位：backup_create 只在 BACKUP_SEL_SITES_SET 非空时才采用菜单
+            # 的选择，否则回落到 BACKUP_INCLUDE_SITES=no —— 用户选了「全部」，
+            # 站点却静默没进去（真机实测：日志写着「BACKUP_INCLUDE_SITES=no
+            # 已按本次选择临时覆盖」，统计里却是「站点 未包含」）。
+            BACKUP_SEL_SITES_SET=1
             if ! is_true "$sites_on"; then
                 local _sz
                 _sz=$(du -sm "${WEB_ROOT_BASE:-/data/wwwroot}" 2>/dev/null | awk '{print $1}')
@@ -927,6 +932,8 @@ backup_choose_content() {
                 DB_BACKUP_NAMES=$(IFS=','; printf '%s' "${BACKUP_PICK_NAMES[*]}")
             fi
             BACKUP_SEL_DB=1
+            # 选 2 同样要置位，否则 BACKUP_INCLUDE_SITES=yes 时仍会打包站点。
+            BACKUP_SEL_SITES_SET=1
             return 0 ;;
         3)
             BACKUP_SEL_CONFIG=0; BACKUP_SEL_DB=0
@@ -934,6 +941,7 @@ backup_choose_content() {
                 "没有找到站点目录（${WEB_ROOT_BASE:-/data/wwwroot} 为空）" backup_list_sites || return 1
             BACKUP_SITE_NAMES=("${BACKUP_PICK_NAMES[@]}")
             BACKUP_SEL_SITES=1
+            BACKUP_SEL_SITES_SET=1
             return 0 ;;
         4)
             printf '\n  包含配置？[Y/n]: ' >&2
@@ -966,6 +974,7 @@ backup_choose_content() {
                 printf '  什么都没选，已取消\n' >&2
                 return 1
             fi
+            BACKUP_SEL_SITES_SET=1
             return 0 ;;
         *) printf '  无效选择\n' >&2; return 1 ;;
     esac
@@ -1186,7 +1195,9 @@ backup_summary() {
     (( db_f > 0 ))    && log_info "  数据库     $(ws_human_bytes "$db_f" 2>/dev/null || printf '%sB' "$db_f")"
     (( pg_f > 0 ))    && log_info "  PostgreSQL $(ws_human_bytes "$pg_f" 2>/dev/null || printf '%sB' "$pg_f")"
     (( sites_f > 0 )) && log_info "  站点       $(ws_human_bytes "$sites_f" 2>/dev/null || printf '%sB' "$sites_f")"
-    (( sites_f == 0 )) && log_info '  站点     未包含（BACKUP_INCLUDE_SITES=no）'
+    # 没打包站点时不要断言「因为 BACKUP_INCLUDE_SITES=no」：菜单选择、
+    # 站点目录为空、打包失败都会走到这里，写死原因会把用户带偏。
+    (( sites_f == 0 )) && log_info '  站点     未包含'
 }
 
 # 保留策略：先按天数，再按份数；只处理 BACKUP_ROOT/run-*，且不删本次目录。
