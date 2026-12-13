@@ -270,9 +270,16 @@ syssec_selinux_apply() {
     return 0
 }
 
+# 应用需要写的子目录（相对站点根）。列表要覆盖常见 PHP 应用：
+#   WordPress   wp-content/uploads、wp-content/cache、wp-content/upgrade
+#   Laravel     storage、bootstrap/cache
+#   ThinkPHP    runtime
+#   Symfony     var/cache、var/log
+# 少一个，Enforcing 下对应的功能就会「看起来像权限问题」但实际是 SELinux。
+SELINUX_RW_SUBDIRS='uploads wp-content/uploads wp-content/cache wp-content/upgrade storage bootstrap/cache runtime cache temp var/cache var/log'
+
 # 为站点根目录设置持久化文件上下文并立即恢复标签。
-# 根目录用只读的 httpd_sys_content_t；常见「应用要写」的目录
-# （uploads / wp-content/uploads / storage / runtime）单独给
+# 根目录用只读的 httpd_sys_content_t；上面那批「应用要写」的目录单独给
 # httpd_sys_rw_content_t，否则 Enforcing 下 WordPress 上传、Laravel storage、
 # ThinkPHP runtime 会全部被拒绝写。
 syssec_selinux_label_root() {
@@ -288,8 +295,16 @@ syssec_selinux_label_root() {
         semanage fcontext -a -t httpd_sys_content_t "${root}(/.*)?" >/dev/null 2>&1 || \
             semanage fcontext -m -t httpd_sys_content_t "${root}(/.*)?" >/dev/null 2>&1 || \
             log_warn "SELinux：登记 $root 的 httpd_sys_content_t 失败"
-        for sub in uploads wp-content/uploads storage runtime cache temp; do
-            [[ -d "$root/$sub" ]] || continue
+        for sub in $SELINUX_RW_SUBDIRS; do
+            # 建站时应用还没解压进来，这些目录根本不存在；跳过的话标签永远打不上，
+            # 等 WordPress / Laravel 放进来就变成「上传失败、插件更新失败」
+            # （真机实测：WordPress 报「无法创建目录 wp-content/uploads/2026/12」）。
+            if [[ ! -d "$root/$sub" ]]; then
+                mkdir -p -- "$root/$sub" 2>/dev/null || continue
+                # 属主跟站点根保持一致；建站时根目录已按 RUN_USER 设过。
+                chown --reference="$root" -- "$root/$sub" 2>/dev/null || true
+                chmod 2775 -- "$root/$sub" 2>/dev/null || true
+            fi
             semanage fcontext -a -t httpd_sys_rw_content_t "${root}/${sub}(/.*)?" >/dev/null 2>&1 || \
                 semanage fcontext -m -t httpd_sys_rw_content_t "${root}/${sub}(/.*)?" >/dev/null 2>&1 || \
                 log_warn "SELinux：登记 ${root}/${sub} 的 httpd_sys_rw_content_t 失败"

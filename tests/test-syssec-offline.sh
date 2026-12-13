@@ -152,6 +152,18 @@ has '开启 DB 连接布尔值' 'setsebool -P httpd_can_network_connect_db on' "
 syssec_selinux_label_root /var/www/example.com >/dev/null 2>&1
 has '登记站点目录上下文' 'httpd_sys_content_t /var/www/example.com(/.*)?' "$(cat "$CALLS")"
 has 'restorecon 立即生效' 'restorecon -R /var/www/example.com' "$(cat "$CALLS")"
+# 可写子目录：建站时应用还没解压进来，目录不存在也要建出来并打标签，
+# 否则 WordPress / Laravel 放进来后上传、插件更新全被 SELinux 拒绝
+# （真机实测：WordPress 报「无法创建目录 wp-content/uploads/2026/12」）。
+_selroot=$TMP/selroot; rm -rf "$_selroot"; mkdir -p "$_selroot"
+: >"$CALLS"
+syssec_selinux_label_root "$_selroot" >/dev/null 2>&1
+for _s in wp-content/uploads wp-content/cache wp-content/upgrade storage bootstrap/cache runtime var/cache var/log; do
+    [[ -d "$_selroot/$_s" ]] && ok "自动创建可写目录 $_s" || bad "未创建可写目录 $_s"
+done
+has 'wp-content/uploads 标为可写' "httpd_sys_rw_content_t ${_selroot}/wp-content/uploads(/.*)?" "$(cat "$CALLS")"
+has 'bootstrap/cache 标为可写' "httpd_sys_rw_content_t ${_selroot}/bootstrap/cache(/.*)?" "$(cat "$CALLS")"
+rm -rf "$_selroot"
 export SEBOOL_STATE=on
 : >"$CALLS"
 syssec_selinux_apply >/dev/null 2>&1
