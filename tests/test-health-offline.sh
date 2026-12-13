@@ -558,6 +558,33 @@ unset -f ausearch
 ausearch() { return 1; }
 eq '无拒绝时总数为 0' "$( _health_selinux_avc_summary | head -n1 )" '0'
 unset -f ausearch
+
+echo '== SELinux AVC 修复建议 =='
+# 真实场景：WordPress loopback 被 http_port_t 拦下，用户需要知道怎么修。
+_avcbin=$TMP/avcbin; mkdir -p "$_avcbin"
+cat >"$_avcbin/ausearch" <<'EOF'
+#!/bin/sh
+cat <<'AVC'
+type=AVC msg=audit(1:1): avc:  denied  { name_connect } for  pid=1 comm="php-fpm" dest=80 scontext=system_u:system_r:httpd_t:s0 tcontext=system_u:object_r:http_port_t:s0 tclass=tcp_socket permissive=0
+type=AVC msg=audit(1:2): avc:  denied  { name_connect } for  pid=2 comm="php-fpm" dest=80 scontext=system_u:system_r:httpd_t:s0 tcontext=system_u:object_r:http_port_t:s0 tclass=tcp_socket permissive=0
+AVC
+EOF
+chmod +x "$_avcbin/ausearch"
+_saved_path=$PATH; PATH=$_avcbin:$PATH
+_avc_sum=$(_health_selinux_avc_summary)
+eq 'AVC 计数为 2' "$(printf '%s\n' "$_avc_sum" | head -n1)" '2'
+has '给出 cls 行' "$_avc_sum" 'cls	php-fpm/tcp_socket:2'
+has '给出 sig 行（name_connect+http_port_t+80）' "$_avc_sum" 'sig	name_connect|http_port_t|80:2'
+
+syssec_selinux_state() { printf 'Enforcing'; }
+_health_is_socket() { [[ -e ${1:-} ]]; }
+health_reset; health_check_selinux
+_hint_text=$(health_print_text 2>&1)
+has '给出 setsebool 建议' "$_hint_text" 'httpd_can_network_connect on'
+has '说明是 loopback' "$_hint_text" 'loopback'
+
+PATH=$_saved_path
+rm -rf "$_avcbin"
 unset -f ls syssec_selinux_state
 WEB_ROOT_BASE=$_saved_wrb; DB_SOCKET=$_saved_dbs
 rm -rf "$TMP/wwwroot" 2>/dev/null || true

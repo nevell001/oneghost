@@ -900,15 +900,26 @@ _health_selinux_avc_summary() {
     printf '%s' "$raw" | awk '
         /denied/ {
             n++
-            comm="?"; tc="?"
-            if (match($0, /comm="[^"]*"/)) { comm=substr($0, RSTART+6, RLENGTH-7) }
+            comm="?"; tc="?"; perm="?"; tctx="?"; dest=""
+            if (match($0, /comm="[^"]*"/))   { comm=substr($0, RSTART+6, RLENGTH-7) }
             if (match($0, /tclass=[^ ]+/))     { tc=substr($0, RSTART+7, RLENGTH-7) }
+            if (match($0, /denied  *\{ [a-z_]+ \}/)) {
+                perm=$0; sub(/.*\{ /, "", perm); sub(/ \}.*/, "", perm)
+            }
+            if (match($0, /tcontext=[^ ]+/))   { tctx=substr($0, RSTART+10, RLENGTH-10) }
+            if (match($0, /dest=[0-9]+/))      { dest=substr($0, RSTART+5, RLENGTH-5) }
+            # 类型名（user:role:type:level 的第 3 段）
+            tt=tctx; sub(/^[^:]*:[^:]*:/, "", tt); sub(/:.*/, "", tt)
             key=comm "/" tc
             c[key]++
+            # 供修复建议使用：权限/目标类型/端口三元组去重计数
+            sk=perm "|" tt "|" dest
+            s[sk]++
         }
         END {
             printf "%d", n+0
-            for (k in c) printf "\n%s:%d", k, c[k]
+            for (k in c) printf "\ncls\t%s:%d", k, c[k]
+            for (k in s) printf "\nsig\t%s:%d", k, s[k]
             printf "\n"
         }' 2>/dev/null || printf '0\n'
 }
@@ -979,14 +990,28 @@ health_check_selinux() {
             health_add selinux ok 'SELinux / 站点可写目录' '可写子目录标签正确'
         fi
     fi
-    # 3) 今天的 AVC 拒绝数量（只给数量和排查命令，不 dump 全文）
-    local avc_raw avc_tail
+    # 3) 最近 10 分钟的 AVC 拒绝：给数量、分类，并按拒绝特征给修复建议
+    local avc_raw avc_cls avc_sig avc_hint=''
     avc_raw=$(_health_selinux_avc_summary)
     avc_n=$(printf '%s\n' "$avc_raw" | head -n1)
-    avc_tail=$(printf '%s\n' "$avc_raw" | tail -n +2 | grep -v '^$' | sort -t: -k2,2nr | head -n3 | paste -sd' ' - 2>/dev/null || printf '')
+    avc_cls=$(printf '%s\n' "$avc_raw" | grep '^cls' | cut -f2- | grep -v '^$' | sort -t: -k2,2nr | head -n3 | paste -sd' ' - 2>/dev/null || printf '')
+    avc_sig=$(printf '%s\n' "$avc_raw" | grep '^sig' | cut -f2- || printf '')
     if [[ $avc_n =~ ^[0-9]+$ ]] && (( 10#$avc_n > 0 )); then
+        # 建议映射：只覆盖「有明确、低风险修法」的几种常见情形。
+        # 认不出来就只报事实，不乱给命令。
+        if printf '%s\n' "$avc_sig" | grep -q '^name_connect|http_port_t|80'; then
+            avc_hint='PHP 在访问本机 80 端口被拒（典型是 WordPress loopback / wp-cron）；测试环境可执行：sudo setsebool -P httpd_can_network_connect on'
+        elif printf '%s\n' "$avc_sig" | grep -q '^name_connect|http_port_t|443'; then
+            avc_hint='PHP 在访问 HTTPS 端口被拒；需要时执行：sudo setsebool -P httpd_can_network_connect on'
+        elif printf '%s\n' "$avc_sig" | grep -qE '^name_connect\|mysqld_port_t'; then
+            avc_hint='PHP 连数据库端口被拒；执行：sudo setsebool -P httpd_can_network_connect_db on'
+        elif printf '%s\n' "$avc_sig" | grep -q '^connectto|unconfined_service_t'; then
+            avc_hint='PHP 连数据库 unix socket 被拒（MariaDB 跑在 unconfined_service_t）；站点请用 DB_HOST=127.0.0.1 走 TCP'
+        elif printf '%s\n' "$avc_sig" | grep -qE '^write\|httpd_sys_content_t'; then
+            avc_hint='PHP 写站点目录被拒；重跑 oneghost site set 让可写子目录打上 httpd_sys_rw_content_t'
+        fi
         health_add selinux warn 'SELinux / 拒绝记录' \
-            "最近 10 分钟有 ${avc_n} 条 AVC 拒绝${avc_tail:+（${avc_tail}）}；排查：ausearch -m avc -ts recent"
+            "最近 10 分钟有 ${avc_n} 条 AVC 拒绝${avc_cls:+（${avc_cls}）}${avc_hint:+；${avc_hint}}"
     else
         health_add selinux ok 'SELinux / 拒绝记录' '最近 10 分钟无 AVC 拒绝'
     fi
