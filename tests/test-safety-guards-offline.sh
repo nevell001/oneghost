@@ -14,6 +14,9 @@
 # 用法：bash tests/test-safety-guards-offline.sh
 # ===========================================================================
 set -uo pipefail
+# 配置权限护栏拒绝「组/其他可写」的配置文件（防注入）。测试夹具必须在任何
+# 宿主 umask 下都按 644/755 落盘，否则再合规的代码也会被自带护栏拦下。
+umask 022
 # 测试可能在真实终端里被 selfcheck 直接执行：被测函数里有 `[[ -t 0 ]]`
 # 二次确认，不关掉会一直等输入（实测 openEuler 真机上 test-syssec 卡 900s）。
 export OG_NONINTERACTIVE=1
@@ -311,6 +314,19 @@ out=$(bash "$ROOT/oneghost" config show --shell --config "$CUSTOM" 2>/dev/null |
 [[ $out == *512M* ]] && ok 'config show --config（子命令后置）读到自定义值' || bad "config show --config 值错误：$out"
 out=$(bash "$ROOT/oneghost" config get PHP_MEMORY_LIMIT --config "$CUSTOM" 2>/dev/null)
 [[ $out == '512M' ]] && ok 'config get --config 读到自定义值' || bad "config get --config 值错误：$out"
+
+echo '== 9b) 配置权限护栏：组/其他可写拒载，放行开关生效 =='
+# 护栏锁用例：664 的配置可被本机其他账户注入，必须拒载；
+# 显式 OG_ALLOW_UNSAFE_CONFIG=1 才放行。防止将来有人删掉守卫而不自知。
+LOOSE=$TMP/loose.conf
+printf 'PHP_MEMORY_LIMIT="512M"\n' >"$LOOSE"
+chmod 666 "$LOOSE"
+out=$(bash "$ROOT/oneghost" config show --shell --config "$LOOSE" 2>&1); rc=$?
+[[ $rc -ne 0 && $out == *'组/其他用户可写'* ]] \
+    && ok '组/其他可写配置被拒载' || bad "组/其他可写配置未被拒载（rc=$rc）"
+out=$(OG_ALLOW_UNSAFE_CONFIG=1 bash "$ROOT/oneghost" config show --shell --config "$LOOSE" 2>/dev/null | grep '^PHP_MEMORY_LIMIT=')
+[[ $out == *512M* ]] && ok 'OG_ALLOW_UNSAFE_CONFIG=1 时放行' || bad "放行开关未生效：$out"
+chmod 644 "$LOOSE"
 
 echo '== 10) status / check 是严格只读：不建日志 / 备份 / 状态目录 =='
 RO=$TMP/readonly
