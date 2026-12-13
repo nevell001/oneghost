@@ -1651,7 +1651,13 @@ _restore_print_plan() {
         printf '  站点归档  ：不动（本次范围不含站点）\n'
     fi
     if [[ ${only_config:-1} != 0 ]]; then
-        printf '  配置条目  ：%s\n' "$(_backup_meta_get "$meta" BACKUP_CONFIG_COUNT || printf '0')"
+        # 优先实时数 MANIFEST：老备份的 meta 里 BACKUP_CONFIG_COUNT 可能是 0
+        # （修好计数前生成的），照抄会显示「配置条目：0」而实际恢复 12 项。
+        local _cfg_n
+        _cfg_n=$(awk -F'\t' '!/^#/ && NF >= 3 { n++ } END { print n + 0 }' \
+            "$meta/../MANIFEST.txt" 2>/dev/null || printf '')
+        [[ $_cfg_n =~ ^[0-9]+$ ]] || _cfg_n=$(_backup_meta_get "$meta" BACKUP_CONFIG_COUNT || printf '0')
+        printf '  配置条目  ：%s\n' "$_cfg_n"
     else
         printf '  配置条目  ：不动（本次范围不含配置）\n'
     fi
@@ -1706,6 +1712,14 @@ _restore_config_apply() {
             cp -a -- "$orig" "$safety/$rel" || return 1
         fi
         _restore_copy_path "$bak" "$orig" || return 1
+        # 登记到「本次写入」列表：恢复走的是 _restore_copy_path，不经过
+        # safe_install，不登记的话收尾会报「本次没有写入或更新任何配置文件」，
+        # 与上面十几条「已恢复」直接矛盾（真机实测）。
+        if declare -p OG_CHANGED_DST >/dev/null 2>&1; then
+            local _seen=0 _c
+            for _c in "${OG_CHANGED_DST[@]}"; do [[ $_c == "$orig" ]] && { _seen=1; break; }; done
+            (( _seen )) || OG_CHANGED_DST+=("$orig")
+        fi
     done <"$dir/MANIFEST.txt"
     if (( skipped > 0 )); then
         # 跳过项只告警不失败：到这里有效记录都已复制完成。若在这里 return 1，
@@ -2004,10 +2018,16 @@ _do_restore_locked() {
         if has_systemd && ws_systemctl_probe is-active --quiet nginx 2>/dev/null; then
             run_nofail systemctl reload nginx || log_warn 'Nginx reload 失败，请手工处理'
         fi
-        [[ -d /etc/mysql || -f /etc/my.cnf ]] && \
+        # 只在本次真的恢复过对应配置文件时才提示重启：单纯「机器上有 /etc/my.cnf」
+        # 并不代表这次动了它（--only config 也可能只含 nginx 片段）。
+        if [[ -f $dir/MANIFEST.txt ]] && \
+           grep -qE '^(/etc/mysql|/etc/my\.cnf|/etc/my\.cnf\.d)(/|$|\s)' "$dir/MANIFEST.txt" 2>/dev/null; then
             log_warn '数据库配置已恢复，但未自动重启数据库；请确认后手工 systemctl restart'
-        [[ -d /etc/postgresql || -f /var/lib/pgsql/data/postgresql.conf ]] && \
+        fi
+        if [[ -f $dir/MANIFEST.txt ]] && \
+           grep -qE '^(/etc/postgresql|/var/lib/pgsql)(/|$|\s)' "$dir/MANIFEST.txt" 2>/dev/null; then
             log_warn 'PostgreSQL 配置已恢复，但未自动重启 PostgreSQL；请确认后手工重启'
+        fi
     fi
 
     if ((only_db)); then

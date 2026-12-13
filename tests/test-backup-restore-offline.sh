@@ -734,5 +734,19 @@ if grep -q '_og_pre_action' "$ROOT/oneghost"; then
 else
     bad '没有预先识别动作名，选项在动作前时会误判'
 fi
+echo '== 配置恢复的三处报告必须一致 =='
+# 真机实测：restore --only config 恢复了 12 项配置，却同时出现
+#   「配置条目：0」「数据库配置已恢复」「本次没有写入或更新任何配置文件」。
+_cfg_apply=$(sed -n '/^_restore_config_apply()/,/^}$/p' "$ROOT/lib/backup.sh")
+case $_cfg_apply in *'OG_CHANGED_DST'*) ok '恢复配置后登记到「本次写入」列表' ;; *) bad '恢复配置未登记，收尾会谎报「没有写入任何文件」' ;; esac
+# 重启提示要按本次是否真的恢复了对应配置判断，不能只看机器上有没有该目录
+if grep -q "grep -qE '^(/etc/mysql" "$ROOT/lib/backup.sh"; then
+    ok '数据库重启提示只在本次恢复过数据库配置时出现'
+else
+    bad '数据库重启提示仍按目录存在与否判断（只恢复 nginx 也会提示）'
+fi
+# 配置条目要实时数 MANIFEST，不能照抄老备份 meta 里的旧值
+_plan_body=$(sed -n '/^_restore_print_plan()/,/^}$/p' "$ROOT/lib/backup.sh")
+case $_plan_body in *MANIFEST.txt*) ok '配置条目按 MANIFEST 实时统计' ;; *) bad '配置条目仍照抄 meta 旧值' ;; esac
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
