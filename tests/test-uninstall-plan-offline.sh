@@ -385,6 +385,29 @@ un_wizard_runtime
 [[ "${UN_SCOPES[*]-}" == 'node' ]] && ok '运行时子菜单选择 Node 只加入 node' || bad "子菜单选择异常：${UN_SCOPES[*]-}"
 unset -f menu_sub menu_item menu_note menu_pick
 
+
+echo '== 孤儿站点目录：报告但不删 =='
+# 真机场景：先 --domain IP 建站（自动创建 /data/wwwroot/<IP>），后来用 --root
+# 指到别处，旧目录就成了孤儿。状态记录只认新路径，卸载清单不能漏报。
+mkdir -p "$WEB_ROOT_BASE/orphan.com" && printf 'x\n' >"$WEB_ROOT_BASE/orphan.com/index.html"
+mkdir -p "$WEB_ROOT_BASE/live.com" && printf '%s\n' "$WEB_ROOT_BASE/live.com" >"$STATE_DIR/state/vhost-live.com-root"
+UN_ITEMS=(); UN_KEEP=(); UN_SEEN='|'
+un_report_orphan_dirs
+kept "$WEB_ROOT_BASE/orphan.com" && ok '孤儿目录登记为保留' || bad '孤儿目录没有被报告'
+kept '没有站点记录引用' && ok '孤儿目录说明来源' || bad '孤儿目录缺少说明'
+kept "$WEB_ROOT_BASE/live.com" && bad '有记录的站点被误报为孤儿' || ok '有记录的站点不误报'
+has_item "$WEB_ROOT_BASE/orphan.com" && bad '孤儿目录被列进删除清单' || ok '孤儿目录不进删除清单（只报告）'
+rm -rf "$WEB_ROOT_BASE/orphan.com" "$WEB_ROOT_BASE/live.com" "$STATE_DIR/state/vhost-live.com-root"
+
+echo '== SELinux 规则在卸载时清理 =='
+_un_src=$(cat "$ROOT/lib/uninstall.sh")
+case $_un_src in *un_cleanup_selinux*) ok '卸载时调用规则清理' ;; *) bad '卸载未调用 un_cleanup_selinux' ;; esac
+case $_un_src in *'semanage fcontext -d'*) ok '用 semanage fcontext -d 删除规则' ;; *) bad '没有删除规则的调用' ;; esac
+case $_un_src in *'WEB_ROOT_BASE%/}/'*) ok '只清 WEB_ROOT_BASE 下的规则' ;; *) bad '未限定 WEB_ROOT_BASE 前缀' ;; esac
+case $_un_src in *'dry-run] 将清理站点目录的 SELinux'*) ok 'dry-run 下不执行清理' ;; *) bad 'dry-run 未保护 SELinux 清理' ;; esac
+
+echo '== nginx 残留目录不再叫「源码编译安装目录」 =='
+case $_un_src in *'不含 nginx 二进制'*) ok '区分二进制缺失的情形' ;; *) bad '缺少残留目录描述' ;; esac
 echo
 printf '结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

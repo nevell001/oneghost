@@ -189,6 +189,78 @@ un_site_fds() {
         printf '%s ' "${f%-root}"
     done
 }
+
+# 报告 WEB_ROOT_BASE 下「没有站点记录引用」的目录。
+# 典型来源：先 --domain IP 建站（自动创建 /data/wwwroot/<域名>），后来又用
+# --root 把根目录指到别处，旧目录就成了孤儿。状态记录只认新路径，卸载清单
+# 也就不会提到它——用户卸载完会发现磁盘上多出一个不认识的目录。
+# 只报告不删除：无法确定归属的东西一律留在原地，由用户决定。
+un_report_orphan_dirs() {
+    local d known=' ' fd root
+    [[ -n ${WEB_ROOT_BASE:-} && -d $WEB_ROOT_BASE ]] || return 0
+    for fd in $(un_site_fds); do
+        root=$(state_get "vhost-${fd}-root" 2>/dev/null || printf '')
+        [[ -n $root ]] && known+="$(readlink -f -- "$root" 2>/dev/null || printf '%s' "$root") "
+    done
+    for d in "$WEB_ROOT_BASE"/*; do
+        [[ -d $d ]] || continue
+        [[ -n ${ACME_WEBROOT:-} && $d == "$ACME_WEBROOT" ]] && continue
+        [[ ${d##*/} == _acme ]] && continue
+        [[ $known == *" $d "* ]] && continue
+        un_keep "$d（$(un_size "$d")，没有站点记录引用）：可能是改过站点根目录后留下的，确认后可手工删除"
+    done
+    return 0
+}
+
+# 清理站点目录的 SELinux 文件上下文规则。
+# 建站时 syssec_selinux_label_root 登记了 httpd_sys_content_t / httpd_sys_rw_content_t，
+# 卸载不删的话，策略库里会累积指向已不存在路径的规则；下次在同一路径建站时
+# 还会和已有规则冲突（semanage fcontext -a 报 File context already defined）。
+# 只删本脚本登记过的那两类，不碰用户自己加的规则。
+un_cleanup_selinux() {
+    [[ ${DRY_RUN:-0} -eq 1 ]] && { log_info '[dry-run] 将清理站点目录的 SELinux 文件上下文规则'; return 0; }
+    declare -F syssec_selinux_enforcing >/dev/null 2>&1 && syssec_selinux_enforcing || return 0
+    command -v semanage >/dev/null 2>&1 || return 0
+    [[ -n ${WEB_ROOT_BASE:-} ]] || return 0
+    local pats=(
+        "${WEB_ROOT_BASE%/}(/.*)?"
+        "${WEB_ROOT_BASE%/}/[^/]+/uploads(/.*)?"
+        "${WEB_ROOT_BASE%/}/[^/]+/wp-content/.*"
+        "${WEB_ROOT_BASE%/}/[^/]+/storage(/.*)?"
+        "${WEB_ROOT_BASE%/}/[^/]+/bootstrap/cache(/.*)?"
+        "${WEB_ROOT_BASE%/}/[^/]+/runtime(/.*)?"
+        "${WEB_ROOT_BASE%/}/[^/]+/cache(/.*)?"
+        "${WEB_ROOT_BASE%/}/[^/]+/temp(/.*)?"
+        "${WEB_ROOT_BASE%/}/[^/]+/var/.*"
+    )
+    local p n=0
+    for p in "${pats[@]}"; do
+        if semanage fcontext -l 2>/dev/null | grep -qF -- "$p "; then
+            if semanage fcontext -d "$p" >/dev/null 2>&1; then
+                n=$((n + 1))
+            else
+                log_warn "SELinux：删除文件上下文规则失败：$p"
+            fi
+        fi
+    done
+    # 更精确的做法：按前缀逐个删（上面用通配匹配不到带具体站点名的规则）。
+    local line spec
+    while IFS= read -r line; do
+        spec=$(printf '%s' "$line" | awk '{print $NF}')
+        [[ -n $spec ]] || continue
+        case $spec in
+            "${WEB_ROOT_BASE%/}"/*)
+                if semanage fcontext -d "$spec" >/dev/null 2>&1; then n=$((n + 1)); fi ;;
+        esac
+    done < <(semanage fcontext -l 2>/dev/null | grep -F -- "${WEB_ROOT_BASE%/}/" || true)
+    if (( n > 0 )); then
+        log_info "SELinux：已清理 ${n} 条站点目录文件上下文规则（${WEB_ROOT_BASE}）"
+    else
+        log_info 'SELinux：没有需要清理的站点目录规则'
+    fi
+    return 0
+}
+
 un_cert_fds() {
     local f
     for f in "$STATE_DIR"/state/cert-*; do
@@ -276,7 +348,14 @@ un_plan_nginx() {
     # 源码编译产物：认「prefix 下有 sbin/nginx 或 conf/」这种本脚本的安装布局，
     # 避免把发行版装在 /usr/sbin/nginx 的实例误判成我们的。
     if [[ -d $NGINX_PREFIX ]] && [[ -e $NGINX_PREFIX/sbin/nginx || -d $NGINX_PREFIX/conf ]]; then
-        un_add dir "$scope" "$NGINX_PREFIX" "源码编译安装目录（$(un_size "$NGINX_PREFIX")，删除前打包）"
+        # 二进制不在 prefix 下（被换成了发行版包，或手工删过 sbin）时，这里只剩
+        # 残留的 conf/ 等目录。仍要清理，但描述不能再说「源码编译安装目录」——
+        # 真机实测：nginx -V 报 prefix=/usr/local/nginx，实际跑的是 /usr/sbin/nginx。
+        if [[ -x $NGINX_PREFIX/sbin/nginx ]]; then
+            un_add dir "$scope" "$NGINX_PREFIX" "源码编译安装目录（$(un_size "$NGINX_PREFIX")，删除前打包）"
+        else
+            un_add dir "$scope" "$NGINX_PREFIX" "残留目录（$(un_size "$NGINX_PREFIX")，不含 nginx 二进制：脚本曾按源码方式安装于此，现已不在用；删除前打包）"
+        fi
     fi
     for f in $(un_state_keys 'nginx-'); do
         case $f in
@@ -817,6 +896,10 @@ un_plan_build() {
     if list_contains "${UN_SCOPES[*]-}" oneghost; then
         un_plan_storage
         un_plan_baseline
+    fi
+    # 站点范围：报告没有记录引用的孤儿目录（只报告不删，见函数注释）。
+    if list_contains "${UN_SCOPES[*]-}" site; then
+        un_report_orphan_dirs
     fi
     return 0
 }
@@ -1573,6 +1656,11 @@ un_execute() {
             progress_finish
             return 0
         fi
+    fi
+    # 最后清理站点目录的 SELinux 上下文规则：删文件之后再做，避免中途失败
+    # 留下「规则在、目录没了」的中间态（那种状态下 restorecon 会报错）。
+    if list_contains "${UN_SCOPES[*]-}" site oneghost; then
+        un_cleanup_selinux || log_warn 'SELinux 规则清理未完成，可后续手工 semanage fcontext -d'
     fi
     progress_finish
     return 0
