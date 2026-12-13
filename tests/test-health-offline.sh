@@ -496,5 +496,41 @@ if (( HEALTH_STATE_DRIFT == 0 )); then ok '空状态目录不误报'; else bad "
 STATE_DIR=$_saved
 rm -rf "$_sd" "$_ok_sd"
 
+
+echo '== SELinux 检查：数据库 socket 域与站点可写目录 =='
+. "$ROOT/lib/syssec.sh"
+_saved_wrb=${WEB_ROOT_BASE:-}; _saved_dbs=${DB_SOCKET:-}
+WEB_ROOT_BASE=$TMP/wwwroot; mkdir -p "$WEB_ROOT_BASE/site1/wp-content/uploads"
+DB_SOCKET=$TMP/mysql.sock; : >"$DB_SOCKET"
+# socket 判定走接缝：[[ -S ]] 在测试容器里造不出真 socket（没有 python3 / socat），
+# 用普通文件 + 桩函数替代，避免断言空转（实测踩过）。
+_health_is_socket() { [[ -e ${1:-} ]]; }
+syssec_selinux_state() { printf 'Enforcing'; }
+_FAKE_SELINUX_DOM='unconfined_service_t'
+ls() {
+    local a last=''
+    for a in "$@"; do last=$a; done
+    case $last in
+        *mysql.sock|*/wp-content/uploads) printf 'system_u:object_r:%s:s0 %s\n' "$_FAKE_SELINUX_DOM" "$last" ;;
+        *) command ls "$@" ;;
+    esac
+}
+health_reset; health_check_selinux
+_sel_text=$(health_print_text 2>&1)
+has '检出 unconfined_service_t' "$_sel_text" 'unconfined_service_t'
+has '给出 127.0.0.1 建议' "$_sel_text" '127.0.0.1'
+has '检出站点可写目录标签不对' "$_sel_text" '站点可写目录'
+_FAKE_SELINUX_DOM='httpd_sys_rw_content_t'
+health_reset; health_check_selinux
+_sel_ok=$(health_print_text 2>&1)
+hasnt '标签正确时不提 unconfined' "$_sel_ok" 'unconfined_service_t'
+has '标签正确时报 ok' "$_sel_ok" '可写子目录标签正确'
+syssec_selinux_state() { printf 'Permissive'; }
+health_reset; health_check_selinux
+_sel_skip=$(health_print_text 2>&1)
+has 'Permissive 时跳过' "$_sel_skip" '未启用'
+unset -f ls syssec_selinux_state
+WEB_ROOT_BASE=$_saved_wrb; DB_SOCKET=$_saved_dbs
+rm -rf "$TMP/wwwroot" 2>/dev/null || true
 printf '\nPASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

@@ -879,6 +879,98 @@ health_notify() {
     return 0
 }
 
+
+# ---------------------------------------------------------------------------
+# SELinux：数据库 socket 与站点可写目录
+# ---------------------------------------------------------------------------
+# Rocky 10 / RHEL 10 上 MariaDB 的 systemd unit 没有加载 mysqld_t，进程停在
+# unconfined_service_t；而 PHP-FPM 是 httpd_t，两者之间没有 connectto 规则。
+# 表现很有误导性：PHP 用 DB_HOST=localhost（unix socket）报「数据库连接错误」，
+# 改成 127.0.0.1（TCP，已被 httpd_can_network_connect_db 放行）就好了——
+# 用户会以为是 WordPress 或账号问题，实际是 SELinux。这里只读检查并给建议。
+_health_selinux_avc_count() {
+    command -v ausearch >/dev/null 2>&1 || { printf '0'; return 0; }
+    ausearch -m avc -ts today 2>/dev/null | grep -c 'denied' 2>/dev/null || printf '0'
+}
+
+# 取路径的 SELinux 类型（标签的第三段）。
+# ls -Z 与 ls -Zd 的列数不同（前者末尾是路径、后者开头是标签），所以从
+# 标签本身下手：在这行里找形如 a:b:c 的段，取第一个的 c 部分。
+_health_selinux_domain() {
+    local p=$1 dflag=${2:-0} out lbl
+    if [[ $dflag == 1 ]]; then
+        out=$(ls -Zd -- "$p" 2>/dev/null || true)
+    else
+        out=$(ls -Z -- "$p" 2>/dev/null || true)
+    fi
+    [[ -n $out ]] || { printf ''; return 0; }
+    lbl=$(printf '%s' "$out" | tr ' ' '\n' | grep -E '^[a-z_]+:[a-z_]+:[a-z_]+:' | head -n1)
+    # 标签形如 user:role:type:level；类型是第 3 段。
+    # 不能取最后一段——那是 MLS 级别（s0），不是类型（真机踩过）。
+    printf '%s' "$lbl" | cut -d: -f3
+}
+
+# socket 判定走接缝：函数定义在**顶层**而不是 health_check_selinux 内部。
+# 定义在内部会覆盖测试桩（每次调用重新定义一遍），断言就空转了（实测踩过）。
+_health_is_socket() { [[ -S ${1:-} ]]; }
+
+health_check_selinux() {
+    local state db_sock dom avc_n f sub site bad=''
+    state=$(syssec_selinux_state 2>/dev/null || printf 'Disabled')
+    if [[ $state != Enforcing ]]; then
+        health_add selinux skip 'SELinux' "未启用（${state}），不检查"
+        return 0
+    fi
+    # 1) 数据库 socket 的域：httpd_t 需要有到它的 connectto 权限
+    db_sock=''
+    if _health_is_socket "${DB_SOCKET:-}"; then
+        db_sock=$DB_SOCKET
+    elif [[ -S /var/lib/mysql/mysql.sock ]]; then
+        db_sock=/var/lib/mysql/mysql.sock
+    fi
+    if [[ -n $db_sock ]]; then
+        dom=$(_health_selinux_domain "$db_sock" 0)
+        if [[ $dom == unconfined_service_t ]]; then
+            health_add selinux warn 'SELinux / 数据库 socket' \
+                "${db_sock} 域为 unconfined_service_t，PHP-FPM（httpd_t）连不上：站点请用 DB_HOST=127.0.0.1 走 TCP，或修正 MariaDB unit 的 SELinux 类型"
+        else
+            health_add selinux ok 'SELinux / 数据库 socket' "域 ${dom:-未知}"
+        fi
+    else
+        health_add selinux skip 'SELinux / 数据库 socket' '未找到数据库 socket'
+    fi
+    # 2) 站点可写子目录：标签不对时应用写文件会被静默拒绝
+    if [[ -n ${WEB_ROOT_BASE:-} && -d $WEB_ROOT_BASE ]]; then
+        for f in "$WEB_ROOT_BASE"/*; do
+            [[ -d $f ]] || continue
+            site=${f##*/}
+            [[ $site == _acme || $site == .* ]] && continue
+            for sub in $SELINUX_RW_SUBDIRS; do
+                [[ -d "$f/$sub" ]] || continue
+                dom=$(_health_selinux_domain "$f/$sub" 1)
+                [[ $dom == httpd_sys_rw_content_t ]] && continue
+                bad+=" ${site}/${sub}(${dom:-未知})"
+            done
+        done
+        if [[ -n $bad ]]; then
+            health_add selinux warn 'SELinux / 站点可写目录' \
+                "以下目录不是 httpd_sys_rw_content_t，应用写文件会被拒：${bad# }；重跑 oneghost site set 或 restorecon -R"
+        else
+            health_add selinux ok 'SELinux / 站点可写目录' '可写子目录标签正确'
+        fi
+    fi
+    # 3) 今天的 AVC 拒绝数量（只给数量和排查命令，不 dump 全文）
+    avc_n=$(_health_selinux_avc_count)
+    if [[ $avc_n =~ ^[0-9]+$ ]] && (( 10#$avc_n > 0 )); then
+        health_add selinux warn 'SELinux / 拒绝记录' \
+            "今天有 ${avc_n} 条 AVC 拒绝；排查：ausearch -m avc -ts today | tail"
+    else
+        health_add selinux ok 'SELinux / 拒绝记录' '今天无 AVC 拒绝'
+    fi
+    return 0
+}
+
+
 # ---------------------------------------------------------------------------
 # 入口：do_health text|json；返回 0/1/2（调用方据此设置进程退出码）
 # ---------------------------------------------------------------------------
@@ -899,6 +991,9 @@ do_health() {
     health_check_disk
     health_check_memory
     health_check_certs
+    if declare -F health_check_selinux >/dev/null 2>&1; then
+        health_check_selinux
+    fi
     health_check_backup
     health_check_updates
     health_check_reboot
