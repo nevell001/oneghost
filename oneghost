@@ -485,7 +485,7 @@ HTTPS 选项:
 站点管理（site，只接管脚本生成的 vhost）:
   bash oneghost site list                    列出托管站点（类型 / 伪静态 / HTTPS / 根目录）
   bash oneghost site show --domain example.com
-  sudo bash oneghost site set --domain example.com --php-version 8.3
+  sudo bash oneghost site set --domain example.com --php 8.5
   sudo bash oneghost site set --domain example.com --db wordpress_db
   sudo bash oneghost site set --domain example.com --static
   sudo bash oneghost site set --domain example.com --rewrite laravel --php-pool no
@@ -595,7 +595,7 @@ HTTPS 选项:
 
   # 站点管理：看清单 / 换 PHP 或框架 / 删除站点（目录默认保留）
   bash oneghost site list
-  sudo bash oneghost site set --domain example.com --php-version 8.3 --rewrite laravel
+  sudo bash oneghost site set --domain example.com --php 8.5 --rewrite laravel
   sudo bash oneghost site remove --domain example.com --dry-run
   sudo bash oneghost site remove --domain example.com
 

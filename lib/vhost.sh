@@ -1724,7 +1724,7 @@ site_usage() {
   sudo bash oneghost site export --domain NAME [--out DIR] [--with-db [NAMES]] [--dry-run]
   sudo bash oneghost site import --from FILE [--domain NEW] [--root PATH]
        [--with-cert] [--force] [--dry-run]
-  sudo bash oneghost site set --domain NAME [--php-version VER] [--static]
+  sudo bash oneghost site set --domain NAME [--php VER] [--static]
        [--rewrite wordpress|thinkphp|laravel|none] [--root PATH] [--php-pool yes|no]
        [--db NAMES] [--allow-outside-webroot]
   sudo bash oneghost site remove --domain NAME [--purge-dir] [--dry-run] [-y]
@@ -1780,12 +1780,13 @@ site_cmd_main() {
             local db_given=0''
             while (($#)); do
                 case $1 in
-                    --domain|--php-version|--rewrite|--root|--php-pool|--db)
+                    --domain|--php-version|--php|--rewrite|--root|--php-pool|--db)
                         (($# >= 2)) && [[ -n ${2:-} ]] || { printf '[FAIL] site set 参数 %s 缺少值\n' "$1" >&2; return 2; } ;;
                 esac
                 case $1 in
                     --domain) domain=${2:-}; shift 2 ;;
-                    --php-version) new_php=$(version_branch "${2:-}"); shift 2 ;;
+                    # --php 是 --php-version 的简写，与全局参数一致（同一套 CLI 习惯）。
+                    --php-version|--php) new_php=$(version_branch "${2:-}"); shift 2 ;;
                     --rewrite) new_rewrite=${2:-}; shift 2 ;;
                     --root) new_root=${2:-}; shift 2 ;;
                     --php-pool) new_pool=${2:-}; shift 2 ;;

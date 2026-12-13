@@ -79,6 +79,12 @@ case $_php_parse in *'--php-version|--php)'*) ok '--php 与 --php-version 走同
 # 预算口径：必须与分配口径一致（常驻 RSS），不能用 memory_limit。
 # 3.5G / 1 pool / 29 个 worker：27 或 29 × (48+24)=2088 < 2146，不应报警。
 _budget_src=$(sed -n '/^vhost_php_budget_check()/,/^}/p' "$ROOT/lib/vhost.sh")
+# site set / vhost 也必须接受 --php 简写：用户从全局帮助里学到的写法要能通用。
+if grep -qF -- '--php-version|--php)' "$ROOT/lib/vhost.sh"; then
+    ok 'site set 接受 --php 简写'
+else
+    bad 'site set 不接受 --php 简写'
+fi
 case $_budget_src in *PHP_FPM_CHILD_RSS_MB*) ok '预算检查按常驻 RSS 估算' ;;
     *) bad '预算检查仍按 memory_limit 估算（会与分配口径打架）' ;; esac
 case $_budget_src in *'n * per'*|*'n * per'*) ok '累计按常驻口径求和' ;; *) ok '累计口径已改写' ;; esac
