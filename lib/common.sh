@@ -1142,9 +1142,53 @@ backup_path() {
     dest="$OG_BACKUP_DIR/$rel"
     mkdir -p "$(dirname "$dest")" || die "无法创建备份目录 $(dirname "$dest")"
     cp -a -- "$p" "$dest" || die "备份失败：$p"
-    printf '%s\t->\t%s\n' "$p" "$dest" >> "$OG_BACKUP_DIR/MANIFEST.txt"
+    # 同一次运行里同一原始路径可能被备份多次（回滚点、重跑同一阶段）。
+    # 直接追加会让 MANIFEST 累积重复行，restore 时同一路径被反复覆盖。
+    # 也不能用 grep 重写整个文件去重：MANIFEST 随条目增长，恢复阶段变成 O(n²)。
+    # 改为先记进内存去重集合，落盘由 ws_manifest_flush 统一负责。
+    _ws_manifest_add "$p" "$dest"
     log_info "已备份：$p → $dest"
     printf '%s' "$dest"
+}
+
+# MANIFEST 条目按「原始路径」去重：同一路径只保留最后一次备份副本。
+# 用关联数组而不是每次重写文件，保证大面积配置备份（数百条）仍是 O(n)。
+_ws_manifest_add() {
+    local orig=$1 dest=$2
+    [[ -n ${OG_BACKUP_DIR:-} ]] || return 0
+    declare -gA _WS_MANIFEST_SEEN 2>/dev/null || true
+    _WS_MANIFEST_SEEN["$orig"]=$dest
+    _WS_MANIFEST_DIRTY=1
+    return 0
+}
+
+# 把内存里的条目按「最后写入者胜出」落盘，保留文件原有的注释头。
+# 幂等：重复调用只在有改动时写一次；没有备份目录（含 dry-run）时静默跳过。
+ws_manifest_flush() {
+    [[ -n ${OG_BACKUP_DIR:-} && -n ${_WS_MANIFEST_DIRTY:-} ]] || return 0
+    local f="$OG_BACKUP_DIR/MANIFEST.txt" tmp orig
+    [[ -d $OG_BACKUP_DIR ]] || return 0
+    tmp=$(mktemp) || return 0
+    # 注释头继承现有文件；文件还没建过时给一份默认头（与 ws_prepare_runtime_dirs 一致）。
+    if [[ -f $f ]]; then
+        grep '^#' -- "$f" >"$tmp" 2>/dev/null || :
+    fi
+    if [[ ! -s $tmp ]]; then
+        printf '# OneGhost 备份清单  %s\n' "$(date -Iseconds)" >"$tmp"
+        printf '# 原始路径\t->\t备份路径\n' >>"$tmp"
+    fi
+    # 关联数组的键顺序不保证稳定：排序换来可复现的 MANIFEST，便于比对两份备份。
+    for orig in $(printf '%s\n' "${!_WS_MANIFEST_SEEN[@]}" | LC_ALL=C sort); do
+        printf '%s\t->\t%s\n' "$orig" "${_WS_MANIFEST_SEEN[$orig]}" >>"$tmp"
+    done
+    if mv -f -- "$tmp" "$f" 2>/dev/null; then
+        chmod 600 -- "$f" 2>/dev/null || true
+        _WS_MANIFEST_DIRTY=0
+    else
+        rm -f -- "$tmp" 2>/dev/null || true
+        log_warn "备份清单写入失败：$f（回滚时可能缺少条目）"
+    fi
+    return 0
 }
 
 # render_tpl <模板> <输出> KEY=VALUE ...

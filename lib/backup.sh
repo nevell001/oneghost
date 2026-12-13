@@ -301,6 +301,9 @@ backup_create() {
     fi
 
     _backup_write_meta "$kind" "$db_file" "$pg_file" "$sites_file" || return 1
+    # 必须在生成 SHA256SUMS 之前落盘：校验清单覆盖目录内所有文件，
+    # MANIFEST 晚写会让「备份自检」必然报校验失败。
+    ws_manifest_flush
     _backup_write_checksums || {
         log_error '生成备份校验文件失败'
         return 1
@@ -316,10 +319,15 @@ backup_create() {
             return 1
         }
     fi
+    # 加密钩子可能改写目录内文件：加密后再保证清单已落盘，保持与校验文件一致。
+    ws_manifest_flush
     if ! _backup_run_hook '离站' "${BACKUP_OFFSITE_CMD:-}"; then
         log_error '本次备份未完成离站钩子；本地备份保留，请修复后重跑'
         return 1
     fi
+    # 配置条目由 backup_path 写进内存去重集合，必须在钩子全部跑完之后落盘：
+    # 钩子 / 校验文件都会读 MANIFEST，提前写出的半份清单会被当成完整清单。
+    ws_manifest_flush
     return 0
 }
 
@@ -1450,6 +1458,8 @@ _do_backup_locked() {
     local _bk_start
     _bk_start=$(date +%s)
     if ! backup_create; then
+        # 失败前已经备份成功的配置文件仍要留下清单：回滚依赖它。
+        ws_manifest_flush
         backup_cleanup_failed "${OG_BACKUP_DIR:-}"
         backup_track_failure 'create' || true
         if declare -F notify_send >/dev/null 2>&1 && [[ $kind == scheduled ]]; then

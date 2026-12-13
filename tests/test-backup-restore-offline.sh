@@ -141,6 +141,19 @@ eq '数据库备份权限 600' "$(stat -c %a "$OG_BACKUP_DIR/db/db-test.sql.gz")
 eq '凭据权限 600' "$(stat -c %a "$OG_BACKUP_DIR/db/root-credentials" 2>/dev/null)" '600'
 eq '凭据内容为备份时版本' "$(cat "$OG_BACKUP_DIR/db/root-credentials" 2>/dev/null)" 'DB_ROOT_PASSWORD=test-pass'
 
+echo '== 1a0) MANIFEST 按原始路径去重（同一路径重复备份不累积）=='
+# 回归：backup_path 曾用 >> 直接追加，同一文件在一次运行里被备份多次就会
+# 在 MANIFEST 里留下多行，restore 时同一路径被反复覆盖。
+_mf="$OG_BACKUP_DIR/MANIFEST.txt"
+_before=$(wc -l <"$_mf")
+backup_path "$NGINX_CONF" >/dev/null 2>&1 || true
+ws_manifest_flush
+backup_path "$NGINX_CONF" >/dev/null 2>&1 || true
+ws_manifest_flush
+eq '同一路径重复备份后 MANIFEST 行数不变' "$(wc -l <"$_mf")" "$_before"
+eq '同一路径在 MANIFEST 只出现一次' \
+   "$(grep -cF -- "$NGINX_CONF" "$_mf")" '1'
+
 echo '== 1a) 默认不把凭据复制进备份 =='
 reset_backup
 BACKUP_INCLUDE_SITES=no backup_create >/dev/null 2>&1

@@ -123,6 +123,11 @@ trap 'ws_cancel' INT TERM
 # （db.sh 尚未加载时函数不存在，declare -F 守卫保证安全）。
 _ws_on_exit() {
     _ws_ticker_stop 2>/dev/null || true
+    # 配置备份条目在内存里攒着（见 lib/common.sh 的 _ws_manifest_add）：
+    # install 中途 die 时也必须落盘，否则回滚缺清单。重复调用是幂等的。
+    if declare -F ws_manifest_flush >/dev/null 2>&1; then
+        ws_manifest_flush || true
+    fi
     if declare -F db_reset_emergency_cleanup >/dev/null 2>&1; then
         db_reset_emergency_cleanup >/dev/null || true
     fi
