@@ -529,6 +529,35 @@ syssec_selinux_state() { printf 'Permissive'; }
 health_reset; health_check_selinux
 _sel_skip=$(health_print_text 2>&1)
 has 'Permissive 时跳过' "$_sel_skip" '未启用'
+
+echo '== SELinux AVC 只统计近期，并按类型合并 =='
+# 按「今天」统计会把已修好的历史拒绝一直报出来（真机实测 238 条），
+# 用户无法判断问题是「还在发生」还是「早就修好」。改为 -ts recent 并按
+# comm/tclass 合并，让同一原因一目了然。
+_avc_src=$(sed -n '/^_health_selinux_avc_summary()/,/^}$/p' "$ROOT/lib/health.sh")
+has '用 recent 窗口' "$_avc_src" '-ts recent'
+hasnt '不再按 today 统计' "$_avc_src" '-ts today'
+has '按 comm 合并' "$_avc_src" 'comm'
+has '按 tclass 合并' "$_avc_src" 'tclass'
+
+# 函数本身：喂一段假的 ausearch 输出，检查聚合结果
+ausearch() {
+    cat <<'AVC'
+type=AVC msg=audit(1:1): avc:  denied  { connectto } for  pid=1 comm="php-fpm" path="/var/lib/mysql/mysql.sock" tclass=unix_stream_socket
+type=AVC msg=audit(1:2): avc:  denied  { connectto } for  pid=2 comm="php-fpm" path="/var/lib/mysql/mysql.sock" tclass=unix_stream_socket
+type=AVC msg=audit(1:3): avc:  denied  { write } for  pid=3 comm="nginx" path="/data/wwwroot/x" tclass=dir
+AVC
+}
+_avc=$( _health_selinux_avc_summary )
+eq 'AVC 总数' "$(printf '%s\n' "$_avc" | head -n1)" '3'
+has 'php-fpm 合并为 2' "$_avc" 'php-fpm/unix_stream_socket:2'
+has 'nginx 单独 1' "$_avc" 'nginx/dir:1'
+unset -f ausearch
+
+# 没有拒绝时应返回 0，且 health 报 ok
+ausearch() { return 1; }
+eq '无拒绝时总数为 0' "$( _health_selinux_avc_summary | head -n1 )" '0'
+unset -f ausearch
 unset -f ls syssec_selinux_state
 WEB_ROOT_BASE=$_saved_wrb; DB_SOCKET=$_saved_dbs
 rm -rf "$TMP/wwwroot" 2>/dev/null || true
