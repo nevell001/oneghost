@@ -529,7 +529,7 @@ lib/
   sysbaseline.sh vhost.sh https.sh syssec.sh uninstall.sh notify.sh slow.sh
   tasks.sh logs.sh topsites.sh
 templates/
-  24 个配置模板：Nginx 主配置、vhost、SSL、ACME、FPM pool、PHP ini、伪静态、
+  N 个配置模板（以目录实际文件为准）：Nginx 主配置、vhost、SSL、ACME、FPM pool、PHP ini、伪静态、
   systemd unit、日志轮转、数据库调优、登录环境脚本
 tools/
   renew-all.sh reset-db-password.sh selfcheck.sh sync-acme.sh check-versions.sh oneghost-completion.bash

@@ -272,7 +272,9 @@ if [[ -z $ACTION_LINE ]]; then
     bad '无法从 oneghost 解析 ACTION 列表（参数解析 case 分支结构变了？）'
 else
     ACTIONS=$(printf '%s' "$ACTION_LINE" | sed -E 's/^[^:]+:[[:space:]]*//; s/[][()|[:space:]]+$//; s/\|/ /g')
-    USAGE_TXT=$(sed -n '/^usage()/,/^}/p' oneghost)
+    # 帮助文案分散在 usage_short / usage / usage_full 三个函数里：只看 usage()
+    # 会把「帮助里列出全部动作」误报成缺失（--help 实际能找到）。
+    USAGE_TXT=$(sed -n '/^usage_short()/,/^}$/p; /^usage()/,/^}$/p; /^usage_full()/,/^}$/p' oneghost)
     MISS_USAGE=()
     MISS_DISPATCH=()
     for a in $ACTIONS; do
@@ -349,14 +351,14 @@ else
         # templates 数量声明
         TPL_CLAIM=$(grep -oE '[0-9]+[[:space:]]*个配置模板' README.md 2>/dev/null | grep -oE '^[0-9]+' | head -n1)
         TPL_ACTUAL=$(ls -1 templates 2>/dev/null | grep -c . || true)
-        if [[ -n $TPL_CLAIM ]]; then
-            if [[ $TPL_CLAIM == "$TPL_ACTUAL" ]]; then
-                ok "templates 数量声明一致（${TPL_CLAIM} 个）"
-            else
-                warn "README 声明 ${TPL_CLAIM} 个配置模板，实际 ${TPL_ACTUAL} 个"
-            fi
+        # 数量由目录决定：README 不再写死数字（写死必然漂移，本轮就是 24 vs 26）。
+        # 只有真写了数字时才核对；不写数字（以目录为准）视为正确。
+        if [[ -z $TPL_CLAIM ]]; then
+            ok "README 不写死 templates 数量（以目录为准，实际 ${TPL_ACTUAL} 个）"
+        elif [[ $TPL_CLAIM == "$TPL_ACTUAL" ]]; then
+            ok "templates 数量声明一致（${TPL_CLAIM} 个）"
         else
-            warn 'README 未找到「N 个配置模板」的数量声明，无法核对 templates 数量'
+            bad "README 声明 ${TPL_CLAIM} 个配置模板，实际 ${TPL_ACTUAL} 个：请删掉数字改为「以目录为准」"
         fi
         # lib+tools 脚本数量声明（known drift：README 写 12，实际 13）
         SCRIPT_CLAIM=$(grep -oE '[0-9]+[[:space:]]*个[[:space:]]*lib/tools[[:space:]]*脚本' README.md 2>/dev/null | grep -oE '^[0-9]+' | head -n1)
@@ -531,6 +533,27 @@ if [[ -f $compf ]]; then
     case $c in *'default webstack.sh'*) ok '补全保留旧命令 webstack.sh' ;; *) warn '补全未保留旧命令 webstack.sh' ;; esac
 fi
 
+# ===========================================================================
+# 16) 文档陈述的默认值必须与配置一致
+# ---------------------------------------------------------------------------
+# 「PHP 默认版本」「Nginx 默认版本」这类事实在 README / docs 里被复述了很多遍，
+# 配置一改（本轮 PHP 8.4→8.5）它们就会静默过期。这里只核对最容易被复述的两条：
+# 文档里的「推荐组合」必须与 versions.conf 的 *_VERSION_DEFAULT 一致。
+# ===========================================================================
+section '16) 文档默认值与配置一致'
+_cfg=config/versions.conf
+_php_def=$(sed -n 's/^PHP_VERSION_DEFAULT="\([^"]*\)".*/\1/p' "$_cfg" | head -n1)
+_ngx_def=$(sed -n 's/^NGINX_VERSION_DEFAULT="\([^"]*\)".*/\1/p' "$_cfg" | head -n1)
+_readme_combo=$(grep -oE 'Nginx [0-9.]+ \+ PHP [0-9.]+ \+ MariaDB [0-9.]+' README.md 2>/dev/null | head -n1)
+if [[ -z $_readme_combo ]]; then
+    warn 'README 未找到「Nginx X + PHP Y + MariaDB Z」推荐组合，跳过默认值核对'
+elif [[ $_readme_combo == "Nginx ${_ngx_def} + PHP ${_php_def} + MariaDB"* ]]; then
+    ok "README 推荐组合与配置默认值一致（${_readme_combo}）"
+else
+    bad "README 推荐组合已过期：写着「${_readme_combo}」，配置是 Nginx ${_ngx_def} + PHP ${_php_def}"
+fi
+
+# 状态与测试：
 # 汇总
 # ===========================================================================
 section '敏感落盘：数据库 dump 必须用 umask 077 创建'

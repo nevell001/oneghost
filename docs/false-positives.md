@@ -199,3 +199,27 @@ docker run --rm debian:bookworm-slim bash -c 'set -uo pipefail; ...'
 ---
 
 **最后核对日期**：2026-11-28（对应 commit `bf2218b`，审计 51 条中成立 4 条）
+## 8. `status` 退出码被可选分支污染
+
+**报告的说法**：`oneghost status && echo ok` 偶尔不打印 ok，但状态输出完整。
+
+**结论：真 bug，已修（2026-12-13）。** 不是误报，记在这里是因为它属于同一类
+「看起来像环境问题、实则是自己的末尾语句返回值」：`do_status` 最后一段若走到
+`return 1` 的分支（例如无镜像档位时的 `mirror_status`），整个函数以 1 结束。
+现在 `do_status` 显式 `return 0`，健康告警仍由 `health` 的退出码表达。
+
+```bash
+# 验证
+sudo bash oneghost status >/dev/null; echo "rc=$?"   # → rc=0
+```
+
+## 9. 测试读到真机环境（不是产品 bug）
+
+**报告的说法**：`test-db-unit` / `test-redis` / `test-self-update` 在真机上失败，怀疑产品坏了。
+
+**为什么不是**：断言读到的是宿主机的 `/etc/init.d/mariadb`、真实 `valkey.service`、
+`/etc/php/8.5`、非空 `/var/lib/mysql`、真实 `.git`。修法是给每个测试加隔离变量
+（`DB_INITD_DIR`、`REDIS_UNIT_DIRS`、`PHP_ETC`、`OG_DB_DATADIRS`、`ws_su_git` 桩）。
+
+**判断方法**：在同一个容器里先 `apt-get install mariadb-server redis-server valkey-server`
+再跑 `bash tools/selfcheck.sh`；两次结果应完全一致。不一致就是测试没隔离，不是产品问题。
