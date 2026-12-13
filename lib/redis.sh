@@ -147,8 +147,11 @@ redis_version_installed() {
         out=$(redis_source_version)
         [[ -n $out ]] && { printf '%s' "$out"; return 0; }
     fi
-    for bin in "$(command -v redis-server 2>/dev/null)" /usr/bin/redis-server /usr/local/bin/redis-server \
-               "$(command -v valkey-server 2>/dev/null)" /usr/bin/valkey-server; do
+    # 版本探测顺序：源码模式 → valkey-server（Valkey 是 RHEL 系的 Redis 替代，
+    # 有的发行版还装 redis-server 兼容符号）→ redis-server。
+    # valkey 在前：托管的是 valkey 时不能报出宿主残留的 redis-server 版本。
+    for bin in "$(command -v valkey-server 2>/dev/null)" /usr/bin/valkey-server \
+               "$(command -v redis-server 2>/dev/null)" /usr/bin/redis-server /usr/local/bin/redis-server; do
         [[ -n $bin && -x $bin ]] || continue
         out=$("${_to[@]}" "$bin" --version 2>/dev/null </dev/null | head -n1 || true)
         [[ -n $out ]] || continue
