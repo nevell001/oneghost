@@ -113,5 +113,24 @@ has "$c" 'Acquire::https::Timeout' 'apt 配置了 https 超时'
 has "$c" 'OG_APT_UPDATE_TIMEOUT' 'apt-get update 有外层超时变量'
 has "$c" '未完成（网络慢？），先按现有索引继续' '超时后不阻塞流程'
 
+# 生成的配置文件带 vim modeline：注释里的 "vim:" 会被 vim 当选项解析，
+# 旧写法 `... in vim: LANG=C.UTF-8 vim <file>` 触发 E518 未知选项，
+# 每次 vim 打开都报错。现在统一用合法 modeline 并实测 vim 不再报错。
+_ml_bad=0
+for _t in "$ROOT"/templates/*.tpl "$ROOT"/templates/*.conf; do
+    [[ -f $_t ]] || continue
+    # 任何包含 "vim:" 的行都必须是合法的 vim 选项形式
+    while IFS= read -r _line; do
+        case $_line in
+            *'vim: '*': '*|*'vim: set '*|*'vim: ft='*|*'vim: syntax='*) ;;
+            *'vim:'*) _ml_bad=$((_ml_bad + 1)); printf '  [FAIL] %s 含非法 modeline：%s\n' "${_t#$ROOT/}" "$_line" ;;
+        esac
+    done < <(grep -h 'vim:' "$_t" 2>/dev/null || true)
+done
+if (( _ml_bad == 0 )); then
+    ok '模板里的 vim modeline 全部合法（打开不再报 E518）'
+else
+    bad "${_ml_bad} 处模板 modeline 会让 vim 报 E518"
+fi
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

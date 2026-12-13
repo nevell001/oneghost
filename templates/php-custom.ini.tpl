@@ -1,4 +1,4 @@
-; UTF-8 file. If Chinese looks garbled in vim: LANG=C.UTF-8 vim <this file>
+; vim: set fileencoding=utf-8 :  （让 vim 按 UTF-8 读取，中文不再乱码）
 ; oneghost 用户自定义 PHP 配置（本文件只生成一次，之后不会被脚本覆盖）
 ;
 ; 位置与优先级：PHP 只加载本目录（conf.d）下的 *.ini，按文件名排序、后加载覆盖先加载。

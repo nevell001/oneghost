@@ -67,7 +67,7 @@ if [[ -f $CUSTOM ]]; then
     ACTIVE=$(grep -vE '^[[:space:]]*(;|$)' "$CUSTOM" 2>/dev/null | head -n1)
     [[ -z $ACTIVE ]] && ok '文件里只有说明与注释，没有生效指令' || bad "文件里有未注释指令：$ACTIVE"
     grep -qF '不会被脚本覆盖' "$CUSTOM" && ok '明确说明重跑不覆盖' || bad '缺少「不覆盖」说明'
-    grep -qF 'LANG=C.UTF-8 vim' "$CUSTOM" && ok '带 ASCII 编码提示' || bad '缺少 vim 编码提示'
+    grep -qF 'vim: set fileencoding=utf-8' "$CUSTOM" && ok '带 ASCII 编码提示' || bad '缺少 vim 编码提示'
     grep -qF '99-oneghost.ini' "$CUSTOM" && ok '说明与脚本模板的加载顺序' || bad '缺少加载顺序说明'
     eq "$(stat -c %a "$CUSTOM" 2>/dev/null)" 644 '文件权限为 0644'
 fi
