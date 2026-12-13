@@ -29,7 +29,8 @@ _sync_version_refs() {
     done
 
     # README 的组件表与说明、目录清单；docs 的固定副本说明；vendor/README 的示例
-    for f in "$ROOT/README.md" "$ROOT/docs/startup-flow.md" "$ROOT/vendor/README.md"; do
+    # acme.sh 版本说明已拆到 docs/verification-log.md（原 startup-flow.md 的增补日志）。
+    for f in "$ROOT/README.md" "$ROOT/docs/verification-log.md" "$ROOT/vendor/README.md"; do
         [[ -f $f ]] || continue
         if grep -qF "$old_tag" "$f" 2>/dev/null; then
             sed -i.bak "s|${old_tag}|${tag}|g" "$f" && rm -f "$f.bak"
@@ -38,8 +39,8 @@ _sync_version_refs() {
         fi
     done
 
-    # startup-flow 里还带着 commit 与短哈希，一并刷新
-    f="$ROOT/docs/startup-flow.md"
+    # 验证记录里还带着 commit 与短哈希，一并刷新
+    f="$ROOT/docs/verification-log.md"
     if [[ -f $f ]]; then
         sed -i.bak -E "s|commit \`[0-9a-f]{40}\`|commit \`${commit}\`|g" "$f" && rm -f "$f.bak"
         sed -i.bak -E "s|归档 SHA256 \`[0-9a-f]{8}…[0-9a-f]+\`|归档 SHA256 \`${tarball_sha:0:8}…${tarball_sha: -6}\`|g" "$f" && rm -f "$f.bak"

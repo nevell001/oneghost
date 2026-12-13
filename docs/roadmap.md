@@ -2,7 +2,7 @@
 
 > 更新：2026-12-13　当前版本基线：1.3.0（测试数量随增删变化，以 `bash tools/selfcheck.sh` 实际输出为准）
 >
-> 原则：先补齐运维闭环，再扩应用交付，最后评估生态组件。每个迭代独立发布、独立回滚，并同步 README / startup-flow / 测试。
+> 原则：先补齐运维闭环，再扩应用交付，最后评估生态组件。每个迭代独立发布、独立回滚，并同步 README / docs/flow-*.md / 测试。
 
 ## 状态总览
 
@@ -257,7 +257,7 @@ sudo bash oneghost uninstall --with postgresql --dry-run
 **验证**
 - `sudo bash oneghost self-update` 正常返回「已是最新」，rc=0。
 - `tests/test-self-update-offline.sh` 44 项通过；全量自检 **73 个文件 / 39 个脚本 / 2581 项断言全部通过**。
-- 文档同步：`README.md` 的方案自更新边界表、`docs/startup-flow.md` 的自更新流程。
+- 文档同步：`README.md` 的方案自更新边界表、`docs/flow-selfupdate.md` 的自更新流程。
 
 ## 迭代 8：可选增强（待决策）
 
@@ -331,5 +331,5 @@ arm64 上选 MySQL 会失败（当前实现已在清单里标为不可选并提�
 1. `bash tools/selfcheck.sh` 全绿（Debian 13 / bash 5.2）。
 2. 新功能覆盖失败路径、dry-run、幂等、卸载归属。
 3. 一次性 Debian 13 / Rocky 10 容器 smoke；涉及服务启停的必须在 systemd 容器里跑。
-4. README、`docs/startup-flow.md`、测试断言数同步更新。
+4. README、`docs/flow-*.md`、测试断言数同步更新。
 5. 按主题拆分提交，确认后才 push。

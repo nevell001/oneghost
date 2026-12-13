@@ -1,0 +1,683 @@
+# 安装流程（阶段 0–4 与执行期约束）
+
+> 适用版本：2026-11-11 之后（`lib/preflight.sh` + `lib/wizard.sh` 拆分完成；组件注册表与运行时层见 `lib/components.sh` / `lib/runtime.sh`）。
+> 适用入口：`sudo bash oneghost`（不带参数 / `menu`）。命令行模式见 [`flow-cli.md`](flow-cli.md)。
+> 设计目标：**先核对环境，再确认配置，最后选组件**；任一步不满足或取消，都不产生系统变更。
+>
+> 同目录相关文档：卸载 → [`flow-uninstall.md`](flow-uninstall.md)；自更新 → [`flow-selfupdate.md`](flow-selfupdate.md)；
+> 数据库跨大版本 → [`flow-db-upgrade.md`](flow-db-upgrade.md)；历史踩坑 → [`verification-log.md`](verification-log.md)。
+
+---
+
+## 0. 流程总览与顺序约束
+
+```
+[入口] 参数解析 → --help / --list-versions（无需 root，直接退出）
+   │
+   ├─ 主菜单  1 安装/修改组件 / 2 卸载组件（全部或单个）/ 3 升级已安装组件 / 4 数据库跨大版本升级 / 5 数据库跨大版本降级 / 6 更新 OneGhost 方案 / 7 帮助 / 0 退出
+   │           ├─ 2 卸载：跳过安装向导体检，清点已安装内容 → 选全部/单个组件 → 清单确认（数据默认保留）
+   │           ├─ 3 升级：只做同分支补丁，进入阶段 0 体检后打印计划
+   │           ├─ 4 数据库升级：选择目标版本 → 登录 / 版本预检 → 全库备份 → 停服升包（交互输入 yes）
+   │           ├─ 5 更新方案：先只读检查，确认后 self-update + refresh（不装组件）
+   │           ├─ 1 安装：继续下面的阶段 0
+   │           └─ 动作完成后 exec 重新启动自己，回到主菜单（7 / h / ? 看帮助，0 / q 退出；非交互 / -y 不循环）
+   │
+   ├─ 阶段 0  自动采集基础信息 → 权限判定 → 前置条件核对  ← 只读、无交互输入（除确认/取消）
+   │            └─ 硬性不满足 → 打印原因/影响/建议 → exit 3（不进入阶段 1、2）
+   │
+   ├─ ws_init  仅加载配置到内存；交互向导【不创建】日志/备份/状态目录
+   │
+   ├─ 首屏（仅安装路径）  1 快速部署（推荐） / 2 自定义安装
+   │
+   ├─ 快速部署：跳过阶段 1 的 21 项逐项确认 → 只问网络环境 → 可选域名 / HTTPS → 直接进入阶段 3
+   ├─ 自定义安装：阶段 1 安装路径与全局配置（逐项确认 / 修改）→ 阶段 2 可选组件清单
+   │
+   ├─ 阶段 3  安装清单复核（两种入口都必经；y 确认 / e 返回阶段 2 / n·q 取消）
+   │
+   └─ 确认后  → 创建运行时目录 → 准备依赖 → 安装组件 → 建站 → 证书
+```
+
+顺序上的四条硬约束：
+
+1. 阶段 0 **早于** `ws_init` 的目录创建和配置交互；失败时 `exit 3`，连日志目录都不会建。
+2. 快速部署**不跳过阶段 0 与阶段 3**：环境体检、清单复核、零变更取消都照旧，只省掉阶段 1 的 21 项逐项确认。
+3. 阶段 1 的路径修改只改内存变量；运行时目录延迟到**阶段 3 确认之后**才由 `ws_prepare_runtime_dirs` 建立。
+4. 阶段 3 输入 `e` 会回到阶段 2，改完重新走 `plan_compute → show_plan`，不会沿用旧清单；快速部署回来的只是组件清单，路径仍为默认值。
+
+---
+
+## 阶段 0：系统环境体检（自动，只读）
+
+**用户确认方式**：无需逐项确认。体检报告打印后，交互向导给出两个明确入口：
+
+- 无提醒项：`按回车继续，输入 q 取消 > `
+- 有提醒项：`存在提醒项（不阻断），继续？[Y/n] `（**回车默认继续**，输入 `n` 才取消）
+- 非交互 `-y` 自动继续；`Ctrl-C` 随时取消。
+- 独立复核入口（无需 root、零变更）：`bash oneghost preflight`。
+
+### 检测项、默认值与判定
+
+| # | 检测项 | 采集方式 | 判定阈值 / 默认值 | 结论 |
+|---|---|---|---|---|
+| 1 | 发行版 | `/etc/os-release` → `/usr/lib/os-release`（可用 `ONEGHOST_OS_RELEASE_FILE` 覆盖） | 支持 `debian`/`ubuntu` 系与 `rhel`/`fedora`/`centos`/`rocky`/`almalinux`/`ol` 系；已验证版本：Debian 11/12/13、Ubuntu 22.04/24.04/26.04、RHEL 系 8/9、Fedora | 读不到或不在支持清单 → **FAIL**；支持但未验证版本 → WARN |
+| 2 | 处理器架构 / 内核 | `uname -m` / `uname -srm` | 白名单 `x86_64`、`aarch64`、`arm64` | 其它 → **FAIL** |
+| 3 | 当前用户身份与权限 | `id -un` / `id -u` / `id -g` / `$EUID` / `sudo -n true` | 安装类动作要求 `EUID=0`；只读动作不要求 | 非 root 且动作需要 root → 前置 `require_root_or_exit` 直接 **FAIL**（退出码 1） |
+| 4 | 解释器 | `$BASH_VERSINFO` | 要求 bash ≥ 4.2 | 低于 → **FAIL** |
+| 5 | 包管理器 / init | `command -v apt-get/dnf/yum`、`/run/systemd/system` | 三者之一；`systemd（运行中）` 为佳 | 找不到包管理器 → **FAIL**；非运行中 systemd → WARN |
+| 5b | 软件仓库 | `dnf -C -q repolist --enabled`（30s 超时，先读缓存）／`apt` 用 `find -H -type f` 挑出普通文件后统计传统 `deb` 行 + deb822 `*.sources` 的 `Types:` / `URIs:`（跳过 `Enabled: no`）；`find` / `grep` / `awk` 各自带超时 | 启用仓库数 ≥1 | 为 0 → WARN（确认清单后装依赖会失败，提前告知） |
+| 6 | 目录写权限 | `[[ -w /etc ]]` / `[[ -w /usr/local ]]` | root 时两处都必须可写 | 任一不可写 → **FAIL** |
+| 7 | 磁盘空间 | `df -Pm /usr/local`（回落 `/`） | `<1024MB` → **FAIL**；`<2048MB` → WARN；默认建议 ≥2048MB | — |
+| 8 | 物理内存 | `/proc/meminfo` 的 `MemTotal` | `<1024MB` → WARN（建议把「编译并发数」设为 1）；读不到 → WARN | — |
+| 9 | 端口 80 / 443 | `ss -ltn`（回落 `netstat -ltn`） | 被占用 → WARN（HTTP-01 需要 80 端口） | — |
+| 10 | 核心命令 | `awk sed grep df id uname date cat tr sort head install cp mkdir chmod` | 全部必须存在 | 缺任一 → **FAIL** |
+| 11 | 编译依赖（二进制） | `command -v curl wget make gcc openssl` | 允许缺失，确认清单后自动安装 | 缺失 → WARN |
+| 12 | 已有组件现状 | Nginx：`dpkg-query` / `rpm` + `-x ${NGINX_PREFIX}/sbin/nginx` + `nginx -v`；PHP：`/etc/php/*/fpm`、`php -r`；数据库：状态目录 `db-<type>-<ver>` → 服务端包 → 服务单元 → 服务端二进制 `mysqld/mariadbd --version` → 客户端；数据目录读 `my.cnf` 的 `datadir`（外部命令统一 `timeout` 包裹） | 发行版 nginx 包 + 无源码版 Nginx → **FAIL**（`NGINX_METHOD=repo` 时改为 OK）；数据库单列展示类型 / 版本 / 服务单元 / 运行 / 自启，未运行 → WARN；只有客户端 → WARN；Apache / 宝塔面板 → WARN | — |
+| 13 | 系统时钟 | `timedatectl` 的 `synchronized` | `yes` → OK；`no` / 无 `timedatectl` → WARN | — |
+| 14 | 运行时现状（Node.js / JDK / Maven） | `runtime_detect`：读 `${RUNTIME_PREFIX}/<id>/current/.oneghost-version`，再回落执行 `node --version` / `java -version` / `mvn -version`（统一超时） | 未安装 → OK（选择运行时才会下载）；已装 Maven 但没有 JDK / `java` → WARN | Maven 缺 JDK 时提示「--with maven 会自动补齐」 |
+| 15 | Redis 现状 | `redis_present` / `redis_version_installed` / `redis_unit`：包名或源码 current、`redis-server` / `valkey-server --version`、systemd 单元 | 未安装 → OK（`auto` 发行版仓库，RHEL 10 为 Valkey；`8`/`7` 源码编译，需 6379 空闲）；已装 → 显示版本与 unit 状态 | 只读探测，不改发行版配置 |
+| 16 | Memcached 现状 | `memcached_present` / `memcached_installed_version` / `memcached_unit`：`memcached -h` 版本、systemd 单元 | 未安装 → OK（发行版包 + 托管 drop-in，只监听 `127.0.0.1:11211`、关闭 UDP）；已装 → 显示版本、运行状态与是否脚本托管 | 只读探测，不改发行版配置 |
+| 17 | PostgreSQL 现状 | `postgresql_present` / `postgresql_installed_version` / `postgresql_status_line`：服务端包、`postgres` / `psql` 二进制、集群与服务单元；配置为 `auto` 时按状态记录的 `postgresql-major` 识别已装的显式大版本 | 未安装 → OK（发行版包或显式大版本 + `ALTER SYSTEM` 回环监听，不改 `pg_hba.conf`）；已装 → 显示版本、运行状态与是否脚本托管 | 只读探测，不改发行版配置 |
+
+**数据库现状为什么单列**：安装阶段对已有实例只做「确保启动」，不重置 root 密码、不改写 `my.cnf`。阶段 0 提前把类型 / 版本 / 运行状态 / 开机自启摆出来，阶段 3 清单再标注「新装 / 跳过沿用 / 已就绪 / 冲突」，避免装到一半才发现 3306 已被占用。探测优先级与 `db_installed_type` 一致：本脚本状态记录 → 服务端包 → 服务单元；只有客户端时只提示，不算服务端。
+
+### 报告与异常提示文案
+
+报告表头：
+
+```
+===== 阶段 0：系统环境体检（自动采集，只读；共 3 步交互）=====
+  说明：本阶段不创建目录、不安装依赖、不修改软件源、不写入任何配置。
+  结论  检测项        实测值 / 说明
+  ----------------------------------------------------------------------------
+  [ OK ]  发行版        Debian GNU/Linux (debian 12, bookworm) / debian 系 / apt
+  [WARN]  编译依赖     缺少：wget make gcc
+  [FAIL]  处理器架构   i686 不在支持清单（x86_64 / aarch64 / arm64）内
+  ----------------------------------------------------------------------------
+```
+
+汇总与阻断输出：
+
+```
+[ OK ] 环境体检通过：0 项阻断、0 项提醒，前置条件全部满足。
+[WARN] 体检通过，但有 N 项提醒（不阻断）：
+  1) <检测项>：<实测值/原因>
+      处理：<修复建议>
+
+[FAIL] 前置条件不满足，共 N 项阻断，脚本已终止：
+  1) <检测项>
+      实测/原因：<...>
+      影响：本次无法安全安装组件与写入配置。
+      建议：<可直接照做的修复动作>
+
+[FAIL] 未创建任何目录、未写入任何配置、未进入配置确认或组件选择，系统保持原样。
+[FAIL] 可随时运行只读体检复核：bash oneghost preflight
+```
+
+**异常处理**：硬性项用 `exit 3` 立即终止（不是 `die`，避免打印「排查日志 / 修复后可重复执行」这类安装期话术）；提醒项逐条打印「处理」建议，交互模式下**回车默认继续**、输入 `n` 才取消 —— 读报告时顺手一回车不该把整个向导取消，真正的零变更出口在阶段 3。体检阶段不联网、不装包、不改源、不创建目录。
+
+---
+
+## 阶段 1：安装路径与全局配置项（仅自定义安装）
+
+**进入条件**：阶段 0 通过，且首屏选择「2 自定义安装」。
+
+**快速部署跳过本阶段**：路径 / 版本 / 扩展全部取 `config/versions.conf` 的默认值，只保留「网络环境」提问，随后直接进入可选的域名 / HTTPS 与阶段 3；本阶段所有路径校验与自检都不触发（因为没有改动）。
+**用户确认方式**：先二选一 —— `1 全部采用默认并继续 / 2 逐项确认或修改`（默认 `1`）。选 `2` 进入逐项循环：
+
+| 输入 | 行为 |
+|---|---|
+| `回车` | 采用当前默认值，进入下一项 |
+| 新值 | 修改该项（先校验，通过才写入内存变量） |
+| `-` | 把 `scalar` 类配置项置空（如「编译并发数」） |
+| `b` | 返回上一项 |
+| `a` | 剩余全部项沿用默认值，结束逐项循环 |
+| `q` | 取消向导（零变更退出 130） |
+
+逐项循环结束后立即进入**阶段 1 自检**（路径体检 + 交叉校验，见下节）；自检不通过时会提示 `输入要修改的序号（1-21；回车=从第 1 项重新逐项确认）`，可直接跳到出错的那一项返修，不用从头按 21 次回车。
+
+逐项提示：`  [3/21] 站点配置目录 [/etc/nginx/conf.d] `；非法输入提示：`路径不合法：必须是绝对路径，且不能以 / 结尾`、`这里需要文件路径，但「X」是一个已存在的目录`、`主配置文件必须以 .conf 结尾：「X」看起来是目录而不是文件`、`身份不合法：只允许小写字母、数字、下划线与连字符，且以字母/下划线开头`、`输入未被采纳，请重新输入（b 返回上一项 / a 采用剩余默认值 / q 取消）`。
+
+### 配置项与默认值（来自 `config/versions.conf`）
+
+| 序号 | 变量 | 说明 | 默认值 | 类型 / 校验 |
+|---|---|---|---|---|
+| 1 | `NGINX_PREFIX` | Nginx 安装前缀 | `/usr/local/nginx` | path |
+| 2 | `NGINX_CONF` | Nginx 主配置 | `/etc/nginx/nginx.conf` | file |
+| 3 | `NGINX_VHOST_DIR` | 站点配置目录 | `/etc/nginx/conf.d` | path |
+| 4 | `NGINX_SNIPPET_DIR` | Nginx 片段目录 | `/etc/nginx/snippets` | path |
+| 5 | `NGINX_LOG_DIR` | Nginx 日志目录 | `/var/log/nginx` | path |
+| 6 | `WEB_ROOT_BASE` | 站点根目录基址 | `/data/wwwroot` | path |
+| 7 | `ACME_WEBROOT` | HTTP-01 验证目录 | `/data/wwwroot/_acme` | path |
+| 8 | `SSL_DIR` | 证书存放目录 | `/etc/oneghost/ssl` | path |
+| 9 | `LOG_DIR` | 脚本日志目录 | `/var/log/oneghost` | path |
+| 10 | `BACKUP_ROOT` | 配置备份根目录 | `/var/backups/oneghost` | path |
+| 11 | `STATE_DIR` | 状态目录 | `/var/lib/oneghost` | path |
+| 12 | `SRC_CACHE_DIR` | 源码缓存目录 | `/var/cache/oneghost/src` | path |
+| 13 | `RUN_USER` | 服务运行用户 | `www` | user |
+| 14 | `RUN_GROUP` | 服务运行组 | `www` | user |
+| 15 | `NGINX_MAKE_JOBS` | 编译并发数（空 = CPU 核数，按可用内存封顶） | 空 | scalar |
+| 16 | `PHP_MEMORY_LIMIT` | PHP 内存上限 | `256M` | scalar |
+| 17 | `PHP_UPLOAD_MAX_FILESIZE` | PHP 上传上限 | `64M` | scalar |
+| 18 | `PHP_DATE_TIMEZONE` | PHP 时区（空 = 沿用系统时区） | 空 | scalar |
+| 19 | `CLIENT_MAX_BODY_SIZE` | Nginx 请求体上限 | `64m` | scalar |
+| 20 | `DB_BIND_ADDRESS` | 数据库监听地址 | `127.0.0.1` | scalar |
+| 21 | `DB_INNODB_BUFFER_POOL` | InnoDB 缓冲池 | `auto` | scalar |
+| 22 | `RENEW_CHECK_TIME` | 每日续期检查时刻 | `*-*-* 03:17:00` | scalar |
+
+`path/file` 校验：绝对路径、不以 `/` 结尾、不含空白、不得是 `/etc`、`/usr`、`/usr/local`、`/var`、`/root` 等系统根目录。
+`file` 类（只有「Nginx 主配置文件」）额外三条硬规则：**不能是已存在的目录**、**必须以 `.conf` 结尾**、**已存在时必须是普通文件**；`path` 类反之，指向一个已存在的文件会被拒绝。
+`user` 校验：`^[a-z_][a-z0-9_-]*$`。`scalar` 校验：不含换行。非法输入**原地重问**，不终止、不写入。
+
+> 这三条 `file` 规则来自 2026-11-10 的线上事故：把「Nginx 主配置文件」填成目录 `/usr/local/nginx`，单项校验全部通过（它确实是合法的绝对路径），结果主配置被写到错误位置、`mime.types` 也没跟着过去，一路装到最后 `systemctl restart nginx` 才失败，终端只剩一句「Job for nginx.service failed because the control process exited with error code」。
+
+**网络环境**（阶段 1 最后一项；快速部署在域名之前单独提问。默认 `1 国内`，若上次持久化为 `off` 或 `-y` 且无记录则默认 `2 国际`）：
+
+```
+  --- 网络环境（阶段 1 最后一项；决定全部下载与仓库来源） ---
+   1) 国内服务器  —— 启用国内镜像加速（下载 / 第三方仓库 / 系统源自动择优，失败回落官方）
+   2) 国际 / 海外  —— 直连官方上游，不修改任何软件源
+  命令行等价参数：--mirror cn / --no-mirror；选择会在安装时持久化
+请选择 1 或 2 [1]
+```
+
+### 阶段 1 自检：路径体检 + 交叉校验
+
+逐项循环结束后、网络环境选择之前，打印一张路径体检表并做跨项冲突检查（**仍然零写入**）：
+
+```
+  --- 阶段 1 自检：路径体检 + 交叉校验（写盘前的最后一道关） ---
+  路径项                   当前值                              状态
+  ----------------------------------------------------------------------------
+  NGINX_CONF               /usr/localcal/nginx                 将创建（⚠ 与已有路径 /usr/local 高度相似，疑似手误）
+  NGINX_PREFIX             /usr/local/nginx                    将创建
+  ...
+```
+
+| 检查 | 判定 | 处理 |
+|---|---|---|
+| 主配置目录 = `NGINX_PREFIX` | **冲突** | 提示改成 `$NGINX_PREFIX/conf/nginx.conf` 之类的独立目录 |
+| 主配置目录 = 站点配置 / 片段 / 日志目录 | **冲突** | 说明会「自己 include 自己」，`nginx -t` 必失败 |
+| 任意两个目录类配置项同值 | **冲突** | 指出是哪两项，要求改掉 |
+| 第一个不存在的路径分量与已有兄弟目录高度相似（前缀包含、长度差 ≤ 4、长度 ≥ 5、且不属于 `conf`/`conf.d` 这类常见后缀命名） | **可疑** | 需显式确认；回答 `N` 则回到返修提示 |
+
+冲突与可疑分开处理：冲突必须改，改完自动重跑自检；可疑项只需一次 `以上路径确认无误、继续安装？[y/N]`。返修时输入序号可直接跳到该项（`输入要修改的序号（1-21；回车=从第 1 项重新逐项确认）`），不用从头按 21 次回车。`-y` 非交互模式下冲突直接 `menu_abort`（退出 2，零变更），可疑项只打印不阻断。
+
+**一致性异常处理**：vhost 模板里的 `include` 直接渲染 `NGINX_SNIPPET_DIR`，不再假定目录名叫 `snippets`，所以改 `NGINX_CONF` / `NGINX_SNIPPET_DIR` 不需要同步改模板。只做提示，不阻断：
+
+```
+[ OK ] 片段目录已自定义：/usr/local/nginx/snipets（vhost 的 include 会按该路径生成，无需再同步模板）
+[WARN] 片段目录名不是 snippets（/usr/local/nginx/snipets），若这是手误请返回修改；确认无误可继续
+```
+
+第二条是为了兜住手误：目录名拼错仍能装完，但运维看目录时会以为错了。
+
+阶段结束打印「阶段 1 配置摘要」（Nginx 前缀、主配置、站点根、证书目录、日志/备份/状态、运行身份、网络环境），然后进入阶段 2。
+
+---
+
+## 阶段 2：可选组件清单
+
+**进入方式**：自定义安装会进入本阶段；快速部署默认跳过（组件已按 `DEFAULT_COMPONENTS` 填好），阶段 3 输入 `e` 也可回来调整组件（路径仍是阶段 1 的默认值）。
+
+**用户确认方式**：先展示完整清单与当前状态，再按序号进入子对话框；每次修改后重绘清单。版本号在子对话框里**当场校验**：Nginx 必须命中完整补丁号清单，PHP / MariaDB / MySQL 按 `major.minor` 归一化后再校验，Node.js / JDK / Maven 按各自 choices 校验；填错立即提示允许清单并重问（连续 3 次无效回落默认版本），不再拖到阶段 3 才失败。
+主提示：`输入序号配置；f 推荐预设；x 解锁数据库；u 撤销；c 清空；d 完成；q 取消 [d] `（无事可选时方括号内显示 `f`）。组件按 Web / 数据库 / 缓存 / 运行时 / 站点与安全分组：Composer 紧跟 PHP，PostgreSQL 与 MariaDB / MySQL 同组，Memcached 紧跟 Redis，Node.js / JDK / Maven 同组，fail2ban 放在站点 / HTTPS 之后；不再套二级菜单。
+默认动作随状态变化：**组件为空且没有站点 / HTTPS 需求时回车 = `f`（套用推荐预设），否则回车 = `d`（完成）**，不会拿空清单直接进安装。
+
+| 键 | 组件 / 动作 | 默认状态 | 子对话框默认值 |
+|---|---|---|---|
+| `1` | Nginx | 未选 | `1 安装/修改版本`（版本默认 `1.30.9`）/ `2 不安装` / `3 返回` |
+| `2` | PHP-FPM | 未选 | `1 安装/修改`（`8.5`、缓存 `opcache,apcu,redis`、扩展默认清单）/ `2 不安装` / `3 返回` |
+| `3` | Composer | 不装 | `1 安装/修改版本`（固定 `2.11.4` + SHA256）/ `2 不安装` / `3 返回`；依赖 PHP CLI，本机已有 `php` 时不重复装 PHP 服务 |
+| `4` | MariaDB LTS | 未选 | `1 安装`（`12.3`）→ 问 root 密码策略 / `2 不安装数据库` / `3 返回` |
+| `5` | MySQL LTS | 未选 | `1 安装`（`8.4`）→ 问 root 密码策略 / `2 不安装数据库` / `3 返回` |
+| `6` | PostgreSQL | 不装 | `1 安装/更新`（先选 auto / 18 / 17 / 16；发行版无版本化包时启用 PGDG，仅监听 `127.0.0.1:5432`、`ALTER SYSTEM` 写 `auto.conf`）/ `2 不安装` / `3 返回`；有 PHP-FPM 时自动补 `pdo_pgsql` |
+| `x` | 清除数据库选择 | — | 解锁 MariaDB / MySQL |
+| `7` | Redis | 不装 | `1 安装/修改版本`（`auto` 发行版 / `8` 源码 8.10.3 / `7` 源码 7.4.12）/ `2 不安装` / `3 返回`；源码版需 6379 空闲，使用独立 `redis-oneghost` 服务 |
+| `8` | Memcached | 不装 | `1 安装/更新托管 drop-in`（发行版包，仅监听 `127.0.0.1:11211`、关 UDP）/ `2 不安装` / `3 返回` |
+| `9` | Node.js | 未选 | `1 安装/修改版本`（`24`/`22`/`20`）/ `2 不安装` / `3 返回`；装到 `${RUNTIME_PREFIX}/node/current` |
+| `10` | JDK | 未选 | `1 安装/修改版本`（`25`/`21`/`17`）/ `2 不安装` / `3 返回`；Adoptium Temurin，环境脚本写 `JAVA_HOME`，并在 `/usr/local/bin` 维护 `java` / `javac` 软链 |
+| `11` | Maven | 未选 | `1 安装/修改版本`（`3.9.16`/`3.9.11`/…）/ `2 不安装` / `3 返回`；选 Maven 时自动补齐 JDK |
+| `12` | 站点 / 虚拟主机 | 不创建 | `1 PHP 站点` / `2 纯静态站点` / `3 不创建（同时取消 HTTPS）` / `4 返回`；域名默认空、根目录默认 `${WEB_ROOT_BASE}/${domain}`；选 PHP 站点后再问伪静态（`wordpress` 默认 / `thinkphp` / `laravel` / 不启用） |
+| `13` | HTTPS 证书 | 不启用 | `1 不启用` / `2 启用` / `3 返回`；邮箱默认 `ACME_EMAIL`、验证方式 `webroot`、www `yes`、HSTS `no` |
+| `14` | fail2ban | 不装 | `1 只写配置不启用`（默认，写托管 jail）/ `2 安装并启用`（先检查 SSH 登录方式，密码登录仍可能可用时需输入 `yes` 二次确认）/ `3 不安装` / `4 返回` |
+| `f` | 套用推荐预设 | — | 组件恢复为 `DEFAULT_COMPONENTS`（默认 `nginx,php,mariadb`）；站点 / 证书 / 密码策略保持不变；数据库类型变化时清掉旧 `db_version` |
+| `u` | 撤销最近一次修改 | — | 快照式恢复：组件、自动补齐标注、相关选项整体回到那次修改之前（不是删除组件），只能撤一步 |
+| `c` | 清空全部选择 | — | 保留阶段 1 的路径与网络配置 |
+| `d` | 完成，生成清单 | 默认动作（有选择时） | 进入阶段 3 |
+| `q` | 取消 | — | 零变更退出 130 |
+
+### 互斥与依赖的异常处理
+
+- **数据库互斥**：选了 MariaDB 后 MySQL 行立即变灰（终端用 ANSI 亮黑，非终端降级为 `[灰显·不可选]`），说明文字变成 `已锁定：本次已选 MariaDB 12.3，输入 x 清除数据库选择后解锁`。此时输入 `5` 被明确拒绝：
+
+```
+[WARN] 本次已选 mariadb，mysql 当前灰显不可选。
+[WARN] 请先输入 x 清除数据库选择（或输入 c 清空全部），再回来选 mysql。
+```
+
+- **依赖自动补齐**：按 `d` 时统一重算（用户后来移除组件也不会留悬空依赖），清单里用 `→ 自动补齐 xxx（原因）` 标注：
+  - 站点 / HTTPS → Nginx（本机已有 Nginx 则不补）
+  - PHP 站点 → PHP-FPM
+  - 启用 HTTPS → 隐含创建站点
+  - Maven → JDK（本机已有 JDK / `java` 时不补）
+  依赖来自组件注册表的 `COMP_DEPS`，新增运行时组件不需要改向导代码。
+- **Redis**：与 LNMP 同级；选择只表示「装包 + 启动 + 开机自启」，不改写发行版 `/etc/redis/redis.conf`，默认 `127.0.0.1:6379`。国内网络（`--mirror cn`）时 apt 系统源已切换为国内镜像，Redis 随系统源下载；国际网络直连发行版官方源。
+- **Memcached**：与 LNMP 同级；发行版包 + 托管 drop-in（`/etc/systemd/system/memcached.service.d/99-oneghost.conf`），只监听 `127.0.0.1:11211` 并关闭 UDP；无认证，不允许改成非回环地址。不改写发行版 `/etc/memcached.conf` / `/etc/sysconfig/memcached`，本机已有实例只沿用不接管。
+- **PostgreSQL**：与 LNMP 同级；默认 `auto` 使用发行版包，也可用 `--postgresql-version` / `POSTGRESQL_VERSION` 选 18 / 17 / 16。显式大版本装版本化包（Debian `postgresql-<ver>`，RHEL `postgresql<ver>-server` + `postgresql-<ver>` unit）；发行版仓库没有时启用 PGDG，apt / RPM 公钥先按固定指纹校验。只监听 `127.0.0.1:5432`，监听地址与端口通过 `ALTER SYSTEM` 写 `postgresql.auto.conf`，不改写发行版 `postgresql.conf` / `pg_hba.conf`。Debian 按指定大版本 `pg_createcluster`，RHEL 首次执行版本化 `postgresql-<ver>-setup initdb`；有 PHP-FPM 时自动补对应 `pdo_pgsql` 包。本机已有实例只确保服务运行、不接管配置；请求的大版本与已装实例不一致时直接拒绝（不做原地跨大版本升级）；端口被其它进程占用时拒绝安装。
+- **fail2ban**：与其它组件同级，但默认只写托管 `/etc/fail2ban/jail.d/99-oneghost.local`、不启用服务；开启前读取 `sshd_config` 并展示 SSH 登录方式，检测到密码登录仍可能可用时要求输入 `yes` 确认已有可用密钥会话，否则保持关闭。默认 jail 为 `sshd` / `nginx-http-auth` / `nginx-limit-req`，缺 sshd / Nginx 时自动跳过。
+- **域名**：`站点域名（例 example.com；输入 s 跳过站点与 HTTPS，q 取消向导）`。空域名重问最多 3 次，然后 `menu_abort` 以退出码 2 终止；输入 `s` 只跳过站点/HTTPS，不留下「只为证书补的组件」。
+- **站点根目录默认值不写死**：`configure_site` 的根目录提示默认是 `${WEB_ROOT_BASE}/${domain}`；直接回车时**不把它写入 `OPT[web_root]`**，之后改域名根目录会跟着变。只有用户显式填写了不同路径才持久化。
+- **DNS-01**：插件名必填，空值重问 3 次后终止，并提示 `DNS-01 需事先 export 对应 API 凭据`。
+- **无效键**：`无法识别 'x'：可选 1-14 / x / f / u / c / d / q`；子对话框连续 3 次无效输入 → `[FAIL] 输入无效：只能选 ...` + `向导已终止：未安装组件、未修改配置、未创建运行时目录，系统保持原样。`（退出码 2）。
+
+---
+
+## 阶段 3：安装清单复核与确认
+
+**进入方式**：快速部署与自定义安装都**必经**本阶段；清单在这里统一重算依赖并展示，确认之前不创建任何运行时目录。
+
+### 数据库 root 密码（紧跟类型 + 版本之后问）
+
+数据库不是「装完就完」的组件：root 没有密码，这套环境等于半成品，用户还得自己回头
+grep 临时密码、手工 `ALTER USER`。所以密码策略是**阶段 2 的子步骤**，不是装完的补充说明：
+
+| 键 | 选项 | 结果 |
+|---|---|---|
+| `1` | 自动生成 24 位随机密码（默认） | 小写/大写/数字/特殊字符各至少一个，特殊字符只取 `!@#%^+=~-_.`（不需要 SQL / shell 转义），安装结束在终端显示一次 |
+| `2` | 手动指定密码 | 输入隐藏但**每位显示一个 `*`**（退格同步回删、Ctrl-U 清空）；空 / <8 位 / 含换行 / 缺大小写或数字或特殊字符都会被拒绝并说明缺哪一类；**连续 3 次不达标自动改用 24 位随机密码继续**（安装结束显示一次），不再作废整轮向导 |
+| `3` | 沿用 `versions.conf` 的 `DB_ROOT_PASSWORD` | 配置为空时等同自动生成；配置里的密码不达标会当场提示，执行期改用自动生成 |
+
+- 清单（阶段 3）只显示策略与位数：`root 密码 : 手动指定（13 位；安装结束显示一次并写入 0600 凭据文件）`，**不回显明文**。
+- 密码在执行期才真正落库；无论成功失败都会写进 `/root/.oneghost_db_credentials`（600），
+  成功记 `DB_ROOT_PASSWORD_STATUS=ok`，失败记「未生效」并给出三行手工命令。
+- 已有实例（非本脚本安装）**绝不改密码**；本脚本装过的实例重入时若现有密码能登录则保持不变。
+- **为什么门槛卡在大小写+数字+特殊字符**：MySQL 8.4 默认启用 `validate_password`（MEDIUM），
+  纯数字 / 纯字母会被 `ERROR 1819` 直接拒掉（线上真实踩过：8 位纯数字，装到最后一步才失败）。
+  与其装完再报错，不如在动系统之前就按默认策略问清楚；确认实例确实关了策略时可加
+  `--allow-weak-db-password` 放行。
+
+清单字段：网络环境（档位/供应商/是否改系统源）、**安装路径**（Nginx 前缀与主配置）、**目录/身份**（站点根、日志、备份、运行用户组）、安装组件（含自动补齐标注）、Nginx/PHP 版本与扩展、数据库（未选的那种画成灰色）、**运行时**（Node.js / JDK / Maven 的版本、处置动作与安装根 / 环境脚本位置）、**Redis**（版本 / 新装或沿用 / 端口绑定）、**Memcached**（版本 / 新装或沿用 / 监听地址）、**PostgreSQL**（版本 / 新装或沿用 / 监听地址）、预设名（用了 `--preset` 时）、站点类型 / 根目录 / **伪静态档位**、HTTPS（验证方式/邮箱/www/HSTS/泛域名）、高级开关（`--force` / `--dry-run`）。
+
+**用户确认方式**：
+
+```
+  确认方式：y=确认安装 / e=返回阶段 2 修改 / n 或 q=零变更取消。
+y 确认安装 / e 返回阶段 2 修改 / n 或 q 取消 [n]
+```
+
+| 输入 | 行为 |
+|---|---|
+| `y` / `yes` / 回车（交互向导） | 打印 `阶段 3 已确认：开始安装（此后的每一步才会真正写入系统）`，随后才创建运行目录、准备依赖；交互向导里回车默认=确认安装，取消需显式 `n` / `q` |
+| `e` | `返回阶段 2：可继续修改组件清单，完成后再次生成清单` → 重绘清单 → 重新 `plan_compute` → 重新展示阶段 3 |
+| `n` / `q` / 回车 | 统一取消出口，零变更退出 130 |
+| `-y` | 默认改为 `y`，自动确认 |
+
+**异常处理**：版本合法性、选项互斥/依赖在生成清单**之前**由 `validate_choice` / `validate_option_relations` / `validate_install_relations` 校验，冲突会在确认提示出现前就报错。PHP / MariaDB / MySQL 版本只取 `major.minor`，多写的补丁号静默截断（DEBUG 日志留一行记录）；Nginx 版本按完整补丁号校验。取消时不调用任何安装函数。
+
+---
+
+## 阶段 4：确认后的依赖准备（唯一会装系统包的前置动作）
+
+确认清单之后、安装组件之前，`check_prerequisites` 做三件事：解析镜像档位（`mirror_init`）→ 按需改写系统软件源 → `ensure_base_deps` 补齐编译依赖。
+
+### 依赖按「等级」区分，不搞一刀切
+
+| 等级 | 内容（RHEL 系 / Debian 系） | 装不上的后果 |
+|---|---|---|
+| 必需 `req` | `curl`、`ca-certificates`、`tar`、`gzip` | **中止**（exit 1），给出真实报错与处理建议 |
+| 编译 `build` | `make`、`gcc`、`glibc-devel` / `libc6-dev`、`pcre2-devel`、`zlib-devel`、`openssl-devel` / `libpcre2-dev`、`zlib1g-dev`、`libssl-dev`；**仅在本次要编译 Nginx（或未来有源码编译组件）时才要求** | **中止**，并在提示里甩出 `dnf install -y zlib-devel openssl-devel pcre2-devel` 的现成命令 |
+| 可选 `opt` | `openssl`、`socat`、`cronie`/`cron`、`gnupg2`、`wget`、`pkgconf-pkg-config` | 只 WARN，主流程继续 |
+
+> 只装 PHP / 数据库 / Node.js / JDK / Maven 时不再要求 `make` / `gcc`：运行时是官方预编译包，PHP/DB 走仓库包，装一个用不到的编译器只会浪费空间、还可能因为装不上而中止。
+
+### 四个避免「无谓失败」的机制
+
+1. **虚拟包名识别**：RHEL 系的 `pkgconfig`、`mysql-server` 等只是*虚拟提供*，`rpm -q pkgconfig` 永远查不到。改用 `rpm -q --whatprovides` 先查提供者，已装就不再重复安装。
+2. **候选包名回落**：同一用途在各发行版包名不同，按逻辑名声明需求、逐个候选尝试 —— `pkgconfig → pkgconf-pkg-config / pkgconf / pkgconfig`、`pcre-devel → pcre2-devel / pcre-devel`、`cron → cronie / cron`。
+3. **整批失败即降级为逐个**：先按一次事务装（最快），失败则逐个重试并各自判定等级。一个包名不适用，不会把整批依赖一起拖死。
+4. **编译类依赖真链接探测**：`pcre2` / `zlib` / `openssl` 不只看头文件，装完用 `cc` 编译链接一个最小程序（`-lpcre2-8` / `-lz` / `-lssl -lcrypto`），与 `./configure` 的口径一致；dev 包不完整或装错架构时在编译前中止，并给出 `--reinstall` 命令。
+
+### 失败提示文案（会带上真实报错）
+
+```
+[FAIL] 必需依赖安装失败（基础依赖缺失）：make gcc
+       真实输出（末尾 2 行）：
+         Error: Unable to find a match: make
+         Last metadata expiration check: 0:12:31 ago
+[FAIL] 可能原因与处理：
+[FAIL]   1) 软件仓库未启用 / 不可达：sudo dnf repolist --all 查看；必要时 sudo dnf config-manager --set-enabled <repo>
+[FAIL]   2) 包名不适用于当前系统版本：sudo dnf search <关键字> 确认真实包名后再装
+[FAIL]   3) 订阅型 RHEL 未注册：sudo subscription-manager status；注册后 sudo dnf makecache
+[FAIL] 手工装好上述包后重新运行同一命令即可，已完成的步骤会自动跳过。
+[FAIL] 未安装任何组件、未创建站点、未写入 Nginx / PHP / 数据库配置
+```
+
+> 之前这里只输出 `命令失败（退出码 1）：dnf install -y pkgconfig`，真实报错全被吞进日志。现在 `run` / `pkg_install` 都会捕获输出尾部（末尾 12 行）并回显；`die` 拆出 `die_finish`，顺序固定为「失败原因 → 真实输出 → 排查指引 → 日志路径」。
+
+---
+
+## 执行期：进度反馈（安装 / 卸载共用）
+
+编译 Nginx、`dnf install mysql-community-server`、首次初始化数据目录、acme.sh 签发，
+这些步骤短则几十秒、长则几分钟，中间**一行输出都没有**。没有反馈时用户只能盯着光标，
+分不清「在编译」还是「已经卡死」，于是中途 Ctrl-C，留下装了一半的环境。
+
+因此确认清单后进入两级反馈，命令级再按「真实在做什么」分多种心跳。进度引擎在
+`lib/progress.sh`（从 `common.sh` 抽出），安装 / 卸载 / 建站 / HTTPS / 续期 / 备份 /
+改密共用同一套：
+
+| 级别 | 显示 | 说明 |
+|---|---|---|
+| 阶段级 | `[3/7] ██████░░░░░░  32%  组件：MySQL 8.4（仓库安装 + 初始化）（上一步 1m12s）（预计剩余 ~4m10s）` | 总格数在确认清单后按**组件注册表**计算：依赖准备 1 格 + 注册表里每个入选组件 1 格 + 站点 / 证书各 1 格。新增 Node.js / JDK / Maven 后自动多出对应格数，不再改预算。**百分比只算已完成的阶段**，进入第 N 步不会直接跳到 N/N；阶段内再由下面的真实工作量继续推；运行中封顶 99%，收尾才显示 100%。括号里是上一步耗时；已完成 ≥2 步时按均值估算剩余时间 |
+| 下载心跳 | `[4/4] ██████████░░░░  87%  正在下载 Nginx  50%  1.2MB/2.3MB  310KB/s  · 4s` | 直接数 `.part` 文件的真实字节；总大小取远端 `Content-Length`，取不到时退化为「已下载 1.2MB」；外层条已在走时不再叠一条内层条 |
+| 装包心跳 | `[3/5] ███████░░░░░░░  52%  正在下载 2/4  1m08s  mysql-community-server` | 装包清单取自 `apt-get -s install` 的 `Inst` 行（真实待装总数，不含推荐包），下载总数取 `--print-uris` 的 URI 行数。apt 用 `Get:` / `Unpacking` / `Setting up` 判定阶段；dnf/yum 用 `(n/m):` / `Installing :` / `Cleanup :`。阶段会写进动词：`正在下载`（0–59%）、`正在安装` / `正在配置` / `正在清理`（60–99%），并带上当前包名 |
+| 仓库元数据心跳 | `[3/5] ███████░░░░░░░  52%  刷新 MySQL 仓库元数据  · 2m10s  最后输出：...` | 新写第三方仓库后的 `dnf makecache` 首次要拉整套元数据，弱网下能静默几分钟；统一走 `pkg_makecache`（`tail` 心跳 + 120s 超时 / 3 次重试），失败只告警、由调用方决定是否继续 |
+| 编译 / 签发心跳 | `[4/4] ████████████░░  91%  正在编译 Nginx  24/31 个目标  · 2m41s  最后输出：objs/ngx_modules.o` | 编译按 `src/**/*.c` 总数与 `objs/**/*.o` 完成数推进；`make` 与 `make install` 拆成两个阶段，复制文件时显示 `正在安装 Nginx（复制文件）`；末行取出前先按 `\r` 拆帧、去掉 TAB / 转义再截断，能看出卡在 configure、make 还是 acme.sh 的哪一步验证 |
+| 普通心跳 | `[2/5] ████░░░░░░░░░░  31%  dnf install -y mysql-community-server  · 1m20s` | 没有专门进度来源的命令，至少标出在执行哪条命令、已经跑了多久 |
+| 收尾 | `[done] ██████████████████████  100%  7 个阶段全部完成，总用时 6m42s` | 明确「不是卡住，是自己跑完了」，并给出总耗时 |
+
+心跳每秒刷新一次（命令结束立即清除该行并清空进度来源，避免下一条命令显示上一条的旧数据）。
+外层条在当前阶段内按真实工作量插值：`已完成阶段基准 + 本阶段跨度 × 阶段内完成度`，例如 4 个阶段里第 3 步下载到一半 → `50% + 25% × 50% ≈ 62%`，而不是一进入第 3 步就报 75%。
+
+### 终端适配（「完美适配」的边界）
+
+1. **宽度自适应**：阶段级普通行走 `_ws_term_width`（`OG_PROGRESS_WIDTH` > `COLUMNS` > `tput cols`）；原地心跳走 `_ws_live_width`，同样按上述顺序取列宽，**拿不到列宽时按 80 列兜底**，上限 100 列并留 1 列余量，正文按显示宽度截断——保证原地刷新永不折行（折行会让 `\r` 只清掉最后一个物理行，屏幕上堆满历史帧）。条宽在 8..22 之间伸缩。
+2. **CJK 宽度**：`_ws_display_width` / `_ws_fit` 按「中文 / 全角 2 列、ASCII 1 列」计算，截断不切断 UTF-8 多字节字符，结尾补 `…`；纯 bash 实现，不依赖 python / perl。
+3. **颜色与字形降级**：`NO_COLOR`、`TERM=dumb` 时不出 ANSI；`LC_ALL` / `LC_CTYPE` 显式为非 UTF-8（如 `LC_ALL=C`）或 `OG_ASCII_BAR=1` 时条用 `#` / `-`、截断符用 `...`。`LANG` 未设置不触发降级。
+4. **心跳不残留**：每次刷新先 `\r\033[K` 清整行再写；有活动心跳时 `log_raw` 会先清行，日志独占一行而不是粘在心跳行尾；ticker 子 shell 在 stderr 已关闭时静默退出；`die` / 取消 / 退出时先收掉心跳行再打印，失败信息不会被 `\r` 覆盖。
+5. **透明模式**：`--trace`（`OG_TRACE=1`）时 `_ws_run_capture` 不挂心跳，边跑边把命令 stdout+stderr 实时镜像到终端（不丢行、不写 `\r`），同时完整写日志；失败仍回显末尾 `OG_CMD_TAIL_LINES` 行。
+6. **单动作也有反馈**：`vhost` / `https` / `renew` / `backup` / `db-passwd` 也走 `progress_init 1` + 心跳，不再出现「只有安装才有进度条」。
+7. `--no-progress`（或 `OG_NO_PROGRESS=1`）可完全关闭进度条与心跳。
+
+约束：
+
+- 进度条与心跳只写 **stderr**，且仅在 stderr 是终端时启用进度条；重定向到文件 / CI 时自动退化为
+  `[3/7  43%] 组件：MySQL 8.4` 这样的普通行，日志里不出现 `\r` 与 ANSI 转义。
+- 命令本身仍在**前台**执行（stdin、信号、Ctrl-C 行为不变）；心跳只是一个旁挂子 shell，
+  收到 `INT/TERM` 或脚本退出时由 trap 收掉，不会留下孤儿进程。
+- 卸载复用同一套：每个待删条目 1 格（`停止并删除服务单元` / `删除配置文件` / `打包后删除目录` …），
+  外加「清理状态记录」「收尾」两格。
+
+## 执行期：`--dry-run` 的边界
+
+预演只打印「将会做什么」，必须做到**零写入、零联网副作用**。2026-11-10 与 2026-11-11 修掉了多类「假预演」：
+
+| 位置 | 旧行为 | 现状 |
+|---|---|---|
+| `safe_install` | 先 `mkdir -p` 再判断 dry-run，预演会创建备份 / 配置目录 | dry-run 判定提前，直接打印目标路径后返回 |
+| `ws_prepare_runtime_dirs` | 预演仍创建 `/var/log/oneghost`、备份目录、状态目录 | dry-run 不创建任何系统目录，日志写 `mktemp` 临时文件 |
+| `nginx_install` | 继续走源码包校验，把尚未下载的包报成「源码包损坏」 | 进入前直接返回，不校验 / 不解包 / 不编译 |
+| `php_install` | 仍会配置 sury / remi 仓库、导入 GPG key | 直接返回，只打印版本 / 缓存 / 扩展 |
+| `vhost_add` / `mirror_setup_os_repos` | 仍要求 Nginx 二进制、仍改写系统源 | 直接返回，只打印将创建 / 将切换的目标 |
+| `ensure_base_deps` | 缺 `curl` / `make` 时 `need_cmd` 直接中止，预演在最小机器上必失败 | dry-run 下缺失命令只 WARN（「实装时会自动补齐」），不中止 |
+| `runtime_install` | 无 | 打印将下载的缓存路径、解压目录、`current` 软链、profile.d 环境脚本与 bin 软链，零下载零写入 |
+
+`--dry-run` 仍会走阶段 0 体检与阶段 3 清单，所以能完整验证「选了什么、会装什么」；但不会下载源码包、不访问 CA、不重启服务。内置自检可直接跑 `bash tools/selfcheck.sh`（见 README「一键自检」）。
+
+### 源码编译失败必须回显真实报错
+
+2026-11-10 的真实运行（Debian 13 arm64）里，`./configure` 失败后终端只有一句
+`[FAIL] Nginx ./configure 失败，详见 /var/log/oneghost/... 末尾`，用户无法判断是缺库、编译器不可用还是目录不可执行。
+同一份日志里的真实原因是 `the HTTP rewrite module requires the PCRE library`——
+而依赖自检此前只查 `/usr/include/pcre2.h` 是否存在，头文件在、库链接不到时仍判为「已齐备」。
+
+现在分两层处理：
+
+1. **依赖自检真编译链接**：`pcre2` / `zlib` / `openssl` 用 `cc` 编译一个最小程序并链接
+   （`-lpcre2-8` / `-lz` / `-lssl -lcrypto`），与 `./configure` 的探测口径一致。
+   失败就判为缺失，重装后仍失败则在 `./configure` 之前中止，回显编译器输出并给出
+   `--reinstall` 命令——不再把问题拖到编译阶段。
+2. **失败时回显真实输出**：`configure` 与 `make` 的输出同时写日志并捕获末尾 20 行，
+   终端直接打印「真实输出（末尾 N 行）」，并额外回显 `objs/autoconf.err`——
+   nginx 把每个探测程序的源码、编译命令与链接器报错都记在那里（例如
+   `ld: cannot find -lpcre2-8`）。随后给出四类最常见原因：
+
+- C 编译器不可用 / 无法运行（`cc -v`、`gcc -v`）；
+- 开发库缺库文件（`zlib1g-dev libssl-dev libpcre2-dev` / RHEL 系 `-devel`）；
+- 报错含「requires the PCRE library」：头文件在但链接不到 `-lpcre2-8`，多为 dev 包不完整或装错架构；
+- 源码缓存目录挂载了 `noexec`，configure 的测试程序无法执行。
+
+同时 `configure` 显式使用 `cc`，没有 `cc` 别名时回落到 `gcc`，避免仅因编译器入口名不同而白跑一轮。
+
+## 执行期：装数据库前先停旧进程
+
+`dpkg` 解包 MariaDB / MySQL 时，`preinst` 会尝试停掉已有实例；如果旧实例是手工启动的、
+或者服务单元名对不上（`Failed to stop mysql.service: Unit mysql.service not loaded`），
+`preinst` 直接以 `exitcode 5` 失败，整个安装中止 —— 2026-11-10 线上复现的正是这一幕。
+
+因此服务端包装包之前固定先做一次「停库」：
+
+1. 用 `ps -eo pid=,comm=` 找 `mysqld` / `mariadbd` / `mysqld_safe` / `mariadbd-safe`；没有就直接继续。
+2. 有 systemd 时对存在的 `mariadb` / `mysql` 单元 `systemctl stop`，否则 `service … stop`；最多等 10 秒。
+3. 服务停了但进程还在，再用 `mysqladmin --protocol=socket shutdown` 优雅关闭，最多等 15 秒。
+4. 仍然停不掉就点名 PID，给出手工命令（`systemctl stop` / `mysqladmin shutdown` / `kill`）并中止，
+   打印「未做任何安装变更」；**不会** `kill -9`，也不会带着运行中的实例硬解包。
+5. 成功停止只动进程，不碰数据目录；后续安装照常进行。
+
+## 执行期：本机已有数据库实例时
+
+安装前先分清「服务端」与「仅客户端」：只有 `mariadb` / `mysql` 客户端二进制不算实例，
+不会触发接管逻辑。阶段 0 的「数据库现状」按同一口径展示（本脚本状态记录 → 服务端包 →
+服务单元；只有客户端时明确写「只检测到客户端」），阶段 3 清单再标注处置动作，避免
+「体检说没装、安装时却说已有实例」。
+
+真正的既有服务端（服务端包或服务单元存在）且状态里没有本脚本的安装标记时，
+只做「确保在跑」，不改配置、不碰密码；以下几种情况都只告警、安装继续：
+
+| 情况 | 行为 |
+|---|---|
+| 既有实例类型与本次选择不同（如本机 MySQL、清单选 MariaDB） | 不启动、不改写，提示改用 `--with <类型>` 或先备份停用 |
+| 判断不出实例类型 | 不改动，提示人工确认 |
+| 找不到服务单元 | 点名候选单元，跳过启动 |
+| 服务启动失败 | 打印 `systemctl status` / `journalctl` 末尾与手工命令，不影响后续 Nginx / PHP / 站点 |
+
+服务单元探测也只认真实存在的单元：候选顺序决定「优先挑哪个」，不再在什么都没探测到时
+凭空返回 `mysqld`（线上事故：凭空兜底导致 `systemctl start mysqld` 启动失败，整轮安装中止）。
+本脚本亲手安装的新实例启动失败仍视为真实故障并中止，但会先打印 systemd 的真实报错。
+
+### 手装实例：客户端与 socket 都不在默认位置
+
+`/usr/local/mysql` 这类手装实例有两个坑：`sudo` 的 PATH 只有
+`/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`，找不到
+`/usr/local/mysql/bin` 下的客户端；socket 也常写成
+`/usr/local/mysql/data/mysql.sock`，不在三个默认路径里。`db-passwd` 现在会：
+
+- 先在 `/usr/local/mysql/bin`、`/usr/local/mariadb/bin`、`/opt/*/bin` 找
+  `mysql` / `mariadb` 与 `mysqladmin` / `mariadb-admin`，再回落 PATH；
+- 从 `/etc/my.cnf`、`/etc/mysql/my.cnf` 与各 `*.conf.d` 片段读取 `socket=`，
+  就绪探测、socket 登录、改密、读密码策略全部带同一个 `--socket`；
+- 服务已经 active 时**只探测、不重启**；连不上会在数秒内打印客户端与 socket 路径后中止，
+  不再对健康实例 `restart` 后静默等 120 秒。
+
+阶段 0 的版本探测也优先用 `mysqld` / `mariadbd --version`，避免把发行版附带的
+旧客户端版本（例如 MySQL 8.4 主机上的 MariaDB 10.11 客户端）当成服务端版本。
+
+## 执行期：root 密码怎么设（三条策略 + 强制回读验证）
+
+装完 `mysql-community-server` 就 `ALTER USER` 是必然失败的：服务还在初始化数据目录，
+MySQL 的 root 此时既没有密码、也没有可用的认证插件状态。顺序固定为
+**配置 → 启动 → 等就绪（最多 120s）→ 改密 → 回读验证**，改密本身按三条策略依次尝试：
+
+| 顺序 | 策略 | 适用场景 | 判定依据 |
+|---|---|---|---|
+| 0 | 现有密码已可用 | 重入、上一轮已完成 | 用目标密码 `SELECT 1` 成功 → 直接返回，**绝不轮换** |
+| 1 | socket 免密 | MariaDB `unix_socket`、Debian/Ubuntu MySQL `auth_socket` | `mysql --protocol=socket -uroot` 免密可登录 |
+| 2 | 首次安装临时密码 | RHEL 系 MySQL 8.x 首次初始化 | 在 `/var/log/mysqld.log`、`/var/log/mysql/*.log`、`/var/log/mariadb/*.log`、datadir `*.err` 里找 `temporary password`，带 `--connect-expired-password` 登录 |
+| 3 | 免密重启兜底 | 临时密码已被消费 / 认证插件异常 / 半初始化数据目录 | 写临时 `skip-grant-tables + skip-networking` → 重启 → `FLUSH PRIVILEGES` + `ALTER USER` → **删掉临时配置** → 重启 |
+
+**改密之前先对齐密码策略**（策略 1/2/3 每次动手前都过一遍，只对齐一次）：
+
+1. 用当前可用的认证方式读 `SHOW VARIABLES LIKE 'validate_password%'`，解析出
+   `policy / length / mixed_case_count / number_count / special_char_count`；
+   实例没装该组件（MariaDB、手工关掉的 MySQL）时视为无策略，直接放行。
+2. 按这些值逐条判定目标密码，不合规时：
+   - 凭据文件里已有的密码**此刻能登录** → 沿用它（否则每次重跑都会轮换一次密码）；
+   - 否则生成一个满足该策略的随机密码（最多重抽 6 次），并把「原密码不合规、已替换」
+     写进凭据文件的 `DB_ROOT_PASSWORD_NOTE`，终端也会再说一遍。
+3. 判定结果会带到失败提示里：真失败且输出含 `1819` 时，直接打印
+   `SHOW VARIABLES LIKE 'validate_password%'` 与「至少 8 位且含四类字符」的建议，
+   而不是笼统一句「未能自动设置」。
+
+约束：
+
+- 策略 3 只对**本次由本脚本安装**的实例开放（`DB_ALLOW_ROOT_RESET=1`）；非本脚本安装的实例
+  连试都不试，避免把线上库的密码改掉。
+- 临时免密配置（`zz-oneghost-root-reset.cnf`）**必须删掉**：删不掉就 `die` 中止并打印
+  `rm -f` + `systemctl restart` 的手工命令 —— 留着一个免密数据库比安装失败严重得多。
+- 密码含单引号 / 反斜杠时先做 SQL 转义再拼语句，否则只有一条 `ERROR 1064`，看不出是字符问题。
+- 无论走哪条策略，最后都**用新密码真登录一次**；只有登录成功才写 `DB_ROOT_PASSWORD_STATUS=ok`。
+- 密码本身只 `printf` 到 stderr（终端），**从不写进日志文件**；凭据文件 `0600`。
+- 失败不 `die`：已装好的 Nginx / PHP 不该被一个密码拖下水，但汇总行会亮红并给出三行手工命令。
+- **失败时不覆盖还能用的凭据**：如果凭据文件里的旧密码此刻仍能登录，就不写「未生效」的新密码进去 ——
+  那等于把唯一可用的凭据也弄丢了；此时只提示「新密码没生效、凭据保持原样」。
+- 密码输入（向导与 `--db-root-password -`）逐字符读入、每位回显 `*`：既不泄露内容，
+  也能看出输了几位、退格有没有生效（老实现 `read -s` 全程一片空白，只能盲打）。
+
+## 忘记密码 / 需要轮换：`db-passwd`
+
+安装期那套密码逻辑是给「装完立刻设好」用的；密码用久了要轮换、或者压根忘了，
+需要一个**不重装、不碰站点**的独立入口：
+
+```bash
+sudo bash oneghost db-passwd                        # 交互输入新密码（两次）
+sudo bash oneghost db-passwd -y                     # 自动生成 24 位随机密码
+sudo bash oneghost db-passwd --db-root-password 'Str0ng!Pass9'
+sudo bash oneghost db-passwd --force-reset          # 忘记密码、常规方式连不上时
+sudo bash tools/reset-db-password.sh                   # 等价入口
+```
+
+流程与安装期共用同一套改密实现，但边界更明确：
+
+| 步骤 | 行为 |
+|---|---|
+| 识别实例 | 先读脚本的状态记录（`db-mariadb-11.8`），其次看服务端包名，最后看服务单元；只有客户端没有服务端时直接拒绝 |
+| 新密码 | 显式参数 > 交互输入 > 非交互（`-y`）自动生成；不走凭据文件里的旧密码（重置的目的就是换掉它）；强度门槛与安装期一致；交互输入不达标或两次不一致时**提示重输，不立刻退出脚本**（与安装期向导一致，连续 3 次才中止） |
+| 健康检查 | 改密前先确认实例已启动且可连接；已在运行时**不重启**，避免无谓中断；没起来先启动并等就绪（最多 120s）；启动失败或仍连不上就打印诊断并中止——**不问密码、不做任何改密** |
+| 改密 | 依次尝试现有凭据 → socket 免密 → 首次临时密码；成功后**用新密码真登录一次**才认 |
+| 收尾 | 更新 `/root/.oneghost_db_credentials`（600）并提示旧密码立即失效；只换密码，**不清匿名用户 / test 库** |
+| 兜底 | 常规方式全部失败时，只有显式 `--force-reset` 才允许写 `skip-grant-tables` 临时配置并重启；交互模式还会再确认一次，完成后无论成败都恢复配置并重启 |
+
+`--force-reset` 是唯一会让数据库短暂拒绝网络连接的路径：执行前请避开业务高峰，
+并确保知道哪些应用在用 `root`（虽然正常的站点连接应使用独立账号）。
+没有该开关时，命令失败只打印原因和下一步命令，不会擅自重启既有实例。
+
+## 执行期：安装完成信息汇总
+
+组件、站点、证书全部走完后，`install` 不再只打印日志与备份路径，而是输出一块
+「安装完成」清单（`ws_install_report`，`lib/common.sh`；dry-run 仍走原来的
+`ws_summary`，不会冒充安装成功）：
+
+| 区块 | 内容 |
+|---|---|
+| 组件 | 本次已就绪 / 沿用本机已有的 Nginx、PHP、数据库、PostgreSQL，版本取自真实二进制或状态记录；程序、主配置、站点配置 / 片段、PHP-FPM 服务与 pool 目录、数据库调优配置与数据目录、监听地址。是否「本次已就绪」按脚本状态标记判断，二进制存在但没有标记的按「沿用本机已有」展示 |
+| 站点 | 访问地址（HTTP / HTTPS）与根目录、Nginx 配置文件、证书与私钥路径、自动续期任务；未建站点时给创建命令 |
+| root 账号 | 账号、密码、凭据文件（600）、连接方式；密码**只 printf 到终端，不经过任何 `log_*`**，因此不会进日志文件 |
+| 目录 | 站点根、脚本日志、配置备份、状态目录、SSL 目录，以及本次日志与备份清单 |
+| 常用命令 / 下一步 | `status`、`nginx -t`、`db-passwd`、`renew`；放置网站文件、DNS 指向、改配置后的校验顺序 |
+
+如实标注的边界：
+
+- 凭据文件 `STATUS` 不是 `ok` 时，**不打印一个不能用的密码**，只提示未生效并给出重跑命令；
+- 检测到数据库服务端但凭据文件不存在（别人装的实例）时，明确写「未由本脚本管理，密码未改动」；
+- 组件不在本次清单里但本机已存在时，标注「沿用本机已有」，不冒充本次安装；
+- 未安装数据库时，不出现 root 账号与 `db-passwd` 命令。
+
+## 执行期：站点伪静态（PHP）
+
+伪静态规则是 `location /` 里的一条转发指令，做成**独立片段**而不是写死进 vhost：
+
+| 档位 | 片段内容 | 适用 |
+|---|---|---|
+| `wordpress`（默认） | `try_files $uri $uri/ /index.php?$query_string;` | WordPress / Laravel 常规前端控制器 |
+| `thinkphp` | `if (!-e $request_filename) { rewrite ^(.*)$ /index.php?s=$1 last; }` | ThinkPHP 的 `index.php?s=` 路由 |
+| `laravel` | 同 `wordpress` | 站点根目录指向项目的 `public/` |
+| `none` | `try_files $uri $uri/ =404;` | 不做前端控制器回退，只返回真实文件 |
+
+- 片段写在 `${NGINX_SNIPPET_DIR}/rewrite-<fd>.conf`（带托管标记），vhost 只 `include` 它；
+- 档位记录在状态 `vhost-<fd>-rewrite`，**开 HTTPS 重建 vhost 时只引用已有片段**，不会把 ThinkPHP 改回默认；重跑 `vhost` 不传 `--rewrite` 也沿用已记录档位；
+- 纯静态站点固定 `=404`，向导不追问、命令行 `--no-php` 配非 `none` 档位直接报错；
+- 老站点没有状态记录时，优先沿用 vhost 里已有的 `rewrite-*.conf` include，再退回通用 `try_files`；
+- 卸载站点时连同托管片段一起清理。自定义框架规则可手工改该片段（去掉首行托管标记后不再被覆盖）。
+
+## 执行期：证书这一步失败时不许动站点
+
+HTTPS 是整条链里**唯一依赖外部条件**（DNS 指向、80 可达、CA 限流）的步骤，
+失败是常态而不是异常。它必须满足两条硬约束：
+
+1. **失败即停，不降级继续**。签发 / 部署失败后不能接着渲染 443 配置——
+   拿不到证书时渲染出来的就是 `ssl_certificate ;`，`nginx -t` 报的是
+   `invalid number of arguments`，真因（签发失败）反而被盖掉；更糟的是
+   80→443 跳转会被一起写进去，把本来还能用的 HTTP 站点也打挂。
+2. **失败不写盘**。证书没下来就一行配置都不改，原 vhost 原样保留，
+   用户至少还能通过 HTTP 访问；重跑只补证书这一步。
+
+实现上的坑（线上踩过）：`primary=$(https_issue ...)` 这种「命令替换取返回值」的写法，
+`die` 里的 `exit` 只退出子 shell，主流程拿到空字符串继续往下跑，于是出现了
+「先报签发失败 → 又报部署失败 → 照样生成 443 站点 → nginx -t 炸」的连环日志。
+现在结果一律走全局变量：
+
+| 函数 | 结果变量 | 失败行为 |
+|---|---|---|
+| `https_issue` | `HTTPS_PRIMARY` | `die`（退出码 1） |
+| `https_deploy_cert` | `HTTPS_CERT` | `die`；主域名为空时提前拦截 |
+
+渲染前还有一层兜底：`https_render_vhost` 在动手写文件之前检查证书 / 私钥
+**非空且文件存在**，否则直接 `die`。三道闸门任意一道命中，都不会产生坏配置。
+
+顺带一个降低失败率的改动：加 `-d www.example.com` 之前先探一次解析，
+www 记录不存在就只签主域名（CA 对每个 `-d` 单独做 HTTP-01，缺一条就整单失败，
+而 www 通常只是可选别名）。`--no-www` 可显式跳过。
+
+`--dry-run` 下整段 HTTPS 直接跳过，只打印「将会做什么」，不访问 CA、不写配置。
+
+## 执行期：Nginx 配置校验与启动顺序
+
+2026-11-10 之前的顺序是「先 `systemctl restart`，再 `nginx -t`」——配置有问题时，用户看到的只有 systemd 的 `Job for nginx.service failed because the control process exited with error code`，真正的原因（哪个 `include` 找不到文件）被吞进 journal。现在固定为：
+
+| 顺序 | 动作 | 失败时 |
+|---|---|---|
+| 1 | 写入主配置 / 片段 / systemd 单元 / logrotate | `die`，按阶段回滚 |
+| 2 | 主配置目录的标准文件就位（`mime.types` 等从 `$NGINX_PREFIX/conf` 补齐） | 缺 `mime.types` 直接 `die`，并给出「路径填错 / Nginx 未编译」两种可能 |
+| 3 | `nginx -t -c $NGINX_CONF` | 打印 `nginx -t` 真实输出 → 回滚本次写入 → `die`，服务不动 |
+| 4 | 端口 80/443 占用者核查（`ss -ltnp` → PID + 进程名 + `readlink /proc/PID/exe`） | 占用者不是本脚本的 nginx → 回滚 → `die`，提示停谁 |
+| 5 | `systemctl enable` + `start/restart` | 采集诊断（`nginx -t`、端口、`journalctl -u nginx`、`systemctl status`、`error.log` 尾部）→ 回滚 → `die` |
+
+回滚只回滚本次写入的文件（`rollback_since $mark`），更早完成的组件不受影响；已存在的服务保持原状。
+
+日志轮转也不再写死 `/var/log/nginx` 与 `www`，改为按 `NGINX_LOG_DIR` / `RUN_USER:RUN_GROUP` 渲染（`templates/nginx-logrotate.tpl`），否则自定义日志目录后轮转脚本每天报「no such file」。
+
+临时文件目录（`client_body_temp_path` / `proxy_temp_path` / `fastcgi_temp_path` / `uwsgi_temp_path` / `scgi_temp_path`）固定渲染为 `/var/lib/nginx/*`，并在写主配置前 `install -d` 预创建（父目录 0755、子目录 0700、属主 `$RUN_USER`）。这不是洁癖：托管 unit 带 `ProtectSystem=full`，`/usr`（含默认前缀 `/usr/local/nginx`）只读，而源码编译的默认临时目录正是 `$NGINX_PREFIX/*_temp`——沿用默认值会让大上传 / 大 PHP 响应（超过 `fastcgi_buffers` 16×16k）在运行期以 `EROFS` 返回 500，安装期的 `nginx -t` 却因为目录已被 root 建好而全绿。`health` 也新增了对应检查，按主配置里的 `*_temp_path` 核对「存在 / 不在只读系统目录 / 属主与写权限」。安装时还会在 `$NGINX_PREFIX` 下补建 `client_body_temp` 等旧目录：历史上用户可能给 unit 加过 `ReadWritePaths=/usr/local/nginx/client_body_temp`，systemd 要求该路径存在，否则启动会报 `226/NAMESPACE`；nginx 本身已不再使用这些目录。
+
+日志保留期同样可配置，不再写死在模板里：`LOG_KEEP_DAYS`（脚本日志、托管任务日志、PHP-FPM、DB 慢日志，单位天）与 `NGINX_LOG_KEEP_DAYS`（Nginx 日志，单位天），默认 `auto` 维持 30 天 / 8 周 / 14 天。模板同时渲染 `rotate`（份数）与 `maxage`（按天硬删）——只写 `rotate` 时，logrotate 没按天跑就会变成「保留 N 份而不是 N 天」；按周轮转的组用 `ceil(天数/7)` 折算份数。`oneghost config check` 会拒绝非 `auto`、非 1-3650 的值，改动在重跑 `install` / `refresh` 时生效。
+
+journald 也纳入了系统基线：默认写 `/etc/systemd/journald.conf.d/99-oneghost.conf`（`SystemMaxUse=500M`），改完 `systemctl reload systemd-journald` 并 `journalctl --vacuum-size` 一次；`JOURNAL_MAX_USE=none` 会删除托管 drop-in，恢复发行版默认。`health` 新增「日志轮转」检查：托管规则存在但没装 `logrotate`、或状态文件显示上次运行超过 48 小时，都会告警——规则写进去不等于会执行，精简镜像里这是真实故障。
+
+---
+
+## 取消操作矩阵
+
+| 场景 | 入口 | 结果 |
+|---|---|---|
+| 主菜单动作选择 | `q` | 零变更退出 130 |
+| 阶段 0 报告后（安装 / 升级路径） | 输入 `q`；有提醒时输入 `n`（回车默认继续） | 零变更退出 130 |
+| 首屏部署方式 | `q` | 零变更退出 130 |
+| 快速部署：网络 / 域名 / HTTPS / 邮箱 | `q` | 零变更退出 130 |
+| 快速部署：域名提示 | 留空 / `s` / `skip` | 只装组件、不建站；继续进入阶段 3 |
+| 阶段 1 任意提示 | `q` | 零变更退出 130 |
+| 阶段 2 任意提示 | `q` | 零变更退出 130 |
+| 阶段 2 域名提示 | `s` | 只跳过站点/HTTPS（继续向导） |
+| 阶段 3 | `n` / `q` / 回车 | 零变更退出 130 |
+| 任意阶段 | `Ctrl-C` | trap → 统一取消出口，退出 130 |
+| 前置条件不满足 | 自动 | 退出 3，不进入阶段 1/2 |
+| 子对话框反复无效 | 自动 | 退出 2，零变更 |
+| 普通用户跑安装动作 | 自动 | 退出 1，给出可直接复制的 `sudo bash ...` |
+
+统一取消文案：
+
+```
+[CANCEL] 操作已取消，脚本已退出（退出码 130）。
+[CANCEL] 未创建运行时目录、未安装任何组件、未修改任何系统配置，系统保持原样。
+[CANCEL] 需要继续时重新运行同一命令即可，已确认过的选择不会被写入磁盘。
+```
+
+> 实现细节：`ask` / `menu_pick` 常被 `$(...)` 调用，子 shell 里的 `exit` 只结束子 shell。因此 `ws_cancel` 在子 shell 中会向顶层 shell 发 `USR1`（顶层 trap 只做 `exit 130`），保证「输入 q」在任何提示处都能真正终止整个脚本，而不是拿着空结果继续往下走。

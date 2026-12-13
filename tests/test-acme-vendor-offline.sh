@@ -327,7 +327,7 @@ printf 'ACME_TARBALL_URL=${ACME_TARBALL_URL:-https://x/tar.gz/refs/tags/v0.0.1}\
 printf 'x="https://x/tar.gz/refs/tags/v0.0.1"\n' >"$FAKE/lib/mirror.sh"
 printf '| acme.sh | [GitHub v0.0.1](https://x/v0.0.1) |\n' >"$FAKE/README.md"
 printf 'tag `v0.0.1`（commit `%s`）归档 SHA256 `%s…%s`\n' \
-    '0000000000000000000000000000000000000000' '00000000' '000000' >"$FAKE/docs/startup-flow.md"
+    '0000000000000000000000000000000000000000' '00000000' '000000' >"$FAKE/docs/verification-log.md"
 printf 'bash tools/sync-acme.sh --tag v0.0.1\n' >"$FAKE/vendor/README.md"
 NEWSHA='abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789'
 _sync_version_refs 'v9.9.9' '1111111111111111111111111111111111111111' "$NEWSHA" "$NEWSHA" 'v0.0.1'
@@ -335,9 +335,9 @@ _sync_version_refs 'v9.9.9' '1111111111111111111111111111111111111111' "$NEWSHA"
 has 'lib/https.sh 兜底值已更新' "$(cat "$FAKE/lib/https.sh")" 'tags/v9.9.9'
 has 'lib/mirror.sh 兜底值已更新' "$(cat "$FAKE/lib/mirror.sh")" 'tags/v9.9.9'
 has 'README 版本引用已更新' "$(cat "$FAKE/README.md")" 'v9.9.9'
-has '文档 tag 已更新' "$(cat "$FAKE/docs/startup-flow.md")" 'v9.9.9'
-has '文档 commit 已更新' "$(cat "$FAKE/docs/startup-flow.md")" '1111111111111111111111111111111111111111'
-has '文档 SHA256 摘要已更新' "$(cat "$FAKE/docs/startup-flow.md")" 'abcdef01…456789'
+has '文档 tag 已更新' "$(cat "$FAKE/docs/verification-log.md")" 'v9.9.9'
+has '文档 commit 已更新' "$(cat "$FAKE/docs/verification-log.md")" '1111111111111111111111111111111111111111'
+has '文档 SHA256 摘要已更新' "$(cat "$FAKE/docs/verification-log.md")" 'abcdef01…456789'
 has 'vendor/README 示例已更新' "$(cat "$FAKE/vendor/README.md")" 'v9.9.9'
 # 旧版本不得残留（eq <名称> <实际> <期望>）
 eq '无旧版本残留' "$(grep -rl 'v0\.0\.1' "$FAKE" 2>/dev/null | wc -l | tr -d ' ')" '0'

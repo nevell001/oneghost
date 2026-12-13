@@ -540,6 +540,45 @@ fi
 # 配置一改（本轮 PHP 8.4→8.5）它们就会静默过期。这里只核对最容易被复述的两条：
 # 文档里的「推荐组合」必须与 versions.conf 的 *_VERSION_DEFAULT 一致。
 # ===========================================================================
+# ===========================================================================
+# 17) 文档拆分后的入口体量（防止 startup-flow.md 再次长成单体）
+# ---------------------------------------------------------------------------
+# startup-flow.md 一度涨到 172KB / 1246 行，agent 每次查流程都要整篇读。
+# 现在它是入口索引，正文按动作分到 flow-*.md；这里设上限，防止慢慢长回去。
+# ===========================================================================
+section '17) 文档入口体量'
+_idx=docs/startup-flow.md
+if [[ ! -f $_idx ]]; then
+    warn "缺少文档入口 ${_idx}"
+else
+    _idx_bytes=$(wc -c <"$_idx" | tr -d '[:space:]')
+    if [[ $_idx_bytes =~ ^[0-9]+$ ]] && (( _idx_bytes <= 8192 )); then
+        ok "${_idx} 保持为入口索引（${_idx_bytes} 字节 ≤ 8KB）"
+    else
+        bad "${_idx} 已 ${_idx_bytes} 字节（上限 8KB）：正文请移到 docs/flow-*.md，这里只留索引"
+    fi
+    # 索引里的每个相对链接都必须真实存在，否则拆分后读者会点进 404。
+    _dead=()
+    while IFS= read -r _l; do
+        [[ -n $_l ]] || continue
+        [[ -e "docs/$_l" ]] || _dead+=("$_l")
+    done < <(grep -oE '\]\([A-Za-z0-9._-]+\.md\)' "$_idx" | sed -E 's/^\]\(//; s/\)$//' | sort -u)
+    if ((${#_dead[@]} == 0)); then
+        ok '入口索引的全部相对链接都存在'
+    else
+        bad "入口索引里有断链：${_dead[*]}"
+    fi
+fi
+# 拆分出来的正文每份也设上限：单份超过 96KB 说明又该按动作再切一刀。
+for _f in docs/flow-*.md docs/verification-log.md; do
+    [[ -f $_f ]] || continue
+    _b=$(wc -c <"$_f" | tr -d '[:space:]')
+    if [[ $_b =~ ^[0-9]+$ ]] && (( _b <= 98304 )); then
+        ok "${_f} 体量正常（${_b} 字节）"
+    else
+        bad "${_f} 已 ${_b} 字节（上限 96KB）：请按动作继续拆分"
+    fi
+done
 section '16) 文档默认值与配置一致'
 _cfg=config/versions.conf
 _php_def=$(sed -n 's/^PHP_VERSION_DEFAULT="\([^"]*\)".*/\1/p' "$_cfg" | head -n1)

@@ -209,7 +209,7 @@ sudo bash oneghost install --with nginx --nginx-method repo --nginx-version 1.30
 - 站点 / HTTPS 依赖 Nginx；PHP 站点依赖 PHP-FPM；Maven 自动补齐 JDK。
 - 泛域名证书必须走 DNS-01，并需要事先导出对应 DNS API 凭据。
 - `--set KEY=VALUE` 优先级最高，只对本次运行生效，不写回配置。
-- 完整检测项、默认值和提示文案见 [`docs/startup-flow.md`](docs/startup-flow.md)。
+- 完整检测项、默认值和提示文案见 [`docs/flow-install.md`](docs/flow-install.md)（阶段 0 一节）。
 
 ## 配置与自定义
 
@@ -519,7 +519,9 @@ LICENSE                     MIT 许可证
 config/
   versions.conf runtimes.conf mirrors.conf notify.conf security.conf
 docs/
-  roadmap.md startup-flow.md audit-2026-11-11.md
+  startup-flow.md（入口索引）flow-install.md flow-uninstall.md
+  flow-selfupdate.md flow-db-upgrade.md flow-cli.md verification-log.md
+  roadmap.md audit-2026-11-11.md
   backup-design.md color-style.md false-positives.md openeuler.md
 lib/
   common.sh progress.sh components.sh runtime.sh version_pin.sh composer.sh app.sh
@@ -562,7 +564,8 @@ tests/
 
 ## 文档
 
-- [启动流程与阶段说明](docs/startup-flow.md)
+- [启动流程索引](docs/startup-flow.md) —— 入口；按动作分到 flow-install / flow-uninstall / flow-selfupdate / flow-db-upgrade / flow-cli
+- [验证记录（历史）](docs/verification-log.md) —— 每条规则当时的踩坑与验证方式
 - [迭代路线图](docs/roadmap.md)
 - [全项目审计报告](docs/audit-2026-11-11.md)
 - [备份设计取舍](docs/backup-design.md)
