@@ -529,7 +529,11 @@ vhost_php_setup() {
             pool_slow_timeout=5
         }
         pool_file="$(php_pool_dir "$phpver")/${fd}.conf"
-        pools=$(( $(vhost_php_pool_count "$phpver") + 1 ))
+        # 站点已托管过 pool 时，这个文件本身已经算在 pool_count 里，不能再 +1，
+        # 否则「重跑 vhost / site set」会按多一个站点算出偏小的值，写完立刻被
+        # rebalance 改回去 —— 一次操作两次写入、两次备份（真机日志可见 14 → 29）。
+        pools=$(vhost_php_pool_count "$phpver")
+        [[ -f $pool_file ]] || pools=$(( pools + 1 ))
         max_children=$(vhost_php_max_children "$pools")
         read -r start_servers min_spare max_spare <<<"$(vhost_php_pm_sizes "$max_children")"
         # 站点已有 HTTPS 时强制 cookie 只走加密通道；纯 HTTP 站点不能设，否则登录态失灵

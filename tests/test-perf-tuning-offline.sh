@@ -80,6 +80,13 @@ case $_php_parse in *'--php-version|--php)'*) ok '--php 与 --php-version 走同
 # 3.5G / 1 pool / 29 个 worker：27 或 29 × (48+24)=2088 < 2146，不应报警。
 _budget_src=$(sed -n '/^vhost_php_budget_check()/,/^}/p' "$ROOT/lib/vhost.sh")
 # site set / vhost 也必须接受 --php 简写：用户从全局帮助里学到的写法要能通用。
+# 重跑 vhost / site set 时，站点自己的 pool 文件已计入 pool_count，不能再 +1，
+# 否则会先写一个小值、再被 rebalance 改回（一次操作两次写入+两次备份）。
+if grep -qF '[[ -f $pool_file ]] || pools=$(( pools + 1 ))' "$ROOT/lib/vhost.sh"; then
+    ok '重写已托管 pool 时按现有 pool 数计算（不再多写一次）'
+else
+    bad '写成已托管 pool 时仍按 +1 计算，会触发两次写入'
+fi
 if grep -qF -- '--php-version|--php)' "$ROOT/lib/vhost.sh"; then
     ok 'site set 接受 --php 简写'
 else
