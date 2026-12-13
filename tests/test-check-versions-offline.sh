@@ -311,5 +311,14 @@ _pi=$(pkg_installed_ver mariadb-server 2>/dev/null) && bad "未安装提示被�
 rpm() { printf '12.3.4\n'; }
 eq '正常版本照常返回' "$(pkg_installed_ver MariaDB-server)" '12.3.4'
 unset -f rpm
+
+# release / epoch 剥离：显示干净，且避免 sort -V 排序错乱
+_strip() { sed -E 's/^[0-9]+://; s/-[0-9][^-]*$//; s/-[0-9].*$//'; }
+eq '去掉 release 后缀' "$(printf '12.3.4-1.el10' | _strip)" '12.3.4'
+eq '去掉 epoch 与 release' "$(printf '3:10.11.19-1.el10_3' | _strip)" '10.11.19'
+# 排序：数值版本排序，12 必须排在 10 之后（按 epoch 排会反过来）
+_sorted=$(printf '3:10.11.19-1.el10\n12.3.4-1.el10\n12.3.3-1.el10\n' | _strip | sort -V | tail -n1)
+eq '版本排序取最高' "$_sorted" '12.3.4'
+unset -f _strip
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

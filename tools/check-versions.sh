@@ -447,8 +447,12 @@ pkg_available_ver() {
             command -v dnf >/dev/null 2>&1 || return 1
             # --showduplicates 必须加：不带它时 dnf 只列每个包的一个版本，
             # remi 里 MariaDB-server 有 12.3.3 / 12.3.4，只看一个会漏掉。
+            # 末尾的 sed 去掉 release（-1.el10）与 epoch（3:）：一是显示干净，
+            # 二是避免 sort -V 在带 epoch 时把 3:10.11 排在 12.3 之后。
             dnf -q --cacheonly list --available --showduplicates "$pkg" 2>/dev/null \
-                | awk 'NR>1 && NF>=3 {print $2}' | sort -V | tail -n1 ;;
+                | awk 'NR>1 && NF>=3 {print $2}' \
+                | sed -E 's/^[0-9]+://; s/-[0-9][^-]*$//; s/-[0-9].*$//' \
+                | sort -V | tail -n1 ;;
         apt)
             command -v apt-cache >/dev/null 2>&1 || return 1
             apt-cache policy "$pkg" 2>/dev/null \
