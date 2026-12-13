@@ -294,5 +294,22 @@ pkg_available_ver()  { case $1 in mariadb-server) printf '12.3.9' ;; *) return 1
 probe_pkg_major_jump
 if [[ -z $MAJOR_JUMPS ]]; then ok '同主版本不报警'; else bad "同主版本误报：$MAJOR_JUMPS"; fi
 unset -f pkg_installed_ver pkg_available_ver
+
+echo '== 包名探测：未安装提示不能当版本，--showduplicates 要加 =='
+# 真机踩到：rpm -q mariadb-server 把「未安装软件包」打到 stdout，
+# 非空判断误认为已装；dnf list --available 不加 --showduplicates 只列一个版本。
+_cv_src=$(cat "$ROOT/tools/check-versions.sh")
+case $_cv_src in *'out =~ ^[0-9]'*) ok '已装版本校验数字前缀' ;; *) bad 'pkg_installed_ver 未校验输出格式' ;; esac
+case $_cv_src in *'--showduplicates'*) ok '可用版本带 --showduplicates' ;; *) bad '缺少 --showduplicates' ;; esac
+case $_cv_src in *'MariaDB-server:mariadb-server'*) ok 'remi 大写包名优先' ;; *) bad '包名候选顺序不对' ;; esac
+
+# 行为验证：伪造 rpm 输出「未安装软件包」必须被判为未安装
+eval "$(sed -n '/^pkg_installed_ver()/,/^}$/p' "$ROOT/tools/check-versions.sh")"
+PKG_MGR=dnf
+rpm() { printf '未安装软件包 %s\n' "${@: -1}"; }
+_pi=$(pkg_installed_ver mariadb-server 2>/dev/null) && bad "未安装提示被当成版本：$_pi" || ok '未安装提示被正确拒绝'
+rpm() { printf '12.3.4\n'; }
+eq '正常版本照常返回' "$(pkg_installed_ver MariaDB-server)" '12.3.4'
+unset -f rpm
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

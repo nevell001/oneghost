@@ -422,16 +422,21 @@ pkg_major() {
 
 # 已装版本（去掉 epoch / release）
 pkg_installed_ver() {
-    local pkg=$1
+    local pkg=$1 out=''
     case ${PKG_MGR:-} in
         dnf)
             command -v rpm >/dev/null 2>&1 || return 1
-            rpm -q --qf '%{VERSION}\n' "$pkg" 2>/dev/null | head -n1 ;;
+            out=$(rpm -q --qf '%{VERSION}\n' "$pkg" 2>/dev/null | head -n1) ;;
         apt)
             command -v dpkg-query >/dev/null 2>&1 || return 1
-            dpkg-query -W -f='${Version}\n' "$pkg" 2>/dev/null | head -n1 | sed 's/^[0-9]*://; s/-.*$//' ;;
+            out=$(dpkg-query -W -f='${Version}\n' "$pkg" 2>/dev/null | head -n1 | sed 's/^[0-9]*://; s/-.*$//') ;;
         *) return 1 ;;
     esac
+    # rpm 对未安装的包会把「未安装软件包 xxx」打到 stdout（不是 stderr），
+    # 直接拿来做非空判断会误判成「已装」——真机踩到：mariadb-server 实际没装，
+    # 探测却拿到一行中文提示，主版本提取失败后静默跳过整个组件。
+    [[ $out =~ ^[0-9] ]] || return 1
+    printf '%s' "$out"
 }
 
 # 仓库里可升级到的最高版本（只看本地缓存）
@@ -440,7 +445,9 @@ pkg_available_ver() {
     case ${PKG_MGR:-} in
         dnf)
             command -v dnf >/dev/null 2>&1 || return 1
-            dnf -q --cacheonly list --available "$pkg" 2>/dev/null \
+            # --showduplicates 必须加：不带它时 dnf 只列每个包的一个版本，
+            # remi 里 MariaDB-server 有 12.3.3 / 12.3.4，只看一个会漏掉。
+            dnf -q --cacheonly list --available --showduplicates "$pkg" 2>/dev/null \
                 | awk 'NR>1 && NF>=3 {print $2}' | sort -V | tail -n1 ;;
         apt)
             command -v apt-cache >/dev/null 2>&1 || return 1
@@ -453,9 +460,11 @@ pkg_available_ver() {
 probe_pkg_major_jump() {
     local spec name pkgs p inst avail im aj hits=''
     # 组件|包名候选|建议命令
+    # 包名候选顺序很重要：remi 的 MariaDB-server（大写）与发行版 mariadb-server
+    # 是两个不同的包，先后顺序反了会拿发行版的 10.11 去比已装的 12.3。
     local -a specs=(
-        "MariaDB|mariadb-server:MariaDB-server|sudo bash oneghost db-upgrade"
-        "MySQL|mysql-server:mysql-community-server|sudo bash oneghost db-upgrade"
+        "MariaDB|MariaDB-server:mariadb-server|sudo bash oneghost db-upgrade"
+        "MySQL|mysql-community-server:mysql-server|sudo bash oneghost db-upgrade"
         "PostgreSQL|postgresql-server:postgresql|sudo bash oneghost db-upgrade"
         "PHP|php-fpm:php|sudo bash oneghost install --with php"
     )
