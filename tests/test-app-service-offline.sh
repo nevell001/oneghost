@@ -156,7 +156,14 @@ has 'unit 声明运行用户' "$UTEXT" 'User=root'
 has 'unit 声明运行组' "$UTEXT" 'Group=root'
 has '启用 NoNewPrivileges' "$UTEXT" 'NoNewPrivileges=true'
 has '启用 ProtectSystem=full' "$UTEXT" 'ProtectSystem=full'
-has '默认隐藏家目录' "$UTEXT" 'ProtectHome=true'
+# ProtectHome 由应用目录位置决定：/home|/root 下自动关闭，其余默认隐藏。
+# 测试目录可能落在 /home（如 TMPDIR 指向家目录的宿主），断言必须跟随实际位置，
+# 否则同一份代码在「/tmp 上的容器」和「TMPDIR 在家目录的宿主」上结论相反。
+case $APP_DIR in
+    /home|/home/*|/root|/root/*) _app_want_ph=false ;;
+    *)                           _app_want_ph=true ;;
+esac
+has '默认 ProtectHome 与目录位置一致' "$UTEXT" "ProtectHome=$_app_want_ph"
 has '启用 PrivateTmp' "$UTEXT" 'PrivateTmp=true'
 has '禁止提权文件' "$UTEXT" 'RestrictSUIDSGID=true'
 has '环境文件带托管标记' "$ETEXT" "$MANAGED_MARKER"
