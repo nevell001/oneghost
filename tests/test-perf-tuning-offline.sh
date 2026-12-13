@@ -54,11 +54,14 @@ eq "$(vhost_php_limit_mb 1G)" '1024' '1G → 1024MB'
 eq "$(vhost_php_limit_mb 512K)" '16' '512K 向上取整并保底 16MB'
 eq "$(vhost_php_limit_mb bogus)" '256' '非法值回落 256MB'
 
-eq "$(OG_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_max_children 1)" '8' '4G / 1 pool / 256M → 8'
+# 按常驻 RSS（默认 48MB）而不是 memory_limit 推导：4G×60%/1pool ÷ (48+24) = 34。
+# 老算法除以 (256+24) 只得 8，会把普通并发压成串行。
+eq "$(OG_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_max_children 1)" '34' '4G / 1 pool / 256M → 34（按常驻 RSS）'
+eq "$(OG_MEMINFO_FILE=$mem4g PHP_FPM_CHILD_RSS_MB=64 PHP_MEMORY_LIMIT=256M vhost_php_max_children 1)" '27' '常驻 RSS 可覆盖'
 eq "$(OG_MEMINFO_FILE=$mem4g PHP_FPM_MAX_CHILDREN=20 vhost_php_max_children 1)" '20' '显式 max_children 覆盖内存推导'
 eq "$(OG_MEMINFO_FILE=$mem4g PHP_FPM_MAX_CHILDREN=999 vhost_php_max_children 1)" '200' '显式值上限 200'
-eq "$(OG_MEMINFO_FILE=$mem4g PHP_FPM_MAX_CHILDREN=bogus vhost_php_max_children 1)" '8' '非法覆盖回落 auto'
-eq "$(OG_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_max_children 2)" '4' '4G / 2 pool → 4'
+eq "$(OG_MEMINFO_FILE=$mem4g PHP_FPM_MAX_CHILDREN=bogus vhost_php_max_children 1)" '34' '非法覆盖回落 auto'
+eq "$(OG_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_max_children 2)" '17' '4G / 2 pool → 17'
 eq "$(OG_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_max_children 40)" '4' 'pool 过多时保底 4'
 printf 'MemTotal:       67108864 kB\n' >"$TMP/mem-64g"
 eq "$(OG_MEMINFO_FILE=$TMP/mem-64g PHP_MEMORY_LIMIT=128M vhost_php_max_children 1)" '50' '上限 50 仍生效'
@@ -76,8 +79,8 @@ eq "$(vhost_php_pool_count 8.4)" '1' '只统计带托管标记的 pool'
 
 printf '; Managed by oneghost\n[managed2.example]\npm.max_children = 9\n' >"$POOL_DIR/b.conf"
 OG_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_rebalance_pools 8.4
-eq "$(awk -F'= *' '/^pm.max_children/{print $2}' "$POOL_DIR/a.conf")" '4' '托管 pool 重算为新预算'
-eq "$(awk -F'= *' '/^pm.max_children/{print $2}' "$POOL_DIR/b.conf")" '4' '新增 pool 同步重算'
+eq "$(awk -F'= *' '/^pm.max_children/{print $2}' "$POOL_DIR/a.conf")" '17' '托管 pool 重算为新预算'
+eq "$(awk -F'= *' '/^pm.max_children/{print $2}' "$POOL_DIR/b.conf")" '17' '新增 pool 同步重算'
 eq "$(awk -F'= *' '/^pm.max_children/{print $2}' "$POOL_DIR/user.conf")" '9' '用户 pool 不被改写'
 
 echo '== 1c) FPM 累计预算超过 MemTotal 60% 只告警 =='

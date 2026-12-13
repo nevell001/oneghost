@@ -371,7 +371,13 @@ vhost_php_max_children() {
     limit_mb=$(vhost_php_limit_mb "${PHP_MEMORY_LIMIT:-256M}")
     usable=$(( mem_mb * 60 / 100 ))
     per_pool=$(( usable / pools ))
-    children=$(( per_pool / (limit_mb + overhead) ))
+    # 按「常驻」而不是 memory_limit 估算：独立 PHP-FPM 进程很少把 memory_limit
+    # 用满（实测常见 20-40MB），按上限推导会把 4G 机器压到 4 个进程，并发直接
+    # 卡死。memory_limit 是单请求上限，不是常驻内存；真正的硬约束仍由
+    # vhost_php_budget_check 按 memory_limit 报预算告警。
+    local resident=${PHP_FPM_CHILD_RSS_MB:-48}
+    [[ $resident =~ ^[0-9]+$ ]] && (( 10#$resident >= 8 )) || resident=48
+    children=$(( per_pool / (resident + overhead) ))
     (( children < 4 )) && children=4
     (( children > 50 )) && children=50
     printf '%s' "$children"
