@@ -707,5 +707,32 @@ else
     bad '包含站点但没有体积提示（用户不知道这次会备多少）'
 fi
 
+echo '== 恢复计划只列本次会动的对象 =='
+# 真机实锤：--only sites 的计划里仍然列出数据库文件，让人以为库也要被覆盖；
+# 配置条目恒为 0（MANIFEST 条目此时还在内存里，读文件得 0）。
+_plan_src=$(sed -n '/^_restore_print_plan()/,/^}$/p' "$ROOT/lib/backup.sh")
+case $_plan_src in *'only_db'*) ok '恢复计划按范围过滤数据库' ;; *) bad '恢复计划没有按范围过滤数据库' ;; esac
+case $_plan_src in *'only_sites'*) ok '恢复计划按范围过滤站点' ;; *) bad '恢复计划没有按范围过滤站点' ;; esac
+case $_plan_src in *'本次范围不含数据库'*) ok '不恢复数据库时明确写「不动」' ;; *) bad '缺少「不动」说明' ;; esac
+# 配置计数必须在 flush 之后读，否则恒为 0
+_meta_src=$(sed -n '/^_backup_write_meta()/,/^}$/p' "$ROOT/lib/backup.sh")
+if printf '%s\n' "$_meta_src" | grep -v '^[[:space:]]*#' | grep -q 'ws_manifest_flush'; then
+    ok '写 meta 前先 flush MANIFEST（配置计数不为 0）'
+else
+    bad '写 meta 前没有 flush MANIFEST，配置计数会是 0'
+fi
+
+echo '== restore 拒绝别的动作的开关 =='
+# restore --verify 曾静默进入恢复向导，用户以为在验证、实际在覆盖数据。
+if grep -q 'restore 不支持' "$ROOT/oneghost"; then
+    ok 'restore 拒绝 --verify / --apply 等开关'
+else
+    bad 'restore 未拒绝其它动作的开关'
+fi
+if grep -q '_og_pre_action' "$ROOT/oneghost"; then
+    ok '动作名先扫码（选项写在动作前也能识别）'
+else
+    bad '没有预先识别动作名，选项在动作前时会误判'
+fi
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

@@ -133,6 +133,10 @@ _backup_sites_archive() {
 
 _backup_write_meta() {
     local kind=$1 db_file=${2:-} pg_file=${3:-} sites_file=${4:-} count
+    # 计数必须在 ws_manifest_flush 落盘之后才准：MANIFEST 的条目先攒在内存里
+    # （见 _ws_manifest_add），此时文件可能还不存在或还是旧的，直接读会得到 0
+    # ——真机实测备份里有 12 项配置，恢复计划却显示「配置条目：0」。
+    ws_manifest_flush
     count=$(awk -F'\t' '!/^#/ && NF >= 3 { n++ } END { print n + 0 }' \
         "$OG_BACKUP_DIR/MANIFEST.txt" 2>/dev/null || printf '0')
     # 记录本次备份的「范围」，恢复时据此告诉用户会覆盖什么、什么不动。
@@ -1623,6 +1627,7 @@ _restore_validate() {
 
 _restore_print_plan() {
     local dir=$1 only=$2 meta="$1/.backup-meta" db_file pg_file sites_file
+    local only_db=$3 only_config=$4 only_sites=$5
     db_file=$(_backup_meta_get "$meta" BACKUP_DB_FILE || printf '')
     pg_file=$(_backup_meta_get "$meta" BACKUP_PG_FILE || printf '')
     sites_file=$(_backup_meta_get "$meta" BACKUP_SITES_FILE || printf '')
@@ -1631,10 +1636,25 @@ _restore_print_plan() {
     printf '  生成时间  ：%s\n' "$(_backup_meta_get "$meta" BACKUP_CREATED_AT || printf '未知')"
     printf '  备份类型  ：%s\n' "$(_backup_meta_get "$meta" BACKUP_KIND || printf '未知')"
     printf '  恢复范围  ：%s\n' "$only"
-    [[ -n $db_file ]] && printf '  数据库    ：%s\n' "$db_file"
-    [[ -n $pg_file ]] && printf '  PostgreSQL：%s\n' "$pg_file"
-    [[ -n $sites_file ]] && printf '  站点归档  ：%s\n' "$sites_file"
-    printf '  配置条目  ：%s\n' "$(_backup_meta_get "$meta" BACKUP_CONFIG_COUNT || printf '0')"
+    # 只列本次真正会动的对象：--only sites 时把数据库一并列出来，会让用户
+    # 以为数据库也要被覆盖（真机实测 --only sites 的计划里仍写着数据库文件）。
+    if [[ ${only_db:-1} != 0 ]]; then
+        [[ -n $db_file ]] && printf '  数据库    ：%s\n' "$db_file"
+        [[ -n $pg_file ]] && printf '  PostgreSQL：%s\n' "$pg_file"
+    else
+        printf '  数据库    ：不动（本次范围不含数据库）\n'
+        printf '  PostgreSQL：不动（本次范围不含数据库）\n'
+    fi
+    if [[ ${only_sites:-1} != 0 ]]; then
+        [[ -n $sites_file ]] && printf '  站点归档  ：%s\n' "$sites_file"
+    else
+        printf '  站点归档  ：不动（本次范围不含站点）\n'
+    fi
+    if [[ ${only_config:-1} != 0 ]]; then
+        printf '  配置条目  ：%s\n' "$(_backup_meta_get "$meta" BACKUP_CONFIG_COUNT || printf '0')"
+    else
+        printf '  配置条目  ：不动（本次范围不含配置）\n'
+    fi
     printf '  恢复前会先做一份安全备份（当前配置 / 数据库 / PostgreSQL / 站点）。\n'
 }
 
@@ -1946,7 +1966,7 @@ _do_restore_locked() {
         postgresql_ready "$pg_port" || { log_error "PostgreSQL 未就绪（端口 $pg_port）：请先启动服务再恢复"; return 1; }
     fi
 
-    _restore_print_plan "$dir" "$only"
+    _restore_print_plan "$dir" "$only" "$only_db" "$only_config" "$only_sites"
     if ((DRY_RUN)); then
         log_info '[dry-run] 恢复计划已打印，未做任何变更'
         return 0

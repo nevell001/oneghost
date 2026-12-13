@@ -710,6 +710,22 @@ _opt_takes_value() {
     return 1
 }
 
+# 原始参数留一份：少数动作需要按「用户到底传了哪些开关」做拒绝（restore 不接受
+# verify / apply 这类别的动作的开关）。解析循环会把位置参数吃掉。
+OG_RAW_ARGS=("$@")
+
+# 先扫出动作名：动作可以写在选项之后（oneghost --dry-run restore），
+# 而选项处理里要按动作做拒绝（--verify 只属于 backup）。
+# 这里只看第一个非选项参数，不消耗位置参数。
+_og_pre_action=''
+for _og_a in "$@"; do
+    case $_og_a in
+        -*) continue ;;
+        *)  _og_pre_action=$_og_a; break ;;
+    esac
+done
+unset _og_a
+
 while (($#)); do
     if _opt_takes_value "$1" && { (($# < 2)) || [[ -z ${2:-} ]]; }; then
         printf '[FAIL] 选项 %s 缺少参数值（完整用法见 --help）\n' "$1" >&2
@@ -765,7 +781,17 @@ while (($#)); do
         --apply)          OPT[self_update_apply]=1; shift ;;
         --rollback)       OPT[rollback]=1; shift ;;
         --backup-db)      OPT[backup_db]=1; shift ;;
-        --verify)         OPT[backup_verify]=1; shift ;;
+        # --verify 只属于 backup：它验证备份结构，不会覆盖任何数据。
+        # 之前它被无差别接收，`restore --verify` 静默进入恢复向导，用户以为在
+        # 验证、实际在覆盖生产数据（真机踩到）。这里按动作白名单拒绝。
+        --verify)
+                          _og_act=${ACTION:-${_og_pre_action:-install}}
+                          if [[ $_og_act != backup ]]; then
+                              printf '[FAIL] --verify 只用于 backup 动作（当前动作：%s）。\n' "$_og_act" >&2
+                              printf '       想验证备份完整性请执行：oneghost backup --verify\n' >&2
+                              exit 2
+                          fi
+                          OPT[backup_verify]=1; shift ;;
         --backup-dir)     BACKUP_ROOT=${2:-}; shift 2 ;;
         --quiet)          OG_QUIET=1; BACKUP_NONINTERACTIVE=1; shift ;;
         config)
@@ -2636,6 +2662,16 @@ case $ACTION in
             do_backup
         fi ;;
     restore)
+        # restore 只认这四个 restore 专用选项 + 全局选项。其它「看起来像 backup
+        # 的开关」在这里一律报错：它们被静默接收会让用户以为在验证 / 只预演，
+        # 实际走的是完整恢复（真机踩到：restore --verify 直接开始覆盖数据）。
+        for _a in "${OG_RAW_ARGS[@]}"; do
+            case $_a in
+                --verify|--backup-db|--apply|--rollback)
+                    die "restore 不支持 ${_a}：verify / backup / self-update 的开关不能混用；restore 只认 --from / --only / --latest-backup / --list" ;;
+            esac
+        done
+        unset _a
         RESTORE_FROM=$(opt restore_from)
         RESTORE_ONLY=$(opt restore_only all)
         flag restore_list || check_prerequisites
