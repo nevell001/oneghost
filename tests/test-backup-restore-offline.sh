@@ -648,6 +648,33 @@ else
     bad "改目录后 OG_BACKUP_DIR 仍指向旧位置：$_bk_out"
 fi
 
+echo '== 站点归档大小统计必须认出 sites.tar.gz =='
+# 真机实锤：_backup_sites_archive 写的是 sites.tar.gz，统计却用
+# 'sites-*.tar*'（要求 sites- 后至少一个字符），永远匹配不到，
+# 43MB 归档被判成「站点 未包含」。
+# 直接调用 backup_summary（真正被测的函数），而不是复述它的 find 命令：
+# 复述命令只能验证「我以为的写法」，改坏被测代码它照样 PASS。
+_stat_dir=$TMP/statprobe; mkdir -p "$_stat_dir"
+head -c 1024 /dev/urandom >"$_stat_dir/sites.tar.gz"
+: >"$OG_LOG"
+backup_summary "$_stat_dir" >/dev/null 2>&1
+_out=$(cat "$OG_LOG" 2>/dev/null || printf '')
+if [[ $_out == *'站点'* && $_out != *'未包含'* ]]; then
+    ok 'backup_summary 认出 sites.tar.gz（不再报未包含）'
+else
+    bad "backup_summary 没认出 sites.tar.gz：$(printf '%s' "$_out" | tr '\n' ' ')"
+fi
+# 没有归档时必须仍然报「未包含」，避免把空目录说成有站点
+: >"$_stat_dir/sites.tar.gz"; rm -f "$_stat_dir/sites.tar.gz"
+: >"$OG_LOG"
+backup_summary "$_stat_dir" >/dev/null 2>&1
+_out=$(cat "$OG_LOG" 2>/dev/null || printf '')
+if [[ $_out == *'未包含'* ]]; then
+    ok '没有归档时仍报「未包含」'
+else
+    bad '没有归档却没报未包含'
+fi
+rm -rf "$_stat_dir"
 echo '== 选「全部」必须真的包含站点 =='
 # 实测问题：BACKUP_INCLUDE_SITES=no 时，用户选「1) 全部（配置+数据库+站点）」
 # 会被静默降级成「配置+数据库」，备份日志里才写着「站点未包含」，

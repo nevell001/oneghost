@@ -1186,7 +1186,10 @@ backup_summary() {
     local db_f pg_f sites_f
     db_f=$(find "$dir" -maxdepth 2 -name 'db-*.sql.gz' -printf '%s\n' 2>/dev/null | awk '{s+=$1} END{print s+0}')
     pg_f=$(find "$dir" -maxdepth 2 -name '*.sql*' -path '*/pg/*' -printf '%s\n' 2>/dev/null | awk '{s+=$1} END{print s+0}')
-    sites_f=$(find "$dir" -maxdepth 1 -name 'sites-*.tar*' -printf '%s\n' 2>/dev/null | awk '{s+=$1} END{print s+0}')
+    # 归档文件名是 sites.tar.gz（_backup_sites_archive 写的），旧模式
+    # 'sites-*.tar*' 要求 sites- 后面至少一个字符，永远匹配不到，导致站点
+    # 明明打包了、统计却报「未包含」（真机实测 43MB 归档被判为不存在）。
+    sites_f=$(find "$dir" -maxdepth 1 -name 'sites*.tar*' -printf '%s\n' 2>/dev/null | awk '{s+=$1} END{print s+0}')
     # ws_human_bytes 接收的是**字节数**；du 给的是 MB，要先乘 1048576。
     # 之前直接把 "${total}M" 传进去，算出来是 "1B1MB" 这种乱码。
     local _b
