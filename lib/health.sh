@@ -943,6 +943,15 @@ _health_selinux_domain() {
 
 # socket 判定走接缝：函数定义在**顶层**而不是 health_check_selinux 内部。
 # 定义在内部会覆盖测试桩（每次调用重新定义一遍），断言就空转了（实测踩过）。
+# getsebool 结果缓存：一次 health 里同一布尔值只查一次，且便于测试注入。
+# 放在顶层而不是检查函数内部——定义在内部会覆盖测试桩（踩过）。
+_health_selinux_bool_on() {
+    local b=${1:-} out
+    [[ -n $b ]] || return 1
+    out=$(getsebool "$b" 2>/dev/null || true)
+    [[ $out == *'--> on'* ]]
+}
+
 _health_is_socket() { [[ -S ${1:-} ]]; }
 
 health_check_selinux() {
@@ -999,15 +1008,24 @@ health_check_selinux() {
     if [[ $avc_n =~ ^[0-9]+$ ]] && (( 10#$avc_n > 0 )); then
         # 建议映射：只覆盖「有明确、低风险修法」的几种常见情形。
         # 认不出来就只报事实，不乱给命令。
-        if printf '%s\n' "$avc_sig" | grep -q '^name_connect|http_port_t|80'; then
-            avc_hint='PHP 在访问本机 80 端口被拒（典型是 WordPress loopback / wp-cron）；测试环境可执行：sudo setsebool -P httpd_can_network_connect on'
-        elif printf '%s\n' "$avc_sig" | grep -q '^name_connect|http_port_t|443'; then
-            avc_hint='PHP 在访问 HTTPS 端口被拒；需要时执行：sudo setsebool -P httpd_can_network_connect on'
+        # 每条建议前先看当前状态：用户可能已经照做了，而旧拒绝还在窗口里——
+        # 那时再推荐同一个命令，等于让人重复执行已经生效的操作（真机踩到：
+        # setsebool 之后 wp-cron 不再被拒，告警仍在教人 setsebool）。
+        if printf '%s\n' "$avc_sig" | grep -qE '^name_connect\|(http_port_t|https_port_t)'; then
+            if _health_selinux_bool_on httpd_can_network_connect; then
+                avc_hint='httpd_can_network_connect 已开启，这是修复前的旧记录，窗口过期后自动消失；若仍持续产生新拒绝，用 audit2allow 生成精确策略'
+            else
+                avc_hint='PHP 在访问本机 HTTP(S) 端口被拒（典型是 WordPress loopback / wp-cron）；测试环境可执行：sudo setsebool -P httpd_can_network_connect on；生产建议 sudo ausearch -m avc -ts recent | grep name_connect | audit2allow -M oneghost-php-http 后 semodule -i'
+            fi
         elif printf '%s\n' "$avc_sig" | grep -qE '^name_connect\|mysqld_port_t'; then
-            avc_hint='PHP 连数据库端口被拒；执行：sudo setsebool -P httpd_can_network_connect_db on'
-        elif printf '%s\n' "$avc_sig" | grep -q '^connectto|unconfined_service_t'; then
+            if _health_selinux_bool_on httpd_can_network_connect_db; then
+                avc_hint='httpd_can_network_connect_db 已开启，这是修复前的旧记录；若仍持续产生，检查数据库是否在非标准端口'
+            else
+                avc_hint='PHP 连数据库端口被拒；执行：sudo setsebool -P httpd_can_network_connect_db on'
+            fi
+        elif printf '%s\n' "$avc_sig" | grep -q 'connectto|unconfined_service_t'; then
             avc_hint='PHP 连数据库 unix socket 被拒（MariaDB 跑在 unconfined_service_t）；站点请用 DB_HOST=127.0.0.1 走 TCP'
-        elif printf '%s\n' "$avc_sig" | grep -qE '^write\|httpd_sys_content_t'; then
+        elif printf '%s\n' "$avc_sig" | grep -qE 'write\|httpd_sys_content_t'; then
             avc_hint='PHP 写站点目录被拒；重跑 oneghost site set 让可写子目录打上 httpd_sys_rw_content_t'
         fi
         health_add selinux warn 'SELinux / 拒绝记录' \

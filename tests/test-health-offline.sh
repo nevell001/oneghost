@@ -585,6 +585,37 @@ has '说明是 loopback' "$_hint_text" 'loopback'
 
 PATH=$_saved_path
 rm -rf "$_avcbin"
+
+echo '== SELinux 建议按当前状态切换 =='
+# 真机踩到：用户已 setsebool，旧拒绝还在窗口里，告警继续教人 setsebool。
+_avcbin2=$TMP/avcbin2; mkdir -p "$_avcbin2"
+cat >"$_avcbin2/ausearch" <<'EOF'
+#!/bin/sh
+echo 'type=AVC msg=audit(1:1): avc:  denied  { name_connect } for  pid=1 comm="php-fpm" dest=80 scontext=system_u:system_r:httpd_t:s0 tcontext=system_u:object_r:http_port_t:s0 tclass=tcp_socket permissive=0'
+EOF
+chmod +x "$_avcbin2/ausearch"
+_saved_path2=$PATH; PATH=$_avcbin2:$PATH
+syssec_selinux_state() { printf 'Enforcing'; }
+_health_is_socket() { [[ -e ${1:-} ]]; }
+
+# 布尔值未开启：应建议 setsebool
+getsebool() { printf '%s --> off\n' "${1:-}"; }
+health_reset; health_check_selinux
+_h_off=$(health_print_text 2>&1)
+has '未开启时建议 setsebool' "$_h_off" 'setsebool -P httpd_can_network_connect on'
+has '未开启时给 audit2allow 生产方案' "$_h_off" 'audit2allow'
+
+# 布尔值已开启：不应再教用户 setsebool，而是说明旧记录会过期
+getsebool() { printf '%s --> on\n' "${1:-}"; }
+health_reset; health_check_selinux
+_h_on=$(health_print_text 2>&1)
+has '已开启时说明是旧记录' "$_h_on" '已开启'
+has '已开启时提示自动消失' "$_h_on" '自动消失'
+hasnt '已开启时不再教 setsebool' "$_h_on" 'sudo setsebool'
+
+unset -f getsebool
+PATH=$_saved_path2
+rm -rf "$_avcbin2"
 unset -f ls syssec_selinux_state
 WEB_ROOT_BASE=$_saved_wrb; DB_SOCKET=$_saved_dbs
 rm -rf "$TMP/wwwroot" 2>/dev/null || true
