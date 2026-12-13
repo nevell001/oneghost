@@ -402,6 +402,103 @@ probe_acme() {
 }
 
 # ---------------------------------------------------------------------------
+# 本机包仓库的大版本跳变（离线读元数据，不联网安装）
+# ---------------------------------------------------------------------------
+# 用户手动 `dnf update` / `apt upgrade` 时，如果仓库里已经有下一个大版本，
+# 包管理器会直接跨过去——MariaDB 12.3 → 13.x 会让数据字典无法识别，
+# mysqld 起不来；PHP 8.5 → 8.6 会让 FPM pool 与扩展路径整体变化。
+# 这类升级必须走 oneghost db-upgrade / install，不能交给包管理器。
+#
+# 只读本地元数据缓存（dnf 不加 --refresh、apt 只读 cache），不联网更新；
+# 缓存不存在或包管理器不可用时跳过，不给假结论。
+# 取主版本号：先去 epoch（dnf 的 1:3.5.10）与 release（-1.el10），再取第一段数字。
+# 只用 sed 的话 `1:3.5.10` 会得到 13（`:` 不属于 [^0-9]），主版本判定直接错位。
+pkg_major() {
+    local v=${1:-}
+    v=${v%%-*}
+    v=${v#*:}
+    printf '%s' "${v%%.*}"
+}
+
+# 已装版本（去掉 epoch / release）
+pkg_installed_ver() {
+    local pkg=$1
+    case ${PKG_MGR:-} in
+        dnf)
+            command -v rpm >/dev/null 2>&1 || return 1
+            rpm -q --qf '%{VERSION}\n' "$pkg" 2>/dev/null | head -n1 ;;
+        apt)
+            command -v dpkg-query >/dev/null 2>&1 || return 1
+            dpkg-query -W -f='${Version}\n' "$pkg" 2>/dev/null | head -n1 | sed 's/^[0-9]*://; s/-.*$//' ;;
+        *) return 1 ;;
+    esac
+}
+
+# 仓库里可升级到的最高版本（只看本地缓存）
+pkg_available_ver() {
+    local pkg=$1
+    case ${PKG_MGR:-} in
+        dnf)
+            command -v dnf >/dev/null 2>&1 || return 1
+            dnf -q --cacheonly list --available "$pkg" 2>/dev/null \
+                | awk 'NR>1 && NF>=3 {print $2}' | sort -V | tail -n1 ;;
+        apt)
+            command -v apt-cache >/dev/null 2>&1 || return 1
+            apt-cache policy "$pkg" 2>/dev/null \
+                | awk '/Candidate:/ {print $2; exit}' | sed 's/^[0-9]*://; s/-.*$//' ;;
+        *) return 1 ;;
+    esac
+}
+
+probe_pkg_major_jump() {
+    local spec name pkgs p inst avail im aj hits=''
+    # 组件|包名候选|建议命令
+    local -a specs=(
+        "MariaDB|mariadb-server:MariaDB-server|sudo bash oneghost db-upgrade"
+        "MySQL|mysql-server:mysql-community-server|sudo bash oneghost db-upgrade"
+        "PostgreSQL|postgresql-server:postgresql|sudo bash oneghost db-upgrade"
+        "PHP|php-fpm:php|sudo bash oneghost install --with php"
+    )
+    for spec in "${specs[@]}"; do
+        IFS='|' read -r name pkgs hint <<<"$spec"
+        inst=''; avail=''
+        IFS=':' read -ra _pc <<<"$pkgs"
+        for p in "${_pc[@]}"; do
+            inst=$(pkg_installed_ver "$p" 2>/dev/null || printf '')
+            [[ -n $inst ]] && break
+        done
+        [[ -n $inst ]] || continue
+        for p in "${_pc[@]}"; do
+            avail=$(pkg_available_ver "$p" 2>/dev/null || printf '')
+            [[ -n $avail ]] && break
+        done
+        [[ -n $avail ]] || continue
+        im=$(pkg_major "$inst"); aj=$(pkg_major "$avail")
+        [[ $im =~ ^[0-9]+$ && $aj =~ ^[0-9]+$ ]] || continue
+        if (( aj > im )); then
+            hits+="${name}|${inst}|${avail}|${hint}"$'\n'
+        fi
+    done
+    MAJOR_JUMPS="$hits"
+}
+
+print_major_jumps() {
+    [[ -n ${MAJOR_JUMPS:-} ]] || return 0
+    say ''
+    say '[WARN] 仓库里已有更高的主版本，直接升级系统包会跨大版本：'
+    local name inst avail hint
+    while IFS='|' read -r name inst avail hint; do
+        [[ -n $name ]] || continue
+        say "  ${name}：已装 ${inst}，仓库有 ${avail}"
+        say "        不要直接 dnf update / apt upgrade；走：${hint}"
+        if [[ $PKG_MGR == dnf ]]; then
+            say "        或先锁定：sudo dnf versionlock add ${name,,}-server 2>/dev/null || sudo dnf versionlock add ${name,,}"
+        fi
+    done <<<"$MAJOR_JUMPS"
+    say '  跨大版本会改数据字典 / 配置布局，包管理器不会迁移，服务可能直接起不来。'
+}
+
+# ---------------------------------------------------------------------------
 # 主流程
 # ---------------------------------------------------------------------------
 ALL=(nginx php mariadb mysql postgresql maven node jdk composer redis memcached acme)
@@ -412,6 +509,9 @@ for c in "${ALL[@]}"; do
     want "$c" || continue
     "probe_${c}"
 done
+
+# 本地仓库大版本跳变：先于结论区输出，避免用户看完「均已是最新」就放心升级
+probe_pkg_major_jump || true
 
 if (( JSON )); then
     printf '{"results":['
@@ -468,6 +568,7 @@ fi
 if (( unknown )); then
     say "另外 ${unknown} 个组件查询失败（网络或上游限流），可稍后重试。"
 fi
+print_major_jumps
 say '提示：本工具只查补丁号；产品生命周期（EOL 日期）请用 sudo bash oneghost version-check。'
 # 退出码：全部查询失败时返回 1，便于脚本/巡检区分「真的没事」和「根本没查成」。
 # 部分失败仍返回 0（网络抖动很常见，不该让整次巡检判红），但输出里会明说不完整。

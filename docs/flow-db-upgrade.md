@@ -8,6 +8,46 @@
 
 `upgrade` 只做同分支补丁；跨版本线（MySQL 8.4→9.7、MariaDB 12.3→13.x）必须显式走 `db-upgrade`，因为它会停库、替换软件包并升级数据字典，和补丁升级的风险等级不同。
 
+## 什么时候不能直接 `dnf update` / `apt upgrade`
+
+包管理器只换软件包，**不迁移数据字典、不改配置布局**。以下情况必须走 oneghost 的对应动作：
+
+| 组件 | 跨大版本示例 | 必须用 | 直接升级的后果 |
+|---|---|---|---|
+| MariaDB | 12.3 → 13.x | `sudo bash oneghost db-upgrade` | 数据字典无法识别，`mariadbd` 起不来 |
+| MySQL | 8.4 → 9.x | `sudo bash oneghost db-upgrade` | 同上 |
+| PostgreSQL | 16 → 17 | `sudo bash oneghost db-upgrade` | 数据目录格式变化，postgres 拒绝启动 |
+| PHP | 8.5 → 8.6 | `sudo bash oneghost install --with php` | FPM pool、扩展路径、`php.d` 布局整体变化 |
+
+补丁版本（8.1.10 → 8.1.12、12.3.3 → 12.3.4）可以正常升级，放心 `dnf update`。
+
+### 升级前先看清单
+
+```bash
+sudo dnf update --assumeno 2>&1 | grep -iE 'mariadb|php-|nginx|valkey|postgres'
+```
+
+输出里全是同一大版本内的补丁，再执行真正的升级。
+
+### 自动检查
+
+- `bash tools/check-versions.sh`：读本地包元数据，**仓库里若有更高主版本会直接告警**并给出正确命令。
+- `sudo bash oneghost health`：不查仓库（保持本地只读），但会打印当前组件版本与「跨大版本请走 oneghost」的提示。
+
+### 想彻底避免误升
+
+```bash
+# Rocky / RHEL
+sudo dnf install -y 'dnf-command(versionlock)'
+sudo dnf versionlock add mariadb-server
+sudo dnf versionlock add php-fpm
+
+# Debian / Ubuntu
+sudo apt-mark hold mariadb-server php-fpm
+```
+
+锁定后需要升级时先 `versionlock delete` / `apt-mark unhold`，再走 oneghost 的动作。
+
 ```
 db-upgrade --db-version <目标>
   → 预检（只读）

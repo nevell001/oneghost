@@ -1037,6 +1037,39 @@ health_check_selinux() {
 }
 
 
+
+# 提示「大版本升级要走 oneghost」。
+# 不查仓库（health 保持本地只读、不依赖包管理器元数据），只把用户该知道的规则
+# 说出来：包管理器不会迁移数据字典，跨大版本直接 update 会让服务起不来。
+# 需要按仓库实际版本判断时用 tools/check-versions.sh（会读本地元数据）。
+# 取已装组件的版本：只用各模块已有的探测函数，且它们缺席时静默跳过——
+# health 可能在模块未加载的场景被调用（只读检查、测试），不能假设函数都在。
+_health_major_policy_version() {
+    local fn=$1
+    declare -F "$fn" >/dev/null 2>&1 || { printf ''; return 0; }
+    "$fn" 2>/dev/null | head -n1 | tr -d '[:space:]'
+}
+
+health_check_major_upgrade_policy() {
+    local items='' v
+    v=$(_health_major_policy_version db_installed_version)
+    [[ -n $v ]] && items+=" MariaDB/MySQL ${v}（db-upgrade）"
+    v=$(_health_major_policy_version postgresql_installed_version)
+    [[ -n $v ]] && items+=" PostgreSQL ${v}（db-upgrade）"
+    # PHP 版本从二进制问：remi 只有一个 /etc/php-fpm.conf，没有按版本分的目录
+    if command -v php >/dev/null 2>&1; then
+        v=$(php -v 2>/dev/null | head -n1 | grep -oE '^PHP [0-9]+\.[0-9]+' | awk '{print $2}')
+        [[ -n $v ]] && items+=" PHP ${v}（install --with php）"
+    fi
+    if [[ -n $items ]]; then
+        health_add major-policy ok '大版本升级方式' \
+            "${items# }：跨大版本请走 oneghost 对应动作，不要直接 dnf update / apt upgrade（包管理器不迁移数据字典与配置布局，可能导致服务无法启动）；按仓库实际版本判断用 bash tools/check-versions.sh"
+    else
+        health_add major-policy skip '大版本升级方式' '未检测到数据库 / PHP'
+    fi
+    return 0
+}
+
 # ---------------------------------------------------------------------------
 # 入口：do_health text|json；返回 0/1/2（调用方据此设置进程退出码）
 # ---------------------------------------------------------------------------
@@ -1062,6 +1095,9 @@ do_health() {
     fi
     health_check_backup
     health_check_updates
+    if declare -F health_check_major_upgrade_policy >/dev/null 2>&1; then
+        health_check_major_upgrade_policy
+    fi
     health_check_reboot
     health_check_state_drift
     case $mode in

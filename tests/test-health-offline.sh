@@ -619,5 +619,33 @@ rm -rf "$_avcbin2"
 unset -f ls syssec_selinux_state
 WEB_ROOT_BASE=$_saved_wrb; DB_SOCKET=$_saved_dbs
 rm -rf "$TMP/wwwroot" 2>/dev/null || true
+
+echo '== 大版本升级方式提示 =='
+# 用户手动 dnf update 时，仓库若有下一个大版本会被直接跨过去；
+# health 不查仓库（保持本地只读），只把规则说出来。
+db_installed_version() { printf '12.3.4'; }
+# PHP 版本走 php -v：用 PATH 上的桩，避免依赖宿主机是否装了 PHP
+_phpfake=$TMP/phpfake; mkdir -p "$_phpfake"
+printf '#!/bin/sh
+echo "PHP 8.5.13 (cli) (built: x) (NTS)"
+' >"$_phpfake/php"
+chmod +x "$_phpfake/php"
+_saved_path3=$PATH; PATH=$_phpfake:$PATH
+health_reset; health_check_major_upgrade_policy
+_mp=$(health_print_text 2>&1)
+has '提示数据库已装版本' "$_mp" 'MariaDB/MySQL 12.3.4'
+has '指向 db-upgrade' "$_mp" 'db-upgrade'
+has '指向 install --with php' "$_mp" 'install --with php'
+has '劝阻直接包管理器升级' "$_mp" '不要直接 dnf update'
+has '给出按仓库判断的工具' "$_mp" 'check-versions.sh'
+has '不提升告警级别' "$_mp" '[ OK ]'
+
+# 没有数据库 / PHP 时跳过，不误报
+# 没有组件时跳过：让探测返回空（unset 不够——health.sh 被 source 时可能已定义真实函数）
+db_installed_version() { return 1; }; postgresql_installed_version() { return 1; }
+_php2=$TMP/nophp; mkdir -p "$_php2"; PATH=$_php2:/usr/bin:/bin
+health_reset; health_check_major_upgrade_policy
+_mp2=$(health_print_text 2>&1)
+has '无组件时跳过' "$_mp2" '未检测到数据库 / PHP'
 printf '\nPASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

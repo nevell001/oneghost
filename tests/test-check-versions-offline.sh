@@ -256,5 +256,43 @@ else
     bad '「均已是最新」不在 else 分支（可能仍会在全部失败时输出）'
 fi
 
+
+echo '== 本地仓库大版本跳变 =='
+# 用户手动 dnf update 时，仓库里若有下个大版本会被直接跨过去——
+# MariaDB 12.3→13.x 会让数据字典无法识别，服务起不来。
+# 用固定版本戳掉探测函数，验证判定与提示文案。
+eval "$(sed -n '/^pkg_major()/,/^}$/p' "$ROOT/tools/check-versions.sh")"
+eval "$(sed -n '/^probe_pkg_major_jump()/,/^}$/p' "$ROOT/tools/check-versions.sh")"
+PKG_MGR=dnf
+eq '主版本号提取' "$(pkg_major '12.3.4')" '12'
+eq '带 epoch 取的是真实主版本' "$(pkg_major '1:3.5.10')" '3'
+eq '带 release 后缀' "$(pkg_major '12.3.4-1.el10_3')" '12'
+
+pkg_installed_ver()  { case $1 in mariadb-server) printf '12.3.4' ;; php-fpm) printf '8.5.13' ;; *) return 1 ;; esac; }
+pkg_available_ver()  { case $1 in mariadb-server) printf '13.0.1' ;; php-fpm) printf '8.5.14' ;; *) return 1 ;; esac; }
+probe_pkg_major_jump
+case $MAJOR_JUMPS in *'MariaDB|12.3.4|13.0.1'*) ok '检出 MariaDB 跨大版本' ;; *) bad "未检出 MariaDB 跨版本：${MAJOR_JUMPS:-空}" ;; esac
+case $MAJOR_JUMPS in *PHP*) bad 'PHP 只是补丁升级却报跨版本' ;; *) ok 'PHP 补丁升级不误报' ;; esac
+
+# 提示里必须给出走 oneghost 的做法，而不是让用户直接升级
+# say 在这个测试里写往 stdout，直接捕获即可（不要被前面的断言输出干扰）
+# print_major_jumps 依赖 say 输出；这个测试没有 say，先给一个捕获版
+eval "$(sed -n '/^print_major_jumps()/,/^}$/p' "$ROOT/tools/check-versions.sh")"
+_mj_buf=''
+say() { _mj_buf+="$*"$'\n'; }
+_mj_saved=$MAJOR_JUMPS
+MAJOR_JUMPS='MariaDB|12.3.4|13.0.1|sudo bash oneghost db-upgrade'
+print_major_jumps >/dev/null 2>&1 || true
+_mj=$_mj_buf
+MAJOR_JUMPS=$_mj_saved
+unset -f say
+case $_mj in *'db-upgrade'*) ok '提示走 db-upgrade' ;; *) bad '提示缺少 db-upgrade' ;; esac
+case $_mj in *'不要直接 dnf update'*) ok '明确劝阻直接升级' ;; *) bad '缺少劝阻文案' ;; esac
+
+# 没有跳变时不输出任何提示
+pkg_available_ver()  { case $1 in mariadb-server) printf '12.3.9' ;; *) return 1 ;; esac; }
+probe_pkg_major_jump
+if [[ -z $MAJOR_JUMPS ]]; then ok '同主版本不报警'; else bad "同主版本误报：$MAJOR_JUMPS"; fi
+unset -f pkg_installed_ver pkg_available_ver
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
