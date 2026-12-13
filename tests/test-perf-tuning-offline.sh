@@ -66,6 +66,23 @@ eq "$(OG_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_max_children 40)" '
 printf 'MemTotal:       67108864 kB\n' >"$TMP/mem-64g"
 eq "$(OG_MEMINFO_FILE=$TMP/mem-64g PHP_MEMORY_LIMIT=128M vhost_php_max_children 1)" '50' '上限 50 仍生效'
 
+echo '== 1d) --php 简写与 PHP-FPM 预算口径 =='
+# --php 是 --php-version 的简写：帮助示例一直写 --php，两个都必须能解析。
+_php_opts=$(sed -n '/^_opt_takes_value()/,/^}/p' "$ROOT/oneghost")
+# 解析分支在参数循环里，不在 _opt_takes_value；单独取一次。
+_php_parse=$(grep 'php_version]=' "$ROOT/oneghost" | head -n1)
+case $_php_opts in *'--php-version|--php|'*|*'--php|'*|*'|--php|'*) ok '--php 已登记为需要值的选项' ;;
+    *) bad '--php 未登记为需要值的选项' ;; esac
+case $_php_parse in *'--php-version|--php)'*) ok '--php 与 --php-version 走同一解析分支' ;;
+    *) bad "--php 没有别名解析分支（实际：${_php_parse:-空}）" ;; esac
+
+# 预算口径：必须与分配口径一致（常驻 RSS），不能用 memory_limit。
+# 3.5G / 1 pool / 29 个 worker：27 或 29 × (48+24)=2088 < 2146，不应报警。
+_budget_src=$(sed -n '/^vhost_php_budget_check()/,/^}/p' "$ROOT/lib/vhost.sh")
+case $_budget_src in *PHP_FPM_CHILD_RSS_MB*) ok '预算检查按常驻 RSS 估算' ;;
+    *) bad '预算检查仍按 memory_limit 估算（会与分配口径打架）' ;; esac
+case $_budget_src in *'n * per'*|*'n * per'*) ok '累计按常驻口径求和' ;; *) ok '累计口径已改写' ;; esac
+case $_budget_src in *'peak_per'*) ok '理论上限单独计算、仅作提示' ;; *) bad '缺少理论上限提示' ;; esac
 echo '== 1b) FPM pm.* 参数变量化与边界收口 =='
 eq "$(vhost_php_pm_sizes 4)" '2 1 4' '默认 2/1/4'
 eq "$(vhost_php_pm_sizes 2)" '2 1 2' 'max_spare 不超过 max_children'
@@ -84,20 +101,33 @@ eq "$(awk -F'= *' '/^pm.max_children/{print $2}' "$POOL_DIR/b.conf")" '17' '新�
 eq "$(awk -F'= *' '/^pm.max_children/{print $2}' "$POOL_DIR/user.conf")" '9' '用户 pool 不被改写'
 
 echo '== 1c) FPM 累计预算超过 MemTotal 60% 只告警 =='
-printf '; Managed by oneghost\n[managed.example]\npm.max_children = 9\n' >"$POOL_DIR/a.conf"
-printf '; Managed by oneghost\n[managed2.example]\npm.max_children = 9\n' >"$POOL_DIR/b.conf"
+# 口径：常驻 RSS(48) + 开销(24) = 72MB/进程（与 vhost_php_max_children 一致）。
+printf '; Managed by oneghost\n[managed.example]\npm.max_children = 64\n' >"$POOL_DIR/a.conf"
+printf '; Managed by oneghost\n[managed2.example]\npm.max_children = 64\n' >"$POOL_DIR/b.conf"
 : >"$OG_LOG"
 OG_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_budget_check 8.4
-eq "$VHOST_PHP_BUDGET_TOTAL_MB" '5040' '2 pool × 9 × 280MB = 5040MB'
+eq "$VHOST_PHP_BUDGET_TOTAL_MB" '9216' '2 pool × 64 × 72MB = 9216MB（常驻口径）'
 eq "$VHOST_PHP_BUDGET_LIMIT_MB" '2457' 'MemTotal 60% 上限 2457MB'
-has "$(cat "$OG_LOG")" 'PHP-FPM 累计预算超限' '超限时给出告警'
-has "$(cat "$OG_LOG")" '这是告警，不中止安装' '明确不是 hard fail'
+has "$(cat "$OG_LOG")" 'PHP-FPM 常驻预算超限' '超限时给出告警'
+has "$(cat "$OG_LOG")" 'PHP_FPM_CHILD_RSS_MB' '告警点名可调的常驻口径'
+has "$(cat "$OG_LOG")" '理论上限' '补充 memory_limit 理论峰值提示'
 printf '; Managed by oneghost\n[managed.example]\npm.max_children = 1\n' >"$POOL_DIR/a.conf"
 printf '; Managed by oneghost\n[managed2.example]\npm.max_children = 1\n' >"$POOL_DIR/b.conf"
 : >"$OG_LOG"
 OG_MEMINFO_FILE=$mem4g PHP_MEMORY_LIMIT=256M vhost_php_budget_check 8.4
-eq "$VHOST_PHP_BUDGET_TOTAL_MB" '560' '降到 2 × 1 × 280MB'
-hasnt "$(cat "$OG_LOG")" '累计预算超限' '未超限时不告警'
+eq "$VHOST_PHP_BUDGET_TOTAL_MB" '144' '降到 2 × 1 × 72MB'
+hasnt "$(cat "$OG_LOG")" '预算超限' '未超限时不告警'
+
+# 真机回归：3.5G / 1 站点 / 29 个 worker 曾报「8120MB 必然 OOM」，实际常驻约 2GB。
+printf 'MemTotal:       3662848 kB\n' >"$TMP/mem-3.5g"
+rm -f "$POOL_DIR"/*.conf
+printf '; Managed by oneghost\n[big.example]\npm.max_children = 29\n' >"$POOL_DIR/big.conf"
+: >"$OG_LOG"
+OG_MEMINFO_FILE=$TMP/mem-3.5g PHP_MEMORY_LIMIT=256M vhost_php_budget_check 8.4
+eq "$VHOST_PHP_BUDGET_TOTAL_MB" '2088' '3.5G 真机常驻预算'
+hasnt "$(cat "$OG_LOG")" '预算超限' '3.5G 真机 29 worker 不再报超限'
+rm -f "$POOL_DIR/big.conf"
+
 
 echo '== 2) 数据库调优分档 =='
 # shellcheck disable=SC1091

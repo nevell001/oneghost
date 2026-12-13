@@ -383,40 +383,48 @@ vhost_php_max_children() {
     printf '%s' "$children"
 }
 
-# 累计 FPM 预算：把各托管 pool 的 pm.max_children 换算成内存占用，
+# 累计 FPM 预算：把各托管 pool 的 pm.max_children 换算成内存占用。
 # 超过 MemTotal 60% 只告警、不中止（站点多时仍允许先跑起来，再按提示调整）。
 # 结果记录在 VHOST_PHP_BUDGET_TOTAL_MB / VHOST_PHP_BUDGET_LIMIT_MB，供调用方展示。
+#
+# 口径必须与 vhost_php_max_children 一致：都按「常驻 RSS + 开销」估算。
+# 曾经这里用 memory_limit + 开销（3.5G 机器 29 个 worker × 280MB = 8120MB），
+# 而分配按 48MB 算出 29，两处口径打架，导致任何站点都会报「必然 OOM」的假警告。
 vhost_php_budget_check() {
-    local phpver=${1:-} dir f n mem_mb limit_mb overhead per
-    local total=0 budget=0 pools=0
+    local phpver=${1:-} dir f n mem_mb limit_mb resident overhead per peak_per
+    local total=0 budget=0 pools=0 peak=0
     dir=$(php_pool_dir "$phpver")
     [[ -d $dir ]] || return 0
     mem_mb=$(awk '/MemTotal/{print int($2/1024)}' "${OG_MEMINFO_FILE:-/proc/meminfo}" 2>/dev/null || printf 0)
     [[ $mem_mb =~ ^[0-9]+$ ]] && (( mem_mb > 0 )) || mem_mb=1024
     limit_mb=$(vhost_php_limit_mb "${PHP_MEMORY_LIMIT:-256M}")
+    resident=${PHP_FPM_CHILD_RSS_MB:-48}
+    [[ $resident =~ ^[0-9]+$ ]] && (( 10#$resident >= 8 )) || resident=48
     overhead=${PHP_FPM_CHILD_OVERHEAD_MB:-24}
-    per=$(( limit_mb + overhead ))
+    # 常驻口径：判定是否超预算；理论上限口径：只做信息提示，不据此告警。
+    per=$(( resident + overhead ))
+    peak_per=$(( limit_mb + overhead ))
     for f in "$dir"/*.conf; do
         [[ -f $f ]] || continue
         grep -qF "$MANAGED_MARKER" "$f" 2>/dev/null || continue
         n=$(awk -F'=' '$1 ~ /^pm\.max_children[[:space:]]*$/ { gsub(/[[:space:]]/, "", $2); print $2; exit }' "$f")
         [[ $n =~ ^[0-9]+$ ]] || continue
         total=$(( total + n * per ))
+        peak=$(( peak + n * peak_per ))
         pools=$(( pools + 1 ))
     done
     budget=$(( mem_mb * 60 / 100 ))
     VHOST_PHP_BUDGET_TOTAL_MB=$total
     VHOST_PHP_BUDGET_LIMIT_MB=$budget
-    (( pools > 0 )) && log_info "PHP-FPM 累计分配：${pools} 个托管 pool × 每进程约 ${per}MB ≈ ${total}MB（MemTotal 60% 上限 ${budget}MB）"
+    VHOST_PHP_BUDGET_PEAK_MB=$peak
+    (( pools > 0 )) && log_info "PHP-FPM 累计分配：${pools} 个托管 pool × 每进程约 ${per}MB（常驻 ${resident}MB + 开销 ${overhead}MB）≈ ${total}MB（MemTotal 60% 上限 ${budget}MB）"
+    # 理论上限只做一句信息：所有进程同时打满 memory_limit 才会到这个量级，
+    # 不是判据，也不该在每次建站时报警。
+    (( pools > 0 && peak > total )) && log_debug "PHP-FPM 理论峰值（全部进程打满 memory_limit）：${peak}MB"
     if (( total > budget )); then
-        if [[ ${PHP_FPM_MAX_CHILDREN:-auto} =~ ^[0-9]+$ ]]; then
-            # 显式覆盖通常是用户按实测 RSS 做的决定；不能拿 memory_limit 理论上限
-            # 当结论，否则 20×280MB 会把 3.5G 机器误报成必然 OOM。
-            log_info "PHP-FPM 预算：显式 PHP_FPM_MAX_CHILDREN=${PHP_FPM_MAX_CHILDREN}，按 memory_limit 上限估算 ${total}MB > 60%（${budget}MB）；请以实测 RSS 压测确认"
-        else
-            log_warn "PHP-FPM 累计预算超限：约 ${total}MB > MemTotal 60%（${budget}MB）"
-            log_warn '  这是告警，不中止安装；请减少站点、降低 PHP_MEMORY_LIMIT 或增加内存，避免 OOM'
-        fi
+        log_warn "PHP-FPM 常驻预算超限：约 ${total}MB > MemTotal 60%（${budget}MB）"
+        log_warn "  按每进程 ${per}MB（常驻 ${resident}MB）估算；请减少站点、降 PHP_FPM_CHILD_RSS_MB / PHP_MEMORY_LIMIT 或增加内存"
+        (( peak > total )) && log_warn "  若全部进程同时打满 memory_limit（256M）理论上限约 ${peak}MB，极端情况下会 OOM"
     fi
     return 0
 }
