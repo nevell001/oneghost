@@ -39,8 +39,11 @@ http {
     open_file_cache_min_uses 2;
     open_file_cache_errors on;
     keepalive_timeout  65;
+    keepalive_requests 1000;
     client_max_body_size {{CLIENT_MAX_BODY_SIZE}};
     client_body_buffer_size 128k;
+    client_header_buffer_size 4k;
+    large_client_header_buffers 4 16k;
     client_header_timeout 15s;
     client_body_timeout   30s;
     send_timeout          30s;
@@ -62,7 +65,12 @@ http {
     gzip_min_length 1024;
     gzip_types text/plain text/css application/json application/javascript
                application/xml application/xml+rss text/javascript
-               image/svg+xml application/x-font-ttf;
+               image/svg+xml application/x-font-ttf application/manifest+json
+               application/wasm text/xml application/rss+xml;
+    # 已存在 .gz 预压缩文件时直接发送（构建产物常见），省一次压缩开销。
+    gzip_static on;
+    # 小于 1k 的响应压缩收益为负，仍按 gzip_min_length 跳过；
+    # text/html 默认就在 gzip_types 里，不需要重复列举。
 
     # 可选限流区：默认注释。设 NGINX_LIMIT_ENABLE=yes 后由脚本启用；
     # 启用后还需在具体 server/location 里引用才会真正限流，例如：

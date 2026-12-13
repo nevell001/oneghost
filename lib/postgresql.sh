@@ -400,6 +400,11 @@ postgresql_wait_ready() {
 postgresql_psql() {
     local sql=${1:-} db=${2:-postgres} port=${3:-} psql_bin
     [[ -n $sql ]] || return 1
+    # 库名只允许常规标识符：它同时出现在 -d 参数与旧路径的命令串里，
+    # 提前拦住异常值比事后转义更稳。
+    [[ $db =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || {
+        log_error "PostgreSQL 库名不合法：$db"; return 1
+    }
     psql_bin=$(_postgresql_tool_path psql)
     [[ -n $psql_bin ]] || psql_bin=$(command -v psql 2>/dev/null || true)
     [[ -n $psql_bin ]] || return 1
@@ -410,7 +415,12 @@ postgresql_psql() {
             return $?
         fi
         if command -v su >/dev/null 2>&1; then
-            su -s /bin/sh postgres -c "\"$psql_bin\" -X -v ON_ERROR_STOP=1 -d '$db' -p '$port' -Atqc \"$sql\""
+            # 不能把 $db / $sql 拼进 su -c 的命令串：库名或 SQL 里一个单引号 /
+            # 反引号就会变成 postgres 账号下的任意命令执行（SQL 内容可能来自
+            # 站点导入的元数据）。这里让 su 只包住 psql 本身，参数经环境变量按
+            # 引用传给 shell，SQL 再走 stdin。
+            OG_PG_BIN=$psql_bin OG_PG_DB=$db OG_PG_PORT=$port \
+                su -s /bin/sh postgres -c 'exec "$OG_PG_BIN" -X -v ON_ERROR_STOP=1 -d "$OG_PG_DB" -p "$OG_PG_PORT" -Atq' <<<"$sql"
             return $?
         fi
         return 1

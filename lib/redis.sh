@@ -622,6 +622,15 @@ _redis_source_install() {
         conf_mode=0640
     fi
 
+    # lazyfree 系列从 Redis 4.0 开始提供，Valkey 全系都有；低于 4 的大版本不写，
+    # 免得一个有单词不认就让整个配置起不来。
+    local lazyfree_line=''
+    case ${ver%%.*} in
+        ''|auto) lazyfree_line='lazyfree-lazy-eviction yes'$'\n''lazyfree-lazy-expire yes'$'\n''lazyfree-lazy-server-del yes' ;;
+        0|1|2|3) lazyfree_line='' ;;
+        *) lazyfree_line='lazyfree-lazy-eviction yes'$'\n''lazyfree-lazy-expire yes'$'\n''lazyfree-lazy-server-del yes' ;;
+    esac
+
     # 托管配置（不改发行版 /etc/redis/redis.conf）
     local tmp; tmp=$(mktemp)
     cat > "$tmp" <<CONF
@@ -643,6 +652,12 @@ save 60 10000
 appendonly ${appendonly}
 ${mem_line}
 maxmemory-policy ${policy}
+# 大 key 删除时后台释放：避免 DEL 一个大集合时阻塞事件循环（毫秒级→秒级差异）。
+# Redis 4.0+ / Valkey 都支持 lazyfree 系列；旧版本会拒绝该行，故按大版本判断后写入。
+${lazyfree_line}
+tcp-keepalive 300
+# 副本链路缓冲 8MB：主从抖动时不必立刻全量重同步。
+repl-backlog-size 8mb
 ${auth_lines}
 CONF
     # safe_install 返回 3 表示目标已存在且无托管标记，只写了 .oneghost.dist；

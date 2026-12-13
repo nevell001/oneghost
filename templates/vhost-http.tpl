@@ -30,7 +30,15 @@ server {
         {{TRY_FILES_LINE}}
     }
 
-    location ~* \.(?:css|js|jpg|jpeg|png|gif|ico|webp|svg|woff2?|ttf|eot|map)$ {
+    # 带内容哈希的静态资源（构建产物 / ?v= 版本化路径）：可安全长期缓存。
+    location ~* ^/(?:assets|static|build|dist|_next/static|wp-content/themes/[^/]+/assets)/.+\.(?:css|js|jpg|jpeg|png|gif|ico|webp|avif|svg|woff2?|ttf|eot|map)$ {
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+        access_log off;
+        try_files $uri =404;
+    }
+
+    location ~* \.(?:css|js|jpg|jpeg|png|gif|ico|webp|avif|svg|woff2?|ttf|eot|map)$ {
         expires 30d;
         access_log off;
         # 不要在 location 里 add_header：会屏蔽 server 级安全头的继承。

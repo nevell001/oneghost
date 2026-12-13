@@ -169,11 +169,21 @@ unset -f gpg
 echo '== 3) 静态资源 location 安全头 =='
 https_tpl=$ROOT/templates/vhost-https.tpl
 http_tpl=$ROOT/templates/vhost-http.tpl
-hasnt "$(cat "$https_tpl")" 'add_header Cache-Control' 'https 静态 location 不再覆盖 add_header'
-hasnt "$(cat "$http_tpl")" 'add_header Cache-Control' 'http 静态 location 不再覆盖 add_header'
+# 通用静态 location（文件名无哈希）不能 add_header：子级 location 里的 add_header
+# 会切断 server 级安全头（nosniff / X-Frame-Options / HSTS）的继承。
+static_block() { # <模板文件>：通用静态 location 段落，去掉注释行
+    awk '/^    location ~\* \\.\(\?:css\|js/{f=1} f{print} f&&/^    }$/{exit}' "$1" \
+        | grep -v '^[[:space:]]*#'
+}
+hasnt "$(static_block "$https_tpl")" 'add_header' 'https 通用静态 location 不覆盖 add_header'
+hasnt "$(static_block "$http_tpl")" 'add_header' 'http 通用静态 location 不覆盖 add_header'
 has "$(cat "$https_tpl")" 'expires 30d;' '仍保留 30 天缓存'
-hasnt "$(cat "$https_tpl")" 'immutable"' '不再对非哈希文件名标 immutable'
-hasnt "$(cat "$http_tpl")" 'immutable"' 'http 站点同样不标 immutable'
+hasnt "$(static_block "$https_tpl")" 'immutable' '通用静态不标 immutable'
+hasnt "$(static_block "$http_tpl")" 'immutable' 'http 通用静态同样不标 immutable'
+# 带内容哈希的构建产物可以长缓存：只允许出现在 /assets 这类哈希路径上。
+has "$(cat "$https_tpl")" 'expires 1y;' '哈希资源目录有 1 年缓存'
+grep -qE 'location ~\* \^/\(\?:assets\|static' "$https_tpl" \
+    && ok '哈希缓存仅限构建产物目录' || bad '哈希缓存未限制路径'
 
 echo '== 4) fail2ban nginx jail =='
 JAIL=$TMP/jail.conf

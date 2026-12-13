@@ -1780,12 +1780,17 @@ db_buffer_pool() {
     avail=$(( total * 60 / 100 ))
     mb=$(( avail * 70 / 100 ))
     (( mb < 128 )) && mb=128
-    if (( mb > 4096 )); then
-        # 保守上限：>16GB 内存的机器公式值会被 4096M 截断，必须说清楚而不是
-        # 让用户以为 64G 机器真的分到了 40% 内存。要更大请显式设
-        # DB_INNODB_BUFFER_POOL（如 8G / 16G）。
-        log_warn "buffer pool auto 推导值 ${mb}M 超出保守上限，已截断为 4096M（MemTotal ${total}MB）；大内存机器建议显式设置 DB_INNODB_BUFFER_POOL"
-        mb=4096
+    # 按内存容量分档封顶，而不是固定 4096M：老逻辑让 32G/64G 机器的 buffer pool
+    # 永远停在 4G，剩余内存全闲着，是生产环境最明显的性能损失之一。
+    # 封顶仍留余量（单实例想更大请显式 DB_INNODB_BUFFER_POOL）。
+    local cap_mb=4096
+    if (( total >= 65536 )); then cap_mb=32768
+    elif (( total >= 32768 )); then cap_mb=16384
+    elif (( total >= 16384 )); then cap_mb=8192
+    fi
+    if (( mb > cap_mb )); then
+        log_warn "buffer pool auto 推导值 ${mb}M 超出本机分档上限，已截断为 ${cap_mb}M（MemTotal ${total}MB）；需要更大请显式设置 DB_INNODB_BUFFER_POOL"
+        mb=$cap_mb
     fi
     printf '%sM' "$mb"
 }

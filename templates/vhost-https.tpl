@@ -36,7 +36,17 @@ server {
         {{TRY_FILES_LINE}}
     }
 
-    location ~* \.(?:css|js|jpg|jpeg|png|gif|ico|webp|svg|woff2?|ttf|eot|map)$ {
+    # 静态资源：1 年缓存 + immutable。只有文件名带内容哈希（?v= / 构建产物）时
+    # 才能安全这么做；WordPress 等插件生成的 /wp-content/uploads/xxx.jpg 名字不变，
+    # 标 1 年会让用户看不到新图，所以按路径分流。
+    location ~* ^/(?:assets|static|build|dist|_next/static|wp-content/themes/[^/]+/assets)/.+\.(?:css|js|jpg|jpeg|png|gif|ico|webp|avif|svg|woff2?|ttf|eot|map)$ {
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+        access_log off;
+        try_files $uri =404;
+    }
+
+    location ~* \.(?:css|js|jpg|jpeg|png|gif|ico|webp|avif|svg|woff2?|ttf|eot|map)$ {
         expires 30d;
         access_log off;
         # 不要在 location 里 add_header：那会让 ssl-params.conf 的

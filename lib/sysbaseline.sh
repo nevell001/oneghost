@@ -90,8 +90,25 @@ _sysbase_sysctl_content() {
     printf 'net.core.somaxconn = 65535\n'
     # Nginx listen backlog 已放到 65535；SYN 队列不跟上，突发连接仍会在握手阶段丢。
     printf 'net.ipv4.tcp_max_syn_backlog = 65535\n'
+    # 网卡收包队列：单队列网卡（虚拟机 / 云主机常见）默认 1000 包，突发会丢包。
+    printf 'net.core.netdev_max_backlog = 16384\n'
+    # 临时端口范围放大，高并发出站连接（PHP 连外部 API / 数据库）不易耗尽。
+    printf 'net.ipv4.ip_local_port_range = 10240 65000\n'
+    # TIME_WAIT 复用：服务端短连接多、或在 NAT 后面时能明显减少端口耗尽。
+    printf 'net.ipv4.tcp_tw_reuse = 1\n'
+    # 同一文件里遇到内核不支持的键（极老内核没有 bbr）会让 sysctl -p 中止，
+    # 用 `-` 前缀标成「允许失败」，其余键仍会生效。
+
+    # 建连与拥塞：网络抖动（移动端 / 跨境）下默认初值 10 太小，缓慢起步会拖慢首屏。
+    printf 'net.ipv4.tcp_slow_start_after_idle = 0\n'
+    printf 'net.ipv4.tcp_fastopen = 3\n'
+    # 弱网丢包时 BBR 比 cubic 稳定，内核 5.4+ 均可用。
+    printf -- '-net.ipv4.tcp_congestion_control = bbr\n'
+    printf -- '-net.core.default_qdisc = fq\n'
     printf 'fs.file-max = 1048576\n'
     printf 'vm.swappiness = 10\n'
+    # PHP / JDK / 数据库常见的 mmap 上限（Elasticsearch / 大库备份会撞到）。
+    printf 'vm.max_map_count = 262144\n'
 }
 
 sysbase_apply_sysctl() {
