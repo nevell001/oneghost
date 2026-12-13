@@ -67,6 +67,16 @@ echo '== 2) 站点目录被删 → 检出失败 =='
 # 没有 curl 时站点检查整体跳过（工具的缺失不是站点的故障），
 # 这种情况下只验证「跳过是明确说明的」，不验证故障检出。
 if command -v curl >/dev/null 2>&1; then
+    # 站点探测必须用 PATH 桩 curl：离线测试不能依赖宿主 80 端口有没有真实
+    # nginx/反代在监听。生产机（本工具部署的服务器）上 80 永远有服务，
+    # 「无法连接」这条分支在真机上永远等不到，断言会假失败。
+    FAKEBIN=$TMP/fakebin
+    mkdir -p "$FAKEBIN"
+    printf '#!/bin/sh\nprintf 000\nexit 7\n' >"$FAKEBIN/curl"
+    chmod 755 "$FAKEBIN/curl"
+    SAVED_PATH=$PATH
+    PATH=$FAKEBIN:$PATH
+
     mkdir -p "$TMP/www/ok"
     echo "$TMP/www/ok" >"$STATE_DIR/state/vhost-ok.test-root"
     echo "$TMP/www/gone" >"$STATE_DIR/state/vhost-gone.test-root"
@@ -84,6 +94,7 @@ if command -v curl >/dev/null 2>&1; then
     out=$(doctor_run 0 2>&1)
     has "$out" '无法连接' '无监听时报告无法连接'
     no "$out" 'down.test）根目录不存在' '目录存在时不应误报根目录缺失'
+    PATH=$SAVED_PATH
 else
     out=$(doctor_run 0 2>&1)
     has "$out" '缺少 curl' '无 curl 时明确说明跳过站点检查'
