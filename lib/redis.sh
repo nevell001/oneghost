@@ -147,9 +147,38 @@ redis_version_installed() {
         out=$(redis_source_version)
         [[ -n $out ]] && { printf '%s' "$out"; return 0; }
     fi
-    # 版本探测顺序：源码模式 → valkey-server（Valkey 是 RHEL 系的 Redis 替代，
-    # 有的发行版还装 redis-server 兼容符号）→ redis-server。
-    # valkey 在前：托管的是 valkey 时不能报出宿主残留的 redis-server 版本。
+    # 版本探测顺序：源码模式 → 与本机实际安装/调优包匹配的二进制 → 其余。
+    # 实测 Rocky 10：valkey 包同时提供 valkey-server 与 redis-server 两个名字，
+    # 固定写死 valkey 在前会在只装 redis 的机器上报出残留 valkey 的版本，
+    # 固定写死 redis 在前则相反——所以先问「本机装的是哪个包」。
+    local _order=''
+    case "$(redis_installed_pkg 2>/dev/null || printf '')" in
+        redis*) _order='redis valkey' ;;
+        valkey*) _order='valkey redis' ;;
+        # 包管理器探测不到时退到第一个「单独存在」的名字。
+        *) if command -v valkey-server >/dev/null 2>&1 && ! command -v redis-server >/dev/null 2>&1; then
+               _order='valkey redis'
+           else
+               _order='redis valkey'
+           fi ;;
+    esac
+    local _n
+    for _n in $_order; do
+        case $_n in
+            redis)  for bin in "$(command -v redis-server 2>/dev/null)" /usr/bin/redis-server /usr/local/bin/redis-server; do
+                        [[ -n $bin && -x $bin ]] || continue
+                        out=$("${_to[@]}" "$bin" --version 2>/dev/null </dev/null | head -n1 || true)
+                        [[ -n $out ]] || continue
+                        if [[ $out =~ v=([0-9]+\.[0-9]+\.[0-9]+) ]]; then printf '%s' "${BASH_REMATCH[1]}"; return 0; fi
+                    done ;;
+            valkey) for bin in "$(command -v valkey-server 2>/dev/null)" /usr/bin/valkey-server; do
+                        [[ -n $bin && -x $bin ]] || continue
+                        out=$("${_to[@]}" "$bin" --version 2>/dev/null </dev/null | head -n1 || true)
+                        [[ -n $out ]] || continue
+                        if [[ $out =~ v=([0-9]+\.[0-9]+\.[0-9]+) ]]; then printf '%s' "${BASH_REMATCH[1]}"; return 0; fi
+                    done ;;
+        esac
+    done
     for bin in "$(command -v valkey-server 2>/dev/null)" /usr/bin/valkey-server \
                "$(command -v redis-server 2>/dev/null)" /usr/bin/redis-server /usr/local/bin/redis-server; do
         [[ -n $bin && -x $bin ]] || continue

@@ -275,6 +275,10 @@ pkg_install() {
 service_start_soft() { printf 'svc:start %s\n' "$1" >>"$TMP/svc-valkey.log"; return 0; }
 : >"$TMP/svc-valkey.log"
 PATH=$FAKE_BIN:$SAVED_PATH
+# 与第 2 节同理：宿主真实 redis-server / valkey-server 也会被 command -v 与
+# 固定路径扫到，必须让这些探测只认桩目录，否则版本号随宿主机漂移
+# （实测 Rocky 上读到真实 8.0.2 而不是桩的 8.1.10）。
+_og_shadow_redis_bins
 has 'RHEL 包名候选包含 valkey' 'valkey' "$(redis_pkg_candidates)"
 eq 'Valkey 配置 port 读取' '6381' "$(redis_config_value port 6379)"
 eq 'Valkey 数据目录读取' '/var/lib/valkey' "$(redis_datadir)"
@@ -292,6 +296,7 @@ UN_ITEMS=(); UN_KEEP=(); UN_STATES=(); UN_SEEN='|'; UN_SCOPES=(redis); UN_KEEP_P
 un_plan_redis >/dev/null 2>&1
 [[ $(printf '%s\n' "${UN_ITEMS[@]-}") == *'pkg|redis|valkey|'* ]] \
     && ok '托管 Valkey 卸载软件包' || bad "托管 Valkey 未登记卸包：${UN_ITEMS[*]-}"
+unset -f command
 
 # 找不到 unit 文件时的回退（package 刚装 / unit 不在常见路径 / 容器里）。
 # 按发行版硬猜会猜成 redis，而 RHEL 10 的发行版包是 valkey，

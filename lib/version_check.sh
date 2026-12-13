@@ -172,9 +172,13 @@ version_check_report() {
         redis_installed=$(redis_version_installed 2>/dev/null || printf '')
     fi
     if [[ -z $redis_installed ]]; then
-        # 模块未加载时退回直接探测，两个二进制都要试
+        # 模块未加载时退回直接探测，两个二进制都要试。
+        # 顺序跟 redis_pkg_candidates 一致：本机装的是 redis 先问 redis。
         local _rb
-        for _rb in redis-server valkey-server; do
+        local -a _rbs=(redis-server valkey-server)
+        declare -F redis_installed_pkg >/dev/null 2>&1 && \
+            case "$(redis_installed_pkg 2>/dev/null || printf '')" in valkey*) _rbs=(valkey-server redis-server) ;; esac
+        for _rb in "${_rbs[@]}"; do
             command -v "$_rb" >/dev/null 2>&1 || continue
             redis_installed=$("$_rb" --version 2>/dev/null | grep -oE 'v=[0-9]+\.[0-9]+\.[0-9]+' | head -n1 | cut -d= -f2 || printf '')
             [[ -n $redis_installed ]] && break
