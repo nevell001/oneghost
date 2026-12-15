@@ -519,10 +519,9 @@ LICENSE                     MIT 许可证
 config/
   versions.conf runtimes.conf mirrors.conf notify.conf security.conf
 docs/
-  startup-flow.md（入口索引）flow-install.md flow-uninstall.md
-  flow-selfupdate.md flow-db-upgrade.md flow-cli.md verification-log.md
-  roadmap.md audit-2026-11-11.md
-  backup-design.md color-style.md false-positives.md openeuler.md
+  startup-flow.md flow-install.md flow-uninstall.md flow-selfupdate.md
+  flow-db-upgrade.md flow-cli.md verification-log.md roadmap.md
+  audit-2026-11-11.md backup-design.md color-style.md false-positives.md openeuler.md
 lib/
   common.sh progress.sh components.sh runtime.sh version_pin.sh composer.sh app.sh
   redis.sh memcached.sh postgresql.sh fail2ban.sh version_check.sh upgrade.sh
@@ -531,7 +530,7 @@ lib/
   sysbaseline.sh vhost.sh https.sh syssec.sh uninstall.sh notify.sh slow.sh
   tasks.sh logs.sh topsites.sh
 templates/
-  N 个配置模板（以目录实际文件为准）：Nginx 主配置、vhost、SSL、ACME、FPM pool、PHP ini、伪静态、
+  配置模板（以目录实际文件为准）：Nginx 主配置、vhost、SSL、ACME、FPM pool、PHP ini、伪静态、
   systemd unit、日志轮转、数据库调优、登录环境脚本
 tools/
   renew-all.sh reset-db-password.sh selfcheck.sh sync-acme.sh check-versions.sh oneghost-completion.bash

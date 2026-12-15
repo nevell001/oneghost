@@ -336,8 +336,11 @@ else
             warn "README 目录结构列出但实际不存在的路径：${MISS_FILES[*]}"
         fi
 
-        # lib / config：README 提及的文件 vs 实际文件
-        for dir in lib config; do
+        # lib / config / docs：README 提及的文件 vs 实际文件
+        # docs 之前没比过：新增 flow-*.md 六份文档后 README 目录树只列了三份，
+        # 检查抓不到（真实踩到：startup-flow.md（入口索引）flow-install.md 粘在一行，
+        # token 解析把这两份整个丢了）。
+        for dir in lib config docs; do
             MENTIONED=$(printf '%s\n' "$TREE" | grep -E "^${dir}/[^/]+$" | sed "s#^${dir}/##" | sort)
             ACTUAL=$(for f in "$dir"/*; do [[ -f $f ]] && basename "$f"; done | sort)
             NOT_DOC=$(comm -13 <(printf '%s\n' "$MENTIONED") <(printf '%s\n' "$ACTUAL") | grep -v '^$' || true)
@@ -568,6 +571,37 @@ else
     else
         bad "入口索引里有断链：${_dead[*]}"
     fi
+fi
+# 所有文档（不只入口索引）的相对链接都要能打开。
+_dead_all=()
+for _f in README.md docs/*.md; do
+    [[ -f $_f ]] || continue
+    _dir=$(dirname "$_f")
+    while IFS= read -r _t; do
+        [[ -n $_t ]] || continue
+        _t=${_t%%#*}
+        [[ -n $_t ]] || continue
+        case $_t in http://*|https://*|mailto:*) continue ;; esac
+        case $_t in /*) _p=$_t ;; *) _p="$_dir/$_t" ;; esac
+        [[ -e $_p ]] || _dead_all+=("$_f → $_t")
+    done < <(grep -oE '\]\([^)]+\)' "$_f" 2>/dev/null | sed -E 's/^\]\(//; s/\)$//' | grep -E '\.md(#.*)?$' || true)
+done
+if ((${#_dead_all[@]} == 0)); then
+    ok '全部文档的相对链接都存在'
+else
+    bad "文档里有断链：${_dead_all[*]}"
+fi
+# README 写的「N 个实测踩坑」必须与 openEuler 文档的编号条数一致。
+_oe_claim=$(grep -oE '[0-9]+ 个实测踩坑' README.md 2>/dev/null | head -n1 | grep -oE '^[0-9]+')
+_oe_actual=$(grep -cE '^### [0-9]+\. ' docs/openeuler.md 2>/dev/null || printf 0)
+if [[ -n $_oe_claim ]]; then
+    if [[ $_oe_claim == "$_oe_actual" ]]; then
+        ok "openEuler 踩坑数声明一致（${_oe_claim} 条）"
+    else
+        bad "README 说 ${_oe_claim} 个 openEuler 实测踩坑，实际 ${_oe_actual} 条"
+    fi
+else
+    warn 'README 未找到「N 个实测踩坑」声明，跳过计数核对'
 fi
 # 拆分出来的正文每份也设上限：单份超过 96KB 说明又该按动作再切一刀。
 for _f in docs/flow-*.md docs/verification-log.md; do
