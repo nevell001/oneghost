@@ -230,7 +230,9 @@ php_repo_setup() {
     official_base="${MIRROR_SURY_BASE_OFFICIAL:-https://packages.sury.org/php/}"
 
     # launchpad 没有可靠的国内 PPA 镜像：镜像可用时 Ubuntu 也改走 sury（同样提供 Ubuntu 包）
-    if mirror_enabled; then
+    # 只有 Debian/Ubuntu 用 sury；RHEL 上也去 probe（CODENAME 为空 → 404）只会
+    # 多出一条「未找到可达的国内镜像候选（sury_base）」的误导性告警。
+    if mirror_enabled && [[ ${OS_FAMILY:-debian} == debian ]]; then
         sury_base=$(mirror_pick sury_base "CODENAME=${OS_CODENAME:-}")
         [[ $sury_base != "$official_base" ]] && use_sury_mirror=1
     fi
