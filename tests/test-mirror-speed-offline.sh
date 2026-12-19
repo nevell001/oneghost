@@ -240,6 +240,18 @@ has "$(cat "$OG_LOG")" 'Empty mirrorlist' 'verify 失败时输出 dnf 错误尾�
 has "$(cat "$OG_LOG")" '镜像源刷新索引失败' '仍有笼统提示'
 unset -f dnf
 
+echo '== 11) 镜像表全局加载 + 空镜像前缀不得写坏 repo 文件 =='
+grep -qF 'mirror_load_table' "$ROOT/oneghost" \
+    && ok '入口在模块加载后初始化镜像 URL 表（upgrade 也走得到）' \
+    || bad 'oneghost 未初始化 mirror_load_table'
+: >"$OG_LOG"
+rr=$TMP/remi-empty-mir.repo
+printf 'baseurl=https://rpms.remirepo.net/enterprise/10/modular/aarch64/\n' >"$rr"
+rc=0; mirror_rewrite_repo_file "$rr" 'https://rpms.remirepo.net/' '' || rc=$?
+eq "$rc" '1' '空镜像前缀返回 1'
+has "$(cat "$rr")" 'https://rpms.remirepo.net/enterprise/10/modular/aarch64/' '文件保持官方 URL 未被清空'
+has "$(cat "$OG_LOG")" '镜像地址为空' '空镜像前缀有明确告警'
+
 echo
 printf 'mirror-speed: %d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

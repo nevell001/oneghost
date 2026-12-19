@@ -442,6 +442,9 @@ mirror_rewrite_repo_file() {
     local f=$1 off=$2 mir=$3 orig tmp lit
     [[ ${DRY_RUN:-0} -eq 1 || ${OG_READONLY_RUN:-0} -eq 1 ]] && return 0
     [[ -f $f ]] || return 1
+    # 镜像前缀为空时绝不能继续 sed：会把官方 URL 替换成空串，留下相对 baseurl
+    # （真机事故：upgrade 路径没加载镜像表 → remi_base 空 → baseurl=enterprise/...）。
+    [[ -n $mir ]] || { log_warn "镜像地址为空，拒绝改写仓库文件：$f"; return 1; }
     grep -qF "$off" "$f" 2>/dev/null || { log_debug "未匹配官方前缀，跳过：$f"; return 0; }
     [[ $off == "$mir" ]] && return 0
     orig=$(mirror_backup_repo_file "$f") || { log_warn "无法备份仓库文件：$f"; return 1; }

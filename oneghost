@@ -1226,6 +1226,17 @@ for m in components runtime version_pin jdk_security php_security composer redis
     . "$OG_LIB_DIR/$m.sh" || die "加载模块失败：$m.sh"
 done
 
+# 镜像 URL 表（MIRROR_URLS / MIRROR_OFFICIAL / MIRROR_PROBE）只在 mirror_init 里加载。
+# upgrade / db-upgrade 等动作不经过 do_install → mirror_init，但 php_repo_setup
+# 等会调用 mirror_pick：表为空时 MIRROR_OFFICIAL[remi_base] 取到空串 →
+# mirror_rewrite_repo_file 把官方前缀替换成空 → 仓库 URL 变成相对路径
+#   baseurl=enterprise/$releasever_major/modular/$basearch
+# 真机 PHP 8.5→8.6 时就撞上了：dnf 报 Empty mirrorlist and no basepath。
+# 这里只加载表（纯内存赋值，无网络、无副作用）；mirror_init 之后仍会重新加载。
+if declare -F mirror_load_table >/dev/null 2>&1; then
+    mirror_load_table
+fi
+
 # 上一次 skip-grant-tables 兜底被中断会留下免密配置，实例会一直不校验密码。
 # 写操作在模块加载后立刻清理并重启；只读动作 / dry-run 只告警。
 if declare -F db_skip_grant_residual_sweep >/dev/null 2>&1; then
