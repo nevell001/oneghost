@@ -46,6 +46,11 @@ MANAGED_MARKER='Managed by oneghost'
 OS_MAJOR=8
 PKG_MGR=dnf
 DRY_RUN=0
+# 离线护栏：真机（Rocky）有 dnf。db_mariadb_repo_hint 会执行
+# `dnf -q list --available mariadb-server`，宿主机上这会联网；弱网时单个测试
+# 卡到 900s 超时（2026-12-19 真机实测）。测试里一律让真实 dnf/yum 立即失败。
+dnf() { return 1; }
+yum() { return 1; }
 # MySQL 公钥指纹现在是必填项；本测试只验证仓库选择，桩掉实际指纹比对。
 MYSQL_KEY_FINGERPRINT='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
 verify_key_fingerprint() { return 0; }

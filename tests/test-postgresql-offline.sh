@@ -32,6 +32,13 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/ws-postgresql.XXXXXX")
 trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
 
+# 离线护栏：真机上 dnf/yum 存在。_postgresql_yum_repo_setup 会执行
+# `dnf -qy module disable postgresql` / `dnf clean metadata`（或 yum 等价命令），
+# 宿主机上会联网；弱网时测试会卡到 900s 超时（2026-12-19 真机实测）。
+# 测试里任何真实 dnf/yum 调用都必须立刻失败，而不是等网络。
+dnf() { return 1; }
+yum() { return 1; }
+
 PASS=0
 FAIL=0
 ok()  { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }

@@ -576,6 +576,9 @@ eq 'AVC 计数为 2' "$(printf '%s\n' "$_avc_sum" | head -n1)" '2'
 has '给出 cls 行' "$_avc_sum" 'cls	php-fpm/tcp_socket:2'
 has '给出 sig 行（name_connect+http_port_t+80）' "$_avc_sum" 'sig	name_connect|http_port_t|80:2'
 
+# 真机的 httpd_can_network_connect 可能已开启（之前 setsebool 过）：
+# 这里要验的是「未开启时给 setsebool 建议」这一分支，显式把布尔值桩成 off。
+getsebool() { printf '%s --> off\n' "${1:-}"; }
 syssec_selinux_state() { printf 'Enforcing'; }
 _health_is_socket() { [[ -e ${1:-} ]]; }
 health_reset; health_check_selinux
@@ -643,7 +646,12 @@ has '不提升告警级别' "$_mp" '[ OK ]'
 # 没有数据库 / PHP 时跳过，不误报
 # 没有组件时跳过：让探测返回空（unset 不够——health.sh 被 source 时可能已定义真实函数）
 db_installed_version() { return 1; }; postgresql_installed_version() { return 1; }
-_php2=$TMP/nophp; mkdir -p "$_php2"; PATH=$_php2:/usr/bin:/bin
+_php2=$TMP/nophp; mkdir -p "$_php2"
+# 宿主机 /usr/bin/php 真的存在时（PHP 8.6 已装），仅把 PATH 换成 /usr/bin 也还会找到它：
+# 放一个失败桩顶在前面，让 `command -v php` 是它、`php -v` 拿不到版本 → 才能走到
+# 「未检测到数据库 / PHP」的跳过分支。
+printf '#!/bin/sh\nexit 1\n' >"$_php2/php"; chmod +x "$_php2/php"
+PATH=$_php2:/usr/bin:/bin
 health_reset; health_check_major_upgrade_policy
 _mp2=$(health_print_text 2>&1)
 has '无组件时跳过' "$_mp2" '未检测到数据库 / PHP'
