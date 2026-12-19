@@ -528,19 +528,25 @@ mirror_restore_all() {
 
 # 刷新包索引；失败只回滚本阶段改写的文件，不误伤更早完成的组件
 mirror_verify_repos() {
-    local start=${1:-0} ok=1
+    local start=${1:-0} ok=1 out='' _ln
     case ${PKG_MGR:-} in
         apt)
             APT_UPDATED=0
-            apt-get update -qq >>"${OG_LOG:-/dev/null}" 2>&1 || ok=0
+            out=$(apt-get update -qq 2>&1) || ok=0
             ;;
         dnf|yum)
-            "${PKG_MGR:-}" makecache -y --setopt=timeout=60 --setopt=retries=2 >>"${OG_LOG:-/dev/null}" 2>&1 || ok=0
+            out=$("${PKG_MGR:-}" makecache -y --setopt=timeout=60 --setopt=retries=2 2>&1) || ok=0
             ;;
         *) return 0 ;;
     esac
+    [[ -n $out ]] && printf '%s\n' "$out" >>"${OG_LOG:-/dev/null}"
     if (( ok == 0 )); then
         log_warn '镜像源刷新索引失败，自动还原本阶段改写的源文件并回落到官方上游'
+        # 把真正让 makecache 失败的末尾几行打出来：上一次只有一句笼统的
+        # 「刷新索引失败」，用户看不到是哪个仓库 / 哪个错误，没法排查。
+        if [[ -n $out ]]; then
+            while IFS= read -r _ln; do log_warn "  $_ln"; done < <(printf '%s\n' "$out" | tail -n 5)
+        fi
         mirror_restore_from "$start"
         APT_UPDATED=0
         return 1

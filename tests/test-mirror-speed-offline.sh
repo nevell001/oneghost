@@ -230,6 +230,16 @@ eq "$got" 'https://rpms.remirepo.net/' '无候选回官方'
 has "$(cat "$OG_LOG")" '未找到可达的国内镜像候选' '无候选有 warn 不静默'
 unset -f mirror_probe_url
 
+echo '== 10) mirror_verify_repos 失败时打印 dnf 错误尾巴 =='
+PKG_MGR=dnf
+dnf() { printf 'Remi Modular error: Empty mirrorlist and no basepath specified!\n'; return 1; }
+: >"$OG_LOG"
+rc=0; mirror_verify_repos 0 || rc=$?
+eq "$rc" '1' 'verify 失败返回 1'
+has "$(cat "$OG_LOG")" 'Empty mirrorlist' 'verify 失败时输出 dnf 错误尾行'
+has "$(cat "$OG_LOG")" '镜像源刷新索引失败' '仍有笼统提示'
+unset -f dnf
+
 echo
 printf 'mirror-speed: %d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
