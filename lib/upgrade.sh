@@ -227,8 +227,12 @@ _up_collect_plan() {
 
     # ---- PHP：按已安装分支升级仓库包 ----
     if _up_wanted php; then
-        local b pkgs unit probe_pkg php_target=''
+        local b pkgs unit probe_pkg php_target='' _phitop=''
         [[ -n ${OPT[php_version]:-} ]] && php_target=${OPT[php_version]}
+        # 已装分支里最高的那个＝当前在用的主分支。没有站点时（或站点全删了）
+        # 仍要允许它跨分支；其它分支没站点就不再反复提示（否则 Debian 上
+        # 切完 8.4→8.6 后 8.4 的 state 还在，会一直重复列 8.4→8.6）。
+        _phitop=$(_up_php_branches 2>/dev/null | sort -V | tail -n1)
         while IFS= read -r b; do
             [[ -n $b ]] || continue
             # 探测包名必须按发行版家族：RHEL/remi 的 CLI 包是无版本号的
@@ -261,7 +265,7 @@ _up_collect_plan() {
                 fi
                 local _nsites=0 _sfd
                 while IFS= read -r _sfd; do [[ -n $_sfd ]] && _nsites=$((_nsites+1)); done < <(_up_php_site_fds "$b")
-                if (( _nsites == 0 )); then
+                if (( _nsites == 0 )) && [[ $b != "$_phitop" ]]; then
                     # 刚跨过分支还剩的旧分支状态：没有站点在用它了，别再计划一遍。
                     UP_ROWS+=("PHP ${b}    ${cur:-?}（无托管站点使用，跳过跨分支到 ${php_target}）")
                     continue
@@ -813,13 +817,20 @@ upgrade_apply() {
 _up_cross_candidates() {
     local want=${1:-} b c n cc cur2 choicesv id _tb _cb _last _f
     if [[ -z $want ]] || list_contains "$want" php; then
+        local _phitop=''
+        _phitop=$(_up_php_branches 2>/dev/null | sort -V | tail -n1)
         for b in $(_up_php_branches 2>/dev/null); do
             n=0
             while IFS= read -r _f; do [[ -n $_f ]] && n=$((n + 1)); done < <(_up_php_site_fds "$b")
-            (( n > 0 )) || continue
+            # 有站点在用，或它是已装的最高分支（没有站点时也给跨分支的机会）。
+            if (( n == 0 )) && [[ $b != "$_phitop" ]]; then continue; fi
             while IFS= read -r c; do
                 [[ -n $c ]] || continue
-                printf 'php_version|%s|%s|PHP %s → %s（%s 个站点）\n' "$b" "$c" "$b" "$c" "$n"
+                if (( n > 0 )); then
+                    printf 'php_version|%s|%s|PHP %s → %s（%s 个站点）\n' "$b" "$c" "$b" "$c" "$n"
+                else
+                    printf 'php_version|%s|%s|PHP %s → %s\n' "$b" "$c" "$b" "$c"
+                fi
             done < <(_up_php_higher_branches "$b")
         done
     fi

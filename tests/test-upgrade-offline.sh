@@ -251,7 +251,7 @@ has "$out" '8.4 → 8.6' '计划显示 8.4 → 8.6'
 eq "$(printf '%s' "${UP_ACTIONS[0]-}" | cut -d'|' -f1,2,3)" 'php-branch|8.4|8.6' '生成 php-branch 动作'
 has "$out" '1 个站点' '计划给出将切换的站点数'
 : >"$TMP/actions"
-php_install() { printf 'php_install:%s\n' "$*" >>"$TMP/actions"; return 0; }
+php_install() { printf 'php_install:%s\n' "$*" >>"$TMP/actions"; printf 'x\n' > "$STATE_DIR/state/php-$1"; return 0; }
 php_fpm_present() { return 0; }
 vhost_site_domain_from_fd() { printf '%s' "$1"; }
 vhost_site_set() { printf 'vhost_set:%s:%s\n' "$1" "$2" >>"$TMP/actions"; return 0; }
@@ -349,6 +349,12 @@ has "$_cand" 'node_version|24.22.2|26' '候选含 node 26'
 has "$_cand" 'jdk_version|21.0.13|25' '候选含 jdk 25'
 has "$_cand" 'maven_version|3.9.16|3.10.3' '候选含 maven 3.10.3'
 has "$_cand" 'nginx_version|1.30.6|1.31.11' '候选含 nginx 1.31.11'
+# 无站点时：最高已装 PHP 分支仍应出现在候选（真机报告：PHP 候选不出现）
+rm -f "$STATE_DIR"/state/vhost-*-phpver "$STATE_DIR/state/php-8.6"
+_up_cross_candidates > "$TMP/cand2.out" 2>/dev/null
+_c2=$(cat "$TMP/cand2.out")
+has "$_c2" 'php_version|8.4|8.6' '无站点时最高 PHP 分支仍在候选'
+printf '8.4\n' > "$STATE_DIR/state/vhost-www.example.com-phpver"
 echo '== 5) dry-run 不改系统 =='
 DRY_RUN=1
 UP_ACTIONS=(); _up_collect_plan ''
