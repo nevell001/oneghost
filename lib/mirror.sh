@@ -288,6 +288,8 @@ mirror_pick() {
     rows=$(mirror_pick_candidates "$key" "$@")
     if [[ -z $rows ]]; then
         mirror_note_chosen "$key" "$official"
+        # 不能静默回落：用户以为「镜像加速已启用」，实际走的是官方（可能极慢）。
+        log_warn "未找到可达的国内镜像候选（$key），本轮使用官方上游：$official"
         printf '%s' "$official"
         return 0
     fi

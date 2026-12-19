@@ -212,6 +212,24 @@ grep -qF 'cat "${tmp}.2" > "$f"' "$ROOT/lib/mirror.sh" \
 grep -qF 'done < "$reg"' "$ROOT/lib/mirror.sh" \
     && ok '恢复只遍历登记表' || bad '恢复仍在扫描 glob'
 
+echo '== 9) remi_base 的 speed probe 占位符必须由调用方传值 =='
+# 模板里 enterprise/%MAJOR%/php84/%ARCH%/... 的占位只有 mirror_tpl 收到
+# KEY=VALUE 才会被替换。生产调用不带它们时探测 URL 带字面量 %MAJOR%，
+# 所有候选 HEAD 失败 → 候选空 → 静默回落官方 rpms.remirepo.net（真机踩坑）。
+has "$(cat "$ROOT/lib/php.sh")" 'mirror_pick remi_base \' 'remi_base 择优带占位参数'
+has "$(cat "$ROOT/lib/php.sh")" '"MAJOR=$(os_el_major' '传 MAJOR'
+has "$(cat "$ROOT/lib/php.sh")" '"ARCH=$(uname -m)"' '传 ARCH'
+: >"$OG_LOG"
+MIRROR_CHOSEN=()
+MIRROR_PROBE_ENABLED=yes
+MIRROR_MEASURE_SPEED=no
+mirror_probe_url() { return 1; }
+mirror_register remi_base 'https://slow.example/remi/' 'https://rpms.remirepo.net/' 'enterprise/%MAJOR%/php84/%ARCH%/repodata/repomd.xml'
+got=$(mirror_pick remi_base 'MAJOR=9' 'ARCH=x86_64' 2>/dev/null)
+eq "$got" 'https://rpms.remirepo.net/' '无候选回官方'
+has "$(cat "$OG_LOG")" '未找到可达的国内镜像候选' '无候选有 warn 不静默'
+unset -f mirror_probe_url
+
 echo
 printf 'mirror-speed: %d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

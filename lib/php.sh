@@ -347,7 +347,12 @@ php_repo_setup() {
             fi
             # 安装 remi-release 后生成的 .repo 仍指向官方域名，逐文件做前缀替换
             if mirror_enabled; then
-                remi_base=$(mirror_pick remi_base)
+                # speed probe 模板带 %MAJOR% / %ARCH% 占位：mirror_tpl 只替换
+                # 显式传入的 KEY=VALUE。不传的话所有候选的探测 URL 都含字面量
+                # %MAJOR%/%ARCH%，HEAD 必然失败 → 候选用空 → 默默回落官方
+                # （真机：remi_base 选了 rpms.remirepo.net，PHP 下载 120s 超时）。
+                remi_base=$(mirror_pick remi_base \
+                    "MAJOR=$(os_el_major "${OS_MAJOR:-9}")" "ARCH=$(uname -m)")
                 mark=${#OG_MIRROR_ORIG_FILES[@]}
                 for f in /etc/yum.repos.d/remi*.repo; do
                     [[ -f $f ]] || continue
