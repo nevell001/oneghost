@@ -634,7 +634,15 @@ _up_php_branch_apply() {
         fi
     done < <(_up_php_site_fds "$old")
     log_info "已将 ${n} 个站点从 PHP ${old} 切到 PHP ${new}"
-    log_warn "旧分支 PHP ${old} 的软件包仍保留：确认无站点使用后可手工卸载"
+    if ! php_fpm_present "$old" 2>/dev/null; then
+        # RHEL/remi 用 php 模块流：切到 remi-8.6 后 8.4 的包已被替换（同名包），
+        # 但状态里还留着 php-8.4 / php-8.4-pkgs，下一步 upgrade 会把它当已装分支
+        # 去计划补丁，算出不存在的 8.4 目标。这里把已不存在的分支状态清掉。
+        rm -f "$STATE_DIR/state/php-${old}" "$STATE_DIR/state/php-${old}-pkgs" 2>/dev/null || true
+        log_info "PHP ${old} 已不在本机（模块流切换），已清理其状态记录"
+    else
+        log_warn "旧分支 PHP ${old} 的软件包仍保留：确认无站点使用后可手工卸载"
+    fi
     return 0
 }
 
