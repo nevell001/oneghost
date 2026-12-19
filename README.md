@@ -29,7 +29,7 @@
 | 运行时 | Node.js 22/24/26、Adoptium JDK 17/21/25、Maven 3.9.x / 3.10.x；支持完整版本 + pin 策略；预编译包安装到 `/usr/local/<id>/<ver>`，维护 `current` 与 `/usr/local/bin` 命令软链 |
 | 站点 / HTTPS | acme.sh webroot / standalone / DNS-01、泛域名、自动续期、失败告警；HTTP→HTTPS、HSTS、纯静态与 PHP 站点 |
 | 数据与缓存 | Redis（发行版或源码 8/7）、Memcached、PostgreSQL；数据库全库备份与跨大版本 `db-upgrade` |
-| 运维 | `backup` / `restore`、`health` + JSON、托管 PHP / JDK 安全基线告警、sysctl / swap / 安全更新基线、`upgrade` 同分支补丁 + `--rollback` 升级回滚、`self-update` 代码更新 |
+| 运维 | `backup` / `restore`、`health` + JSON、托管 PHP / JDK 安全基线告警、sysctl / swap / 安全更新基线、`upgrade` 补丁升级（PHP 可 `--php-version` 跨分支）+ `--rollback` 升级回滚、`self-update` 代码更新 |
 | 迁移 | `site export` / `site import`：站点文件 + vhost / PHP / 伪静态 / pool 配置 + 证书 + 元数据打成单一归档，支持改名迁移；`--with-db` 连数据库一起带走 |
 | 可观测 | `slow` 慢查询与慢请求按站点聚合；`logs` 统一日志查看；`top-sites` 站点级 CPU / 内存占用 |
 | 定时 | `tasks` 管理用户自定义 cron（只托管带标记的条目，不碰手工任务） |
@@ -187,6 +187,7 @@ sudo bash oneghost install --with nginx --nginx-method repo --nginx-version 1.30
 | 定时任务 | `tasks list`、`tasks add --name wp-cron --schedule "*/10 * * * *" --command "..."`、`tasks run --name X`、`tasks remove --name X` |
 | 站点资源 | `top-sites`、`top-sites --sort mem`、`top-sites --json`（按站点聚合 FPM 进程数 / CPU / 内存） |
 | 补丁升级 | `sudo bash oneghost upgrade --dry-run`、`upgrade -y --with nginx,php,db,node,jdk,maven,redis,memcached,postgresql` |
+| PHP 跨分支 | `sudo bash oneghost upgrade --php-version 8.6`（8.4→8.6：安装新分支并把托管站点切过去；菜单 3 也会问） |
 | 数据库跨大版本 | `sudo bash oneghost db-upgrade --db-version 9.7 --dry-run`（确认后去掉 `--dry-run`） |
 | 方案自更新 | `bash oneghost self-update`（只读检查）、`sudo bash oneghost self-update -y`、`self-update --rollback`、`refresh` |
 | 备份 / 恢复 | `sudo bash oneghost backup`、`restore --list`、`restore --latest-backup --only db --dry-run` |
@@ -545,7 +546,7 @@ tests/
 | 级别 | 项 |
 |---|---|
 | **High** | 已在 Debian 13 / Rocky Linux 10.2 aarch64 容器验证 LNMP、站点、备份恢复、PostgreSQL 与 MariaDB 11.8→12.3；仍未在真实目标机验证：MySQL 8.4→9.7 的数据目录升级、Debian 系 MariaDB 跨大版本原地包升级、SELinux Enforcing、公网 ACME 签发、Rocky 10 上的 MySQL 8.4、Node.js / JDK / Maven 真实下载安装、Composer 真实 phar 下载。上生产前请在同版本预发布机完整演练安装 + 重启 + 备份恢复。 |
-| **Mid** | `upgrade` 默认只做同分支补丁；数据库跨 minor / 大版本用 `db-upgrade --db-version <目标>`。`db-upgrade` 会强制全库逻辑备份，备份失败即中止；升级中数据库停机，数据字典升级不可逆，失败只能按备份恢复，不能二进制降级。 |
+| **Mid** | `upgrade` 默认只做同分支补丁；PHP 用 `--php-version 8.6` 可跨分支（装新分支并把托管站点切过去，旧分支包保留）；数据库跨 minor / 大版本用 `db-upgrade --db-version <目标>`。`db-upgrade` 会强制全库逻辑备份，备份失败即中止；升级中数据库停机，数据字典升级不可逆，失败只能按备份恢复，不能二进制降级。 |
 | **Mid** | Node.js / JDK / Maven 仅适配 Linux x64 / aarch64；无 musl / Alpine、armv7 / 32 位适配，不支持的架构会明确报错。JDK 的 SHA256 校验默认开启（多一次 Adoptium assets API 请求）；内网无法访问该 API 时可关闭校验或降低严格模式。 |
 | **Mid** | sury / ondrej / remi / repo.mysql.com 的 URL 与包名随发行版变化；脚本逐包探测，缺包告警跳过。MySQL 9.7 仓库在部分发行版尚未提供。RHEL 系写 MySQL yum 源时会校验公钥有效期与签名 UID，失效时从镜像或官方目录索引挑最新有效公钥。 |
 | **Mid** | MariaDB 12.3 的官方 `mariadb_repo_setup` 依赖 `dlm.mariadb.com`；国内网络解析不了时，`--mirror cn` 会直写国内镜像 APT 源并导入官方签名公钥。RHEL 衍生版不跑 repo_setup，而是映射 EL 主版本后直接写托管 yum 源。 |

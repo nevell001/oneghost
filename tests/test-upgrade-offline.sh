@@ -241,6 +241,49 @@ db_upgrade_system_tables() {
 rm -f "$STATE_DIR/state"/db-mariadb-*
 DB_BIN_VERSION=8.4.12
 
+echo '== 4e) PHP 跨分支升级：upgrade --php-version 8.6 =='
+printf '8.4\n' > "$STATE_DIR/state/vhost-www.example.com-phpver"
+OPT[php_version]=8.6
+UP_ACTIONS=(); UP_ROWS=()
+upgrade_plan php >"$TMP/plan.out" 2>&1; out=$(cat "$TMP/plan.out")
+has "$out" '跨分支' '计划标注跨分支'
+has "$out" '8.4 → 8.6' '计划显示 8.4 → 8.6'
+eq "$(printf '%s' "${UP_ACTIONS[0]-}" | cut -d'|' -f1,2,3)" 'php-branch|8.4|8.6' '生成 php-branch 动作'
+has "$out" '1 个站点' '计划给出将切换的站点数'
+: >"$TMP/actions"
+php_install() { printf 'php_install:%s\n' "$*" >>"$TMP/actions"; return 0; }
+php_fpm_present() { return 0; }
+vhost_site_domain_from_fd() { printf '%s' "$1"; }
+vhost_site_set() { printf 'vhost_set:%s:%s\n' "$1" "$2" >>"$TMP/actions"; return 0; }
+out=$(upgrade_apply 2>&1); rc=$?
+eq "$rc" '0' '跨分支 apply 返回 0'
+ACTS=$(cat "$TMP/actions")
+has "$ACTS" 'php_install:8.6' '先安装 PHP 8.6 分支'
+has "$ACTS" 'vhost_set:www.example.com:8.6' '把 8.4 站点切到 8.6'
+has "$out" '已将 1 个站点' '报告切换站点数'
+# 切换后旧分支如果没有站点再用，再跑计划不应重复生成跨分支动作
+printf '8.6\n' > "$STATE_DIR/state/vhost-www.example.com-phpver"
+UP_ACTIONS=(); UP_ROWS=()
+upgrade_plan php >"$TMP/plan.out" 2>&1; out=$(cat "$TMP/plan.out")
+has "$out" '无托管站点使用' '旧分支无站点时跳过跨分支'
+[[ ${#UP_ACTIONS[@]} -eq 0 ]] && ok '切完后不重复计划 8.4→8.6' || bad '切完后仍重复计划跨分支'
+printf '8.4\n' > "$STATE_DIR/state/vhost-www.example.com-phpver"
+
+OPT[php_version]=8.2; UP_ACTIONS=(); UP_ROWS=()
+upgrade_plan php >"$TMP/plan.out" 2>&1; out=$(cat "$TMP/plan.out")
+has "$out" '不支持降级' '低于当前分支拒绝'
+[[ ${#UP_ACTIONS[@]} -eq 0 ]] && ok '降级目标不生成动作' || bad '降级目标仍生成动作'
+OPT[php_version]=9.9; UP_ACTIONS=(); UP_ROWS=()
+upgrade_plan php >"$TMP/plan.out" 2>&1; out=$(cat "$TMP/plan.out")
+has "$out" '不在 PHP_VERSION_CHOICES 内' '未知目标被拒绝'
+printf 'pin\n' > "$STATE_DIR/state/version-php-policy"
+OPT[php_version]=8.6; UP_ACTIONS=(); UP_ROWS=()
+upgrade_plan php >"$TMP/plan.out" 2>&1; out=$(cat "$TMP/plan.out")
+has "$out" 'pin 策略锁定' 'pin 策略不跨分支'
+rm -f "$STATE_DIR/state/version-php-policy"
+unset 'OPT[php_version]'
+rm -f "$STATE_DIR/state/vhost-www.example.com-phpver"
+
 echo '== 5) dry-run 不改系统 =='
 DRY_RUN=1
 UP_ACTIONS=(); _up_collect_plan ''

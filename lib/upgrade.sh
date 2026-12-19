@@ -131,6 +131,31 @@ _up_php_branches() {
     done | sort -u
 }
 
+
+# 已安装 PHP 分支中，PHP_VERSION_CHOICES 里比 $1 更高的分支（跨分支升级候选）。
+_up_php_higher_branches() {
+    local cur=${1:-} b
+    local -a ch=()
+    read -r -a ch <<< "${PHP_VERSION_CHOICES:-}"
+    for b in "${ch[@]}"; do
+        [[ -n $b && $b != "$cur" ]] || continue
+        _up_vgt "$b" "$cur" || continue
+        printf '%s\n' "$b"
+    done
+    return 0
+}
+
+# 当前有哪些托管站点跑在指定 PHP 分支上（打印 fd）。
+_up_php_site_fds() {
+    local want=${1:-} f fd
+    for f in "${STATE_DIR:-}/state"/vhost-*-phpver; do
+        [[ -f $f ]] || continue
+        fd=${f##*/vhost-}; fd=${fd%-phpver}
+        [[ $(state_get "vhost-${fd}-phpver" 2>/dev/null || printf '') == "$want" ]] && printf '%s\n' "$fd"
+    done
+    return 0
+}
+
 _up_installed_db() {
     local f base
     for f in "${STATE_DIR:-}/state"/db-*-*; do
@@ -189,7 +214,8 @@ _up_collect_plan() {
 
     # ---- PHP：按已安装分支升级仓库包 ----
     if _up_wanted php; then
-        local b pkgs unit probe_pkg
+        local b pkgs unit probe_pkg php_target=''
+        [[ -n ${OPT[php_version]:-} ]] && php_target=${OPT[php_version]}
         while IFS= read -r b; do
             [[ -n $b ]] || continue
             # 探测包名必须按发行版家族：RHEL/remi 的 CLI 包是无版本号的
@@ -204,6 +230,32 @@ _up_collect_plan() {
             if [[ -z $cur ]] && command -v php >/dev/null 2>&1; then
                 local v; v=$(php -v 2>/dev/null | head -n1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1) || v=''
                 [[ ${v%.*} == "$b" ]] && cur=$v
+            fi
+            if [[ -n $php_target && $php_target != "$b" ]]; then
+                # 显式跨分支目标（upgrade --php-version 8.6 / 菜单里选的目标）。
+                # 默认仍是同分支补丁——只有用户显式给了目标才跨分支。
+                if [[ $(state_get version-php-policy 2>/dev/null || printf '') == pin ]]; then
+                    UP_ROWS+=("PHP ${b}    ${cur:-?}（pin 策略锁定；跨分支请改配置后重新 install）")
+                    continue
+                fi
+                if ! list_contains "${PHP_VERSION_CHOICES:-} ${PHP_VERSION_DEFAULT:-}" "$php_target"; then
+                    UP_ROWS+=("PHP ${b}    ${cur:-?}（目标 ${php_target} 不在 PHP_VERSION_CHOICES 内，跳过）")
+                    continue
+                fi
+                if ! _up_vgt "$php_target" "$b"; then
+                    UP_ROWS+=("PHP ${b}    ${cur:-?}（目标 ${php_target} 低于 ${b}：不支持降级，请用 install 重装）")
+                    continue
+                fi
+                local _nsites=0 _sfd
+                while IFS= read -r _sfd; do [[ -n $_sfd ]] && _nsites=$((_nsites+1)); done < <(_up_php_site_fds "$b")
+                if (( _nsites == 0 )); then
+                    # 刚跨过分支还剩的旧分支状态：没有站点在用它了，别再计划一遍。
+                    UP_ROWS+=("PHP ${b}    ${cur:-?}（无托管站点使用，跳过跨分支到 ${php_target}）")
+                    continue
+                fi
+                UP_ACTIONS+=("php-branch|$b|$php_target|跨分支 PHP ${b} → ${php_target}：安装 PHP ${php_target} 并切换 ${_nsites} 个站点")
+                UP_ROWS+=("PHP ${b}    ${cur:-?} → ${php_target}（跨分支：安装新分支，切换 ${_nsites} 个站点）")
+                continue
             fi
             if [[ $(state_get version-php-policy 2>/dev/null || printf '') == pin ]]; then
                 UP_ROWS+=("PHP ${b}    ${cur:-?}（已锁定，跳过）")
@@ -526,8 +578,8 @@ upgrade_rollback() {
         esac
     done
     # runtime 类（node/jdk/maven）与源码组件不在此回退：它们的版本由软链决定
-    if grep -qE '^STEP=(node|jdk|maven|redis-source|composer)\|' "$path" 2>/dev/null; then
-        log_warn '快照含 node / jdk / maven / 源码编译组件：这些组件不通过包管理器降级，请按日志手动指定旧版本重装'
+    if grep -qE '^STEP=(php-branch|node|jdk|maven|redis-source|composer)\|' "$path" 2>/dev/null; then
+        log_warn '快照含 PHP 跨分支升级 / node / jdk / maven / 源码编译组件：这些步骤不通过包管理器降级，请按日志手动指定旧版本重装'
     fi
 
     if (( failed )); then
@@ -543,7 +595,7 @@ upgrade_rollback() {
 upgrade_plan() {
     local want=${1:-}
     printf '\n===== 升级计划（只升级已安装、由本脚本托管的组件） =====\n'
-    printf '  策略：只做同一分支内的补丁升级；数据库跨大版本用 db-upgrade，其它组件改配置后重新 install。\n'
+    printf '  策略：默认只做同一分支内的补丁升级；PHP 可加 --php-version 8.6 跨分支（安装新分支 + 切换站点）；数据库跨大版本用 db-upgrade。\n'
     printf '  范围：%s\n\n' "${want:-全部已装组件}"
     _up_collect_plan "$want"
     if ((${#UP_ROWS[@]} == 0)); then
@@ -562,6 +614,30 @@ upgrade_plan() {
     return 0
 }
 
+
+# 跨分支 PHP 升级：装目标分支 → 把该分支上的托管站点逐个切过去。
+# 旧分支软件包不自动卸载（可能还有手工站点在用）；结尾提示手工清理。
+_up_php_branch_apply() {
+    local old=$1 new=$2 cache ext fd domain n=0
+    cache=$(opt php_cache "${PHP_CACHE_DEFAULT:-}")
+    ext=$(opt php_ext "${PHP_EXT_DEFAULT:-}")
+    php_install "$new" "$cache" "$ext" || { log_error "安装 PHP ${new} 失败"; return 1; }
+    php_fpm_present "$new" || { log_error "PHP ${new} 的 FPM 未就绪，站点未切换"; return 1; }
+    while IFS= read -r fd; do
+        [[ -n $fd ]] || continue
+        domain=$(vhost_site_domain_from_fd "$fd" 2>/dev/null || printf '%s' "$fd")
+        if vhost_site_set "$domain" "$new" '' '' '' '' ''; then
+            n=$((n + 1))
+        else
+            log_error "站点 ${domain} 未能切到 PHP ${new}"
+            return 1
+        fi
+    done < <(_up_php_site_fds "$old")
+    log_info "已将 ${n} 个站点从 PHP ${old} 切到 PHP ${new}"
+    log_warn "旧分支 PHP ${old} 的软件包仍保留：确认无站点使用后可手工卸载"
+    return 0
+}
+
 upgrade_apply() {
     local a id f2 f3 f4 f5 branch target unit pkg type major step_target rc=0 failed=0
     for a in "${UP_ACTIONS[@]}"; do
@@ -571,6 +647,8 @@ upgrade_apply() {
         log_step "升级：$id ${f2} → ${step_target}"
         rc=0
         case $id in
+            php-branch)
+                _up_php_branch_apply "$f2" "$f3" || rc=$? ;;
             nginx)
                 local _ngmethod
                 _ngmethod=$(state_get nginx-method 2>/dev/null || printf '')
@@ -637,6 +715,34 @@ upgrade_apply() {
     return "$failed"
 }
 
+
+# 交互式（菜单 / 无 -y）时问一句要不要跨分支升 PHP。
+# 只在有更高可选分支时问；留空 = 只做同分支补丁（原来的行为）。
+_up_ask_php_branch() {
+    local want=${1:-} b c cands='' ans=''
+    [[ -t 0 ]] || return 0
+    (( ASSUME_YES )) && return 0
+    [[ ${OG_NONINTERACTIVE:-0} == 1 ]] && return 0
+    [[ -z ${OPT[php_version]:-} ]] || return 0
+    [[ -z $want ]] || list_contains "$want" php || return 0
+    for b in $(_up_php_branches 2>/dev/null); do
+        while IFS= read -r c; do [[ -n $c ]] && cands+=" $c"; done < <(_up_php_higher_branches "$b")
+    done
+    cands=$(printf '%s\n' $cands | awk 'NF' | sort -uV | tr '\n' ' ')
+    cands=${cands# }; cands=${cands% }
+    [[ -n $cands ]] || return 0
+    printf '\n可跨分支升级 PHP：已装分支 %s；可选目标 %s\n' "$(_up_php_branches 2>/dev/null | tr '\n' ' ')" "$cands" >&2
+    printf '  跨分支会安装目标版本，并把托管站点切过去；留空 = 只做同分支补丁。\n' >&2
+    ans=$(ask 'PHP 跨分支目标版本' '')
+    [[ -n $ans ]] || return 0
+    if ! list_contains "$cands" "$ans"; then
+        log_warn "目标 ${ans} 不在可选列表（${cands}），本次只做同分支补丁"
+        return 0
+    fi
+    OPT[php_version]=$ans
+    return 0
+}
+
 do_upgrade() {
     local want=${OPT[components]:-} rc=0 step need_db_backup=0 need_pg_backup=0
     # 先刷新索引、再算升级计划：apt-cache policy / dnf list 读的都是本地缓存，
@@ -645,6 +751,7 @@ do_upgrade() {
     if [[ ${DRY_RUN:-0} -ne 1 && ${PKG_MGR:-} == apt ]]; then
         apt_update_once force || log_warn 'apt 索引刷新失败，按现有索引计算升级计划'
     fi
+    _up_ask_php_branch "$want"
     upgrade_plan "$want"
     ((${#UP_ACTIONS[@]} == 0)) && { log_info '无需升级'; return 0; }
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then
