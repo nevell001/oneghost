@@ -1237,6 +1237,17 @@ if declare -F mirror_load_table >/dev/null 2>&1; then
     mirror_load_table
 fi
 
+# 上面只加载了表；档位本身还要「解析」：state 里的 auto 需要探测成 cn/off，
+# --mirror 需要持久化，未知档位要告警。install 走 check_prerequisites → mirror_init；
+# status / mirror 各自的 handler 也会调。但 upgrade / db-upgrade / db-downgrade 都不走
+# 这些路径 —— 只加载表时 MIRROR_PROFILE=auto 仍是 auto（mirror_enabled 为假），
+# --mirror cn 也不会被写入 state。这里给这三个会跨版本装包的动作用同样的初始化。
+case $ACTION in
+    upgrade|db-upgrade|db-downgrade)
+        if declare -F mirror_init >/dev/null 2>&1; then
+            mirror_init
+        fi ;;
+esac
 # 上一次 skip-grant-tables 兜底被中断会留下免密配置，实例会一直不校验密码。
 # 写操作在模块加载后立刻清理并重启；只读动作 / dry-run 只告警。
 if declare -F db_skip_grant_residual_sweep >/dev/null 2>&1; then

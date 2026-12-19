@@ -244,6 +244,9 @@ echo '== 11) 镜像表全局加载 + 空镜像前缀不得写坏 repo 文件 =='
 grep -qF 'mirror_load_table' "$ROOT/oneghost" \
     && ok '入口在模块加载后初始化镜像 URL 表（upgrade 也走得到）' \
     || bad 'oneghost 未初始化 mirror_load_table'
+grep -qF 'upgrade|db-upgrade|db-downgrade)' "$ROOT/oneghost" \
+    && ok 'upgrade / db-upgrade 也会 mirror_init 解析档位' \
+    || bad 'upgrade 路径未 mirror_init（auto 档位 / --mirror 持久化失效）'
 : >"$OG_LOG"
 rr=$TMP/remi-empty-mir.repo
 printf 'baseurl=https://rpms.remirepo.net/enterprise/10/modular/aarch64/\n' >"$rr"
