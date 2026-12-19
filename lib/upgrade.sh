@@ -184,15 +184,28 @@ _up_collect_plan() {
         return 1
     }
 
-    # ---- Nginx：同 minor 的最新补丁；跨 minor / mainline 不自动做 ----
+    # ---- Nginx：默认同 minor 最新补丁；--nginx-version 可跨 minor（如 1.30 → 1.31） ----
     if _up_wanted nginx && _up_has_state 'nginx-*'; then
         cur=$(nginx_version_installed 2>/dev/null || printf '')
         if [[ -n $cur ]]; then
-            local nmethod npin
+            local nmethod npin ng_target=''
             nmethod=$(state_get nginx-method 2>/dev/null || printf 'source')
             npin=$(state_get version-nginx-policy 2>/dev/null || printf '')
+            [[ -n ${OPT[nginx_version]:-} ]] && ng_target=${OPT[nginx_version]}
             if [[ $nmethod == repo && $npin == pin ]]; then
                 UP_ROWS+=("Nginx      $cur（已锁定精确版本，跳过；改配置后重跑 install）")
+            elif [[ -n $ng_target && ${ng_target%.*} != "${cur%.*}" ]]; then
+                if ! list_contains "${NGINX_VERSION_CHOICES:-}" "$ng_target"; then
+                    UP_ROWS+=("Nginx      $cur（目标 ${ng_target} 不在 NGINX_VERSION_CHOICES 内，跳过）")
+                elif ! _up_vgt "$ng_target" "$cur"; then
+                    UP_ROWS+=("Nginx      $cur（目标 ${ng_target} 低于当前：不支持降级）")
+                elif [[ $nmethod == repo ]]; then
+                    UP_ACTIONS+=("nginx-branch|$cur|$ng_target|跨分支 Nginx ${cur} → ${ng_target}（仓库包）")
+                    UP_ROWS+=("Nginx      $cur → $ng_target（跨分支，仓库包）")
+                else
+                    UP_ACTIONS+=("nginx-branch|$cur|$ng_target|跨分支 Nginx ${cur} → ${ng_target}（源码重编译）")
+                    UP_ROWS+=("Nginx      $cur → $ng_target（跨分支，源码重编译）")
+                fi
             else
                 tgt=$(version_check_latest nginx "${cur%.*}" 2>/dev/null || printf '')
                 if [[ -n $tgt ]] && _up_vgt "$tgt" "$cur"; then
@@ -299,7 +312,7 @@ _up_collect_plan() {
         fi
     fi
 
-    # ---- Node.js / JDK / Maven：同 LTS 分支最新补丁 ----
+    # ---- Node.js / JDK / Maven：默认同分支补丁；--<id>-version 可跨主版本 ----
     local id major tgt2 cur2 unit
     for id in node jdk maven; do
         _up_wanted "$id" || continue
@@ -309,6 +322,26 @@ _up_collect_plan() {
         if [[ $(state_get "runtime-${id}-policy" 2>/dev/null || printf '') == pin ]]; then
             UP_ROWS+=("$id      ${cur2}（已锁定，跳过）")
             continue
+        fi
+        # 显式跨主版本目标（--node-version 26 / --jdk-version 25 / --maven-version 3.10.3）
+        local _k="${id}_version" _tv='' _tb='' _cb='' _choices_var="${id^^}_VERSION_CHOICES"
+        _tv=${OPT[$_k]:-}
+        if [[ -n $_tv ]]; then
+            case $id in
+                node|jdk) _tb=${_tv%%.*}; _cb=${cur2%%+*}; _cb=${_cb%%.*} ;;
+                maven)    _tb=${_tv%.*}; _cb=${cur2%.*} ;;
+            esac
+            if [[ $_tb != "$_cb" ]]; then
+                if ! list_contains "${!_choices_var:-}" "$_tv" && ! list_contains "${!_choices_var:-}" "$_tb"; then
+                    UP_ROWS+=("$id      ${cur2}（目标 ${_tv} 不在 ${_choices_var} 内，跳过）")
+                elif ! _up_vgt "$_tb" "$_cb"; then
+                    UP_ROWS+=("$id      ${cur2}（目标 ${_tv} 低于当前分支 ${_cb}：不支持降级）")
+                else
+                    UP_ACTIONS+=("${id}-branch|$cur2|$_tv|跨分支 $id ${cur2} → ${_tv}")
+                    UP_ROWS+=("$id      $cur2 → ${_tv}（跨分支）")
+                fi
+                continue
+            fi
         fi
         # RUNTIME_PATCH_POLICY=keep 的语义是「已装同主版本即跳过、补丁完全手工
         # 控制」（config/runtimes.conf）。本计划解析出的目标与当前必然同主版本，
@@ -359,13 +392,31 @@ _up_collect_plan() {
         if declare -F redis_present >/dev/null 2>&1 && redis_present 2>/dev/null; then
             cur=$(redis_version_installed 2>/dev/null || printf '')
             if redis_source_mode 2>/dev/null; then
-                local rv; rv=$(redis_source_version 2>/dev/null || printf '')
-                tgt=$(redis_resolve_version "${rv%%.*}" 2>/dev/null || printf '')
-                if [[ -n $tgt ]] && _up_vgt "$tgt" "$cur"; then
-                    UP_ACTIONS+=("redis-source|$cur|$tgt|源码版同大版本补丁 ${cur} → ${tgt}")
-                    UP_ROWS+=("Redis(源码) $cur → $tgt（重新编译，旧目录保留）")
+                local rv rv_target=''
+                rv=$(redis_source_version 2>/dev/null || printf '')
+                [[ -n ${OPT[redis_version]:-} ]] && rv_target=${OPT[redis_version]}
+                if [[ -n $rv_target && $rv_target != auto && $rv_target != "${rv%%.*}" ]]; then
+                    if ! list_contains "${REDIS_VERSION_CHOICES:-}" "$rv_target"; then
+                        UP_ROWS+=("Redis(源码) $cur（目标 ${rv_target} 不在 REDIS_VERSION_CHOICES 内，跳过）")
+                    elif ! _up_vgt "$rv_target" "${rv%%.*}"; then
+                        UP_ROWS+=("Redis(源码) $cur（目标 ${rv_target} 低于当前大版本 ${rv%%.*}：不支持降级）")
+                    else
+                        tgt=$(redis_resolve_version "$rv_target" 2>/dev/null || printf '')
+                        if [[ -n $tgt ]]; then
+                            UP_ACTIONS+=("redis-source|$cur|$tgt|跨分支 Redis 源码 ${rv%%.*} → ${rv_target}（重新编译，旧目录保留）")
+                            UP_ROWS+=("Redis(源码) $cur → $tgt（跨分支 ${rv%%.*} → ${rv_target}）")
+                        else
+                            UP_ROWS+=("Redis(源码) $cur（目标 ${rv_target} 没有可用的源码版本）")
+                        fi
+                    fi
                 else
-                    UP_ROWS+=("Redis(源码) ${cur} 已是当前大版本基线")
+                    tgt=$(redis_resolve_version "${rv%%.*}" 2>/dev/null || printf '')
+                    if [[ -n $tgt ]] && _up_vgt "$tgt" "$cur"; then
+                        UP_ACTIONS+=("redis-source|$cur|$tgt|源码版同大版本补丁 ${cur} → ${tgt}")
+                        UP_ROWS+=("Redis(源码) $cur → $tgt（重新编译，旧目录保留）")
+                    else
+                        UP_ROWS+=("Redis(源码) ${cur} 已是当前大版本基线")
+                    fi
                 fi
             else
                 local rpkg tgt3
@@ -578,8 +629,8 @@ upgrade_rollback() {
         esac
     done
     # runtime 类（node/jdk/maven）与源码组件不在此回退：它们的版本由软链决定
-    if grep -qE '^STEP=(php-branch|node|jdk|maven|redis-source|composer)\|' "$path" 2>/dev/null; then
-        log_warn '快照含 PHP 跨分支升级 / node / jdk / maven / 源码编译组件：这些步骤不通过包管理器降级，请按日志手动指定旧版本重装'
+    if grep -qE '^STEP=(php-branch|nginx-branch|node-branch|jdk-branch|maven-branch|node|jdk|maven|redis-source|composer)\|' "$path" 2>/dev/null; then
+        log_warn '快照含跨分支升级或 node / jdk / maven / 源码编译组件：这些步骤不通过包管理器降级，请按日志手动指定旧版本重装'
     fi
 
     if (( failed )); then
@@ -595,7 +646,7 @@ upgrade_rollback() {
 upgrade_plan() {
     local want=${1:-}
     printf '\n===== 升级计划（只升级已安装、由本脚本托管的组件） =====\n'
-    printf '  策略：默认只做同一分支内的补丁升级；PHP 可加 --php-version 8.6 跨分支（安装新分支 + 切换站点）；数据库跨大版本用 db-upgrade。\n'
+    printf '  策略：默认同分支补丁；可用 --php-version / --node-version / --jdk-version / --maven-version / --nginx-version / --redis-version 跨分支（PHP 会切换站点）；数据库跨大版本用 db-upgrade。\n'
     printf '  范围：%s\n\n' "${want:-全部已装组件}"
     _up_collect_plan "$want"
     if ((${#UP_ROWS[@]} == 0)); then
@@ -646,6 +697,32 @@ _up_php_branch_apply() {
     return 0
 }
 
+
+# 运行时跨分支（Node / JDK / Maven）：runtime_install 会装新版本并切 current 软链。
+_up_runtime_branch_apply() {
+    local id=${1:-} target=${2:-} got='' want='' _match=0
+    runtime_install "$id" "$target" || { log_error "跨分支升级 ${id} → ${target} 失败"; return 1; }
+    got=$(runtime_detect "$id" 2>/dev/null || printf '')
+    case $id in
+        maven) want=${target%.*} ;;
+        *)     want=${target%%.*} ;;
+    esac
+    if [[ -z $got ]]; then
+        log_error "${id} 安装后无法探测版本（期望 ${target}）"
+        return 1
+    fi
+    case $id in
+        maven) [[ ${got%.*} == "$want" ]] && _match=1 ;;
+        *)     [[ ${got%%.*} == "$want" ]] && _match=1 ;;
+    esac
+    if (( _match == 0 )); then
+        log_error "跨分支升级后 ${id} 实际版本是 ${got}，未达到目标 ${target}"
+        return 1
+    fi
+    log_info "${id} 已切到 ${got}"
+    return 0
+}
+
 upgrade_apply() {
     local a id f2 f3 f4 f5 branch target unit pkg type major step_target rc=0 failed=0
     for a in "${UP_ACTIONS[@]}"; do
@@ -657,6 +734,13 @@ upgrade_apply() {
         case $id in
             php-branch)
                 _up_php_branch_apply "$f2" "$f3" || rc=$? ;;
+            nginx-branch)
+                local _ngmethod_b
+                _ngmethod_b=$(state_get nginx-method 2>/dev/null || printf '')
+                [[ -n $_ngmethod_b ]] && NGINX_METHOD=$_ngmethod_b
+                nginx_install "$f3" || rc=$? ;;
+            node-branch|jdk-branch|maven-branch)
+                _up_runtime_branch_apply "${id%-branch}" "$f3" || rc=$? ;;
             nginx)
                 local _ngmethod
                 _ngmethod=$(state_get nginx-method 2>/dev/null || printf '')
@@ -724,30 +808,101 @@ upgrade_apply() {
 }
 
 
-# 交互式（菜单 / 无 -y）时问一句要不要跨分支升 PHP。
-# 只在有更高可选分支时问；留空 = 只做同分支补丁（原来的行为）。
-_up_ask_php_branch() {
-    local want=${1:-} b c cands='' ans=''
+# 交互式（菜单 / 无 -y）时列出可跨分支升级的组件，让用户挑。
+# 候选来自配置里的 *_VERSION_CHOICES 中高于当前分支的值；留空 = 只做同分支补丁。
+_up_cross_candidates() {
+    local want=${1:-} b c n cc cur2 choicesv id _tb _cb _last _f
+    if [[ -z $want ]] || list_contains "$want" php; then
+        for b in $(_up_php_branches 2>/dev/null); do
+            n=0
+            while IFS= read -r _f; do [[ -n $_f ]] && n=$((n + 1)); done < <(_up_php_site_fds "$b")
+            (( n > 0 )) || continue
+            while IFS= read -r c; do
+                [[ -n $c ]] || continue
+                printf 'php_version|%s|%s|PHP %s → %s（%s 个站点）\n' "$b" "$c" "$b" "$c" "$n"
+            done < <(_up_php_higher_branches "$b")
+        done
+    fi
+    for id in node jdk; do
+        [[ -z $want ]] || list_contains "$want" "$id" || continue
+        _up_has_state "runtime-${id}-*" || continue
+        cur2=$(runtime_detect "$id" 2>/dev/null || printf '')
+        [[ -n $cur2 ]] || continue
+        choicesv="${id^^}_VERSION_CHOICES"
+        for cc in ${!choicesv:-}; do
+            [[ $cc =~ ^[0-9]+$ ]] || continue
+            _up_vgt "$cc" "${cur2%%.*}" 2>/dev/null || continue
+            printf '%s_version|%s|%s|%s %s → %s\n' "$id" "$cur2" "$cc" "$id" "$cur2" "$cc"
+        done
+    done
+    if [[ -z $want ]] || list_contains "$want" maven; then
+        if _up_has_state 'runtime-maven-*'; then
+            cur2=$(runtime_detect maven 2>/dev/null || printf '')
+            if [[ -n $cur2 ]]; then
+                _last=$(printf '%s\n' ${MAVEN_VERSION_CHOICES:-} | sort -V | tail -n1)
+                if [[ -n $_last ]] && _up_vgt "${_last%.*}" "${cur2%.*}"; then
+                    printf 'maven_version|%s|%s|maven %s → %s\n' "$cur2" "$_last" "$cur2" "$_last"
+                fi
+            fi
+        fi
+    fi
+    if [[ -z $want ]] || list_contains "$want" nginx; then
+        if _up_has_state 'nginx-*'; then
+            cur2=$(nginx_version_installed 2>/dev/null || printf '')
+            if [[ -n $cur2 ]]; then
+                for cc in ${NGINX_VERSION_CHOICES:-}; do
+                    _up_vgt "$cc" "$cur2" 2>/dev/null || continue
+                    [[ ${cc%.*} == "${cur2%.*}" ]] && continue
+                    printf 'nginx_version|%s|%s|Nginx %s → %s\n' "$cur2" "$cc" "$cur2" "$cc"
+                done
+            fi
+        fi
+    fi
+    if [[ -z $want ]] || list_contains "$want" redis; then
+        if declare -F redis_source_mode >/dev/null 2>&1 && redis_source_mode 2>/dev/null; then
+            cur2=$(redis_source_version 2>/dev/null || printf '')
+            if [[ -n $cur2 ]]; then
+                for cc in ${REDIS_VERSION_CHOICES:-}; do
+                    [[ $cc =~ ^[0-9]+$ ]] || continue
+                    _up_vgt "$cc" "${cur2%%.*}" 2>/dev/null || continue
+                    printf 'redis_version|%s|%s|Redis(源码) %s → %s\n' "$cur2" "$cc" "$cur2" "$cc"
+                done
+            fi
+        fi
+    fi
+    return 0
+}
+
+_up_ask_cross_branch() {
+    local want=${1:-} _k _any='' i _f _from _to _label
     [[ -t 0 ]] || return 0
     (( ASSUME_YES )) && return 0
     [[ ${OG_NONINTERACTIVE:-0} == 1 ]] && return 0
-    [[ -z ${OPT[php_version]:-} ]] || return 0
-    [[ -z $want ]] || list_contains "$want" php || return 0
-    for b in $(_up_php_branches 2>/dev/null); do
-        while IFS= read -r c; do [[ -n $c ]] && cands+=" $c"; done < <(_up_php_higher_branches "$b")
+    for _k in php_version node_version jdk_version maven_version nginx_version redis_version; do
+        [[ -n ${OPT[$_k]:-} ]] && _any=1 && break
     done
-    cands=$(printf '%s\n' $cands | awk 'NF' | sort -uV | tr '\n' ' ')
-    cands=${cands# }; cands=${cands% }
-    [[ -n $cands ]] || return 0
-    printf '\n可跨分支升级 PHP：已装分支 %s；可选目标 %s\n' "$(_up_php_branches 2>/dev/null | tr '\n' ' ')" "$cands" >&2
-    printf '  跨分支会安装目标版本，并把托管站点切过去；留空 = 只做同分支补丁。\n' >&2
-    ans=$(ask 'PHP 跨分支目标版本' '')
+    [[ -n $_any ]] && return 0
+    local -a _lines=()
+    while IFS= read -r _l; do [[ -n $_l ]] && _lines+=("$_l"); done < <(_up_cross_candidates "$want")
+    ((${#_lines[@]})) || return 0
+    printf '\n可跨分支升级（可选）：\n' >&2
+    for i in "${!_lines[@]}"; do
+        IFS='|' read -r _f _from _to _label <<<"${_lines[$i]}"
+        printf '  %d) %s\n' "$((i + 1))" "$_label" >&2
+    done
+    local ans=''
+    ans=$(ask '要跨分支的编号（逗号分隔；回车 = 只做同分支补丁）' '')
     [[ -n $ans ]] || return 0
-    if ! list_contains "$cands" "$ans"; then
-        log_warn "目标 ${ans} 不在可选列表（${cands}），本次只做同分支补丁"
-        return 0
-    fi
-    OPT[php_version]=$ans
+    local -a _picks=()
+    IFS=',' read -r -a _picks <<<"$ans"
+    local k
+    for k in "${_picks[@]}"; do
+        k=$(printf '%s' "$k" | tr -d '[:space:]')
+        [[ $k =~ ^[0-9]+$ ]] || { log_warn "忽略无效编号：$k"; continue; }
+        (( k >= 1 && k <= ${#_lines[@]} )) || { log_warn "序号超出范围：$k"; continue; }
+        IFS='|' read -r _f _from _to _label <<<"${_lines[$((k - 1))]}"
+        OPT[$_f]=$_to
+    done
     return 0
 }
 
@@ -759,7 +914,7 @@ do_upgrade() {
     if [[ ${DRY_RUN:-0} -ne 1 && ${PKG_MGR:-} == apt ]]; then
         apt_update_once force || log_warn 'apt 索引刷新失败，按现有索引计算升级计划'
     fi
-    _up_ask_php_branch "$want"
+    _up_ask_cross_branch "$want"
     upgrade_plan "$want"
     ((${#UP_ACTIONS[@]} == 0)) && { log_info '无需升级'; return 0; }
     if [[ ${DRY_RUN:-0} -eq 1 ]]; then

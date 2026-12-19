@@ -284,6 +284,71 @@ rm -f "$STATE_DIR/state/version-php-policy"
 unset 'OPT[php_version]'
 rm -f "$STATE_DIR/state/vhost-www.example.com-phpver"
 
+echo '== 4f) 跨分支：node / jdk / maven / nginx / redis =='
+OPT[node_version]=26; UP_ACTIONS=(); UP_ROWS=()
+upgrade_plan node >"$TMP/plan.out" 2>&1; out=$(cat "$TMP/plan.out")
+has "$out" '24.22.2 → 26' 'node 跨分支计划'
+eq "$(printf '%s' "${UP_ACTIONS[0]-}" | cut -d'|' -f1,2,3)" 'node-branch|24.22.2|26' 'node-branch 动作'
+unset 'OPT[node_version]'
+OPT[jdk_version]=25; UP_ACTIONS=(); UP_ROWS=()
+upgrade_plan jdk >"$TMP/plan.out" 2>&1; out=$(cat "$TMP/plan.out")
+has "$out" '21.0.13 → 25' 'jdk 跨分支计划'
+unset 'OPT[jdk_version]'
+OPT[maven_version]=3.10.3; UP_ACTIONS=(); UP_ROWS=()
+upgrade_plan maven >"$TMP/plan.out" 2>&1; out=$(cat "$TMP/plan.out")
+has "$out" '3.9.16 → 3.10.3' 'maven 跨分支计划'
+unset 'OPT[maven_version]'
+OPT[nginx_version]=1.31.11; UP_ACTIONS=(); UP_ROWS=()
+upgrade_plan nginx >"$TMP/plan.out" 2>&1; out=$(cat "$TMP/plan.out")
+has "$out" '1.30.6 → 1.31.11' 'nginx 跨分支计划'
+eq "$(printf '%s' "${UP_ACTIONS[0]-}" | cut -d'|' -f1,2,3)" 'nginx-branch|1.30.6|1.31.11' 'nginx-branch 动作'
+unset 'OPT[nginx_version]'
+OPT[node_version]=22; UP_ACTIONS=(); UP_ROWS=()
+upgrade_plan node >"$TMP/plan.out" 2>&1; out=$(cat "$TMP/plan.out")
+has "$out" '不支持降级' 'node 低版本被拒'
+unset 'OPT[node_version]'
+_RT_V_NODE=24.22.2; _RT_V_JDK=21.0.13; _RT_V_MAVEN=3.9.16
+runtime_detect() { case $1 in node) printf '%s' "$_RT_V_NODE" ;; jdk) printf '%s' "$_RT_V_JDK" ;; maven) printf '%s' "$_RT_V_MAVEN" ;; esac; }
+runtime_install() { printf 'runtime_install:%s:%s\n' "$1" "$2" >>"$TMP/actions"; case $1 in node) _RT_V_NODE=26.15.0 ;; jdk) _RT_V_JDK=25.0.5.1 ;; maven) _RT_V_MAVEN=3.10.3 ;; esac; return 0; }
+UP_ACTIONS=("node-branch|24.22.2|26|跨分支 node")
+: >"$TMP/actions"
+out=$(upgrade_apply 2>&1); rc=$?
+eq "$rc" '0' 'node 跨分支 apply 返回 0'
+has "$(cat "$TMP/actions")" 'runtime_install:node:26' '调用 runtime_install 指定 26'
+has "$out" 'node 已切到 26.15.0' '回读确认新版本'
+UP_ACTIONS=("maven-branch|3.9.16|3.10.3|跨分支 maven")
+out=$(upgrade_apply 2>&1); rc=$?
+eq "$rc" '0' 'maven 跨分支 apply 返回 0'
+runtime_detect() { case $1 in node) printf '24.22.2' ;; jdk) printf '21.0.13' ;; maven) printf '3.9.16' ;; esac; }
+runtime_install() { printf 'runtime_install:%s:%s\n' "$1" "$2" >>"$TMP/actions"; }
+UP_ACTIONS=("nginx-branch|1.30.6|1.31.11|跨分支 nginx")
+: >"$TMP/actions"
+out=$(upgrade_apply 2>&1); rc=$?
+eq "$rc" '0' 'nginx 跨分支 apply 返回 0'
+has "$(cat "$TMP/actions")" 'nginx_install:1.31.11' 'nginx 跨分支调用 nginx_install'
+redis_source_mode() { return 0; }
+redis_source_version() { printf '7.4.12'; }
+redis_resolve_version() { case $1 in 7) printf '7.4.12' ;; 8) printf '8.10.3' ;; *) printf '%s' "$1" ;; esac; }
+redis_version_installed() { printf '7.4.12'; }
+OPT[redis_version]=8; UP_ACTIONS=(); UP_ROWS=()
+upgrade_plan redis >"$TMP/plan.out" 2>&1; out=$(cat "$TMP/plan.out")
+has "$out" '跨分支' 'redis 源码跨分支计划'
+has "$out" '8.10.3' 'redis 跨分支目标解析'
+unset 'OPT[redis_version]'
+redis_source_mode() { return 1; }
+redis_version_installed() { printf '8.0.2'; }
+unset -f redis_source_version
+
+echo '== 4g) 菜单候选列表：_up_cross_candidates =='
+printf '8.4\n' > "$STATE_DIR/state/vhost-www.example.com-phpver"
+_up_cross_candidates > "$TMP/cand.out" 2>/dev/null
+_cand=$(cat "$TMP/cand.out")
+has "$_cand" 'php_version|8.4|8.5' '候选含 PHP 8.4 → 8.5'
+has "$_cand" 'php_version|8.4|8.6' '候选含 PHP 8.4 → 8.6'
+has "$_cand" 'node_version|24.22.2|26' '候选含 node 26'
+has "$_cand" 'jdk_version|21.0.13|25' '候选含 jdk 25'
+has "$_cand" 'maven_version|3.9.16|3.10.3' '候选含 maven 3.10.3'
+has "$_cand" 'nginx_version|1.30.6|1.31.11' '候选含 nginx 1.31.11'
 echo '== 5) dry-run 不改系统 =='
 DRY_RUN=1
 UP_ACTIONS=(); _up_collect_plan ''

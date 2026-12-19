@@ -254,7 +254,9 @@ OneGhost —— Web 运行环境部署（Nginx + PHP-FPM + MySQL/MariaDB + Node.
                   （需 root，用完即删）；退出码 0 全过 / 1 有失败
   version-check   只读版本体检：配置基线 / 本机已装 / 上游最新 / EOL（无需 root）
   upgrade         升级已安装组件：Nginx/PHP/DB/Node/JDK/Maven/Redis（先打印计划）
-                  默认同分支补丁；--php-version 8.6 跨分支升 PHP（装新分支 + 切站点）
+                  默认同分支补丁；跨分支：--php-version 8.6（装新分支+切站点）/
+                  --node-version 26 / --jdk-version 25 / --maven-version 3.10.3 /
+                  --nginx-version 1.31.11 / --redis-version 8（仅源码版）
                   --rollback 退回上一次升级前的版本（按升级前快照降级软件包）
   self-update     更新 OneGhost 方案本身：默认只读检查；--apply 执行、-y 免确认
                   （更新代码/模板后自动 refresh；不装组件、不改站点 vhost）

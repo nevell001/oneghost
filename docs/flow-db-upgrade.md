@@ -6,7 +6,7 @@
 
 ## 数据库跨大版本升级流程（`db-upgrade`）
 
-`upgrade` 默认只做同分支补丁（PHP 可用 `--php-version` 跨分支）；跨版本线（MySQL 8.4→9.7、MariaDB 12.3→13.x）必须显式走 `db-upgrade`，因为它会停库、替换软件包并升级数据字典，和补丁升级的风险等级不同。
+`upgrade` 默认只做同分支补丁（可用 `--php-version` 等指定跨分支）；跨版本线（MySQL 8.4→9.7、MariaDB 12.3→13.x）必须显式走 `db-upgrade`，因为它会停库、替换软件包并升级数据字典，和补丁升级的风险等级不同。
 
 ## 什么时候不能直接 `dnf update` / `apt upgrade`
 
