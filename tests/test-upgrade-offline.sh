@@ -253,6 +253,7 @@ has "$out" '1 个站点' '计划给出将切换的站点数'
 : >"$TMP/actions"
 php_install() { printf 'php_install:%s\n' "$*" >>"$TMP/actions"; printf 'x\n' > "$STATE_DIR/state/php-$1"; return 0; }
 php_fpm_present() { return 0; }
+_up_php_branch_live() { return 0; }
 vhost_site_domain_from_fd() { printf '%s' "$1"; }
 vhost_site_set() { printf 'vhost_set:%s:%s\n' "$1" "$2" >>"$TMP/actions"; return 0; }
 out=$(upgrade_apply 2>&1); rc=$?
@@ -268,6 +269,17 @@ upgrade_plan php >"$TMP/plan.out" 2>&1; out=$(cat "$TMP/plan.out")
 has "$out" '无托管站点使用' '旧分支无站点时跳过跨分支'
 [[ ${#UP_ACTIONS[@]} -eq 0 ]] && ok '切完后不重复计划 8.4→8.6' || bad '切完后仍重复计划跨分支'
 printf '8.4\n' > "$STATE_DIR/state/vhost-www.example.com-phpver"
+
+# 模块流切到 8.6 后旧分支其实已不在：RHEL/remi 单版本布局下 php_fpm_present 会误报真
+_up_php_branch_live() { return 1; }
+UP_ACTIONS=("php-branch|8.4|8.6|跨分支 PHP")
+out=$(upgrade_apply 2>&1); rc=$?
+eq "$rc" '0' '旧分支失效场景 apply 返回 0'
+[[ ! -f "$STATE_DIR/state/php-8.4" && ! -f "$STATE_DIR/state/php-8.4-pkgs" ]] && ok '旧分支确实不在时清掉 state' || bad '旧分支 state 未清理'
+has "$out" '已清理其状态记录' '说明清理了旧分支状态'
+# 还原 8.4 的 state 供后面的候选列表断言
+printf 'x\n' > "$STATE_DIR/state/php-8.4"
+printf 'php8.4-cli php8.4-fpm php8.4-common\n' > "$STATE_DIR/state/php-8.4-pkgs"
 
 OPT[php_version]=8.2; UP_ACTIONS=(); UP_ROWS=()
 upgrade_plan php >"$TMP/plan.out" 2>&1; out=$(cat "$TMP/plan.out")

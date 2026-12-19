@@ -156,6 +156,26 @@ _up_php_site_fds() {
     return 0
 }
 
+
+# 旧分支切换后是否还「真的」装着（决定 state 要不要清）。
+# 不能再用 php_fpm_present：RHEL/remi 是单版本布局，它只检查 /etc/php-fpm.conf；
+# 模块流切到 8.6 后再问 8.5 仍返回真 → state/php-8.5 清不掉 → 下次 upgrade 会
+# 冒出 8.5 的幽灵行（甚至拿 8.6 的仓库候选去套 8.5）。
+_up_php_branch_live() {
+    local v=${1:-} d b
+    [[ -d "/etc/php/$v/fpm" ]] && return 0
+    for d in /opt/remi/php*/root/etc/php-fpm.d; do
+        [[ -d $d ]] || continue
+        b=${d#/opt/remi/php}; b=${b%%/*}
+        [[ $b =~ ^([0-9])([0-9])$ ]] && b="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+        [[ $b == "$v" ]] && return 0
+    done
+    if [[ -f /etc/php-fpm.conf ]] && command -v php >/dev/null 2>&1; then
+        b=$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;' 2>/dev/null || printf '')
+        [[ $b == "$v" ]] && return 0
+    fi
+    return 1
+}
 _up_installed_db() {
     local f base
     for f in "${STATE_DIR:-}/state"/db-*-*; do
@@ -689,7 +709,7 @@ _up_php_branch_apply() {
         fi
     done < <(_up_php_site_fds "$old")
     log_info "已将 ${n} 个站点从 PHP ${old} 切到 PHP ${new}"
-    if ! php_fpm_present "$old" 2>/dev/null; then
+    if ! _up_php_branch_live "$old" 2>/dev/null; then
         # RHEL/remi 用 php 模块流：切到 remi-8.6 后 8.4 的包已被替换（同名包），
         # 但状态里还留着 php-8.4 / php-8.4-pkgs，下一步 upgrade 会把它当已装分支
         # 去计划补丁，算出不存在的 8.4 目标。这里把已不存在的分支状态清掉。
