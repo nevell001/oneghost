@@ -2067,8 +2067,10 @@ un_ask_confirm() {
         log_warn '-y 不足以跳过包含数据删除的卸载确认：请追加 --force，或去掉 -y 手工确认'
     fi
     read -r -p "$(un_confirm_text) " ans || true
+    # 只接受完整的 yes：卸载可能删站点 / 数据库数据 / 备份，
+    # 单键 y 太容易误触（回车、粘错内容都可能撞上），按提示要求必须输入 yes。
     case ${ans,,} in
-        yes|y) return 0 ;;
+        yes) return 0 ;;
         *) log_info '已取消卸载，未做任何删除'; ws_cancel ;;
     esac
 }

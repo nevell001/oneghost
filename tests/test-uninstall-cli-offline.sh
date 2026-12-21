@@ -393,6 +393,13 @@ out=$( (
     un_confirm_text() { printf '确认? '; }
     ws_cancel() { printf 'CANCELED'; }
     DRY_RUN=0; ASSUME_YES=0; UN_PURGE_SITES=0; UN_PURGE_DATA=1; UN_PURGE_BACKUP=0; FORCE=0
+    printf 'y\n' | un_ask_confirm; printf '|rc=%s' "$?"
+) 2>/dev/null)
+[[ $out == *CANCELED* ]] && ok '单键 y 不能跳过卸载确认（必须完整 yes）'     || bad "单键 y 仍能继续卸载：$out"
+out=$( (
+    un_confirm_text() { printf '确认? '; }
+    ws_cancel() { printf 'CANCELED'; }
+    DRY_RUN=0; ASSUME_YES=0; UN_PURGE_SITES=0; UN_PURGE_DATA=1; UN_PURGE_BACKUP=0; FORCE=0
     printf 'yes\n' | un_ask_confirm; printf '|rc=%s' "$?"
 ) 2>/dev/null)
 [[ $out == *'|rc=0'* && $out != *CANCELED* ]] && ok '输入 yes 继续卸载' \
