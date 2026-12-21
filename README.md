@@ -99,25 +99,29 @@
 
 ```bash
 # 方式 A（推荐）：git clone 到家目录 —— 只有这种能用 self-update 自动更新与回滚
+# 国内网络优先用 Gitee（需先配置 SSH 公钥；匿名 HTTPS 拉取会被要求登录）
+git clone git@gitee.com:nevell/oneghost.git ~/oneghost
+cd ~/oneghost && chmod -R go-w .
+
+# 海外或 Gitee 不可用：GitHub
 git clone https://github.com/nevell001/oneghost.git ~/oneghost
 cd ~/oneghost && chmod -R go-w .
 
-# 方式 B：想固定在某个版本
-git clone --branch v1.3.0 https://github.com/nevell001/oneghost.git ~/oneghost
-
-# 国内访问 GitHub 不稳定时，可改用 Gitee（需登录或配置 SSH/令牌）
-#   git clone git@gitee.com:nevell/oneghost.git ~/oneghost
+# 方式 B：想固定在某个版本（仓库地址同上，任选其一）
+git clone --branch v1.3.0 git@gitee.com:nevell/oneghost.git ~/oneghost
 ```
 
 **关于仓库地址**：
 
-| 地址 | 匿名 clone | 说明 |
+| 地址 | 适用 | 说明 |
 |---|---|---|
-| `https://github.com/nevell001/oneghost.git` | ✅ | 主仓，推荐 |
-| `https://gitee.com/nevell/oneghost.git` | ⚠️ | 国内镜像；Gitee 要求登录后才能 clone / 下载，需自行配置 SSH 或令牌 |
+| `git@gitee.com:nevell/oneghost.git` | 国内推荐 | 需配置 SSH 公钥；Gitee 匿名 HTTPS 拉取要求登录 |
+| `https://github.com/nevell001/oneghost.git` | 海外 / 备用 | GitHub 主仓；与 Gitee 的 main 保持同步 |
 
-> Gitee 自 2026 年起对匿名拉取加了登录门槛（公开仓库同样如此），
-> 所以上面的示例以 GitHub 为主。已在 Gitee 配好 SSH 或令牌的可以照常用。
+> 国内网络建议把 `origin` 指向 Gitee：菜单 6「更新 OneGhost 方案」的
+> `self-update` 和 `git pull` 都跟踪 `origin`。GitHub 可保留为备用远程：
+> `git remote set-url origin git@gitee.com:nevell/oneghost.git`
+> `git remote add github git@github.com:nevell001/oneghost.git`
 
 **方式 C：下载 ZIP**（无法自动更新，升级要手动覆盖 + `refresh`）
 
@@ -422,6 +426,7 @@ sudo bash oneghost refresh            # 只重建托管系统配置
 - `self-update` 只更新代码 / 模板 / 文档，不改组件版本、不安装组件。
 - 工作区有受跟踪改动或与远端分叉时拒绝执行；`config/local.conf` 作为本机覆盖层不随代码更新丢失。
 - `refresh` 只重建 Nginx / PHP / systemd / 证书续期 / 定时任务等托管配置，不重写站点 vhost、不碰用户手写文件、不改软件源。
+- 国内网络建议 `origin` 指向 Gitee（菜单 6 与 `git pull` 都走 `origin`）；GitHub 留作备用远程。
 
 **自更新检查失败？** 九成是这两个原因：
 
