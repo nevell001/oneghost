@@ -490,6 +490,16 @@ db_datadir_path() {
     [[ -n ${DB_DATADIR:-} ]] && { printf '%s' "$DB_DATADIR"; return 0; }
     local d
     d=$(db_cnf_value datadir 2>/dev/null) || d=''
+    if [[ -z $d ]]; then
+        # 发行版/官方包通常不把默认 datadir 写进 my.cnf（都默认 /var/lib/mysql）。
+        # 真机事故：db-downgrade 计划里数据目录显示「未找到」，跳过移走旧数据目录；
+        # 装新版本时又检测到残留 /var/lib/mysql 并中止。只在目录真实存在时回落，
+        # 不凭空伪造路径。用 OG_DB_DATADIRS 可测试覆盖（与 preflight 共用）。
+        for d in ${OG_DB_DATADIRS:-/var/lib/mysql /var/lib/mariadb}; do
+            [[ -d $d ]] && break
+            d=''
+        done
+    fi
     [[ -n $d ]] || return 1
     DB_DATADIR=$d
     printf '%s' "$d"

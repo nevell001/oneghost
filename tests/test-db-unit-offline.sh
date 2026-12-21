@@ -597,6 +597,20 @@ eq 'socket 参数可直接拼进命令' \
 eq '从 my.cnf 读 datadir' \
    "$( DB_CONFIG_FILE=$CNF DB_CONFIG_DIR=$TMP/no-conf db_datadir_path )" \
    '/usr/local/mysql/data'
+# 默认 datadir 常常不写进 my.cnf：db-downgrade 曾因此显示「数据目录（未找到）」，
+# 跳过移走旧目录，装新版本时撞上残留 /var/lib/mysql 中止。
+mkdir -p "$TMP/fallback-datadir"
+empty_cnf=$TMP/empty.cnf
+printf '[mysqld]\n' >"$empty_cnf"
+eq '未配置 datadir 时回落到默认目录' \
+   "$( DB_CONFIG_FILE=$empty_cnf DB_CONFIG_DIR=$TMP/no-conf OG_DB_DATADIRS=$TMP/fallback-datadir db_datadir_path )" \
+   "$TMP/fallback-datadir"
+if DB_CONFIG_FILE=$empty_cnf DB_CONFIG_DIR=$TMP/no-conf OG_DB_DATADIRS=$TMP/no-such-dir \
+   db_datadir_path >/dev/null 2>&1; then
+    bad '没有任何 datadir 时应返回失败'
+else
+    ok '没有任何 datadir 时返回失败'
+fi
 
 DATA_DIR=$TMP/mysql-data
 mkdir -p "$DATA_DIR"
