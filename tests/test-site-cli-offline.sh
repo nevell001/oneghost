@@ -296,6 +296,11 @@ rc=$?
 [[ -d $WEB_ROOT_BASE/purge.example.com ]] && ok '取消后站点目录保留' || bad '取消后目录被删'
 [[ -f $NGINX_VHOST_DIR/purge.example.com.conf ]] && ok '取消后配置保留' || bad '取消后配置被删'
 
+printf 'y\n' | ( ASSUME_YES=1 FORCE=0 vhost_site_remove purge.example.com 1 ) >/dev/null 2>&1
+rc=$?
+[[ $rc -ne 0 ]] && ok '单键 y 不能确认删除 --purge-dir 目录' || bad '单键 y 仍删除了目录'
+[[ -d $WEB_ROOT_BASE/purge.example.com ]] && ok '输入 y 取消后站点目录保留' || bad '输入 y 后目录被删'
+
 : >"$OG_LOG"
 ( ASSUME_YES=1 FORCE=1 vhost_site_remove purge.example.com 1 ) >/dev/null 2>&1
 rc=$?

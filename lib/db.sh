@@ -4711,7 +4711,7 @@ db_downgrade_main() {
         # 破坏性操作要求二次确认
         local ans=''
         read -r -p "请再次输入 yes 确认： " ans || return 1
-        [[ $ans == yes ]] || { log_info '已取消，未做任何变更'; return 1; }
+        [[ ${ans,,} == yes ]] || { log_info '已取消，未做任何变更'; return 1; }
     fi
     db_downgrade_execute
 }

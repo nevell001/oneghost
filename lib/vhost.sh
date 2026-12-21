@@ -1646,7 +1646,7 @@ vhost_site_remove() {
         if (( FORCE == 0 )); then
             ans=''
             read -r -p "将永久删除 $root，输入 yes 继续：" ans || true
-            [[ $ans == yes ]] || die '已取消'
+            [[ ${ans,,} == yes ]] || die '已取消'
         fi
     fi
 

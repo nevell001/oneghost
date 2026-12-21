@@ -389,6 +389,13 @@ out=$( (
     printf 'no\n' | un_ask_confirm; printf '|rc=%s' "$?"
 ) 2>/dev/null)
 [[ $out == *CANCELED* ]] && ok '输入 no 时取消卸载' || bad "输入 no 未取消：$out"
+# 通用 confirm 的提示是 [y/N]，只接受完整的 y；yes 等前缀不应放行
+out=$( ( ASSUME_YES=0; printf 'y\n' | confirm '确认?' >/dev/null 2>&1; printf '|rc=%s' "$?" ) )
+[[ $out == *'|rc=0'* ]] && ok 'confirm 接受完整 y' || bad "confirm 未接受 y：$out"
+out=$( ( ASSUME_YES=0; printf 'yes\n' | confirm '确认?' >/dev/null 2>&1; printf '|rc=%s' "$?" ) )
+[[ $out == *'|rc=1'* ]] && ok 'confirm 不接受 yes（提示只写了 [y/N]）' || bad "confirm 仍接受 yes：$out"
+out=$( ( ASSUME_YES=0; printf 'yep\n' | confirm '确认?' >/dev/null 2>&1; printf '|rc=%s' "$?" ) )
+[[ $out == *'|rc=1'* ]] && ok 'confirm 不接受 yep 这类前缀' || bad "confirm 仍接受 yep：$out"
 out=$( (
     un_confirm_text() { printf '确认? '; }
     ws_cancel() { printf 'CANCELED'; }

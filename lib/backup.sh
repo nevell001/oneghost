@@ -1883,7 +1883,7 @@ _restore_show_scope() {
     local ans
     printf '  确认按上述范围恢复？输入 yes 继续，其他任意键取消：' >&2
     read -r ans || return 1
-    [[ $ans == yes ]] || { log_info '已取消恢复'; return 1; }
+    [[ ${ans,,} == yes ]] || { log_info '已取消恢复'; return 1; }
     return 0
 }
 
