@@ -172,5 +172,46 @@ RC=$?
 (( RC != 0 )) && ok '启动失败返回非 0' || bad "启动失败应返回非 0，实际 $RC"
 has '打印启动失败原因' '按新配置启动失败'
 
+echo '== 9) 端口占用判定：本脚本的 nginx 及其 .old 不算外部占用 =='
+# 源码升级时 nginx make install 会把旧二进制改名为 nginx.old，运行中的旧进程
+# 仍指向它。必须识别为自己人，否则升级会在编译完成后被自己的端口占用挡住。
+RC=0
+(
+    NGINX_BIN=$TMP/nginx
+    ws_port_owner() { case $1 in 80) printf '111|%s|nginx' "$NGINX_BIN.old" ;; 443) printf '111|%s|nginx' "$NGINX_BIN" ;; esac; }
+    nginx_port_blockers
+) >/dev/null 2>&1 || RC=$?
+(( RC == 0 )) && ok '本脚本的 nginx.old 不算外部占用' || bad "nginx.old 被误判为外部占用（rc=$RC）"
+
+RC=0
+(
+    NGINX_BIN=$TMP/nginx
+    ws_port_owner() { case $1 in 80) printf '222|/usr/bin/python3|python3' ;; *) return 1 ;; esac; }
+    log_error() { :; }
+    nginx_port_blockers
+) >/dev/null 2>&1 || RC=$?
+(( RC != 0 )) && ok '其他程序占用仍会被拦下' || bad '外部程序占用未被拦下'
+
+echo '== 10) 二进制升级后：运行中的 Nginx 应 restart 而不是只 reload =='
+LOG=$TMP/restart.log; : >"$LOG"
+(
+    NGINX_BINARY_CHANGED=1
+    NGINX_BIN=$TMP/nginx
+    nginx_test() { return 0; }
+    nginx_port_blockers() { return 0; }
+    ws_service_active() { return 0; }
+    service_ctl() { echo "svcctl:$1" >>"$LOG"; return 0; }
+    service_start_soft() { echo start >>"$LOG"; return 0; }
+    rollback_since() { echo rollback >>"$LOG"; }
+    die() { echo "die:$*" >>"$LOG"; exit 1; }
+    log_info() { :; }; log_warn() { :; }
+    _nginx_validate_and_start 0
+    echo complete >>"$LOG"
+) >/dev/null 2>&1
+RC=$?
+(( RC == 0 )) && ok '二进制变化时重启分支正常完成' || bad "重启分支失败（rc=$RC）"
+has '二进制变化时调用 restart' 'svcctl:restart'
+hasnt '二进制变化时不只 reload' 'svcctl:enable-reload'
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

@@ -507,7 +507,14 @@ nginx_port_blockers() {
         owner=$(ws_port_owner "$p" 2>/dev/null) || continue
         pid=${owner%%|*}; owner=${owner#*|}
         exe=${owner%%|*}; comm=${owner#*|}
-        [[ $exe == "$NGINX_BIN" ]] && continue      # 是本脚本的 nginx 在监听，正常
+        # 源码升级时 nginx 的 make install 会把旧二进制改名为 <nginx>.old，
+        # 正在运行的旧进程仍指向它（常见于刚编译完、服务尚未重启的窗口）。
+        # 它仍是本脚本的 Nginx，不是「其他进程」。同理支持旧路径前缀。
+        if [[ $exe == "$NGINX_BIN" || $exe == "${NGINX_BIN}.old" ]] \
+           || [[ -n ${NGINX_PREFIX:-} && $exe == "${NGINX_PREFIX%/}/sbin/nginx" ]] \
+           || [[ -n ${NGINX_PREFIX:-} && $exe == "${NGINX_PREFIX%/}/sbin/nginx.old" ]]; then
+            continue
+        fi
         log_error "端口 $p 被其他进程占用：PID $pid（进程 $comm，$exe）"
         rc=1
     done
@@ -736,6 +743,21 @@ _nginx_validate_and_start() {
     fi
 
     if ws_service_active nginx; then
+        # 二进制被替换（源码 make install 会把旧文件改成 nginx.old；仓库包升级同理）时，
+        # reload 只会让旧进程重读配置，不会加载新二进制——必须 restart 才能真的运行新版本。
+        if [[ ${NGINX_BINARY_CHANGED:-0} == 1 ]]; then
+            if service_ctl restart nginx; then
+                log_info 'Nginx 已重启以运行新版本'
+                return 0
+            fi
+            log_warn 'Nginx 重启失败：回滚本次写入并尝试用旧配置恢复服务'
+            rollback_since "$mark"
+            if ! service_start_soft nginx; then
+                nginx_diagnose_start_failure
+                die 'Nginx 重启失败且旧配置也启动失败，请按上面的诊断信息处理'
+            fi
+            die 'Nginx 重启失败：已回滚本次配置并用旧配置恢复服务'
+        fi
         # 已有进程时只 reload，避免重启打断所有站点；失败先把配置回滚，
         # 再用旧配置启动，保证「校验通过但 reload 失败」不会把线上服务留在停止状态。
         if service_ctl enable-reload nginx; then
@@ -793,6 +815,7 @@ nginx_install_repo() {
         return 0
     fi
     cur=$(pin_installed_pkg_version "$pkg" 2>/dev/null || true)
+    NGINX_BINARY_CHANGED=0
     full=''
     if [[ $(state_get nginx-method 2>/dev/null || printf '') == repo && -n $cur ]] \
        && [[ $(pin_pkg_upstream "$cur") == "$ver" ]]; then
@@ -816,6 +839,7 @@ nginx_install_repo() {
     else
         log_info "安装 $pkg：${cur:-未安装} → $full"
         pin_install_pkg "$pkg" "$full" || die "Nginx 软件包精确版本安装失败：$pkg=$full"
+        [[ -n $cur ]] && NGINX_BINARY_CHANGED=1
     fi
     if [[ $(pin_policy nginx) == pin ]]; then
         pin_apply_pkg nginx "$pkg" "$full" || die 'Nginx 版本锁定失败（未写入 apt preferences / dnf versionlock）'
@@ -856,6 +880,8 @@ nginx_install_source() {
     fi
     cur=$(nginx_version_installed || true)
     key="nginx-${ver}"
+    # 版本变化意味着二进制被替换；运行中的旧进程不会因 reload 切到新二进制。
+    [[ -n $cur && $cur != "$ver" ]] && NGINX_BINARY_CHANGED=1 || NGINX_BINARY_CHANGED=0
 
     if [[ $cur == "$ver" ]] && state_has "$key"; then
         log_info "Nginx $ver 已安装且状态标记存在 → 跳过编译（重复执行安全）"
