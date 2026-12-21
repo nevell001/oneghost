@@ -2237,8 +2237,105 @@ db_dump_bin() { db_find_bin mariadb-dump mysqldump; }
 
 # 全库逻辑备份：优先用 600 凭据走 TCP（与改密回读同一条认证路径），
 # 没有凭据时退回本地 socket。输出 .sql.gz，目录 700、文件 600。
+# 以 root 身份执行只读查询（stdout 只返回结果；失败返回 1）。
+# 用于降级前枚举业务库和导出账号，连接方式与备份保持一致：优先 socket，其次凭据文件。
+_db_root_query() {
+    local sql=${1:-} client='' pass='' rc=0
+    [[ -n $sql ]] || return 1
+    client=$(db_client_bin 2>/dev/null) || return 1
+    if db_root_socket_ok; then
+        printf '%s\n' "$sql" | "$client" $(db_socket_opt) --protocol=socket -uroot \
+            --batch --skip-column-names --default-character-set=utf8mb4 2>>"${OG_LOG:-/dev/null}" || rc=$?
+    else
+        pass=$(db_cred_password 2>/dev/null || printf '')
+        [[ -n $pass ]] || return 1
+        printf '%s\n' "$sql" | MYSQL_PWD=$pass "$client" --protocol=tcp \
+            -h127.0.0.1 -P "${DB_PORT:-3306}" -uroot \
+            --batch --skip-column-names --default-character-set=utf8mb4 2>>"${OG_LOG:-/dev/null}" || rc=$?
+    fi
+    (( rc == 0 )) || return 1
+    return 0
+}
+
+# 业务库列表：排除系统库（跨版本时系统表结构不兼容，不能整体导入目标实例）。
+_db_list_user_databases() {
+    _db_root_query "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('mysql','information_schema','performance_schema','sys') ORDER BY schema_name;"
+}
+
+# 跨版本降级不能导入源实例的 mysql 系统库：12.3 的 mysql.proc 是 22 列，
+# 11.8 只认 21 列，整库导入会把目标系统表写坏（实测报 ERROR 1805）。
+# 因此单独导出账号定义（SHOW CREATE USER）与授权（SHOW GRANTS），
+# 目标业务库导入前后再回放；root 跳过，由目标安装流程按凭据文件重建。
+db_accounts_dump() {
+    local out=${1:-} users='' u h acct create grants line tmp=''
+    [[ -n $out ]] || return 1
+    users=$(_db_root_query "SELECT User,Host FROM mysql.user WHERE User NOT IN ('root','mariadb.sys','mysql','PUBLIC') AND User <> '' ORDER BY User,Host;") || {
+        log_error '读取数据库账号失败，无法保证降级后账号可用'
+        return 1
+    }
+    mkdir -p "$(dirname "$out")" || return 1
+    tmp="${out}.tmp.$$"
+    if ! {
+        printf '# OneGhost 数据库账号与权限（降级前导出）\n'
+        printf '# root 跳过，由目标版本安装流程按凭据文件重建。\n'
+        if [[ -n $users ]]; then
+            while IFS=$'\t' read -r u h; do
+                [[ -n $u ]] || continue
+                acct="'$(db_sql_escape "$u")'@'$(db_sql_escape "$h")'"
+                create=$(_db_root_query "SHOW CREATE USER $acct;") || {
+                    log_error "导出账号失败：$u@$h"
+                    return 1
+                }
+                # 目标实例可能已有同名账号（例如自带账号）；IF NOT EXISTS 避免
+                # 一条已存在账号让整份恢复在中途失败（后续账号/授权都回放不了）。
+                create=${create/#CREATE USER /CREATE USER IF NOT EXISTS }
+                printf '%s%s\n' "$create" "$([[ $create == *';' ]] && printf '' || printf ';')"
+                grants=$(_db_root_query "SHOW GRANTS FOR $acct;") || {
+                    log_error "导出账号权限失败：$u@$h"
+                    return 1
+                }
+                while IFS= read -r line; do
+                    [[ -n $line ]] || continue
+                    printf '%s%s\n' "$line" "$([[ $line == *';' ]] && printf '' || printf ';')"
+                done <<< "$grants"
+            done <<< "$users"
+        fi
+        printf 'FLUSH PRIVILEGES;\n'
+    } >"$tmp"; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    chmod 600 "$tmp" 2>/dev/null || true
+    mv -f -- "$tmp" "$out" || { rm -f -- "$tmp"; return 1; }
+    return 0
+}
+
+# 回放 db_accounts_dump 生成的账号/授权 SQL（目标实例必须先就绪）。
+db_accounts_restore() {
+    local file=${1:-} client='' pass='' rc=0
+    [[ -n $file && -s $file ]] || return 0
+    client=$(db_client_bin 2>/dev/null) || { log_error '找不到 mysql / mariadb 客户端，无法恢复账号'; return 1; }
+    log_info "恢复数据库账号与权限：$file"
+    pass=$(db_cred_password 2>/dev/null || printf '')
+    if [[ -n $pass ]]; then
+        MYSQL_PWD=$pass "$client" --protocol=tcp -h127.0.0.1 \
+            -P "${DB_PORT:-3306}" -uroot --default-character-set=utf8mb4 \
+            <"$file" >>"${OG_LOG:-/dev/null}" 2>&1 || rc=$?
+    else
+        "$client" $(db_socket_opt) --protocol=socket -uroot \
+            --default-character-set=utf8mb4 \
+            <"$file" >>"${OG_LOG:-/dev/null}" 2>&1 || rc=$?
+    fi
+    if (( rc != 0 )); then
+        log_error "数据库账号恢复失败：$file（详见 ${OG_LOG:-日志}）"
+        return 1
+    fi
+    log_info '数据库账号与权限已恢复'
+    return 0
+}
+
 db_backup_dump() {
-    local dir=${1:-} label=${2:-数据库备份} type pass dump file rc=0
+    local dir=${1:-} label=${2:-数据库备份} mode=${3:-} type pass dump file rc=0
     DB_BACKUP_LAST_FILE=''
     [[ -n $dir ]] || dir="${OG_BACKUP_DIR:-${BACKUP_ROOT:-/root}/backups}/db"
     if ! db_server_present; then
@@ -2289,8 +2386,22 @@ db_backup_dump() {
     # 若用 --database（单数）则只有 USE，目标库不存在时导入会失败。
     local -a scope=(--all-databases)
     local -a names=()
-    if [[ -n ${DB_BACKUP_NAMES:-} ]]; then
-        IFS=',' read -r -a names <<<"$DB_BACKUP_NAMES"
+    if [[ $mode == no-system ]]; then
+        # 跨大版本降级：只导业务库；系统库由目标实例自行初始化，账号另存单独回放。
+        local _dbs='' _db=''
+        _dbs=$(_db_list_user_databases 2>/dev/null) || {
+            log_error '无法列出业务数据库，备份中止'
+            return 1
+        }
+        while IFS= read -r _db; do
+            [[ -n $_db ]] && names+=("$_db")
+        done <<<"$_dbs"
+        if (( ${#names[@]} )); then
+            scope=(--databases "${names[@]}")
+            log_info "备份范围：${#names[@]} 个业务库（${names[*]}）"
+        fi
+    elif [[ -n ${DB_BACKUP_NAMES:-} ]]; then
+        IFS=',' read -r -a names <<<"${DB_BACKUP_NAMES}"
         local _n _keep=()
         for _n in "${names[@]}"; do
             _n=${_n// /}
@@ -2301,6 +2412,15 @@ db_backup_dump() {
             scope=(--databases "${_keep[@]}")
             log_info "备份范围：指定 ${#_keep[@]} 个库（${_keep[*]}）"
         fi
+    fi
+    if [[ $mode == no-system && ${#names[@]} -eq 0 ]]; then
+        # 没有业务库时不要退回 --all-databases（那会把系统库又导进去）
+        ( umask 077; printf -- '-- OneGhost: no user databases\n' | gzip -c >"$file" ) \
+            || { log_error '生成空备份失败'; return 1; }
+        chmod 600 "$file" 2>/dev/null || true
+        DB_BACKUP_LAST_FILE=$file
+        log_info "${label}已生成：$file（没有业务库，仅记录空备份）"
+        return 0
     fi
     # shellcheck disable=SC2046
     # 用 umask 077 建文件：dump 含全库数据（含 mysql 系统库的用户表），
@@ -4253,6 +4373,7 @@ DBD_UNIT=''
 DBD_PASS=''
 DBD_DATADIR=''
 DBD_BACKUP=''
+DBD_ACCOUNTS_FILE=''
 DBD_MOVED=''
 DBD_OLD_MARIADB_VERSION=''
 DBD_OLD_MYSQL_VERSION=''
@@ -4265,7 +4386,7 @@ DBD_ROLLBACK_DONE=0
 # 只读计划：校验版本方向、备份能力、磁盘空间
 db_downgrade_plan() {
     local target=${1:-} type='' cur_branch='' cur_full='' choices='' label='' unit='' pass=''
-    DBD_TYPE=''; DBD_CUR_BRANCH=''; DBD_TARGET=''; DBD_UNIT=''; DBD_PASS=''; DBD_DATADIR=''
+    DBD_TYPE=''; DBD_CUR_BRANCH=''; DBD_TARGET=''; DBD_UNIT=''; DBD_PASS=''; DBD_DATADIR=''; DBD_ACCOUNTS_FILE=''
 
     if [[ -z ${OS_ID:-} || -z ${OS_MAJOR:-} ]]; then
         detect_os
@@ -4552,7 +4673,7 @@ db_downgrade_execute() {
     local datadir=${DBD_DATADIR:-}
 
     log_step "1/7 逻辑全库备份（${label} ${DBD_CUR_BRANCH} → ${DBD_TARGET} 降级前）"
-    if ! db_backup_dump "${OG_BACKUP_DIR:+$OG_BACKUP_DIR/db-pre-downgrade}" '降级前数据库备份'; then
+    if ! db_backup_dump "${OG_BACKUP_DIR:+$OG_BACKUP_DIR/db-pre-downgrade}" '降级前数据库备份' no-system; then
         log_error '降级前数据库备份失败，已中止：服务未停、软件包与数据目录均未改动'
         return 1
     fi
@@ -4566,6 +4687,13 @@ db_downgrade_execute() {
     fi
     DBD_BACKUP=$DB_BACKUP_LAST_FILE
     log_info "备份完成：${DBD_BACKUP}（$(du -h "$DBD_BACKUP" 2>/dev/null | awk '{print $1}')）"
+    # 系统库（mysql）不能跨版本导入；账号与授权单独导出，目标实例就绪后回放。
+    DBD_ACCOUNTS_FILE="${DBD_BACKUP%.sql.gz}.accounts.sql"
+    if ! db_accounts_dump "$DBD_ACCOUNTS_FILE"; then
+        log_error '降级前账号与权限导出失败，已中止：服务、软件包和数据目录均未改动'
+        return 1
+    fi
+    log_info "账号与权限已导出：$DBD_ACCOUNTS_FILE"
 
     # 记录回滚所需的全部现状：旧版本变量、旧数据目录、旧包清单、旧服务状态。
     DBD_OLD_MARIADB_VERSION=${MARIADB_VERSION:-}
@@ -4635,6 +4763,15 @@ db_downgrade_execute() {
         log_error "  原数据目录（已保留）：${DBD_MOVED:-${datadir:-未移动}}"
         _dbd_rollback "安装 ${label} ${DBD_TARGET} 失败"
         return 1
+    fi
+
+    if [[ -n ${DBD_ACCOUNTS_FILE:-} && -s $DBD_ACCOUNTS_FILE ]]; then
+        log_step '5.5/7 恢复数据库账号与权限'
+        if ! db_accounts_restore "$DBD_ACCOUNTS_FILE"; then
+            log_error '恢复数据库账号失败，降级中止'
+            _dbd_rollback '恢复数据库账号失败'
+            return 1
+        fi
     fi
 
     log_step '6/7 导入降级前备份'

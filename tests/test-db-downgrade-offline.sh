@@ -102,6 +102,14 @@ if [[ -n $_b && -n $_s && -n $_u && -n $_m ]] && (( _b < _s && _s < _u && _u < _
 else
     bad "步骤顺序异常（backup=${_b:-?} stop=${_s:-?} uninstall=${_u:-?} move=${_m:-?}）"
 fi
+# 账号必须在导入业务库之前回放：库里的视图 / 存储过程带 DEFINER，账号不存在会失败
+_a=$(printf '%s\n' "$_parts" | grep -n 'db_accounts_restore' | head -1 | cut -d: -f1)
+_i=$(printf '%s\n' "$_parts" | grep -n '_restore_db_apply' | head -1 | cut -d: -f1)
+if [[ -n $_a && -n $_i ]] && (( _a < _i )); then
+    ok '账号回放早于业务库导入（DEFINER 可用）'
+else
+    bad "账号回放顺序异常（accounts=${_a:-?} import=${_i:-?}）"
+fi
 
 echo '== 5) 导入失败时不丢数据，并给出手工路径 =='
 has "$body" '数据库当前是**空实例**，数据未丢失' '导入失败说明数据未丢失'
@@ -119,6 +127,10 @@ echo '== 7) 复用而不是重造 =='
 has "$SRC" '_dbu_choice_valid' '复用版本清单校验'
 has "$SRC" '_restore_db_apply' '复用备份恢复函数'
 has "$SRC" 'db_backup_dump' '复用备份函数'
+has "$SRC" "'降级前数据库备份' no-system" '降级备份排除 mysql 系统库'
+has "$SRC" 'db_accounts_dump' '降级前导出数据库账号'
+has "$SRC" 'db_accounts_restore' '目标实例恢复数据库账号'
+has "$SRC" '恢复数据库账号失败' '账号恢复失败有明确处理'
 has "$SRC" 'ws_systemctl_mutate stop' '停服用带超时的封装'
 
 echo '== 8) 关键函数存在且不调用不存在的助手 =='

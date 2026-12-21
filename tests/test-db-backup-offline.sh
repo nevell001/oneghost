@@ -74,6 +74,64 @@ eq "$(cat "$DUMP_ENV")" 'MYSQL_PWD=s3cret' '密码走 MYSQL_PWD 环境变量'
 stdout=$(db_backup_dump "$TMP/db2" '静默测试' 2>/dev/null)
 eq "$stdout" '' 'stdout 不输出日志（不污染命令替换）'
 
+echo '== 1b) 跨版本降级备份只导业务库 =='
+# 12.3 的 mysql 系统库（mysql.proc 22 列）导入 11.8（21 列）会直接失败，
+# 所以降级备份不能落回 --all-databases。
+_db_list_user_databases() { printf 'app\nshop\n'; }
+: >"$DUMP_ARGS"
+out=$(db_backup_dump "$TMP/db-nosys" '降级备份' no-system 2>&1); rc=$?
+eq "$rc" '0' '降级备份返回 0'
+args=$(cat "$DUMP_ARGS")
+has "$args" '--databases app shop' '只导出业务库'
+not_has "$args" '--all-databases' '不导出 mysql 系统库'
+out=$(db_backup_dump "$TMP/db-nosys" '降级备份' no-system 2>&1)
+has "$out" '业务库' '日志说明只导业务库'
+# 没有业务库时也不能退回全库导出
+_db_list_user_databases() { :; }
+: >"$DUMP_ARGS"
+out=$(db_backup_dump "$TMP/db-empty" '空业务库备份' no-system 2>&1); rc=$?
+eq "$rc" '0' '没有业务库时仍生成可校验文件'
+eq "$(wc -c <"$DUMP_ARGS" | tr -d ' ')" '0' '没有业务库时不调用 dump'
+file=$(find "$TMP/db-empty" -name '*.sql.gz' -type f 2>/dev/null | head -n1)
+gzip -t "$file" 2>/dev/null && ok '空备份是合法 gzip' || bad '空备份不是合法 gzip'
+
+echo '== 1c) 跨版本账号与授权单独导出/回放 =='
+_db_root_query() {
+    case $1 in
+        *'FROM mysql.user'*) printf 'appuser\tlocalhost\nmanual\t%%\n' ;;
+        *'SHOW CREATE USER'*appuser*) printf "CREATE USER 'appuser'@'localhost' IDENTIFIED BY PASSWORD '*abc'" ;;
+        *'SHOW CREATE USER'*manual*) printf "CREATE USER 'manual'@'%%' IDENTIFIED BY PASSWORD '*def'" ;;
+        *'SHOW GRANTS FOR'*appuser*) printf "GRANT USAGE ON *.* TO 'appuser'@'localhost'\nGRANT ALL PRIVILEGES ON \`app\`.* TO 'appuser'@'localhost'\n" ;;
+        *'SHOW GRANTS FOR'*manual*) printf "GRANT SELECT ON \`app\`.* TO 'manual'@'%%'\n" ;;
+    esac
+}
+out=$(db_accounts_dump "$TMP/accounts.sql" 2>&1); rc=$?
+eq "$rc" '0' '账号导出返回 0'
+eq "$(stat -c %a "$TMP/accounts.sql" 2>/dev/null)" '600' '账号文件 600'
+acc=$(cat "$TMP/accounts.sql")
+has "$acc" "CREATE USER IF NOT EXISTS 'appuser'@'localhost'" '包含用户定义（幂等）'
+has "$acc" 'GRANT ALL PRIVILEGES ON' '包含授权'
+has "$acc" 'FLUSH PRIVILEGES;' '结尾刷新权限'
+not_has "$acc" "'root'@" '不导出 root（目标安装会重建）'
+has "$acc" ';' '每条语句有分号'
+
+cat >"$TMP/fake-client" <<'CLIENT'
+#!/usr/bin/env bash
+cat >"$RESTORE_OUT"
+CLIENT
+chmod +x "$TMP/fake-client"
+out=$( (
+    db_client_bin() { printf '%s' "$TMP/fake-client"; }
+    db_root_socket_ok() { return 0; }
+    db_cred_password() { :; }
+    db_socket_opt() { :; }
+    export RESTORE_OUT=$TMP/restore.sql
+    db_accounts_restore "$TMP/accounts.sql"
+) 2>&1 )
+rc=$?
+eq "$rc" '0' '账号回放返回 0'
+cmp -s "$TMP/accounts.sql" "$TMP/restore.sql" && ok '回放内容与导出文件一致' || bad '回放内容不一致'
+
 echo '== 2) 无凭据：回落本地 socket =='
 rm -f "$DB_CRED_FILE"
 : >"$DUMP_ARGS"; : >"$DUMP_ENV"
