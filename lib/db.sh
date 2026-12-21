@@ -1953,12 +1953,16 @@ db_configure() {
     fi
     # X Protocol 端口单独绑定：它不跟随 bind-address。默认与 DB_BIND_ADDRESS 一致；
     # DB_MYSQLX_DISABLE=yes 时直接关掉（不用 X Protocol 的站点可省一个监听端口）。
+    # 只有 MySQL 有 X Protocol；MariaDB 没有这个协议，也不认 mysqlx_bind_address /
+    # mysqlx，写进去会被当成 unknown variable 直接拒绝启动（实测 MariaDB 12.3.4）。
     local mysqlx_line=''
     local _bind=${DB_BIND_ADDRESS:-127.0.0.1}
-    if is_true "${DB_MYSQLX_DISABLE:-no}"; then
-        mysqlx_line='mysqlx = OFF'
-    else
-        mysqlx_line="mysqlx_bind_address = ${DB_MYSQLX_BIND_ADDRESS:-$_bind}"
+    if [[ ${type:-} == mysql ]]; then
+        if is_true "${DB_MYSQLX_DISABLE:-no}"; then
+            mysqlx_line='mysqlx = OFF'
+        else
+            mysqlx_line="mysqlx_bind_address = ${DB_MYSQLX_BIND_ADDRESS:-$_bind}"
+        fi
     fi
     render_tpl "$OG_TPL_DIR/db-tuning.cnf.tpl" "$tmp" \
         "DB_MYSQLX_LINE=$mysqlx_line" \

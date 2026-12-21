@@ -11,9 +11,10 @@ character-set-server = utf8mb4
 # 需要改成 utf8mb4_unicode_ci（排序结果略有差异：0900 基于 UCA 9.0，unicode_ci 基于 4.0）。
 collation-server = utf8mb4_unicode_ci
 bind-address = {{DB_BIND_ADDRESS}}
-# X Protocol（33060 端口）**不受 bind-address 控制**，必须单独指定，
+# X Protocol（MySQL 8.4 的 33060 端口）不受 bind-address 控制，必须单独指定，
 # 否则即使 bind-address=127.0.0.1，33060 仍监听所有网卡（实测 Rocky 10 上
-# `ss -tlnp` 显示 *:33060）。MariaDB 没有这个参数，安装时会按服务端参数表自动剔除。
+# `ss -tlnp` 显示 *:33060）。MariaDB 没有 X Protocol，也不认 mysqlx_bind_address /
+# mysqlx 参数，因此该行仅对 MySQL 输出，MariaDB 留空。
 {{DB_MYSQLX_LINE}}
 innodb_buffer_pool_size = {{DB_INNODB_BUFFER_POOL}}
 {{DB_INNODB_LOG_SETTING}}

@@ -182,6 +182,7 @@ mkstub() {
         innodb_flush_log_at_trx_commit max_connections table_open_cache
         tmp_table_size max_heap_table_size skip_name_resolve
         slow_query_log slow_query_log_file long_query_time
+        mysqlx_bind_address mysqlx
     )
     local o opts='' ex
     for o in "${tmpl_keys[@]}"; do
@@ -243,6 +244,9 @@ has "$(cat "$ef")" 'max_connections = 500' '模板写入连接数'
 has "$(cat "$ef")" 'tmp_table_size = 64M' '模板写入临时表'
 hasnt "$(cat "$ef")" 'innodb_redo_log_capacity' 'MariaDB 不写 redo capacity'
 hasnt "$(cat "$ef")" 'innodb_log_file_size' 'MariaDB 11.4+ 不写 log_file_size（默认 1G）'
+# MariaDB 没有 X Protocol，写 mysqlx_bind_address 会 unknown variable 启动失败
+hasnt "$(cat "$ef")" 'mysqlx_bind_address =' 'MariaDB 不写 mysqlx_bind_address'
+hasnt "$(cat "$ef")" 'mysqlx =' 'MariaDB 不写 mysqlx = OFF'
 DB_INNODB_BUFFER_POOL=2G DB_MAX_CONNECTIONS=123 db_configure mariadb >/dev/null 2>&1
 has "$(cat "$ef")" 'max_connections = 123' '显式 DB_MAX_CONNECTIONS 覆盖内存档'
 DB_MAX_CONNECTIONS=auto
@@ -251,6 +255,10 @@ DB_INNODB_BUFFER_POOL=1G
 db_configure mysql >/dev/null 2>&1
 has "$(cat "$ef")" 'innodb_redo_log_capacity = 256M' 'MySQL 用 redo capacity'
 hasnt "$(cat "$ef")" 'innodb_log_file_size' 'MySQL 不写 log_file_size'
+has "$(cat "$ef")" 'mysqlx_bind_address = 127.0.0.1' 'MySQL 写 X Protocol 绑定'
+DB_MYSQLX_DISABLE=yes db_configure mysql >/dev/null 2>&1
+has "$(cat "$ef")" 'mysqlx = OFF' 'MySQL 可显式关闭 X Protocol'
+DB_MYSQLX_DISABLE=no
 
 echo '== 2a) 服务端不认的日志参数不落盘 =='
 # MariaDB 12.3 曾在 innodb_redo_log_capacity 上直接启动失败（validate-config 却放行）：
