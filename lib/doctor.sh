@@ -233,8 +233,18 @@ doctor_check_memcached() {
 # 7) PostgreSQL：SELECT 1
 # ---------------------------------------------------------------------------
 doctor_check_postgresql() {
-    command -v psql >/dev/null 2>&1 || { _doctor_skip postgresql 'PostgreSQL' '未安装 psql'; return 0; }
-    local unit out want='' pgport=${POSTGRESQL_PORT:-5432}
+    local unit out want='' pgport=${POSTGRESQL_PORT:-5432} psql_bin=''
+    if declare -F postgresql_present >/dev/null 2>&1; then
+        postgresql_present 2>/dev/null || { _doctor_skip postgresql 'PostgreSQL' '未安装'; return 0; }
+    else
+        command -v psql >/dev/null 2>&1 || { _doctor_skip postgresql 'PostgreSQL' '未安装 psql'; return 0; }
+    fi
+    # 不要只信 PATH 里的 psql：PGDG 的客户端在 /usr/pgsql-<ver>/bin，不在 PATH。
+    if declare -F postgresql_bin >/dev/null 2>&1; then
+        psql_bin=$(postgresql_bin 2>/dev/null || printf '')
+    fi
+    [[ -n $psql_bin && -x $psql_bin ]] || psql_bin=$(command -v psql 2>/dev/null || printf '')
+    [[ -n $psql_bin ]] || { _doctor_skip postgresql 'PostgreSQL' '未找到 psql 客户端'; return 0; }
     # 优先用状态推导的 unit（显式大版本时装的是 postgresql-<ver>），
     # 再逐个探测常见命名：版本化单元清单必须包含 17/18/19 这些新大版本。
     if declare -F postgresql_unit >/dev/null 2>&1; then
@@ -251,9 +261,9 @@ doctor_check_postgresql() {
     # 必须加超时：su 在某些 PAM 配置下会等待输入，没有超时会让整个
     # doctor（进而 selfcheck）无限挂住。psql 本身也可能卡在 DNS / socket。
     if command -v timeout >/dev/null 2>&1; then
-        out=$(timeout 8 su - postgres -c "psql -p ${pgport} -tAc 'SELECT 1'" 2>&1 || true)
+        out=$(timeout 8 su - postgres -c "$psql_bin -p ${pgport} -tAc 'SELECT 1'" 2>&1 || true)
     else
-        out=$(su - postgres -c "psql -p ${pgport} -tAc 'SELECT 1'" 2>&1 || true)
+        out=$(su - postgres -c "$psql_bin -p ${pgport} -tAc 'SELECT 1'" 2>&1 || true)
     fi
     if [[ $out == *1* ]]; then
         _doctor_ok postgresql 'PostgreSQL' "SELECT 1 成功（unit=$unit）"

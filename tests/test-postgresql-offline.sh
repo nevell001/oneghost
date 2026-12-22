@@ -392,6 +392,34 @@ has '报告含监听' '127.0.0.1:5432' "$(postgresql_report_lines)"
 has '报告含 pg_hba 说明' 'pg_hba.conf' "$(postgresql_report_lines)"
 rm -f "$PRESENT_FLAG" "$READY_FLAG"
 
+echo '== 3b) 只有残留数据目录不算已安装；状态与体检口径一致 =='
+rm -f "$PRESENT_FLAG"
+mkdir -p "$TMP/pgdata"
+: >"$TMP/pgdata/PG_VERSION"
+eq '有残留数据目录但无服务端时状态不是已安装' \
+   "$(OG_PG_DATADIRS=$TMP/pgdata postgresql_status_line)" \
+   "未安装（检测到残留数据目录 $TMP/pgdata，服务端未安装）"
+eq '没有数据目录时状态为未安装' \
+   "$(OG_PG_DATADIRS=$TMP/no-such-pgdir postgresql_status_line)" '未安装'
+eq '残留数据目录函数返回目录' \
+   "$(OG_PG_DATADIRS=$TMP/pgdata postgresql_residual_datadir)" "$TMP/pgdata"
+rm -f "$TMP/pgdata/PG_VERSION"
+if OG_PG_DATADIRS=$TMP/pgdata postgresql_residual_datadir >/dev/null 2>&1; then
+    bad '空目录不应算残留数据目录'
+else
+    ok '空目录不算残留数据目录'
+fi
+# 存在性判断不能再把数据目录当服务端：只有 serv 二进制/包/集群才算
+_pg_present_fn=$(sed -n '/^postgresql_present()/,/^}/p' "$ROOT/lib/postgresql.sh")
+hasnt 'postgresql_present 不再用 /var/lib/pgsql/data 冒充已安装' ' /var/lib/pgsql/data' "$_pg_present_fn"
+has 'postgresql_present 识别版本化二进制' '_postgresql_versioned_bin postgres' "$_pg_present_fn"
+# doctor / health / preflight 的口径
+_doc_fn=$(sed -n '/^doctor_check_postgresql()/,/^}/p' "$ROOT/lib/doctor.sh")
+has 'doctor 先判断服务端是否安装' 'postgresql_present' "$_doc_fn"
+has 'doctor 使用解析后的 psql（兼容 PGDG 路径）' 'postgresql_bin' "$_doc_fn"
+has 'health 提示残留数据目录' 'postgresql_residual_datadir' "$(cat "$ROOT/lib/health.sh")"
+has 'preflight 提示残留数据目录' 'postgresql_residual_datadir' "$(cat "$ROOT/lib/preflight.sh")"
+
 echo '== 4) dry-run：零写入 =='
 reset_pg
 DRY_RUN=1

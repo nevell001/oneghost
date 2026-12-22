@@ -969,7 +969,16 @@ preflight_check() {
         if postgresql_present 2>/dev/null; then
             pf_ok 'PostgreSQL 现状' "$(postgresql_status_line 2>/dev/null || printf '已安装')"
         else
-            pf_ok 'PostgreSQL 现状' '未安装（发行版包或显式大版本 + ALTER SYSTEM 回环监听，不改 pg_hba.conf）'
+            local _pgresid=''
+            if declare -F postgresql_residual_datadir >/dev/null 2>&1; then
+                _pgresid=$(postgresql_residual_datadir 2>/dev/null || printf '')
+            fi
+            if [[ -n $_pgresid ]]; then
+                pf_warn 'PostgreSQL 现状' "检测到残留数据目录 ${_pgresid}，但未安装 PostgreSQL 服务端" \
+                    '先备份该目录；装回原版本服务端或确认不再需要后再移走，不要直接删除'
+            else
+                pf_ok 'PostgreSQL 现状' '未安装（发行版包或显式大版本 + ALTER SYSTEM 回环监听，不改 pg_hba.conf）'
+            fi
         fi
     fi
 

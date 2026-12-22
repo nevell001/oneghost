@@ -143,7 +143,7 @@ _health_php_units() {
 }
 
 health_check_services() {
-    local sysd=0 st unit pgport=''
+    local sysd=0 st unit pgport='' pgresid=''
 
     has_systemd && sysd=1
 
@@ -256,7 +256,14 @@ health_check_services() {
             health_add service-postgresql warn 'PostgreSQL 服务' '已安装但未找到服务单元'
         fi
     else
-        health_add service-postgresql skip 'PostgreSQL 服务' '未安装'
+        if declare -F postgresql_residual_datadir >/dev/null 2>&1; then
+            pgresid=$(postgresql_residual_datadir 2>/dev/null || true)
+        fi
+        if [[ -n $pgresid ]]; then
+            health_add service-postgresql warn 'PostgreSQL 服务' "未安装服务端，但检测到残留数据目录 $pgresid"
+        else
+            health_add service-postgresql skip 'PostgreSQL 服务' '未安装'
+        fi
     fi
 }
 

@@ -114,11 +114,39 @@ _postgresql_state_versioned_pkg() {
     esac
 }
 
+# 版本化安装目录（PGDG / Debian 版本化包）里的可执行文件；发行版 meta 包不在其中。
+_postgresql_versioned_bin() {
+    local name=${1:-} p
+    [[ -n $name ]] || return 1
+    for p in /usr/pgsql-*/bin/$name /usr/lib/postgresql/*/bin/$name; do
+        [[ -x $p ]] && { printf '%s' "$p"; return 0; }
+    done
+    return 1
+}
+
+# 从版本化服务器二进制推断大版本（多个时取最大）。用于 state 丢失或
+# 配置 auto 时仍能识别 PGDG 安装，不能只靠 state。
+_postgresql_versioned_major() {
+    local p m
+    for p in /usr/pgsql-*/bin/postgres /usr/lib/postgresql/*/bin/postgres; do
+        [[ -x $p ]] || continue
+        case $p in
+            /usr/pgsql-*) m=${p#/usr/pgsql-}; m=${m%%/*} ;;
+            /usr/lib/postgresql/*) m=${p#/usr/lib/postgresql/}; m=${m%%/*} ;;
+            *) continue ;;
+        esac
+        [[ $m =~ ^[0-9]+$ ]] && printf '%s\n' "$m"
+    done | sort -Vr | head -n1
+}
+
 _postgresql_active_major() {
     local m
     m=$(postgresql_requested_version)
     if [[ -z $m ]] && _postgresql_state_versioned_pkg; then
         m=$(_postgresql_state_get postgresql-major 2>/dev/null || true)
+    fi
+    if [[ -z $m ]]; then
+        m=$(_postgresql_versioned_major 2>/dev/null || true)
     fi
     printf '%s' "$m"
 }
@@ -200,11 +228,34 @@ postgresql_present() {
     command -v postgres >/dev/null 2>&1 && return 0
     command -v pg_ctl >/dev/null 2>&1 && return 0
     _postgresql_pkg_installed && return 0
-    [[ -d /etc/postgresql || -d /var/lib/pgsql/data || -d /var/lib/postgresql ]] && return 0
+    # PGDG / 版本化包的 postgres 在 /usr/pgsql-<ver>/bin，不在 PATH 里；
+    # 只看 PATH 会把正在运行的版本化实例误判为未安装（state 丢失时也会）。
+    [[ -n $(_postgresql_versioned_bin postgres 2>/dev/null || true) ]] && return 0
     # psql 只能作为最后兜底且不能单独成立「已装服务端」：只装客户端的机器
     # 走到这里就返回 1，install --with postgresql 才会真正去装服务端
     # （以前 client-only 会被当成已有安装沿用，结果什么都没装）。
     command -v psql >/dev/null 2>&1 && _postgresql_pkg_installed
+}
+
+# 只有数据目录（例如卸载后留下的 /var/lib/pgsql/data）不等于服务端已安装：
+# 以前把它判成「已安装（版本探测失败）」，status / health / doctor 互相矛盾。
+# 单独查出来供状态和体检提示，不再冒充已安装。
+postgresql_residual_datadir() {
+    local d
+    postgresql_present 2>/dev/null && return 1
+    local -a dirs=()
+    if [[ -n ${OG_PG_DATADIRS:-} ]]; then
+        # shellcheck disable=SC2206
+        dirs=(${OG_PG_DATADIRS})
+    else
+        dirs=(/var/lib/pgsql/data /var/lib/pgsql/*/data /var/lib/postgresql/*/main)
+    fi
+    for d in "${dirs[@]}"; do
+        [[ -n $d && -d $d && -f $d/PG_VERSION ]] || continue
+        printf '%s' "$d"
+        return 0
+    done
+    return 1
 }
 
 postgresql_bin() {
@@ -272,6 +323,10 @@ postgresql_installed_version() {
     fi
     if [[ -z $out ]]; then
         bin=$(_postgresql_tool_path postgres)
+        [[ -n $bin && -x $bin ]] && out=$("$bin" --version 2>/dev/null || printf '')
+    fi
+    if [[ -z $out ]]; then
+        bin=$(_postgresql_versioned_bin postgres 2>/dev/null || true)
         [[ -n $bin && -x $bin ]] && out=$("$bin" --version 2>/dev/null || printf '')
     fi
     if [[ -z $out ]] && command -v postgres >/dev/null 2>&1; then
@@ -1068,7 +1123,13 @@ postgresql_restore_file() {
 postgresql_status_line() {
     local ver bind port state
     if ! postgresql_present; then
-        printf '未安装'
+        local residual=''
+        residual=$(postgresql_residual_datadir 2>/dev/null || true)
+        if [[ -n $residual ]]; then
+            printf '未安装（检测到残留数据目录 %s，服务端未安装）' "$residual"
+        else
+            printf '未安装'
+        fi
         return 0
     fi
     ver=$(postgresql_installed_version 2>/dev/null || printf '')
