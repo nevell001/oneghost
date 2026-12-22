@@ -2137,9 +2137,20 @@ _ws_config_try_fix_mode() {
 # 内联守卫的同款判据）。OG_ALLOW_UNSAFE_CODE=1 可显式放行。
 # 返回 0 = 可信；1 = 不可信，原因写入 _WS_TRUST_REASON。
 _ws_trust_caller_uid() {
-    local u=${SUDO_UID:-0}
+    # systemd timer 由 root 直接启动，没有 SUDO_UID；root 拥有的单元会写入
+    # ONEGHOST_TRUST_UID=部署用户 UID，与 sudo 场景同口径。
+    local u=${SUDO_UID:-${ONEGHOST_TRUST_UID:-0}}
     [[ $u =~ ^[0-9]+$ ]] || u=0
     printf '%s' "$u"
+}
+
+# 部署用户 UID（代码目录与 lib/common.sh 属主一致时才可信）；用于生成
+# systemd timer 的 ONEGHOST_TRUST_UID。失败/不一致返回 0（即不额外放行）。
+ws_code_trust_uid() {
+    local root=${OG_ROOT:-.} a='' b=''
+    a=$(stat -c '%u' -- "$root" 2>/dev/null || stat -f '%u' -- "$root" 2>/dev/null || printf '')
+    b=$(stat -c '%u' -- "$root/lib/common.sh" 2>/dev/null || stat -f '%u' -- "$root/lib/common.sh" 2>/dev/null || printf '')
+    if [[ -n $a && $a == "$b" ]]; then printf '%s' "$a"; else printf '0'; fi
 }
 
 _ws_source_trust_check() {
@@ -2225,7 +2236,7 @@ _ws_config_guard() {
     #   - 组/其他可写            → 拒绝（上面那段已处理）
     #   - 属主既非 root 也非 sudo 用户 → 拒绝
     if (( EUID == 0 )) && [[ -n $uid ]] && (( uid != 0 )); then
-        local _cfg_caller=${SUDO_UID:-0}
+        local _cfg_caller=${SUDO_UID:-${ONEGHOST_TRUST_UID:-0}}
         [[ $_cfg_caller =~ ^[0-9]+$ ]] || _cfg_caller=0
         if (( uid != _cfg_caller )); then
             if [[ ${OG_ALLOW_UNSAFE_CONFIG:-0} == 1 ]]; then

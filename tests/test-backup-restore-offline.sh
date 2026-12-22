@@ -314,6 +314,7 @@ has 'systemd 写 timer' "$BACKUP_UNIT_DIR/oneghost-backup.timer" "$(cat "$SAFE_I
 svc_src=$(awk -F'\t' -v p="$BACKUP_UNIT_DIR/oneghost-backup.service" '$2==p{print $1; exit}' "$SAFE_INSTALL_LOG")
 timer_src=$(awk -F'\t' -v p="$BACKUP_UNIT_DIR/oneghost-backup.timer" '$2==p{print $1; exit}' "$SAFE_INSTALL_LOG")
 has 'service 调用 backup' 'backup --config' "$(cat "$svc_src" 2>/dev/null)"
+has 'service 声明 ONEGHOST_TRUST_UID（systemd 无 SUDO_UID）' 'Environment=ONEGHOST_TRUST_UID=' "$(cat "$svc_src" 2>/dev/null)"
 has 'ExecStart 对入口路径做 systemd 引用' 'ExecStart=/bin/bash "' "$(cat "$svc_src" 2>/dev/null)"
 has 'timer 使用 OnCalendar' 'OnCalendar=*-*-* 03:25:00' "$(cat "$timer_src" 2>/dev/null)"
 
@@ -328,6 +329,7 @@ has '无 systemd 时写 cron' "$BACKUP_CRON_FILE" "$(cat "$SAFE_INSTALL_LOG")"
     && ok '切换到 cron 时清理旧 timer / service' || bad '旧 timer / service 残留会双跑'
 cron_src=$(awk -F'\t' -v p="$BACKUP_CRON_FILE" '$2==p{print $1; exit}' "$SAFE_INSTALL_LOG")
 has 'cron 使用 HH:MM' '25 3 * * *' "$(cat "$cron_src" 2>/dev/null)"
+has 'cron 声明 ONEGHOST_TRUST_UID' 'ONEGHOST_TRUST_UID=' "$(cat "$cron_src" 2>/dev/null)"
 has 'cron 标记 scheduled' 'BACKUP_KIND=scheduled' "$(cat "$cron_src" 2>/dev/null)"
 eq 'HH:MM 归一化为 OnCalendar' '*-*-* 03:25:00' "$(_backup_oncalendar)"
 BACKUP_TIME='*-*-* 02:40:00'

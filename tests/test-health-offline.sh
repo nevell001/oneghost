@@ -399,6 +399,7 @@ eq 'timer 安装返回 0' "$?" '0'
 SVC=$(cat "$SAFE_DIR/oneghost-health.service" 2>/dev/null || true)
 TMR=$(cat "$SAFE_DIR/oneghost-health.timer" 2>/dev/null || true)
 has 'service 调用 health 动作' "$SVC" 'health --config'
+has 'service 声明 ONEGHOST_TRUST_UID（systemd 无 SUDO_UID）' "$SVC" 'Environment=ONEGHOST_TRUST_UID='
 has 'ExecStart 对入口路径做 systemd 引用' "$SVC" 'ExecStart=/bin/bash "'
 has 'service 固定配置路径' "$SVC" '--config '
 has 'service 标记托管' "$SVC" 'Managed by oneghost'

@@ -1310,8 +1310,10 @@ backup_remove_schedule() {
 }
 
 backup_install_schedule() {
-    local cfg=${CONFIG_FILE:-$OG_CONFIG_DIR/versions.conf} svc tmp rh=2 rmin=40
+    local cfg=${CONFIG_FILE:-$OG_CONFIG_DIR/versions.conf} svc tmp rh=2 rmin=40 trust_uid=0
     local unitd=${BACKUP_UNIT_DIR:-/etc/systemd/system} cronf=${BACKUP_CRON_FILE:-/etc/cron.d/oneghost-backup}
+    trust_uid=$(ws_code_trust_uid 2>/dev/null || printf '0')
+    [[ $trust_uid =~ ^[0-9]+$ ]] || trust_uid=0
     if [[ -f $cfg ]]; then
         cfg=$(readlink -f -- "$cfg" 2>/dev/null || printf '%s' "$cfg")
     fi
@@ -1341,6 +1343,7 @@ After=network-online.target
 [Service]
 Type=oneshot
 Environment=BACKUP_KIND=scheduled
+Environment=ONEGHOST_TRUST_UID=${trust_uid}
 ExecStart=/bin/bash $(ws_systemd_quote "$OG_ROOT/oneghost") backup --config $(ws_systemd_quote "$cfg") --no-progress
 EOF
         safe_install "$tmp" "$unitd/oneghost-backup.service" 0644 || [[ $? -eq 3 ]] || { rm -f "$tmp"; return 1; }
@@ -1386,8 +1389,8 @@ EOF
         log_warn "BACKUP_TIME 不是合法的 HH:MM：${BACKUP_TIME}，cron 回退为 02:40"
     fi
     tmp=$(mktemp) || return 1
-    printf '# Managed by oneghost — DO NOT EDIT\n%d %d * * * root env BACKUP_KIND=scheduled /bin/bash %s/oneghost backup --config %s --no-progress\n' \
-        "$rmin" "$rh" "$(ws_cron_quote "$OG_ROOT")/oneghost" "$(ws_cron_quote "$cfg")" >"$tmp"
+    printf '# Managed by oneghost — DO NOT EDIT\n%d %d * * * root env BACKUP_KIND=scheduled ONEGHOST_TRUST_UID=%s /bin/bash %s/oneghost backup --config %s --no-progress\n' \
+        "$rmin" "$rh" "$trust_uid" "$(ws_cron_quote "$OG_ROOT")/oneghost" "$(ws_cron_quote "$cfg")" >"$tmp"
     safe_install "$tmp" "$cronf" 0644 || [[ $? -eq 3 ]] || { rm -f "$tmp"; return 1; }
     rm -f "$tmp"
     if command -v crond >/dev/null 2>&1 || command -v cron >/dev/null 2>&1; then

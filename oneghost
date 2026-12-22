@@ -64,7 +64,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # 普通 `sudo bash oneghost` 默认重建环境，开关不生效。
 if (( EUID == 0 )); then
     # SUDO_UID = 调用 sudo 的用户；直接以 root 登录时为 0 或未设置。
-    _trust_caller=${SUDO_UID:-0}
+    # systemd timer 由 root 直接启动，没有 SUDO_UID；root 拥有的单元用
+    # ONEGHOST_TRUST_UID 声明部署用户 UID（否则定时备份/健康检查会被守卫拒绝）。
+    _trust_caller=${SUDO_UID:-${ONEGHOST_TRUST_UID:-0}}
     [[ $_trust_caller =~ ^[0-9]+$ ]] || _trust_caller=0
     _trust_allow_unsafe=${OG_ALLOW_UNSAFE_CODE:-0}
     for _trust_p in "$SCRIPT_DIR" "$SCRIPT_DIR/lib/common.sh"; do

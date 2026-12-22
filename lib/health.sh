@@ -1159,7 +1159,9 @@ health_remove_schedule() {
 }
 
 health_install_schedule() {
-    local cfg=${CONFIG_FILE:-$OG_CONFIG_DIR/versions.conf} unitd tmp
+    local cfg=${CONFIG_FILE:-$OG_CONFIG_DIR/versions.conf} unitd tmp trust_uid=0
+    trust_uid=$(ws_code_trust_uid 2>/dev/null || printf '0')
+    [[ $trust_uid =~ ^[0-9]+$ ]] || trust_uid=0
     if [[ -f $cfg ]]; then
         cfg=$(readlink -f -- "$cfg" 2>/dev/null || printf '%s' "$cfg")
     fi
@@ -1191,6 +1193,7 @@ Type=oneshot
 TimeoutStartSec=300
 Nice=10
 IOSchedulingClass=best-effort
+Environment=ONEGHOST_TRUST_UID=${trust_uid}
 ExecStart=/bin/bash $(ws_systemd_quote "$OG_ROOT/oneghost") health --config $(ws_systemd_quote "$cfg") --no-progress
 EOF
     safe_install "$tmp" "$unitd/oneghost-health.service" 0644 || [[ $? -eq 3 ]] || { rm -f "$tmp"; return 1; }

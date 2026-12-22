@@ -49,8 +49,8 @@ grep -q '_FAKE_EUID' "$TMP/trust.sh" \
 
 # trust_eval <属主UID> <权限> <SUDO_UID> <文件>
 # 用桩替换 stat 读取结果，其余（符号链接检查、判定顺序）走真实代码。
-trust_eval() { # <属主UID> <权限> <SUDO_UID> <文件>
-    _TE_UID=$1 _TE_MODE=$2 SUDO_UID=$3 bash -c '
+trust_eval() { # <属主UID> <权限> <SUDO_UID> <文件> [ONEGHOST_TRUST_UID]
+    _TE_UID=$1 _TE_MODE=$2 SUDO_UID=$3 ONEGHOST_TRUST_UID=${5:-} bash -c '
         . "$1"
         _FAKE_EUID=0
         _ws_config_uid() { printf "%s" "$_TE_UID"; }
@@ -64,6 +64,13 @@ trust_eval() { # <属主UID> <权限> <SUDO_UID> <文件>
 is_ok '校验 clone 到家目录 + sudo（属主=调用者）' trust_eval 1000 644 1000 "$TMP/plain.conf"
 is_ok 'root 属主可运行' trust_eval 0 644 1000 "$TMP/plain.conf"
 is_ok 'root 直接登录（SUDO_UID 未设）可运行' trust_eval 0 644 '' "$TMP/plain.conf"
+is_ok 'systemd timer：无 SUDO_UID，用 ONEGHOST_TRUST_UID 声明部署用户' \
+    trust_eval 1000 644 '' "$TMP/plain.conf" 1000
+if trust_eval 2000 644 '' "$TMP/plain.conf" 1000; then
+    bad 'systemd timer：ONEGHOST_TRUST_UID 与属主不符仍应拒绝'
+else
+    ok 'systemd timer：ONEGHOST_TRUST_UID 与属主不符被拒绝'
+fi
 if trust_eval 2000 644 1000 "$TMP/plain.conf"; then bad '他人属主的代码应被拒绝'; else ok '他人属主的代码被拒绝'; fi
 if trust_eval 2000 644 '' "$TMP/plain.conf"; then bad 'root 登录时他人属主应被拒绝'; else ok 'root 登录时他人属主被拒绝'; fi
 if trust_eval 1000 664 1000 "$TMP/plain.conf"; then bad '组可写代码应被拒绝'; else ok '组可写代码被拒绝（不静默 chmod）'; fi
@@ -260,8 +267,8 @@ sed -i 's/(( EUID == 0 ))/(( _FAKE_EUID == 0 ))/' "$CFG_GUARD_SRC"
 grep -q '_FAKE_EUID' "$CFG_GUARD_SRC" \
     && ok '配置守卫已注入假 EUID（其余逻辑未改动）' \
     || bad '未能注入假 EUID'
-cfg_eval() { # <属主UID> <权限> <SUDO_UID> <文件>
-    _CFG_SRC=$CFG_GUARD_SRC _TE_UID=$1 _TE_MODE=$2 SUDO_UID=$3 bash -c '
+cfg_eval() { # <属主UID> <权限> <SUDO_UID> <文件> [ONEGHOST_TRUST_UID]
+    _CFG_SRC=$CFG_GUARD_SRC _TE_UID=$1 _TE_MODE=$2 SUDO_UID=$3 ONEGHOST_TRUST_UID=${5:-} bash -c '
         . "$_CFG_SRC"
         _FAKE_EUID=0
         _ws_config_uid() { printf "%s" "$_TE_UID"; }
@@ -287,6 +294,8 @@ _cfg=$TMP/cfgtest.conf
 is_ok '配置：sudo 用户拥有的文件可加载' cfg_eval 1000 644 1000 "$_cfg"
 is_ok '配置：root 拥有的文件可加载' cfg_eval 0 644 1000 "$_cfg"
 is_ok '配置：root 直接登录可加载 root 文件' cfg_eval 0 644 '' "$_cfg"
+is_ok '配置：systemd timer 声明部署用户 UID 可加载' cfg_eval 1000 644 '' "$_cfg" 1000
+is_no '配置：systemd timer 声明 UID 与属主不符仍拒绝' cfg_eval 2000 644 '' "$_cfg" 1000
 is_no '配置：他人属主被拒绝' cfg_eval 2000 644 1000 "$_cfg"
 is_no '配置：root 登录时他人属主被拒绝' cfg_eval 2000 644 '' "$_cfg"
 is_no '配置：组可写被拒绝' cfg_eval 1000 664 1000 "$_cfg"
