@@ -1034,6 +1034,64 @@ db_verify_mariadb_setup() {
     log_info 'mariadb_repo_setup SHA256 校验通过'
 }
 
+# openEuler 24.03 的 MariaDB 官方 el9 包缺 libcrypt.so.2（系统不提供该库），
+# 只能使用发行版仓库自带的 MariaDB（10.11）。返回发行版候选分支。
+db_mariadb_distro_branch() {
+    local v=''
+    case ${PKG_MGR:-} in
+        dnf|yum)
+            v=$("${PKG_MGR:-}" -q list --available mariadb-server \
+                --setopt=timeout=30 --setopt=retries=1 2>/dev/null \
+                | awk '$1 ~ /^mariadb-server\./ || $1 == "mariadb-server" {print $2; exit}') ;;
+        apt)
+            v=$(apt-cache policy mariadb-server 2>/dev/null | awk '/Candidate:/ {print $2; exit}') ;;
+        *) return 1 ;;
+    esac
+    [[ -n $v && $v != "(none)" ]] || return 1
+    v=${v#*:}
+    v=${v%%-*}
+    version_branch "$v"
+}
+
+# 移除本脚本写过的 MariaDB 官方源（只认托管标记），避免继续选中缺 libcrypt 的包。
+db_mariadb_remove_managed_yum_repo() {
+    local f="${DB_REPO_YUM_DIR:-/etc/yum.repos.d}/oneghost-mariadb.repo"
+    [[ -f $f ]] || return 0
+    grep -qF "$MANAGED_MARKER" "$f" 2>/dev/null || return 0
+    backup_path "$f" >/dev/null 2>&1 || true
+    rm -f -- "$f" || { log_warn "无法移除托管 MariaDB 源：$f"; return 1; }
+    log_info "已移除 MariaDB 官方源：$f（openEuler 改用发行版仓库）"
+    return 0
+}
+
+# openEuler 上把请求的 MariaDB 版本改成发行版实际提供的分支；
+# 其它发行版原样返回。结果写入 DB_MARIADB_EFFECTIVE_VERSION。
+db_mariadb_openeuler_version() {
+    local ver=${1:-} branch='' _osid=''
+    DB_MARIADB_EFFECTIVE_VERSION=$ver
+    _osid=${OS_ID:-}
+    _osid=${_osid,,}
+    [[ $_osid == openeuler ]] || return 0
+    db_mariadb_remove_managed_yum_repo || true
+    if declare -F dnf_avail_cache_init >/dev/null 2>&1; then
+        dnf_avail_cache_init force >/dev/null 2>&1 || true
+    fi
+    branch=$(db_mariadb_distro_branch 2>/dev/null || printf '')
+    if [[ -z $branch ]]; then
+        log_error 'openEuler 发行版仓库未提供 mariadb-server；MariaDB 官方 el9 包依赖 libcrypt.so.2，当前系统不提供该库'
+        log_error '  可选：改选 MySQL 8.4（openEuler 已验证路径），或换用 Rocky/RHEL/AlmaLinux 安装 MariaDB 12.3'
+        return 1
+    fi
+    if [[ $branch != "$ver" ]]; then
+        log_warn "openEuler 发行版仓库只提供 MariaDB ${branch}（请求 ${ver}）：官方 el9 包缺 libcrypt.so.2，改用发行版 ${branch}"
+    else
+        log_info "openEuler 使用发行版仓库 MariaDB ${branch}（官方 el9 包缺 libcrypt.so.2）"
+    fi
+    DB_MARIADB_EFFECTIVE_VERSION=$branch
+    DB_MARIADB_USE_DISTRO=1
+    return 0
+}
+
 db_repo_setup() {
     local type=$1 ver=$2 tmp repo_file setup_script key_tmp keyring
     local mysql_base mysql_yum mirror_apt mirror_yum mark f apt_dir yum_dir
@@ -1639,7 +1697,12 @@ db_pick_package() {
         # 先按精确名找，避免发行版 AppStream 里的旧 mariadb-server 被误选。
         mariadb)
             case ${PKG_MGR:-} in
-                dnf|yum) candidates=(MariaDB-server mariadb-server) ;;
+                dnf|yum)
+                    if [[ ${DB_MARIADB_USE_DISTRO:-0} == 1 ]]; then
+                        candidates=(mariadb-server)
+                    else
+                        candidates=(MariaDB-server mariadb-server)
+                    fi ;;
                 *)       candidates=(mariadb-server) ;;
             esac ;;
         # MySQL 在 RHEL 系有三种包名形态：
@@ -1681,8 +1744,15 @@ db_server_pkg() {
     case ${1:-} in
         mariadb)
             case ${PKG_MGR:-} in
-                dnf|yum) printf 'MariaDB-server' ;;
-                *)       printf 'mariadb-server' ;;
+                dnf|yum)
+                    local _osid=${OS_ID:-}
+                    _osid=${_osid,,}
+                    if [[ $_osid == openeuler ]]; then
+                        printf 'mariadb-server'
+                    else
+                        printf 'MariaDB-server'
+                    fi ;;
+                *)    printf 'mariadb-server' ;;
             esac ;;
         mysql) printf 'mysql-community-server' ;;
         *) return 1 ;;
@@ -3753,6 +3823,7 @@ db_clean_stale_dropin() {
 
 db_install() {
     local type=$1 ver=$2 pkg residual=''
+    DB_MARIADB_USE_DISTRO=0
     progress_step "组件：${type} ${ver}（仓库安装 + 初始化）"
     [[ $type == none ]] && { log_info '按配置跳过数据库安装'; return 0; }
     DB_ADOPTED=0
@@ -3815,7 +3886,18 @@ db_install() {
     [[ $type == mysql && $ver == 9.7 ]] && \
         log_warn 'MySQL 9.7 LTS 的官方仓库在部分发行版尚未提供；若下一步找不到包，请改用 8.4'
 
-    db_repo_setup "$type" "$ver" || die "${type} ${ver} 仓库配置失败（原因见上）"
+    if [[ $type == mariadb ]]; then
+        if ! db_mariadb_openeuler_version "$ver"; then
+            die "openEuler 无法安装 MariaDB ${ver}：请改选 MySQL 8.4，或换用 Rocky/RHEL/AlmaLinux 等受支持发行版"
+        fi
+        ver=$DB_MARIADB_EFFECTIVE_VERSION
+        DB_INSTALLED_VERSION=$ver
+    fi
+    if [[ $type == mariadb && ${DB_MARIADB_USE_DISTRO:-0} == 1 ]]; then
+        : # openEuler 发行版仓库：不配置 MariaDB 官方源
+    else
+        db_repo_setup "$type" "$ver" || die "${type} ${ver} 仓库配置失败（原因见上）"
+    fi
     # apt 系仓库脚本执行后需要刷新索引
     [[ ${PKG_MGR:-} == apt ]] && apt_update_once
 

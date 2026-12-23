@@ -855,6 +855,49 @@ for k in caching_sha2_password utf8mb4_0900_ai_ci; do
   if [[ $RD == *"$k"* ]]; then ok "README 覆盖 ${k}"; else bad "README 缺 ${k}"; fi
 done
 
+echo '== openEuler：MariaDB 官方 el9 包缺 libcrypt.so.2，改用发行版 =='
+# 官方 MariaDB 12.3 el9 包要求 libcrypt.so.2，openEuler 24.03 只有 libcrypt.so.1。
+# 发行版仓库提供 MariaDB 10.11；脚本应自动改用发行版分支，而不是继续装官方包。
+: >"$LOG"
+out=$( (
+    OS_ID=openEuler; DB_MARIADB_USE_DISTRO=0
+    db_mariadb_remove_managed_yum_repo() { :; }
+    dnf_avail_cache_init() { :; }
+    db_mariadb_distro_branch() { printf '10.11'; }
+    db_mariadb_openeuler_version 12.3
+    printf '%s|%s' "${DB_MARIADB_EFFECTIVE_VERSION:-}" "${DB_MARIADB_USE_DISTRO:-}"
+) 2>/dev/null )
+eq 'openEuler 改用发行版 MariaDB 分支' "$out" '10.11|1'
+has '提示改用发行版分支' '改用发行版 10.11' 
+: >"$LOG"
+out=$( (
+    OS_ID=openEuler; DB_MARIADB_USE_DISTRO=0
+    db_mariadb_remove_managed_yum_repo() { :; }
+    dnf_avail_cache_init() { :; }
+    db_mariadb_distro_branch() { return 1; }
+    db_mariadb_openeuler_version 12.3
+    printf 'rc=%s|%s|%s' "$?" "${DB_MARIADB_EFFECTIVE_VERSION:-}" "${DB_MARIADB_USE_DISTRO:-}"
+) 2>/dev/null )
+eq 'openEuler 无发行版包时返回失败' "$out" 'rc=1|12.3|0'
+has '错误提示 libcrypt.so.2' 'libcrypt.so.2'
+has '错误提示可选 MySQL' 'MySQL 8.4'
+out=$( (
+    OS_ID=rocky; DB_MARIADB_USE_DISTRO=0
+    db_mariadb_distro_branch() { return 1; }
+    db_mariadb_openeuler_version 12.3
+    printf '%s|%s' "${DB_MARIADB_EFFECTIVE_VERSION:-}" "${DB_MARIADB_USE_DISTRO:-}"
+) 2>/dev/null )
+eq '非 openEuler 版本保持不变' "$out" '12.3|0'
+eq 'openEuler 服务端包名' "$(OS_ID=openEuler PKG_MGR=dnf db_server_pkg mariadb)" 'mariadb-server'
+eq '其它 RHEL 服务端包名' "$(OS_ID=rocky PKG_MGR=dnf db_server_pkg mariadb)" 'MariaDB-server'
+out=$( (
+    DB_MARIADB_USE_DISTRO=1
+    log_info() { :; }
+    pkg_available() { case $1 in mariadb-server|MariaDB-server) return 0 ;; esac; return 1; }
+    db_pick_package mariadb
+) 2>/dev/null )
+eq 'openEuler 兜底优先发行版包' "$out" 'mariadb-server'
+
 echo
 printf ' 结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

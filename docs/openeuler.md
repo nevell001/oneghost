@@ -19,7 +19,7 @@
 | Nginx | ✅ 源码编译 1.30.8 |
 | PHP | ⚠️ **8.3.37**（发行版仓库）；请求 8.4/8.5 会降级到 8.3 |
 | MySQL | ✅ 8.4 官方源（映射到 el9） |
-| MariaDB | 未实测 |
+| MariaDB | ⚠️ **发行版 10.11**（官方 12.3/11.8 源缺 libcrypt.so.2；脚本自动改用发行版包） |
 | PostgreSQL | ✅ 15.20（发行版仓库） |
 | Redis | ✅ 7.2.16（真 Redis，不是 Valkey） |
 | Memcached | ✅ 1.6.42 |
@@ -33,9 +33,16 @@
 | --- | --- | --- |
 | Remi（PHP） | ❌ | RPM 硬依赖 `redhat-release >= 9.8` / `epel-release = 9`，openEuler 给不出 |
 | MySQL 官方源 | ✅ | 需要把版本号映射成 el9 再用 |
-| MariaDB 官方源 | 未测 | 同类问题，已做同样的映射 |
+| MariaDB 官方源 | ❌ | el9 包要求 `libcrypt.so.2`，openEuler 24.03 不提供；脚本改用发行版 MariaDB 10.11 |
 | PGDG（PostgreSQL） | 未测 | 发行版自带的 15.20 够用 |
 | EPEL | ❌ | openEuler 不用 EPEL，对应物是 EPOL |
+
+> 2026-12-23 实测：选择 MariaDB 12.3 时 dnf 报
+> `nothing provides libcrypt.so.2()(64bit)`。官方 el9 包依赖 libxcrypt 的
+> `libcrypt.so.2`，openEuler 只有 `libcrypt.so.1`。现脚本在 openEuler 上
+> 自动改用发行版仓库的 MariaDB（当前 10.11）并打印提示；请求 12.3/11.8
+> 会被替换成发行版实际分支，请按状态页显示的版本为准。若发行版仓库没有
+> `mariadb-server`，脚本会中止并提示改用 MySQL 8.4 或受支持发行版。
 
 ## 问题清单
 
@@ -704,8 +711,9 @@ sudo bash oneghost doctor | grep 站点
 
 1. **看版本号有没有被拼进路径** —— `grep -n 'OS_MAJOR' lib/*.sh`，
    凡是拼 URL 的都要确认走了 `os_el_major` / `_db_el_major`
-2. **看是不是第三方仓库不支持** —— Remi / EPEL 一律不支持，
-   MySQL / MariaDB / PGDG 靠 el9 映射可以
+2. **看是不是第三方仓库不支持** —— Remi / EPEL 一律不支持；
+   MySQL / PGDG 靠 el9 映射可以，MariaDB 官方 el9 包缺 `libcrypt.so.2`，
+   应改用发行版 MariaDB 10.11（脚本会自动切换）
 3. **看 systemd 状态码** —— 127 = 命令找不到（通常是旧 drop-in 残留），
    其他码看 `journalctl -xeu <unit>`
 4. **看日志里有没有自相矛盾的行** —— 同一个文件先生成后删除、
