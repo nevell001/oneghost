@@ -300,6 +300,15 @@ menu_reconcile_dependencies() {
             menu_add php 'PHP 站点需要 PHP-FPM'
         fi
     fi
+    # fail2ban 在发行版无此包时锁定不可选：即使通过默认组合 / 预设 / 撤销带进来，
+    # 也在进入阶段 3 前移除，保证安装清单里不会出现一个注定装不上的组件。
+    if declare -F fail2ban_distro_unavailable >/dev/null 2>&1 && fail2ban_distro_unavailable; then
+        if list_contains "${MENU_COMPS[*]-}" fail2ban; then
+            menu_remove fail2ban
+            unset 'OPT[fail2ban_enable]'
+            log_warn 'fail2ban 已锁定：本机发行版不提供该包，已从安装清单移除'
+        fi
+    fi
     # 注册表声明的组件依赖（当前是 Maven → JDK）：只在真正缺的时候补齐，并标注原因。
     if declare -F component_ids >/dev/null 2>&1; then
         local id dep dlabel
@@ -1221,7 +1230,15 @@ configure_composer() {
 
 # fail2ban：发行版包 + 托管 jail；默认只写配置不启用，避免误封锁死 SSH
 configure_fail2ban() {
-    local ans='' enable='' pw=''
+    local ans='' enable='' pw='' _f2b_os=''
+    # 发行版没有 fail2ban 源时清单里已锁定：即使仍输入 14 也不能进入子菜单选择。
+    if declare -F fail2ban_distro_unavailable >/dev/null 2>&1 && fail2ban_distro_unavailable; then
+        _f2b_os=${OS_ID:-}
+        [[ -n $_f2b_os ]] || _f2b_os=$(fail2ban_os_id 2>/dev/null || printf '')
+        log_warn "fail2ban 已锁定：本机发行版（${_f2b_os:-未知}）的基础仓库与 EPOL 均不提供该包，不能选择"
+        log_info '可选 SSH 防护：firewalld ipset 方案，或 sshd 的 MaxAuthTries / 公钥登录'
+        return 0
+    fi
     enable=${FAIL2BAN_ENABLE:-no}
     [[ -n $(opt fail2ban_enable) ]] && enable=$(opt fail2ban_enable)
     menu_sub 'fail2ban（SSH / Nginx 防护）'
@@ -1641,7 +1658,12 @@ component_catalog() {
             11) menu_snapshot 'Maven';           configure_runtime_one maven ;;
             12) menu_snapshot '站点 / 虚拟主机'; configure_site ;;
             13) menu_snapshot 'HTTPS 证书';      configure_https ;;
-            14) menu_snapshot 'fail2ban';        configure_fail2ban ;;
+            14)
+                if declare -F fail2ban_distro_unavailable >/dev/null 2>&1 && fail2ban_distro_unavailable; then
+                    log_warn 'fail2ban 已锁定：本机发行版的基础仓库与 EPOL 均不提供该包，不可选择'
+                else
+                    menu_snapshot 'fail2ban'; configure_fail2ban
+                fi ;;
             f|preset|默认|推荐)
                 menu_snapshot '套用推荐预设'; menu_apply_preset ;;
             u|undo)

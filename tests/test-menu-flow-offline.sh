@@ -365,8 +365,10 @@ grep -qF "3) menu_snapshot 'Composer';" "$ROOT/lib/wizard.sh" \
     && ok '分发 3 = Composer' || bad '分发 3 不是 Composer'
 grep -qF "x|unlock) menu_snapshot '数据库选择'" "$ROOT/lib/wizard.sh" \
     && ok '分发 x = 解锁数据库' || bad '分发 x 未接解锁'
-grep -qF "14) menu_snapshot 'fail2ban'" "$ROOT/lib/wizard.sh" \
+grep -qF "menu_snapshot 'fail2ban'; configure_fail2ban" "$ROOT/lib/wizard.sh" \
     && ok '分发 14 = fail2ban' || bad '分发 14 不是 fail2ban'
+grep -qF "fail2ban 已锁定" "$ROOT/lib/wizard.sh" \
+    && ok '分发 14 在不可用时直接拒绝' || bad '分发 14 不可用时仍进入子菜单'
 grep -qF '${FAIL2BAN_IGNOREIP:-127.0.0.1/8 ::1}' "$ROOT/lib/wizard.sh" \
     && ok 'fail2ban ignoreip 默认值展开正确' || bad 'fail2ban ignoreip 默认值仍写错'
 

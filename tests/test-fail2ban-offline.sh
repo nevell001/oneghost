@@ -439,6 +439,22 @@ out=$( (
 eq "$out" 'rc=1' '其它发行版不预判为不可用'
 has "$(cat "$ROOT/lib/wizard.sh")" 'fail2ban_os_id' '向导阶段 2 用同一份发行版识别'
 has "$(cat "$ROOT/lib/wizard.sh")" '本机发行版不提供 fail2ban' '阶段 2 会标明不可选'
+has "$(cat "$ROOT/lib/wizard.sh")" 'fail2ban 已锁定' '向导文案明确说明已锁定'
+
+echo '== 锁定后输入 14 也不能进入选择 =='
+_cfg_src=$(sed -n '/^configure_fail2ban()/,/^}/p' "$ROOT/lib/wizard.sh")
+_cfg_out=$(bash -c '
+    log_warn() { printf "warn:%s\n" "$*"; }
+    log_info() { printf "info:%s\n" "$*"; }
+    fail2ban_distro_unavailable() { return 0; }
+    fail2ban_os_id() { printf openEuler; }
+    eval "$1"
+    configure_fail2ban
+' _ "$_cfg_src" 2>&1)
+has "$_cfg_out" 'fail2ban 已锁定' '不可用时 configure_fail2ban 直接拒绝'
+has "$_cfg_out" 'openEuler' '提示里带发行版名'
+hasnt "$_cfg_out" '已加入清单' '不会加入清单'
+has "$(cat "$ROOT/lib/wizard.sh")" '已从安装清单移除' '默认/预设/撤销带入时也会移除'
 
 printf '\nPASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
