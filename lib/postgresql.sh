@@ -1137,10 +1137,10 @@ postgresql_status_line() {
     port=$(postgresql_running_port)
     if postgresql_ready "$port" 2>/dev/null; then state='运行中'; else state='未运行'; fi
     if postgresql_managed; then
-        printf 'PostgreSQL %s  服务 %s  %s:%s（脚本托管）' \
+        printf '%s  服务 %s  %s:%s（脚本托管）' \
             "${ver:-已安装（版本探测失败）}" "$state" "$bind" "$port"
     else
-        printf 'PostgreSQL %s  服务 %s（非本脚本托管）' \
+        printf '%s  服务 %s（非本脚本托管）' \
             "${ver:-已安装（版本探测失败）}" "$state"
     fi
     return 0

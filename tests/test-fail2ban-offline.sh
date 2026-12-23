@@ -285,6 +285,7 @@ eq "$(cat "$STATE_DIR/state/fail2ban-jail" 2>/dev/null)" "$FAIL2BAN_JAIL_FILE" '
 eq "$(cat "$STATE_DIR/state/fail2ban-enabled" 2>/dev/null)" 'no' '记录服务未启用'
 fail2ban_managed && ok '安装后可判定为脚本托管' || bad '安装后未记录归属'
 has "$(fail2ban_status_line)" '脚本托管' '状态行标注脚本托管'
+case $(fail2ban_status_line) in 'fail2ban '*) bad '状态行重复组件名' ;; *) ok '状态行不重复组件名' ;; esac
 eq "$(fail2ban_installed_version)" '1.1.0' '版本探测正确'
 
 : >"$PKG_LOG"; : >"$SVC_LOG"

@@ -283,8 +283,10 @@ has 'RHEL 包名候选包含 valkey' 'valkey' "$(redis_pkg_candidates)"
 eq 'Valkey 配置 port 读取' '6381' "$(redis_config_value port 6379)"
 eq 'Valkey 数据目录读取' '/var/lib/valkey' "$(redis_datadir)"
 redis_present && bad '未安装时误判为已存在' || ok '未安装时正确识别为空'
+eq '未安装状态行不重复组件名' "$(redis_status_line)" '未安装'
 out=$(redis_install 2>&1); rc=$?
 eq 'Valkey 安装返回 0' "$rc" '0'
+case $(redis_status_line) in 'Redis '*) bad '已安装状态行重复组件名' ;; *) ok '已安装状态行不重复组件名' ;; esac
 has '安装日志点明 Valkey 替代' 'Valkey' "$out"
 has '启动 valkey 服务' 'svc:start valkey' "$(cat "$TMP/svc-valkey.log")"
 eq 'Valkey 版本解析' '8.0.11' "$(redis_version_installed)"

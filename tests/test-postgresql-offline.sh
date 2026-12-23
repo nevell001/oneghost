@@ -385,6 +385,7 @@ echo '== 3) 状态在未安装 / 已安装时的表达 =='
 eq '未安装状态' "$(postgresql_status_line)" '未安装'
 : >"$PRESENT_FLAG"; : >"$READY_FLAG"
 out=$(postgresql_status_line)
+case $out in 'PostgreSQL '*) bad '状态行重复组件名' ;; *) ok '状态行不重复组件名' ;; esac
 has '已安装显示版本' '17.4' "$out"
 has '运行中' '运行中' "$out"
 has '非托管标注' '非本脚本托管' "$out"

@@ -187,10 +187,10 @@ fail2ban_status_line() {
         service "$(fail2ban_unit)" status >/dev/null 2>&1 && state='运行中' || state='未运行'
     fi
     if fail2ban_managed; then
-        printf 'fail2ban %s  服务 %s  %s（脚本托管）' \
+        printf '%s  服务 %s  %s（脚本托管）' \
             "${ver:-已安装（版本探测失败）}" "$state" "$(fail2ban_jail_file)"
     else
-        printf 'fail2ban %s  服务 %s（非本脚本托管）' \
+        printf '%s  服务 %s（非本脚本托管）' \
             "${ver:-已安装（版本探测失败）}" "$state"
     fi
     return 0

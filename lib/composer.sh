@@ -161,9 +161,9 @@ composer_status_line() {
     fi
     ver=$(composer_installed_version "$bin" 2>/dev/null || printf '')
     if composer_managed; then
-        printf 'Composer %s  %s' "${ver:-已安装（版本探测失败）}" "$bin"
+        printf '%s  %s' "${ver:-已安装（版本探测失败）}" "$bin"
     else
-        printf 'Composer %s  %s（非本脚本托管）' "${ver:-已安装（版本探测失败）}" "$bin"
+        printf '%s  %s（非本脚本托管）' "${ver:-已安装（版本探测失败）}" "$bin"
     fi
     return 0
 }

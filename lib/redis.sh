@@ -849,7 +849,7 @@ redis_install() {
 
 redis_status_line() {
     if ! redis_present; then
-        printf 'Redis 未安装'
+        printf '未安装'
         return 0
     fi
     local ver unit state mode='' pkg=''
@@ -866,7 +866,7 @@ redis_status_line() {
     else
         state='non-systemd'
     fi
-    printf 'Redis %s%s  unit=%s  状态=%s' "$ver" "$mode" "$unit" "$state"
+    printf '%s%s  unit=%s  状态=%s' "$ver" "$mode" "$unit" "$state"
 }
 
 redis_report_lines() {

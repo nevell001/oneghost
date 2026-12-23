@@ -281,6 +281,7 @@ eq "$(cat "$STATE_DIR/state/memcached-dropin" 2>/dev/null)" "$MEMCACHED_DROPIN" 
 eq "$(cat "$STATE_DIR/state/memcached-version" 2>/dev/null)" '1.6.39' '记录版本'
 memcached_managed && ok '安装后可判定为脚本托管' || bad '安装后未记录归属'
 has "$(memcached_status_line)" '脚本托管' '状态行标注脚本托管'
+case $(memcached_status_line) in 'Memcached '*) bad '状态行重复组件名' ;; *) ok '状态行不重复组件名' ;; esac
 has "$(memcached_report_lines)" '127.0.0.1:11211' '报表展示监听地址'
 
 : >"$PKG_LOG"; : >"$SVC_LOG"

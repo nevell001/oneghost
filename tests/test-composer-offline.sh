@@ -206,6 +206,7 @@ eq "$(cat "$STATE_DIR/state/composer-version" 2>/dev/null)" '2.11.2' '记录版�
 eq "$(cat "$STATE_DIR/state/composer-sha256" 2>/dev/null)" "$GOOD_SHA" '记录哈希状态'
 eq "$(cat "$STATE_DIR/state/composer-bin" 2>/dev/null)" "$COMPOSER_BIN" '记录路径状态'
 has "$(composer_status_line)" "$COMPOSER_BIN" '状态行包含路径'
+case $(composer_status_line) in 'Composer '*) bad '状态行重复组件名' ;; *) ok '状态行不重复组件名' ;; esac
 
 : >"$DOWNLOAD_LOG"
 out=$(composer_install composer 2.11.2 2>&1); rc=$?

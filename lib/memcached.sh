@@ -432,10 +432,10 @@ memcached_status_line() {
     bind=${MEMCACHED_BIND_ADDRESS:-127.0.0.1}
     port=${MEMCACHED_PORT:-11211}
     if memcached_managed; then
-        printf 'Memcached %s  服务 %s  %s:%s（脚本托管）' \
+        printf '%s  服务 %s  %s:%s（脚本托管）' \
             "${ver:-已安装（版本探测失败）}" "$state" "$bind" "$port"
     else
-        printf 'Memcached %s  服务 %s（非本脚本托管）' \
+        printf '%s  服务 %s（非本脚本托管）' \
             "${ver:-已安装（版本探测失败）}" "$state"
     fi
     return 0
