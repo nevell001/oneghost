@@ -392,5 +392,8 @@ echo '== 已有凭据时密码说明不能说「自动生成」 =='
 db_src=$(cat "$ROOT/lib/db.sh")
 has "$db_src" '沿用已有 root 密码' '已有凭据时显示沿用'
 
+echo '== 时钟同步检测不依赖系统语言 =='
+has "$(cat "$ROOT/lib/preflight.sh")" 'LC_ALL=C timedatectl' '时钟检测固定 C locale（避免本地化输出误判）'
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

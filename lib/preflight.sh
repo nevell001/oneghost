@@ -653,7 +653,9 @@ ws_probe_env() {
 
     OG_ENV_TIME_SYNC=unknown
     if command -v timedatectl >/dev/null 2>&1; then
-        if text_has_i 'synchronized: yes' "$(timedatectl 2>/dev/null)"; then
+        # 固定 C locale：中文系统上 timedatectl 可能输出本地化文本，
+        # 直接匹配英文 synchronized: yes 会误判为「无法判定」。
+        if text_has_i 'synchronized: yes' "$(LC_ALL=C timedatectl 2>/dev/null)"; then
             OG_ENV_TIME_SYNC=yes
         else
             OG_ENV_TIME_SYNC=no
