@@ -17,7 +17,7 @@
 | 发行版 | openEuler 24.03 LTS SP4 / aarch64 / kernel 6.6 |
 | 包管理器 | dnf |
 | Nginx | ✅ 源码编译 1.30.8 |
-| PHP | ⚠️ **8.3.37**（发行版仓库）；请求 8.4/8.5 会降级到 8.3 |
+| PHP | ⚠️ **8.3.37**（发行版仓库）；请求 8.4/8.5/8.6 会降级到 8.3；Remi 不可用，不支持跨分支升级 |
 | MySQL | ✅ 8.4 官方源（映射到 el9） |
 | MariaDB | ⚠️ **发行版 10.11**（官方 12.3/11.8 源缺 libcrypt.so.2；脚本自动改用发行版包） |
 | PostgreSQL | ✅ 15.20（发行版仓库） |
@@ -37,6 +37,9 @@
 | PGDG（PostgreSQL） | 未测 | 发行版自带的 15.20 够用 |
 | EPEL | ❌ | openEuler 不用 EPEL，对应物是 EPOL |
 
+> 2026-12-23 实测：PHP 跨分支升级（如 8.3 → 8.6）在 openEuler 上不可用。
+> 升级计划不再提供该候选；即使显式指定也会中止，不会把站点切到未安装的版本。
+>
 > 2026-12-23 实测：选择 MariaDB 12.3 时 dnf 报
 > `nothing provides libcrypt.so.2()(64bit)`。官方 el9 包依赖 libxcrypt 的
 > `libcrypt.so.2`，openEuler 只有 `libcrypt.so.1`。现脚本在 openEuler 上

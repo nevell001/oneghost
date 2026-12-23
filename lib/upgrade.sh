@@ -283,6 +283,11 @@ _up_collect_plan() {
                     UP_ROWS+=("PHP ${b}    ${cur:-?}（目标 ${php_target} 低于 ${b}：不支持降级，请用 install 重装）")
                     continue
                 fi
+                if declare -F php_cross_branch_supported >/dev/null 2>&1 \
+                   && ! php_cross_branch_supported; then
+                    UP_ROWS+=("PHP ${b}    ${cur:-?}（Remi 源不可用，本机发行版无法安装 PHP ${php_target}；跳过）")
+                    continue
+                fi
                 local _nsites=0 _sfd
                 while IFS= read -r _sfd; do [[ -n $_sfd ]] && _nsites=$((_nsites+1)); done < <(_up_php_site_fds "$b")
                 if (( _nsites == 0 )) && [[ $b != "$_phitop" ]]; then
@@ -694,10 +699,19 @@ upgrade_plan() {
 # 旧分支软件包不自动卸载（可能还有手工站点在用）；结尾提示手工清理。
 _up_php_branch_apply() {
     local old=$1 new=$2 cache ext fd domain n=0
+    local PHP_STRICT_TARGET=1
     cache=$(opt php_cache "${PHP_CACHE_DEFAULT:-}")
     ext=$(opt php_ext "${PHP_EXT_DEFAULT:-}")
     php_install "$new" "$cache" "$ext" || { log_error "安装 PHP ${new} 失败"; return 1; }
     php_fpm_present "$new" || { log_error "PHP ${new} 的 FPM 未就绪，站点未切换"; return 1; }
+    # RHEL 系 php_fpm_present 只看 /etc/php-fpm.conf，不能区分版本：
+    # 必须再确认实际 PHP 分支确实是目标，否则会把站点切到幽灵版本。
+    if ! _up_php_branch_live "$new" 2>/dev/null; then
+        local _actual=''
+        _actual=$(php_distro_version 2>/dev/null || printf '')
+        log_error "PHP ${new} 安装后实际版本不是 ${new}（当前 ${_actual:-未知}）；站点未切换"
+        return 1
+    fi
     while IFS= read -r fd; do
         [[ -n $fd ]] || continue
         domain=$(vhost_site_domain_from_fd "$fd" 2>/dev/null || printf '%s' "$fd")
@@ -836,7 +850,8 @@ upgrade_apply() {
 # 候选来自配置里的 *_VERSION_CHOICES 中高于当前分支的值；留空 = 只做同分支补丁。
 _up_cross_candidates() {
     local want=${1:-} b c n cc cur2 choicesv id _tb _cb _last _f
-    if [[ -z $want ]] || list_contains "$want" php; then
+    if { [[ -z $want ]] || list_contains "$want" php; } \
+       && { ! declare -F php_cross_branch_supported >/dev/null 2>&1 || php_cross_branch_supported; }; then
         local _phitop=''
         _phitop=$(_up_php_branches 2>/dev/null | sort -V | tail -n1)
         for b in $(_up_php_branches 2>/dev/null); do

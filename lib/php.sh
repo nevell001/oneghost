@@ -325,6 +325,9 @@ php_repo_setup() {
                     if php_fpm_present_any; then
                         log_info "检测到本机已有 PHP-FPM，改用「接管现有实例」路径（不安装 remi 源）"
                         PHP_REMI_ABORT=1
+                        # 后续统一走发行版兜底逻辑：按本机实际版本记录状态/配置，
+                        # 不能继续拿请求版本（如 openEuler 请求 8.6 实际 8.3）往下走。
+                        PHP_DISTRO_FALLBACK=1
                     elif { declare -F dnf_avail_cache_init >/dev/null 2>&1 \
                            && dnf_avail_cache_init force >/dev/null 2>&1; } ; php_distro_pkg_available; then
                         # 先强制刷新可用包索引再判定：此刻还在 php_repo_setup 内部，
@@ -488,6 +491,24 @@ _remi_mirrorlist_rewrite() {
 #   system-release(releasever) = 9
 # RHEL 衍生版提供的是自己的 xxx-release（openEuler-release 等），
 # 这三项虚拟能力一个都给不出。
+# 当前发行版是否具备跨分支安装 PHP 的能力（Remi / 发行版多分支）。
+# openEuler 24.03 只有发行版 PHP 8.3，Remi 依赖无法满足：升级菜单不应再
+# 提供 8.3 → 8.6 这种注定装不上的选项。
+php_cross_branch_supported() {
+    if [[ ${OS_FAMILY:-debian} != rhel ]]; then
+        return 0
+    fi
+    if command -v rpm >/dev/null 2>&1 && rpm -q remi-release >/dev/null 2>&1; then
+        return 0
+    fi
+    local miss=''
+    if declare -F php_remi_missing_requires >/dev/null 2>&1; then
+        miss=$(php_remi_missing_requires 2>/dev/null || printf '')
+    fi
+    [[ -n $miss ]] && return 1
+    return 0
+}
+
 php_remi_missing_requires() {
     # 只对「非 RHEL 亲儿子」做判定：RHEL/Rocky/Alma/CentOS/Fedora 由 dnf 自己判断，
     # 它们的仓库体系本来就能满足或给出准确的冲突说明。
@@ -698,6 +719,17 @@ php_install() {
         fi
     else
         php_repo_setup "$ver"
+        # 跨分支升级要求精确目标：Remi 不可用且本机已有版本与请求不符时，
+        # 绝不能继续安装/写状态，否则会把站点切成一个根本没装上的分支。
+        if [[ ${PHP_REMI_ABORT:-0} == 1 && ${PHP_STRICT_TARGET:-0} == 1 ]]; then
+            local _strict_ver
+            _strict_ver=$(php_distro_version 2>/dev/null || printf '')
+            if [[ -n $_strict_ver && ${_strict_ver%.*} != "$ver" ]]; then
+                log_error "无法安装 PHP ${ver}：本机发行版只有 PHP ${_strict_ver}，且 Remi 源不可用"
+                log_error "  跨分支升级已中止；PHP 站点保持原版本，状态未改动"
+                return 1
+            fi
+        fi
         # php_repo_setup 会新增/改写 remi 或 sury 源，并可能 enable 模块流：
         # 必须让可用包索引重建，否则「刚配好的源里的包」在旧索引里查不到。
         # 这与 apt 侧 apt_update_once force 的理由完全相同（线上踩过）。

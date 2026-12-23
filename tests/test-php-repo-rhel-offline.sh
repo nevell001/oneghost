@@ -204,5 +204,27 @@ pkg_available() { return 1; }
 [[ $(php_ext_pkg 8.5 redis) == php-pecl-redis6 ]] \
     && ok 'redis 扩展已装时直接复用' || bad 'redis 已装却判为不可用'
 
+echo '== Remi 不可用时 PHP 跨分支应判为不可用 =='
+if ( OS_FAMILY=rhel; rpm() { return 1; }; php_remi_missing_requires() { printf 'redhat-release 或 centos-stream-release, epel-release'; }; php_cross_branch_supported ); then
+    bad 'openEuler 这类缺 Remi 依赖的系统仍被判为可跨分支'
+else
+    ok '缺 Remi 依赖时跨分支 PHP 判为不可用'
+fi
+if ( OS_FAMILY=rhel; rpm() { return 1; }; php_remi_missing_requires() { :; }; php_cross_branch_supported ); then
+    ok 'Remi 依赖满足时仍允许跨分支'
+else
+    bad 'Remi 依赖满足时被误判为不可跨分支'
+fi
+if ( OS_FAMILY=debian; php_cross_branch_supported ); then
+    ok 'Debian 系不套用 RHEL Remi 判定'
+else
+    bad 'Debian 系被误判为不可跨分支'
+fi
+
+echo '== PHP 跨分支升级必须校验实际版本 =='
+has 'php_install 有严格目标校验' "$(cat "$ROOT/lib/php.sh")" 'PHP_STRICT_TARGET'
+has '升级切换前校验实际分支' "$(cat "$ROOT/lib/upgrade.sh")" '_up_php_branch_live "$new"'
+has '升级计划会读取跨分支能力' "$(cat "$ROOT/lib/upgrade.sh")" 'php_cross_branch_supported'
+
 printf '\n结果：通过 %d / 失败 %d\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

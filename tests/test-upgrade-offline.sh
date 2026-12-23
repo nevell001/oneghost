@@ -271,7 +271,8 @@ has "$out" '无托管站点使用' '旧分支无站点时跳过跨分支'
 printf '8.4\n' > "$STATE_DIR/state/vhost-www.example.com-phpver"
 
 # 模块流切到 8.6 后旧分支其实已不在：RHEL/remi 单版本布局下 php_fpm_present 会误报真
-_up_php_branch_live() { return 1; }
+# 新分支 8.6 是真实存在的，旧分支 8.4 才是不存在的那个。
+_up_php_branch_live() { [[ $1 == 8.6 ]]; }
 UP_ACTIONS=("php-branch|8.4|8.6|跨分支 PHP")
 out=$(upgrade_apply 2>&1); rc=$?
 eq "$rc" '0' '旧分支失效场景 apply 返回 0'
@@ -295,6 +296,26 @@ has "$out" 'pin 策略锁定' 'pin 策略不跨分支'
 rm -f "$STATE_DIR/state/version-php-policy"
 unset 'OPT[php_version]'
 rm -f "$STATE_DIR/state/vhost-www.example.com-phpver"
+
+echo '== 4e2) PHP 跨分支：Remi 不可用时不提供 / 不执行不可安装的分支 =='
+php_cross_branch_supported() { return 1; }
+OPT[php_version]=8.6; UP_ACTIONS=(); UP_ROWS=()
+out=$(upgrade_plan php 2>&1)
+has "$out" 'Remi 源不可用' '计划说明 PHP 跨分支不可用'
+[[ ${#UP_ACTIONS[@]} -eq 0 ]] && ok '不可跨分支时不生成 php-branch 动作' || bad "不可跨分支仍生成动作：${UP_ACTIONS[*]-}"
+out=$(_up_cross_candidates php 2>&1)
+[[ -z $out ]] && ok '跨分支候选菜单不含不可安装的 PHP' || bad "候选菜单仍有 PHP：$out"
+# 安装函数即使返回 0，实际版本不符也必须拒绝切站点。
+_up_php_branch_live() { return 1; }
+php_distro_version() { printf '8.3.37'; }
+: >"$TMP/actions"
+out=$(_up_php_branch_apply 8.4 8.6 2>&1); rc=$?
+eq "$rc" '1' '实际版本不符时 _up_php_branch_apply 失败'
+ACTS=$(cat "$TMP/actions")
+not_has "$ACTS" 'vhost_set:' '实际版本不符时不切换站点'
+has "$out" '实际版本不是 8.6' '失败原因说明实际版本不符'
+rm -f "$STATE_DIR/state/php-8.6" "$STATE_DIR/state/php-8.6-pkgs"
+unset -f php_cross_branch_supported php_distro_version
 
 echo '== 4f) 跨分支：node / jdk / maven / nginx / redis =='
 OPT[node_version]=26; UP_ACTIONS=(); UP_ROWS=()
