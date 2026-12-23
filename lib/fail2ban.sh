@@ -66,6 +66,16 @@ _fail2ban_die() {
 #   - 已知不提供的发行版（openEuler / Anolis / Kylin / UOS）→ 返回 0
 #   - 包已装 / 仓库里有 → 返回 1（可用）
 #   - 无法判断（dnf 不可用、缓存没建）→ 返回 1（不锁，交给安装时判定）
+# 取发行版 ID：OS_ID 在交互向导阶段 2 尚未由 detect_os 填充，
+# 直接读 os-release，避免 openEuler 上「阶段 2 不标不可选、装到最后才失败」。
+fail2ban_os_id() {
+    local id=${OS_ID:-} f=${ONEGHOST_OS_RELEASE_FILE:-/etc/os-release}
+    if [[ -z $id && -r $f ]]; then
+        id=$(sed -n 's/^ID=//p' "$f" 2>/dev/null | head -n1 | tr -d '\"' )
+    fi
+    printf '%s' "$id"
+}
+
 fail2ban_distro_unavailable() {
     local pkg
     pkg=$(fail2ban_pkg 2>/dev/null || printf 'fail2ban')
@@ -73,7 +83,8 @@ fail2ban_distro_unavailable() {
     if declare -F pkg_installed >/dev/null 2>&1 && pkg_installed "$pkg"; then
         return 1
     fi
-    local id=${OS_ID:-}
+    local id
+    id=$(fail2ban_os_id 2>/dev/null || printf '')
     id=${id,,}
     case $id in
         openeuler|euleros|anolis|kylin|uos) ;;

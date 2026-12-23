@@ -892,13 +892,15 @@ draw_component_catalog() {
     # fail2ban 的可用性前置判定：部分发行版（实测 openEuler 24.03 的基础仓库
     # 与 EPOL）根本不提供这个包。在清单里直接标出来，比让用户选好、确认、
     # 装到最后一步才失败要好得多 —— 那时用户已经等了几分钟。
-    local _f2b_state _f2b_note
+    local _f2b_state _f2b_note _f2b_os
     _f2b_state=$(list_contains "${MENU_COMPS[*]-}" fail2ban && printf active || printf normal)
     _f2b_note="发行版包；默认只写托管 jail 不启用；启用前检查 SSH 登录方式"
     if declare -F fail2ban_distro_unavailable >/dev/null 2>&1 \
        && fail2ban_distro_unavailable; then
         _f2b_state=locked
-        _f2b_note="本机发行版不提供 fail2ban（${OS_ID:-未知} 的基础仓库与 EPOL 均无此包）；请用 firewalld ipset 或 sshd 的 MaxAuthTries 做 SSH 防护，或从源码构建"
+        _f2b_os=${OS_ID:-}
+        [[ -n $_f2b_os ]] || _f2b_os=$(fail2ban_os_id 2>/dev/null || printf '')
+        _f2b_note="本机发行版不提供 fail2ban（${_f2b_os:-未知} 的基础仓库与 EPOL 均无此包）；请用 firewalld ipset 或 sshd 的 MaxAuthTries 做 SSH 防护，或从源码构建"
     fi
     menu_item 14 'fail2ban（SSH / Nginx 防护）' "$_f2b_state" "$_f2b_note"
     menu_item f '套用推荐预设' normal "组件恢复为默认组合 ${DEFAULT_COMPONENTS:-（未配置）}；站点 / 证书不变"

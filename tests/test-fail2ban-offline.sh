@@ -404,5 +404,41 @@ has "$WZ" 'configure_fail2ban' '安装向导包含 fail2ban'
 has "$CP" 'fail2ban' '补全包含 fail2ban'
 has 'config show 包含 fail2ban 分组' "$CC" "'fail2ban' 'FAIL2BAN_ENABLE"
 
+echo '== openEuler：阶段 2 不必等 detect_os 就能标出 fail2ban 不可选 =='
+# 真机日志：阶段 2 菜单里 fail2ban 显示为可加入清单（当时 OS_ID 尚未初始化），
+# 一直装到最后一步才报「软件源中找不到 fail2ban」。这里锁死 read os-release 的路径。
+osrel=$TMP/os-release-openeuler
+printf 'ID=openEuler\nVERSION_ID="24.03"\n' >"$osrel"
+out=$( (
+    pkg_installed() { return 1; }
+    pkg_available() { return 1; }
+    OS_ID=''
+    ONEGHOST_OS_RELEASE_FILE=$osrel
+    fail2ban_distro_unavailable
+    printf 'rc=%s' "$?"
+) 2>/dev/null )
+eq "$out" 'rc=0' 'OS_ID 为空时仍能从 os-release 识别 openEuler 不提供 fail2ban'
+out=$( (
+    pkg_installed() { return 1; }
+    pkg_available() { return 1; }
+    OS_ID=''
+    ONEGHOST_OS_RELEASE_FILE=$osrel
+    fail2ban_os_id
+) 2>/dev/null )
+eq "$out" 'openEuler' 'fallback 读取 os-release 的 ID'
+osrel2=$TMP/os-release-rocky
+printf 'ID=rocky\nVERSION_ID="10.0"\n' >"$osrel2"
+out=$( (
+    pkg_installed() { return 1; }
+    pkg_available() { return 1; }
+    OS_ID=''
+    ONEGHOST_OS_RELEASE_FILE=$osrel2
+    fail2ban_distro_unavailable
+    printf 'rc=%s' "$?"
+) 2>/dev/null )
+eq "$out" 'rc=1' '其它发行版不预判为不可用'
+has "$(cat "$ROOT/lib/wizard.sh")" 'fail2ban_os_id' '向导阶段 2 用同一份发行版识别'
+has "$(cat "$ROOT/lib/wizard.sh")" '本机发行版不提供 fail2ban' '阶段 2 会标明不可选'
+
 printf '\nPASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
