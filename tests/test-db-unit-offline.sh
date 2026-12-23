@@ -711,6 +711,10 @@ has '沿用实例时说明密码未改动' '沿用本机已有实例，本次未
 (( rc != 0 )) && ok '残留数据目录时中止安装' || bad '残留数据目录仍继续安装'
 # 新增的类型切换守卫会在残留检查之前触发（db_installed_type 仍报已有实例）
 has '中止原因覆盖类型切换' '已安装 MySQL'
+grep -qF '不要把备份目录放进' "$ROOT/lib/db.sh" \
+    && ok '残留数据备份提示：不要放进 datadir' || bad '缺「不要把备份放进 datadir」提示'
+grep -qF 'Multiple files found for the same tablespace ID' "$ROOT/lib/db.sh" \
+    && ok '启动失败会诊断同名 tablespace（备份混入 datadir）' || bad '缺同名 tablespace 诊断'
 
 echo '== Rocky 10 / RHEL 10：MySQL 安装的正确姿势 =='
 # 结论修正记录：曾据单次失败判定「el10 装不上 MySQL」，实测那是误判。

@@ -291,6 +291,12 @@ db_show_start_failure() {
             [[ -n $line ]] && log_error "  status: $line"
         done < <(systemctl status "$unit" --no-pager -l 2>&1 | sed -n '1,12p')
     fi
+    if [[ ${jout:-} == *'Multiple files found for the same tablespace ID'* ]]; then
+        log_error '  诊断：数据目录里出现了两套相同 tablespace 的文件（InnoDB 拒绝启动）。'
+        log_error '  常见原因：把 *.bak-* 备份目录复制进了 datadir 里面。'
+        log_error "  处理：systemctl stop $unit；把 datadir 里的 *.bak-* 目录移到 datadir 外；再启动。"
+        log_error '    （备份必须在 datadir 外；恢复用 mv 整个目录换回，不要把备份 cp 进 datadir。）'
+    fi
     log_error "手工排查：systemctl status $unit；journalctl -xeu $unit；修复后重跑（已完成的步骤会跳过）"
 }
 
@@ -3846,7 +3852,12 @@ db_install() {
         if [[ -n $residual ]]; then
             log_error "检测到残留数据目录 ${residual}，但未找到数据库服务端（包 / 二进制 / unit）"
             log_error '  这份数据可能来自已卸载的旧实例，数据字典版本可能高于本次目标版本。'
-            log_error "  先备份：sudo cp -a ${residual} ${residual}.bak-$(date +%Y%m%d-%H%M%S)"
+            local _baktip="${residual}.bak-$(date +%Y%m%d-%H%M%S)"
+            log_error "  先备份（放到数据目录外，与它同级）：sudo cp -a '${residual}' '${_baktip}'"
+            log_error '    恢复：停服务 → 用 mv 把整个目录换回原路径 → restorecon → 启动。'
+            log_error "    不要把备份目录放进 ${residual}/ 里面（如 cp -a '${_baktip}' ${residual}/）："
+            log_error '    InnoDB 会把里面那套 .ibd 当第二份表空间，启动时报'
+            log_error '    Multiple files found for the same tablespace ID 并拒绝启动。'
             log_error '  再二选一：恢复原版本服务端并使用这份数据；或移走数据目录后重跑安装。'
             die '为保护既有数据，已中止数据库安装'
         fi
