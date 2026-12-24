@@ -2443,7 +2443,7 @@ do_status() {
             else
                 printf '  root 密码：未生效 / 未验证（凭据 %s）—— 重跑 install 可补齐\n' "$cred_file"
             fi
-            printf '  连接    ：mysql -uroot -p（密码从上方凭据文件读取）\n'
+            printf '  连接    ：sudo mysql -uroot -p -h127.0.0.1（密码见上方凭据文件，600 仅 root 可读）\n'
         else
             printf '  root 密码：本脚本未管理（既有实例，未重置）\n'
             printf '  如需接管：sudo bash %s/oneghost db-passwd --force-reset\n' "${SCRIPT_DIR:-.}"

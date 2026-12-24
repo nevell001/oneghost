@@ -3082,7 +3082,8 @@ db_write_credentials() {
     if ! {
         printf '# OneGhost 生成的数据库凭据（权限 600，请妥善保管）\n'
         printf '# 生成时间：%s  实例：%s %s\n' "$(date -Iseconds)" "$type" "${DB_INSTALLED_VERSION:-}"
-        printf '# 连接：mysql -uroot -p"$(sed -n "s/^DB_ROOT_PASSWORD=//p" %s)" -h127.0.0.1\n' "$cred"
+        printf '# 连接：sudo bash -c '\''mysql -uroot -p"$(sed -n "s/^DB_ROOT_PASSWORD=//p" %s)" -h127.0.0.1'\''\n' "$cred"
+        printf '# 说明：文件权限 600，仅 root 可读；普通用户需 sudo（命令替换也必须放在 sudo 内）\n'
         printf 'DB_ROOT_USER=root\n'
         printf 'DB_ROOT_HOST=localhost\n'
         printf 'DB_ROOT_PASSWORD=%s\n' "$pass"

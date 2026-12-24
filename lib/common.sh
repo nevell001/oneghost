@@ -2795,7 +2795,7 @@ ws_install_report() {
                     printf '    密码 见下方凭据文件\n' >&2
                 fi
                 printf '    凭据 %s（600，仅 root 可读）\n' "$cred" >&2
-                printf '    连接 mysql -uroot -p （密码见上，或从凭据文件读取）\n' >&2
+                printf '    连接 sudo mysql -uroot -p -h127.0.0.1 （密码见上，或从凭据文件读取；文件 600 仅 root 可读）\n' >&2
                 printf '    提示 密码只显示在终端、不写入日志；请转存到密码管理器\n' >&2
             else
                 printf '    root 密码未生效（自动改密失败，日志末尾有手工修复步骤）\n' >&2

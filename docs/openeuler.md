@@ -737,8 +737,8 @@ ls /run/php-fpm/
 
 # MySQL 实际状态
 systemctl status mysqld --no-pager | head -5
-mysql -uroot -p"$(sed -n 's/^DB_ROOT_PASSWORD=//p' /root/.oneghost_db_credentials)" \
-  -e "SELECT VERSION();"
+# 凭据文件 600，仅 root 可读；sudo 必须包住整条命令，否则 $(sed …) 仍以普通用户执行
+sudo bash -c 'mysql -uroot -p"$(sed -n "s/^DB_ROOT_PASSWORD=//p" /root/.oneghost_db_credentials)" -h127.0.0.1 -e "SELECT VERSION();"'
 
 # 所有托管服务
 systemctl is-active nginx php-fpm mysqld redis memcached postgresql
