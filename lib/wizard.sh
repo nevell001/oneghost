@@ -1438,6 +1438,7 @@ configure_site() {
                     5|none)          rw=none ;;
                 esac
                 OPT[rewrite]=$rw
+                log_info "伪静态规则：$rw"
                 if [[ $rw == other ]]; then
                     # 选「自定义」时，生成的文件路径要当场告诉用户——
                     # 否则他装完不知道去哪改，只会以为是配置没生效。

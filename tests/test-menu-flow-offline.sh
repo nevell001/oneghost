@@ -197,6 +197,24 @@ has "$(cat "$ASK_LOG")" \
 [[ -z ${OPT[web_root]-} ]] && ok '回车不写死 web_root（由域名推导）' \
     || bad "web_root=${OPT[web_root]-}"
 
+echo '== 5b) 伪静态数字选项 1-5 映射 =='
+# 数字和英文名都要能用；曾经用户在 [wordpress] 提示下选 2/3/4 不确定是否生效。
+# 这里按数字逐个走真实 configure_site，断言落进 OPT[rewrite] 的值。
+for _pair in '1 wordpress' '2 thinkphp' '3 laravel' '4 other' '5 none'; do
+    _n=${_pair%% *}; _want=${_pair#* }
+    reset_menu
+    ASK_QUEUE=$TMP/ask.queue
+    printf '1\n%s\n192.168.6.62\n\n' "$_n" > "$ASK_QUEUE"
+    configure_site >/dev/null 2>&1
+    [[ ${OPT[rewrite]-} == "$_want" ]]         && ok "数字 $_n = $_want"         || bad "数字 $_n 映射错误（实际：${OPT[rewrite]-未设置}）"
+done
+# Laravel 与 WordPress 使用同一 try_files 规则，但状态和文件名必须不同。
+reset_menu
+ASK_QUEUE=$TMP/ask.queue
+printf '1\n3\n192.168.6.62\n\n' > "$ASK_QUEUE"
+configure_site >/dev/null 2>&1
+[[ ${OPT[rewrite]-} == laravel ]] && ok '选 3 时状态记录为 laravel（不是 wordpress）'     || bad "选 3 后状态仍是 ${OPT[rewrite]-未设置}"
+
 echo '== 6) 版本号只取 major.minor =='
 out=$(bash -c '
     . "$1/lib/common.sh"
